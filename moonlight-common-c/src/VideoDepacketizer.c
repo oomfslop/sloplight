@@ -648,7 +648,7 @@ static int getBufferFlags(char* data, int length) {
 
 // As an optimization, we can cast the existing packet buffer to a PLENTRY and avoid
 // a malloc() and a memcpy() of the packet data.
-static bool queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offset, int length) {
+static bool queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offset, int length, bool lost) {
     PLENTRY_INTERNAL entry;
 
     // Check before allocating or adding to the signed decode-unit length.
@@ -692,7 +692,7 @@ static bool queueFragment(PLENTRY_INTERNAL* existingEntry, char* data, int offse
             *existingEntry = NULL;
         }
 
-        entry->entry.bufferType = getBufferFlags(entry->entry.data, entry->entry.length);
+        entry->entry.bufferType = lost ? BUFFER_TYPE_LOST : getBufferFlags(entry->entry.data, entry->entry.length);
 
         nalChainDataLength += entry->entry.length;
         nalChainFragmentCount++;
@@ -770,7 +770,7 @@ static bool processAvcHevcRtpPayloadSlow(PBUFFER_DESC currentPos, PLENTRY_INTERN
         // To minimize copies, we'll allocate for SPS, PPS, and VPS to allow
         // us to reuse the packet buffer for the picture data in the I-frame.
         if (!queueFragment(containsPicData ? existingEntry : NULL,
-                           currentPos->data, start, currentPos->offset - start)) {
+                           currentPos->data, start, currentPos->offset - start, false)) {
             return false;
         }
     }
@@ -827,9 +827,10 @@ static void discardCorruptFrame(uint32_t frameIndex) {
 
 // Process an RTP Payload with stateLock held.
 // The caller will free *existingEntry unless we NULL it.
+// A lost payload is a zero-filled stand-in from the RtpVideoQueue (PyroWave only)
 static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
                              uint64_t receiveTimeUs, uint64_t presentationTimeUs, uint32_t rtpTimestamp,
-                             PLENTRY_INTERNAL* existingEntry) {
+                             bool lost, PLENTRY_INTERNAL* existingEntry) {
     BUFFER_DESC currentPos;
     uint32_t frameIndex;
     uint8_t flags;
@@ -1111,7 +1112,7 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
             }
 #endif
 
-            if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length)) {
+            if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length, false)) {
                 goto corruptFrame;
             }
         }
@@ -1157,7 +1158,7 @@ static void processRtpPayloadLocked(PNV_VIDEO_PACKET videoPacket, int length,
         }
 
         // Other codecs are just passed through as is.
-        if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length)) {
+        if (!queueFragment(existingEntry, currentPos.data, currentPos.offset, currentPos.length, lost)) {
             goto corruptFrame;
         }
     }
@@ -1227,10 +1228,10 @@ corruptFrame:
 // The caller will free *existingEntry unless we NULL it
 static void processRtpPayload(PNV_VIDEO_PACKET videoPacket, int length,
                        uint64_t receiveTimeUs, uint64_t presentationTimeUs, uint32_t rtpTimestamp,
-                       PLENTRY_INTERNAL* existingEntry) {
+                       bool lost, PLENTRY_INTERNAL* existingEntry) {
     PltLockMutex(&stateLock);
     processRtpPayloadLocked(videoPacket, length, receiveTimeUs, presentationTimeUs,
-                            rtpTimestamp, existingEntry);
+                            rtpTimestamp, lost, existingEntry);
     PltUnlockMutex(&stateLock);
 }
 
@@ -1296,6 +1297,7 @@ void queueRtpPacket(PRTPV_QUEUE_ENTRY queueEntryPtr) {
                       queueEntry.receiveTimeUs,
                       queueEntry.presentationTimeUs,
                       queueEntry.rtpTimestamp,
+                      queueEntry.isLost,
                       &existingEntry);
 
     if (existingEntry != NULL) {
