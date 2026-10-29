@@ -21,7 +21,7 @@ try {
     foreach ($name in $names) {
         $path = Join-Path $fixture $name
         New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($path)) -Force | Out-Null
-        if ($name.EndsWith('.inf')) { 'DriverVer=10/29/2026,1.6.5.0' | Set-Content $path } else { "pure provenance fixture: $name" | Set-Content $path }
+        if ($name.EndsWith('.inf')) { "DriverVer=$($realLock.driver_ver)" | Set-Content $path } else { "pure provenance fixture: $name" | Set-Content $path }
         $files[$name] = Hash $path
     }
     $fixtureArchivePath = Join-Path $testRoot $realLock.archive_name
