@@ -373,7 +373,7 @@ impl Root {
     /// Opens the host's desk for this screen in the background and starts
     /// its stream with these windows (none: standing by)
     fn open_desk(&mut self, host: &Host, windows: Vec<(HostWindow, bool)>, cx: &mut Context<Self>) {
-        let Some(http) = host.http(self.identity.clone()) else { return };
+        let Some(mut http) = host.http(self.identity.clone()) else { return };
         // The desk mirrors the screen the launcher is on, at the host window's DPI
         let Some(display) = cx.primary_display() else {
             if !windows.is_empty() {
@@ -390,9 +390,13 @@ impl Root {
         // A round trip or more to the host: not on the UI thread
         let tx = self.windows_tx.clone();
         let host_uuid = host.uuid.clone();
+        let manager = self.manager.clone();
         std::thread::Builder::new()
             .name("open desk".into())
             .spawn(move || {
+                if let Some(address) = manager.resolve_address(&host_uuid) {
+                    http.set_address(address);
+                }
                 let result = http.open_desk(plan.size.0, plan.size.1, fps, plan.dpi, &options).map_err(|e| e.to_string());
                 let _ = tx.unbounded_send(WindowsEvent::DeskOpened { host_uuid, plan, screen, result });
             })
@@ -412,6 +416,7 @@ impl Root {
             }
             return;
         };
+        self.hosts = self.manager.snapshot();
         let Some(host) = self.host_by_uuid(&host_uuid).cloned() else { return };
         let Some(http) = host.http(self.identity.clone()) else { return };
         let standing_by = opening.windows.is_empty();

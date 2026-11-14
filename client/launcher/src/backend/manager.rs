@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedSender;
+use rustls_pki_types::CertificateDer;
 
 use super::host::{Address, App, Host, HostState, PairState};
 use super::http::{CancelToken, HttpError, NvHttp};
@@ -39,6 +40,8 @@ pub enum ManagerEvent {
     PairingCompleted { uuid: String, error: Option<String> },
     QuitCompleted { uuid: String, keep_app: bool, error: Option<String> },
     BoxArtLoaded { uuid: String, app_id: i32 },
+    /// `verify_address` finished: the host answered at `address` (None: at none of its addresses)
+    AddressResolved { uuid: String, address: Option<Address> },
 }
 
 #[derive(Debug, Clone)]
@@ -303,15 +306,13 @@ impl HostManager {
                     if should_stop() {
                         return;
                     }
-                    let mut http = NvHttp::new(address.clone(), 0, server_cert.clone(), !is_gfe, self.identity.clone());
-                    let info = match http.get_server_info(true) {
-                        Ok(info) => info,
+                    let fresh = match self.fetch_host(address, server_cert.clone(), is_gfe) {
+                        Ok(fresh) => fresh,
                         Err(e) => {
                             all_unreachable &= matches!(e, HttpError::HostUnreachable);
                             continue;
                         }
                     };
-                    let fresh = Host::from_server_info(&http, &info);
                     // Something answered, so the route works even if it's the wrong host.
                     all_unreachable = false;
                     if fresh.uuid != uuid {
@@ -634,6 +635,54 @@ impl HostManager {
         if let Some(t) = token {
             t.cancel();
         }
+    }
+
+    fn fetch_host(&self, address: &Address, server_cert: Option<CertificateDer<'static>>, is_gfe: bool) -> Result<Host, HttpError> {
+        let mut http = NvHttp::new(address.clone(), 0, server_cert, !is_gfe, self.identity.clone());
+        let info = http.get_server_info(true)?;
+        Ok(Host::from_server_info(&http, &info))
+    }
+
+    /// The address that reaches the host right now: the active one if it
+    /// still answers, else the first that does. Blocks for a round trip per
+    /// address tried.
+    pub fn resolve_address(&self, uuid: &str) -> Option<Address> {
+        let host = self.host_arc(uuid)?;
+        let (addresses, server_cert, is_gfe) = {
+            let h = host.read().unwrap();
+            let mut addresses = h.unique_addresses();
+            if let Some(active) = &h.active_address {
+                addresses.retain(|a| a != active);
+                addresses.insert(0, active.clone());
+            }
+            (addresses, h.server_cert(), h.is_nvidia_server_software)
+        };
+        for address in addresses {
+            match self.fetch_host(&address, server_cert.clone(), is_gfe) {
+                Ok(fresh) if fresh.uuid == uuid => {
+                    if host.write().unwrap().update(&fresh) {
+                        self.emit(ManagerEvent::HostsChanged);
+                    }
+                    return Some(address);
+                }
+                Ok(fresh) => log::info!("Found unexpected host {} at {address} looking for {uuid}", fresh.name),
+                Err(e) => log::info!("{uuid} doesn't answer at {address}: {e}"),
+            }
+        }
+        None
+    }
+
+    /// `resolve_address` in the background; reported via `AddressResolved`.
+    pub fn verify_address(&self, uuid: &str) {
+        let me = self.me();
+        let uuid = uuid.to_string();
+        thread::Builder::new()
+            .name("verify address".into())
+            .spawn(move || {
+                let address = me.resolve_address(&uuid);
+                me.emit(ManagerEvent::AddressResolved { uuid, address });
+            })
+            .ok();
     }
 
     // --------------------------------------------------------------- quit app

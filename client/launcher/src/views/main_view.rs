@@ -441,7 +441,8 @@ impl Root {
         }
 
         let focused = self.region == Region::Grid;
-        let stream = self.stream.as_ref().filter(|s| s.host_uuid == host.uuid).map(|s| (s.app_id, s.connected));
+        let stream = self.stream.as_ref().filter(|s| s.host_uuid == host.uuid).map(|s| (s.app_id, s.connected))
+            .or_else(|| self.connecting.as_ref().filter(|(u, _)| *u == host.uuid).map(|(_, app_id)| (*app_id, false)));
         let quitting = match host.pending_quit {
             Some(true) => Some("Ending session…"),
             Some(false) => Some("Quitting…"),

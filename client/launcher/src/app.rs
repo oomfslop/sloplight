@@ -168,6 +168,8 @@ pub struct Root {
     pub toasts: Vec<Toast>,
     pub next_toast_id: u64,
     pub stream: Option<StreamState>,
+    /// Host and app of a stream waiting for the host's address to answer
+    pub connecting: Option<(String, i32)>,
     pub stream_tx: UnboundedSender<StreamEvent>,
     /// App-window streaming: window list of the selected host and the streamed windows
     pub windows: crate::appwindows::WindowsState,
@@ -269,6 +271,7 @@ impl Root {
             toasts: Vec::new(),
             next_toast_id: 1,
             stream: None,
+            connecting: None,
             stream_tx,
             pending_launch: None,
             launch_after_stream: None,
@@ -668,6 +671,27 @@ impl Root {
                 cx.notify();
             }
             ManagerEvent::BoxArtLoaded { .. } => cx.notify(),
+            ManagerEvent::AddressResolved { uuid, address } => {
+                let Some((_, app_id)) = self.connecting.take_if(|(u, _)| *u == uuid) else { return };
+                let Some(mut host) = self.host_by_uuid(&uuid).cloned() else { return };
+                match address {
+                    Some(address) => {
+                        host.active_address = Some(address);
+                        self.launch_stream(&host, app_id, cx);
+                    }
+                    None => {
+                        let tried = host.unique_addresses().iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
+                        self.dialog = Some(Dialog::Error {
+                            title: format!("Couldn't reach {}", host.name),
+                            body: vec![format!("It didn't answer at any of its addresses ({tried}).")],
+                            details: String::new(),
+                            permission: false,
+                            host_uuid: None,
+                        });
+                    }
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -745,9 +769,15 @@ impl Root {
 
     pub(crate) fn start_stream(&mut self, host: &Host, app_id: i32, cx: &mut Context<Self>) {
         // The standby desk stream gives way first
-        if self.end_standby_for(&host.uuid, app_id, cx) {
+        if self.end_standby_for(&host.uuid, app_id, cx) || self.connecting.is_some() {
             return;
         }
+        self.connecting = Some((host.uuid.clone(), app_id));
+        self.manager.verify_address(&host.uuid);
+        cx.notify();
+    }
+
+    fn launch_stream(&mut self, host: &Host, app_id: i32, cx: &mut Context<Self>) {
         let Some(app) = host.apps.iter().find(|a| a.id == app_id).cloned() else { return };
         let helper = self.helper_path.clone().or_else(|| stream::find_helper(&self.settings));
         let Some(helper) = helper else {
@@ -793,7 +823,7 @@ impl Root {
     }
 
     fn try_pending_launch(&mut self, cx: &mut Context<Self>) {
-        if self.stream.is_some() {
+        if self.stream.is_some() || self.connecting.is_some() {
             return;
         }
         let Some(pending) = &self.pending_launch else { return };
@@ -809,6 +839,7 @@ impl Root {
     }
 
     pub fn cancel_stream(&mut self, cx: &mut Context<Self>) {
+        self.connecting = None;
         if let Some(stream) = &self.stream {
             stream.process.terminate();
         }
