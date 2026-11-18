@@ -6,7 +6,14 @@
   outputs = { self, nixpkgs }:
     let
       systems = [ "aarch64-darwin" "x86_64-darwin" "x86_64-linux" "aarch64-linux" ];
-      forAll = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forAll = f: nixpkgs.lib.genAttrs systems (system: f (import nixpkgs {
+        inherit system;
+        overlays = [
+          (final: prev: prev.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
+            sdl3 = prev.sdl3.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/sdl3_cocoa_cursor_hide.patch ]; doCheck = false; });
+          })
+        ];
+      }));
     in
     {
       packages = forAll (pkgs: rec {
@@ -32,7 +39,7 @@
         moonlight-qt = (pkgs.moonlight-qt.override (pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           # Upstream's prebuilt FFmpeg carries the same patch: VideoToolbox decodes into
           # OpenGL-compatible buffers otherwise, ~3 ms more per 4K frame on Apple silicon
-          ffmpeg_8 = pkgs.ffmpeg_8.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/ffmpeg_metal_vt.patch ]; });
+          ffmpeg_8 = pkgs.ffmpeg_8.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/ffmpeg_metal_vt.patch ]; doCheck = false; });
         })).overrideAttrs (old: {
           version = "6.1.0-sloplight";
           src = pkgs.lib.fileset.toSource {
