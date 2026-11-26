@@ -10,7 +10,7 @@
         inherit system;
         overlays = [
           (final: prev: prev.lib.optionalAttrs prev.stdenv.hostPlatform.isDarwin {
-            sdl3 = prev.sdl3.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/sdl3_cocoa_cursor_hide.patch ]; doCheck = false; });
+            sdl3 = prev.sdl3.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/sdl3_cocoa_relative_mode.patch ]; doCheck = false; });
           })
         ];
       }));

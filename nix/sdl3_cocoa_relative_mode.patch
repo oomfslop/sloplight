@@ -1,0 +1,42 @@
+--- a/src/video/cocoa/SDL_cocoamouse.m
++++ b/src/video/cocoa/SDL_cocoamouse.m
+@@ -391,10 +391,17 @@ static bool Cocoa_SetRelativeMouseMode(bool enabled)
+     /* The hide/unhide calls are redundant most of the time, but they fix
+      * https://bugzilla.libsdl.org/show_bug.cgi?id=2550
+      */
+-    if (enabled) {
++    /* NSCursor hide/unhide calls are counted, and this is called again with
++     * enabled = true when a window finishes moving or a focus click ends, even
++     * if relative mode was already applied: only change the count on a change.
++     */
++    static bool cursor_hidden = false;
++    if (enabled && !cursor_hidden) {
+         [NSCursor hide];
+-    } else {
++        cursor_hidden = true;
++    } else if (!enabled && cursor_hidden) {
+         [NSCursor unhide];
++        cursor_hidden = false;
+     }
+     return true;
+ }
+--- a/src/video/cocoa/SDL_cocoawindow.m
++++ b/src/video/cocoa/SDL_cocoawindow.m
+@@ -1033,6 +1033,17 @@ static NSCursor *Cocoa_GetDesiredCursor(void)
+ 
+ - (BOOL)isMovingOrFocusClickPending
+ {
++    /* The mouse up that ends a move or a focus click can be missed: it goes to
++     * another app after a switch mid-click, and a title bar click released in
++     * the content view never clears. Relative mode and warps would stay
++     * postponed for good, so drop the state once the buttons are up.
++     */
++    const NSUInteger pressed = [NSEvent pressedMouseButtons];
++    if ((isMoving && !(pressed & 1)) || (focusClickPending & ~pressed)) {
++        isMoving = isMoving && (pressed & 1);
++        focusClickPending &= pressed;
++        [self onMovingOrFocusClickPendingStateCleared];
++    }
+     return isMoving || (focusClickPending != 0);
+ }
+ 
