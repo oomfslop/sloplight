@@ -49,8 +49,22 @@ if [ -d "$HELPER_SRC" ]; then
 else
   echo "No helper at $HELPER_SRC (run nix build at the repository root first); the app will look for Moonlight.app elsewhere"
 fi
-# Ad-hoc signature so macOS attributes the Local Network permission to this bundle
-codesign --force --deep --sign - "$APP" 2>/dev/null || true
+# Local Network grants are tied to the signing identity, and an ad-hoc one changes with every build
+IDENTITY=-
+if [ -z "${CI:-}" ]; then
+  IDENTITY=sloplight-dev
+  if ! security find-identity -p codesigning | grep -q "\"$IDENTITY\""; then
+    TMP=$(mktemp -d)
+    trap 'rm -rf "$TMP"' EXIT
+    printf '[req]\ndistinguished_name = dn\nx509_extensions = ext\nprompt = no\n[dn]\nCN = %s\n[ext]\nbasicConstraints = critical,CA:false\nkeyUsage = critical,digitalSignature\nextendedKeyUsage = critical,codeSigning\n' "$IDENTITY" > "$TMP/req.cnf"
+    # LibreSSL: OpenSSL 3 defaults to AES-encrypted PKCS#12, which `security import` rejects
+    /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout "$TMP/key.pem" -out "$TMP/cert.pem" -config "$TMP/req.cnf" 2>/dev/null
+    # empty passphrase trips a MAC mismatch on import
+    /usr/bin/openssl pkcs12 -export -passout pass:sloplight -name "$IDENTITY" -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -out "$TMP/id.p12"
+    security import "$TMP/id.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P sloplight -T /usr/bin/codesign
+  fi
+fi
+codesign --force --deep --timestamp=none --sign "$IDENTITY" "$APP"
 # Register both bundles so Launch Services picks up the identifiers and plist keys.
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 "$LSREGISTER" -f "$APP/Contents/Helpers/Moonlight.app" >/dev/null 2>&1 || true
