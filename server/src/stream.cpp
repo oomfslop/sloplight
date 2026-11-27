@@ -20,6 +20,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <span>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
@@ -1103,6 +1104,20 @@ namespace stream {
     auto res = enet_host_service(_host.get(), &event, (enet_uint32) timeout.count());
 
     if (res > 0) {
+      if (event.type != ENET_EVENT_TYPE_CONNECT) {
+        bool known_peer;
+        {
+          auto lg = _peer_to_session.lock();
+          known_peer = _peer_to_session->contains(event.peer);
+        }
+        if (!known_peer) {
+          if (event.type == ENET_EVENT_TYPE_RECEIVE) {
+            enet_packet_destroy(event.packet);
+          }
+          return;
+        }
+      }
+
       auto session = get_session(event.peer, event.data);
       if (!session) {
         BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
@@ -1891,18 +1906,21 @@ namespace stream {
 
             if (session->control.peer) {
               // The control owner alone touches the peer and encryption state.
-              // ENet's disconnect_now clears queued packets, so flush the
-              // graceful reason before detaching the peer.
-              if (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::graceful) {
-                send_termination(session);
-                server->flush();
-              }
               {
                 auto ptslg = server->_peer_to_session.lock();
                 server->_peer_to_session->erase(session->control.peer);
               }
 
-              enet_peer_disconnect_now(session->control.peer, 0);
+              // A disconnect that reaches the client in the same receive batch as the
+              // termination makes ENet drop the undispatched termination, so the client
+              // reports an error. Disconnect only after the termination is acknowledged.
+              if (session->stop_reason.load(std::memory_order_relaxed) == stop_reason_e::graceful) {
+                send_termination(session);
+                enet_peer_disconnect_later(session->control.peer, 0);
+                server->flush();
+              } else {
+                enet_peer_disconnect_now(session->control.peer, 0);
+              }
               session->control.peer = nullptr;
             }
 
@@ -1995,13 +2013,22 @@ namespace stream {
       }
 #endif
 
+      const bool has_disconnecting_peer = std::ranges::any_of(
+        std::span {server->_host->peers, server->_host->peerCount},
+        [](const ENetPeer &peer) {
+          return peer.state == ENET_PEER_STATE_DISCONNECT_LATER ||
+                 peer.state == ENET_PEER_STATE_DISCONNECTING ||
+                 peer.state == ENET_PEER_STATE_ACKNOWLEDGING_DISCONNECT;
+        }
+      );
+
       // Remote Input and Remote Monitor deliberately have no configured app
       // process. Keep the shared control server alive across both the gap
       // before RTSP publishes the session and the complete live transport.
       if (!rtsp_stream::pending_policy::control_server_should_remain_alive(
             game_runtime_active || launch_or_startup_pending,
             has_processless_live_session,
-            has_game_session_pending_or_draining
+            has_game_session_pending_or_draining || has_disconnecting_peer
           )) {
         BOOST_LOG(info) << "Process terminated"sv;
         break;

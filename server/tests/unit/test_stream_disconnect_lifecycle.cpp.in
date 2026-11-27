@@ -88,6 +88,9 @@ void enet_peer_disconnect_now(peer_t *peer, int) {
   peer->queued.clear();
   peer->connected = false;
 }
+void enet_peer_disconnect_later(peer_t *, int) {
+  transport_effect("disconnect_later");
+}
 
 namespace net { using peer_t = ::peer_t *; }
 namespace crypto {
@@ -362,8 +365,10 @@ struct fixture_t {
               p[4] == 0x80 && p[5] == 0x03 && p[6] == 0x00 && p[7] == 0x23,
               "termination must retain 0x0109 and big-endian 0x80030023");
       auto at = [](const char *name) { return std::find(effects.begin(), effects.end(), name); };
-      require(at("send") < at("flush") && at("flush") < at("disconnect") &&
-              at("disconnect") < at("control_end"), "send/flush/disconnect/completion order violated");
+      // A client receiving the disconnect alongside the termination drops the termination.
+      require(at("disconnect") == effects.end(), "graceful stop must not disconnect before the termination is acknowledged");
+      require(at("send") < at("disconnect_later") && at("disconnect_later") < at("flush") &&
+              at("flush") < at("control_end"), "send/disconnect_later/flush/completion order violated");
     } else {
       require(peer.wire.empty(), "transport failure must not masquerade as graceful termination");
     }
