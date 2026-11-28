@@ -22,6 +22,7 @@ class FFmpegVideoDecoder : public IVideoDecoder {
 public:
     FFmpegVideoDecoder(bool testOnly);
     virtual ~FFmpegVideoDecoder() override;
+    virtual void setStreamSuspended(bool suspended) override;
     virtual bool initialize(PDECODER_PARAMETERS params) override;
     virtual bool isHardwareAccelerated() override;
     virtual bool isAlwaysFullScreen() override;
@@ -98,6 +99,8 @@ private:
     static bool isSeparateTestDecoderRequired(const AVCodec* decoder);
 
     void reset();
+
+    void stopDecoderThread();
 
     void writeBuffer(PLENTRY entry, int& offset);
 

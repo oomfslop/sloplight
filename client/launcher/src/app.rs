@@ -127,6 +127,7 @@ pub struct StreamState {
     pub quitting: bool,
     pub error_lines: Vec<String>,
     pub finished: bool,
+    pub network_path_changed: bool,
 }
 
 pub struct PendingLaunch {
@@ -688,6 +689,7 @@ impl Root {
                             permission: false,
                             host_uuid: None,
                         });
+                        cx.activate(true);
                     }
                 }
                 cx.notify();
@@ -811,12 +813,14 @@ impl Root {
                     quitting: false,
                     error_lines: Vec::new(),
                     finished: false,
+                    network_path_changed: false,
                 });
                 self.popup = None;
                 self.dialog = None;
             }
             Err(e) => {
                 self.dialog = Some(Dialog::Error { title: format!("Couldn't start {}", app.name), body: vec![e.clone()], details: e, permission: false, host_uuid: None });
+                cx.activate(true);
             }
         }
         cx.notify();
@@ -877,6 +881,7 @@ impl Root {
                 stream.quitting = true;
                 stream.stage = format!("Quitting {}…", stream.app_name);
             }
+            HelperEvent::NetworkPathChanged => stream.network_path_changed = true,
             HelperEvent::SessionFinished { port_test_result } => {
                 stream.finished = true;
                 if port_test_result != 0 && port_test_result != -1 && !stream.error_lines.is_empty() {
@@ -887,6 +892,14 @@ impl Root {
             HelperEvent::AppWindow { .. } => {}
             HelperEvent::Exited { code, stderr_tail } => {
                 let stream = self.stream.take().unwrap();
+                if stream.network_path_changed {
+                    log::info!("Network path to {} changed, resuming {}", stream.host_name, stream.app_name);
+                    if let Some(host) = self.host_by_uuid(&stream.host_uuid).cloned() {
+                        self.start_stream(&host, stream.app_id, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 if !stream.finished && stream.error_lines.is_empty() && code != Some(0) {
                     // Crashed or killed before reporting
                     if code.is_some() {

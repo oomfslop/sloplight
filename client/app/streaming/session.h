@@ -8,10 +8,15 @@
 #include <QWaitCondition>
 #include <QMutex>
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
+#include <vector>
 #include <QAtomicInt>
 #include <QSharedPointer>
 #include <QQuickWindow>
+#include <QHostAddress>
+#include <QThread>
 
 #include <Limelight.h>
 #include <opus_multistream.h>
@@ -186,6 +191,11 @@ public:
         return m_LaunchWarnings;
     }
 
+    bool didNetworkPathChange() const
+    {
+        return m_NetworkPathChanged;
+    }
+
     // Display to open the stream on when no Qt window is available
     // (helper mode), given as the display's top-left corner in global
     // screen coordinates.
@@ -255,6 +265,18 @@ private:
     void exec();
 
     bool startConnectionAsync();
+
+    void startNetworkPathWatcher();
+
+    void stopNetworkPathWatcher();
+
+    void watchNetworkPath();
+
+    bool hasNetworkPathChanged();
+
+    void requestReconnect();
+
+    bool reconnectIfNetworkPathChanged();
 
     bool validateLaunch(SDL_Window* testWindow);
 
@@ -435,6 +457,21 @@ private:
     static void deskLog(void* ctx, int32_t level, const char* message);
     static void deskRedraw(void* ctx, uint64_t hwnd);
     bool m_UnexpectedTermination;
+    std::atomic<bool> m_WatchNetworkPath = false;
+    std::mutex m_NetworkPathMutex;
+    QHostAddress m_StreamPeerAddress;
+    quint16 m_StreamPeerPort = 0;
+    QHostAddress m_StreamLocalAddress;
+    int m_StreamInterfaceIndex = -1;
+    bool m_Reconnecting = false;
+    QThread* m_NetworkPathWatcher = nullptr;
+    std::condition_variable m_NetworkPathWatcherCv;
+    bool m_NetworkPathWatcherStop = false;
+    QThread* m_ReconnectThread = nullptr;
+    void* m_ConnectingPlaceholder = nullptr;
+    std::atomic<bool> m_DecoderRecreationNeeded = false;
+    std::vector<SDL_Event> m_EventsDeferredByReconnect;
+    std::atomic<bool> m_NetworkPathChanged = false;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;

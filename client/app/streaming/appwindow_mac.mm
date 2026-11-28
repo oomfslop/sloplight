@@ -63,6 +63,49 @@ void unwatchTrackpad(void* watch)
     deskwm_trackpad_unwatch(watch);
 }
 
+void* showConnecting(SDL_Window* window)
+{
+    NSView* content = nsWindowFor(window).contentView;
+    if (!content) {
+        return nullptr;
+    }
+    NSView* placeholder = [[NSView alloc] initWithFrame:content.bounds];
+    placeholder.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    placeholder.wantsLayer = YES;
+    placeholder.layer.backgroundColor = [NSColor colorWithWhite:0 alpha:0.5].CGColor;
+
+    NSProgressIndicator* spinner = [[NSProgressIndicator alloc] init];
+    spinner.style = NSProgressIndicatorStyleSpinning;
+    spinner.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [spinner startAnimation:nil];
+    NSTextField* label = [NSTextField labelWithString:@"Connecting…"];
+    label.font = [NSFont systemFontOfSize:20 weight:NSFontWeightMedium];
+    label.textColor = NSColor.whiteColor;
+    NSStackView* stack = [NSStackView stackViewWithViews:@[spinner, label]];
+    [spinner release];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [placeholder addSubview:stack];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:placeholder.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:placeholder.centerYAnchor],
+    ]];
+
+    [content addSubview:placeholder positioned:NSWindowAbove relativeTo:nil];
+    return (__bridge void*)placeholder;
+}
+
+void hideConnecting(void* placeholder)
+{
+    if (!placeholder) {
+        return;
+    }
+    NSView* view = (__bridge NSView*)placeholder;
+    [view removeFromSuperview];
+    [view release];
+}
+
 QString describeCurrentException()
 {
     @try {

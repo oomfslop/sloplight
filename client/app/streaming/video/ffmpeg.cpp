@@ -272,10 +272,8 @@ IFFmpegRenderer* FFmpegVideoDecoder::getBackendRenderer()
     return m_BackendRenderer;
 }
 
-void FFmpegVideoDecoder::reset()
+void FFmpegVideoDecoder::stopDecoderThread()
 {
-    // Terminate the decoder thread before doing anything else.
-    // It might be touching things we're about to free.
     if (m_DecoderThread != nullptr) {
         SDL_AtomicSet(&m_DecoderThreadShouldQuit, 1);
         LiWakeWaitForVideoFrame();
@@ -283,6 +281,35 @@ void FFmpegVideoDecoder::reset()
         SDL_AtomicSet(&m_DecoderThreadShouldQuit, 0);
         m_DecoderThread = nullptr;
     }
+}
+
+void FFmpegVideoDecoder::setStreamSuspended(bool suspended)
+{
+    if (suspended) {
+        stopDecoderThread();
+        if (m_VideoDecoderCtx != nullptr) {
+            avcodec_flush_buffers(m_VideoDecoderCtx);
+        }
+        m_FramesIn = m_FramesOut = 0;
+        m_FrameInfoQueue.clear();
+    }
+    else if (m_DecoderThread == nullptr) {
+        m_DecoderThread = SDL_CreateThread(FFmpegVideoDecoder::decoderThreadProcThunk, "FFDecoder", (void*)this);
+        if (m_DecoderThread == nullptr) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Failed to create decoder thread: %s", SDL_GetError());
+            SDL_Event event = {};
+            event.type = SDL_RENDER_DEVICE_RESET;
+            SDL_PushEvent(&event);
+        }
+    }
+}
+
+void FFmpegVideoDecoder::reset()
+{
+    // Terminate the decoder thread before doing anything else.
+    // It might be touching things we're about to free.
+    stopDecoderThread();
 
     m_FramesIn = m_FramesOut = 0;
     m_FrameInfoQueue.clear();

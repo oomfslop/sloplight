@@ -7,6 +7,8 @@ void beginDesk(SDL_Window*, const QRect&, double, int, int, const DeskwmCallback
 void closeChildren() {}
 void* watchTrackpad(SDL_Window*, bool (*)(void*), void*) { return nullptr; }
 void unwatchTrackpad(void*) {}
+void* showConnecting(SDL_Window*) { return nullptr; }
+void hideConnecting(void*) {}
 QString describeCurrentException() { return QStringLiteral("?"); }
 }
 

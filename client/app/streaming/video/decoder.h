@@ -78,4 +78,6 @@ public:
     virtual void renderFrameOnMainThread() = 0;
     virtual void setHdrMode(bool enabled) = 0;
     virtual bool notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info) = 0;
+    // A suspended decoder pulls no frames, so the connection can restart under it
+    virtual void setStreamSuspended(bool) {}
 };

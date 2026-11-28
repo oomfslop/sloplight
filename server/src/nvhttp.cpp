@@ -5918,8 +5918,14 @@ launch_session->exact_target_hold.reset();
       normal_transition_lock.lock();
     }
 
-    const bool no_active_sessions = !has_stream_session_activity();
     const auto request_client_identity = resolve_client_identity_from_request(request);
+    // A client runs one normal game stream, so one it still has is a dead transport (e.g. its
+    // network path changed) that would otherwise hold the capture until the peer times out.
+    // Desk sessions carry a nonzero generation and are kept.
+    if (rtsp_stream::disconnect_remote_role_session(request_client_identity.uuid, remote_session::role_e::game, 0, true)) {
+      BOOST_LOG(info) << "Resume replaced this client's previous game stream.";
+    }
+    const bool no_active_sessions = !has_stream_session_activity();
     const auto active_game = proc::proc.active_session_guard();
     const bool secondary_game_client = remote_session::is_secondary_game_client(
       active_game.client_uuid, request_client_identity.uuid

@@ -104,6 +104,8 @@ pub enum HelperEvent {
     ConnectionStarted,
     LaunchError { text: String },
     QuitStarting,
+    /// The route to the host moved to another interface; the stream ended with the app left running
+    NetworkPathChanged,
     SessionFinished { port_test_result: i32 },
     /// Synthesized by the Rust side when the process exits
     Exited { code: Option<i32>, stderr_tail: String },

@@ -343,6 +343,9 @@ void Launcher::onSessionFinished(int portTestResult)
 {
     if (!m_Finished) {
         m_Finished = true;
+        if (m_Session != nullptr && m_Session->didNetworkPathChange()) {
+            emitEvent({{"event", "network_path_changed"}});
+        }
         emitEvent({{"event", "session_finished"}, {"port_test_result", portTestResult}});
     }
 }

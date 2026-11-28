@@ -45,6 +45,8 @@
 #define SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE 103
 #define SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED 104
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
+#define SDL_CODE_NETWORK_PATH_CHANGED 111
+#define SDL_CODE_RECONNECTED 112
 // SDL_CODE_QUICKMENU_TIMER (106) and SDL_CODE_CLIPBOARD_SYNCED (107) are in session.h
 
 #include <openssl/rand.h>
@@ -59,12 +61,47 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QScreen>
+#include <QUdpSocket>
+#include <QNetworkProxy>
+#include <QNetworkInterface>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QQuickOpenGLUtils>
 #endif
 
 #define CONN_TEST_SERVER "qt.conntest.moonlight-stream.org"
+
+// The source address the OS currently routes to the host from (a UDP connect sends nothing)
+static QHostAddress getLocalAddressToHost(const QString& host, quint16 port, QHostAddress* resolvedHost = nullptr)
+{
+    QUdpSocket socket;
+    socket.setProxy(QNetworkProxy::NoProxy);
+    socket.connectToHost(host, port);
+    if (!socket.waitForConnected(1000)) {
+        return {};
+    }
+    if (resolvedHost != nullptr) {
+        *resolvedHost = socket.peerAddress();
+    }
+    return socket.localAddress();
+}
+
+static int getInterfaceIndexForAddress(const QHostAddress& address)
+{
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface& nic : interfaces) {
+        if (!(nic.flags() & QNetworkInterface::IsUp)) {
+            continue;
+        }
+        const auto entries = nic.addressEntries();
+        for (const QNetworkAddressEntry& entry : entries) {
+            if (entry.ip() == address) {
+                return nic.index();
+            }
+        }
+    }
+    return -1;
+}
 
 CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
     Session::clStageStarting,
@@ -108,6 +145,14 @@ void Session::clStageFailed(int stage, int errorCode)
 
 void Session::clConnectionTerminated(int errorCode)
 {
+    bool hostReported = errorCode == ML_ERROR_GRACEFUL_TERMINATION ||
+            errorCode == ML_ERROR_UNEXPECTED_EARLY_TERMINATION ||
+            errorCode == ML_ERROR_PROTECTED_CONTENT ||
+            errorCode == ML_ERROR_FRAME_CONVERSION;
+    if (!hostReported && s_ActiveSession->m_WatchNetworkPath && s_ActiveSession->reconnectIfNetworkPathChanged()) {
+        return;
+    }
+
     unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
 
@@ -378,6 +423,12 @@ bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
 
 int Session::drSetup(int videoFormat, int width, int height, int frameRate, void *, int)
 {
+    if (s_ActiveSession->m_ActiveVideoFormat != videoFormat ||
+            s_ActiveSession->m_ActiveVideoWidth != width ||
+            s_ActiveSession->m_ActiveVideoHeight != height ||
+            s_ActiveSession->m_ActiveVideoFrameRate != frameRate) {
+        s_ActiveSession->m_DecoderRecreationNeeded = true;
+    }
     s_ActiveSession->m_ActiveVideoFormat = videoFormat;
     s_ActiveSession->m_ActiveVideoWidth = width;
     s_ActiveSession->m_ActiveVideoHeight = height;
@@ -1323,6 +1374,7 @@ private:
         // Only quit the running app if our session terminated gracefully
         bool shouldQuit =
                 !m_Session->m_UnexpectedTermination &&
+                !m_Session->m_NetworkPathChanged &&
                 m_Session->m_Preferences->quitAppAfter;
 
         // Notify the UI
@@ -1817,8 +1869,19 @@ bool Session::startConnectionAsync()
     }
 #endif
 
+    {
+        std::lock_guard lock(m_NetworkPathMutex);
+        m_StreamPeerPort = m_Computer->activeAddress.port();
+        m_StreamLocalAddress = getLocalAddressToHost(m_Computer->activeAddress.address(),
+                                                     m_StreamPeerPort, &m_StreamPeerAddress);
+        m_StreamInterfaceIndex = getInterfaceIndexForAddress(m_StreamLocalAddress);
+    }
+
+    // LiStartConnection() fills unset callbacks in place, which its pull renderer check rejects on a later start
+    DECODER_RENDERER_CALLBACKS videoCallbacks = m_VideoCallbacks;
+    AUDIO_RENDERER_CALLBACKS audioCallbacks = m_AudioCallbacks;
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
-                                &m_VideoCallbacks, &m_AudioCallbacks,
+                                &videoCallbacks, &audioCallbacks,
                                 NULL, 0, NULL, 0);
     if (err != 0) {
         // We already displayed an error dialog in the stage failure
@@ -1828,6 +1891,88 @@ bool Session::startConnectionAsync()
 
     emit connectionStarted();
     return true;
+}
+
+void Session::startNetworkPathWatcher()
+{
+    if (m_StreamInterfaceIndex < 0) {
+        return;
+    }
+    m_NetworkPathWatcherStop = false;
+    m_NetworkPathWatcher = QThread::create(&Session::watchNetworkPath, this);
+    m_NetworkPathWatcher->start();
+}
+
+void Session::stopNetworkPathWatcher()
+{
+    if (m_NetworkPathWatcher == nullptr) {
+        return;
+    }
+    {
+        std::lock_guard lock(m_NetworkPathMutex);
+        m_NetworkPathWatcherStop = true;
+    }
+    m_NetworkPathWatcherCv.notify_one();
+    m_NetworkPathWatcher->wait();
+    delete m_NetworkPathWatcher;
+    m_NetworkPathWatcher = nullptr;
+}
+
+void Session::watchNetworkPath()
+{
+    std::unique_lock lock(m_NetworkPathMutex);
+    while (!m_NetworkPathWatcherCv.wait_for(lock, std::chrono::seconds(1), [this] { return m_NetworkPathWatcherStop; })) {
+        if (hasNetworkPathChanged()) {
+            requestReconnect();
+            return;
+        }
+    }
+}
+
+// moonlight-common-c binds the stream's sockets to the source address routed at start
+// Caller holds m_NetworkPathMutex
+bool Session::hasNetworkPathChanged()
+{
+    if (getInterfaceIndexForAddress(m_StreamLocalAddress) != m_StreamInterfaceIndex) {
+        return true;
+    }
+    QHostAddress local = getLocalAddressToHost(m_StreamPeerAddress.toString(), m_StreamPeerPort);
+    return !local.isNull() && getInterfaceIndexForAddress(local) != m_StreamInterfaceIndex;
+}
+
+// Caller holds m_NetworkPathMutex
+void Session::requestReconnect()
+{
+    if (m_Reconnecting) {
+        return;
+    }
+    m_Reconnecting = true;
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                "Network path to the host changed (was %s on interface %d); reconnecting",
+                qPrintable(m_StreamLocalAddress.toString()), m_StreamInterfaceIndex);
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_NETWORK_PATH_CHANGED;
+    SDL_PushEvent(&event);
+}
+
+bool Session::reconnectIfNetworkPathChanged()
+{
+    std::unique_lock lock(m_NetworkPathMutex);
+    // Sockets on a removed interface fail a moment before the OS moves the route
+    for (int attempt = 0; attempt < 12; attempt++) {
+        if (m_Reconnecting) {
+            return true;
+        }
+        if (hasNetworkPathChanged()) {
+            requestReconnect();
+            return true;
+        }
+        lock.unlock();
+        SDL_Delay(250);
+        lock.lock();
+    }
+    return m_Reconnecting;
 }
 
 void Session::flushWindowEvents()
@@ -2750,6 +2895,11 @@ void Session::exec()
     // (m_UnexpectedTermination is set back to true).
     m_UnexpectedTermination = false;
 
+    if (!m_IsAppWindow) {
+        m_WatchNetworkPath = true;
+        startNetworkPathWatcher();
+    }
+
     // Start rich presence to indicate we're in game
     RichPresenceManager presence(*m_Preferences, m_App.name);
 
@@ -2795,6 +2945,11 @@ void Session::exec()
             continue;
         }
 #endif
+        if (m_ReconnectThread != nullptr && event.type != SDL_QUIT && event.type != SDL_USEREVENT &&
+                event.type != SDL_WINDOWEVENT && event.type != SDL_RENDER_DEVICE_RESET) {
+            m_EventsDeferredByReconnect.push_back(event);
+            continue;
+        }
         switch (event.type) {
         case SDL_QUIT:
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -2807,6 +2962,60 @@ void Session::exec()
                 if (m_VideoDecoder != nullptr) {
                     m_VideoDecoder->renderFrameOnMainThread();
                 }
+                break;
+            case SDL_CODE_NETWORK_PATH_CHANGED:
+                stopNetworkPathWatcher();
+                m_ConnectingPlaceholder = AppWindow::showConnecting(m_Window);
+                m_DecoderRecreationNeeded = false;
+                SDL_LockMutex(m_DecoderLock);
+                if (m_VideoDecoder != nullptr) {
+                    m_VideoDecoder->setStreamSuspended(true);
+                }
+                SDL_UnlockMutex(m_DecoderLock);
+                m_ReconnectThread = QThread::create([this] {
+                    LiStopConnection();
+                    m_Computer->currentGameId = m_App.id;
+                    SDL_Event reconnected = {};
+                    reconnected.type = SDL_USEREVENT;
+                    reconnected.user.code = SDL_CODE_RECONNECTED;
+                    reconnected.user.data1 = (void*)(intptr_t)startConnectionAsync();
+                    SDL_PushEvent(&reconnected);
+                });
+                m_ReconnectThread->start();
+                break;
+            case SDL_CODE_RECONNECTED:
+                m_ReconnectThread->wait();
+                delete m_ReconnectThread;
+                m_ReconnectThread = nullptr;
+                {
+                    std::lock_guard lock(m_NetworkPathMutex);
+                    m_Reconnecting = false;
+                }
+                if (event.user.data1 == nullptr) {
+                    // The launcher retries with a fresh address check
+                    m_UnexpectedTermination = true;
+                    m_NetworkPathChanged = true;
+                    goto DispatchDeferredCleanup;
+                }
+                AppWindow::hideConnecting(m_ConnectingPlaceholder);
+                m_ConnectingPlaceholder = nullptr;
+                startNetworkPathWatcher();
+                if (m_DecoderRecreationNeeded || m_VideoDecoder == nullptr) {
+                    SDL_Event reset = {};
+                    reset.type = SDL_RENDER_DEVICE_RESET;
+                    SDL_PushEvent(&reset);
+                }
+                else {
+                    SDL_LockMutex(m_DecoderLock);
+                    m_VideoDecoder->setStreamSuspended(false);
+                    m_VideoDecoder->setHdrMode(LiGetCurrentHostDisplayHdrMode());
+                    SDL_UnlockMutex(m_DecoderLock);
+                    LiRequestIdrFrame();
+                }
+                for (SDL_Event& deferred : m_EventsDeferredByReconnect) {
+                    SDL_PushEvent(&deferred);
+                }
+                m_EventsDeferredByReconnect.clear();
                 break;
             case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
                 m_FlushingWindowEventsRef--;
@@ -3034,6 +3243,11 @@ void Session::exec()
             // Fall through
         case SDL_RENDER_DEVICE_RESET:
 
+            if (m_ReconnectThread != nullptr) {
+                m_DecoderRecreationNeeded = true;
+                break;
+            }
+
             if (event.type != SDL_WINDOWEVENT) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "Recreating renderer by internal request: %d",
@@ -3207,6 +3421,17 @@ void Session::exec()
     }
 
 DispatchDeferredCleanup:
+    m_WatchNetworkPath = false;
+    stopNetworkPathWatcher();
+    if (m_ReconnectThread != nullptr) {
+        LiInterruptConnection();
+        m_ReconnectThread->wait();
+        delete m_ReconnectThread;
+        m_ReconnectThread = nullptr;
+    }
+    AppWindow::hideConnecting(m_ConnectingPlaceholder);
+    m_ConnectingPlaceholder = nullptr;
+
     // Switch back to synchronous logging mode
     StreamUtils::exitAsyncLoggingMode();
 

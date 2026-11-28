@@ -35,6 +35,10 @@ void closeChildren();
 void* watchTrackpad(SDL_Window* window, bool (*active)(void* ctx), void* ctx);
 void unwatchTrackpad(void* watch);
 
+// Dims window's content under a "Connecting…" placeholder until hidden.
+void* showConnecting(SDL_Window* window);
+void hideConnecting(void* placeholder);
+
 // "What was that?" for an exception being handled: name, reason and where,
 // for AppKit exceptions (call from a catch block).
 QString describeCurrentException();
