@@ -1661,12 +1661,15 @@ public:
 
         // Render a frame if we got one in time
         if (frame != nullptr) {
+            // Pacer::renderFrame() takes this lock; display-link frames don't go through it
+            acquireRenderLock();
             if (m_AppWindowMode) {
                 renderDeskFrame(frame);
             }
             else {
                 renderFrameIntoDrawable(frame, drawable);
             }
+            releaseRenderLock();
             av_frame_free(&frame);
         }
     }
