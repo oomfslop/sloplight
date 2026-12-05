@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <Limelight.h>
+
 extern "C" {
 #include <libavutil/frame.h>
 }
@@ -19,11 +21,12 @@ public:
 
     bool initialize(int width, int height);
 
-    // Returns false if the frame is malformed or incomplete
-    bool decode(const uint8_t* data, size_t size, AVFrame* frame);
+    // data is du's buffers back to back. A frame that lost packets is decoded
+    // when its critical packets arrived; returns false if it can't be.
+    bool decode(const uint8_t* data, size_t size, PDECODE_UNIT du, AVFrame* frame);
 
 private:
-    bool pushRecords(const uint8_t* data, size_t size);
+    bool pushRecords(const uint8_t* data, size_t size, PDECODE_UNIT du, bool& partial);
 
     void* m_MetalDevice = nullptr;
     void* m_CommandQueue = nullptr;

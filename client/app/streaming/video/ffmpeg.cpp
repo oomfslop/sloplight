@@ -2314,7 +2314,7 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     if (m_PyroWave) {
         uint64_t decodeStartUs = LiGetMicroseconds();
         AVFrame* frame = av_frame_alloc();
-        if (frame == nullptr || !m_PyroWave->decode(reinterpret_cast<const uint8_t*>(m_DecodeBuffer.data()), offset, frame)) {
+        if (frame == nullptr || !m_PyroWave->decode(reinterpret_cast<const uint8_t*>(m_DecodeBuffer.data()), offset, du, frame)) {
             av_frame_free(&frame);
             // Frames are independent, so the next one simply replaces this one
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,

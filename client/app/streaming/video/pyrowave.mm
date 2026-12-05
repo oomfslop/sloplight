@@ -194,61 +194,112 @@ bool PyroWaveMetalDecoder::initialize(int width, int height)
     return true;
 }}
 
-bool PyroWaveMetalDecoder::pushRecords(const uint8_t* data, size_t size)
+bool PyroWaveMetalDecoder::pushRecords(const uint8_t* data, size_t size, PDECODE_UNIT du, bool& partial)
 {
-    if (size % 4 != 0) {
+    struct Range { size_t begin, end; };
+    std::vector<Range> lost;
+    std::vector<size_t> recordStarts;
+    size_t offset = 0;
+    int index = 0;
+    for (PLENTRY entry = du->bufferList; entry != nullptr; entry = entry->next, index++) {
+        if (entry->bufferType == BUFFER_TYPE_LOST) {
+            // Without the critical prefix (or its count) the coarsest level may be gone
+            if (index < du->pyrowaveCriticalPackets || du->pyrowaveCriticalPackets == 0) {
+                return false;
+            }
+            lost.push_back({ offset, offset + entry->length });
+        }
+        else if (entry->bufferType == BUFFER_TYPE_RECORD_START) {
+            recordStarts.push_back(offset);
+        }
+        offset += entry->length;
+    }
+    partial = !lost.empty();
+    if (offset != size || (!partial && size % 4 != 0)) {
         return false;
     }
 
+    // Queries move forward only, so both lists are walked once
+    size_t lostIndex = 0;
+    auto overlapsLost = [&](size_t begin, size_t end) {
+        while (lostIndex < lost.size() && lost[lostIndex].end <= begin) {
+            lostIndex++;
+        }
+        return lostIndex < lost.size() && lost[lostIndex].begin < end;
+    };
+    size_t recordStartIndex = 0;
+    auto nextRecordStart = [&](size_t after) -> size_t {
+        while (recordStartIndex < recordStarts.size() && recordStarts[recordStartIndex] <= after) {
+            recordStartIndex++;
+        }
+        return recordStartIndex < recordStarts.size() ? recordStarts[recordStartIndex] : size;
+    };
+
     size_t runStart = 0;
     size_t pos = 0;
+    auto flushRun = [&]() {
+        return pos == runStart || pyrowave_decoder_push_packet(m_Decoder, data + runStart, pos - runStart) == PYROWAVE_SUCCESS;
+    };
     while (pos < size) {
-        if (size - pos < 8) {
-            return false;
+        size_t recordSize = 0;
+        bool padding = false;
+        bool valid = size - pos >= 8 && !overlapsLost(pos, pos + 8);
+        if (valid) {
+            uint32_t word = readWord(data + pos);
+            if (word == k_PaddingMagic) {
+                padding = true;
+                recordSize = 8 + 4 * (size_t)readWord(data + pos + 4);
+            }
+            else if (word & 0x80000000u) {
+                // Sequence header
+                recordSize = 8;
+            }
+            else {
+                // Block header: payload_words (including the header) in bits 16-27
+                recordSize = ((word >> 16) & 0xFFF) * 4;
+                valid = recordSize >= 8;
+            }
+            valid = valid && recordSize <= size - pos;
         }
 
-        uint32_t word = readWord(data + pos);
-        if (word == k_PaddingMagic) {
-            size_t paddingSize = 8 + 4 * (size_t)readWord(data + pos + 4);
-            if (paddingSize > size - pos) {
+        if (!valid) {
+            if (!partial) {
                 return false;
             }
-            if (pos > runStart && pyrowave_decoder_push_packet(m_Decoder, data + runStart, pos - runStart) != PYROWAVE_SUCCESS) {
+            // The record's end is unknown: resume where the host flagged a record start
+            if (!flushRun()) {
                 return false;
             }
-            pos += paddingSize;
-            runStart = pos;
-            continue;
+            pos = runStart = nextRecordStart(pos);
         }
-
-        size_t recordSize;
-        if (word & 0x80000000u) {
-            // Sequence header
-            recordSize = 8;
+        else if (padding || overlapsLost(pos, pos + recordSize)) {
+            if (!flushRun()) {
+                return false;
+            }
+            pos = runStart = pos + recordSize;
         }
         else {
-            // Block header: payload_words (including the header) in bits 16-27
-            size_t payloadWords = (word >> 16) & 0xFFF;
-            if (payloadWords < 2) {
-                return false;
-            }
-            recordSize = payloadWords * 4;
+            pos += recordSize;
         }
-        if (recordSize > size - pos) {
-            return false;
-        }
-        pos += recordSize;
     }
 
-    return pos == runStart || pyrowave_decoder_push_packet(m_Decoder, data + runStart, pos - runStart) == PYROWAVE_SUCCESS;
+    return flushRun();
 }
 
-bool PyroWaveMetalDecoder::decode(const uint8_t* data, size_t size, AVFrame* frame)
+bool PyroWaveMetalDecoder::decode(const uint8_t* data, size_t size, PDECODE_UNIT du, AVFrame* frame)
 { @autoreleasepool {
     // Clearing per frame keeps the 3-bit sequence counter from discarding
     // frames after several consecutive drops
     pyrowave_decoder_clear(m_Decoder);
-    if (!pushRecords(data, size) || !pyrowave_decoder_decode_is_ready(m_Decoder, false)) {
+    bool partial = false;
+    if (!pushRecords(data, size, du, partial)) {
+        return false;
+    }
+    // A lost block can't be told from an all-zero one that was never sent, so the
+    // decoder's own pristine-band check doesn't apply; missing blocks decode as zeros
+    bool ready = partial ? pyrowave_decoder_decode_is_ready_with_sideband(m_Decoder, true, 0, 0.0f, nullptr, 0)
+                         : pyrowave_decoder_decode_is_ready(m_Decoder, false);
+    if (!ready) {
         return false;
     }
 
