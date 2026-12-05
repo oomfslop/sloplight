@@ -21,6 +21,7 @@ export interface ClientDeviceDraft {
   allowSleep: boolean;
   allowClipboard: boolean;
   allowWindows: boolean;
+  allowAdmin: boolean;
   enabled: boolean;
   displayMode: string;
   displayOverrideEnabled: boolean;
@@ -449,6 +450,23 @@ function applyDisplaySelection(selection: ClientDisplaySelection): void {
             />
             <span class="vs-switch__track" aria-hidden="true" />
             <span class="vs-sr-only">{{ t('ui.devices.editor.allow_windows') }}</span>
+          </label>
+        </SettingRow>
+        <SettingRow
+          class="client-setting-row--switch"
+          :label="t('ui.devices.editor.allow_admin')"
+          :description="t('ui.devices.editor.allow_admin_description')"
+          :control-id="`${controlIdPrefix}-allow-admin`"
+        >
+          <label class="vs-switch">
+            <input
+              :id="`${controlIdPrefix}-allow-admin`"
+              v-model="draft.allowAdmin"
+              type="checkbox"
+              :disabled="busy"
+            />
+            <span class="vs-switch__track" aria-hidden="true" />
+            <span class="vs-sr-only">{{ t('ui.devices.editor.allow_admin') }}</span>
           </label>
         </SettingRow>
         <SettingRow :label="t('pin.device_name')" :control-id="`${controlIdPrefix}-name`">

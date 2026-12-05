@@ -45,6 +45,7 @@
 #include "app_display_policy.h"
 #include "audio.h"
 #include "config.h"
+#include "confighttp.h"
 #include "host_stream_control.h"
 #ifdef _WIN32
   #include "platform/windows/hotkey_manager.h"
@@ -2091,6 +2092,7 @@ namespace nvhttp {
     bool allow_sleep = false;
     bool allow_clipboard = false;
     bool allow_windows = false;
+    bool allow_admin = false;
     bool prefer_10bit_sdr = false;
     std::optional<std::int64_t> last_seen;
     std::unordered_map<std::string, std::string> config_overrides;
@@ -2142,7 +2144,7 @@ namespace nvhttp {
     std::vector<tls_identity::client_record_view_t> views;
     views.reserve(client.named_devices.size());
     for (const auto &record : client.named_devices) {
-      views.push_back({record.uuid, record.name, record.cert, record.enabled, record.allow_sleep, record.allow_clipboard, record.allow_windows});
+      views.push_back({record.uuid, record.name, record.cert, record.enabled, record.allow_sleep, record.allow_clipboard, record.allow_windows, record.allow_admin});
     }
     return views;
   }
@@ -2220,6 +2222,7 @@ namespace nvhttp {
       named_cert_node.put("allow_sleep"s, named_cert.allow_sleep);
       named_cert_node.put("allow_clipboard"s, named_cert.allow_clipboard);
       named_cert_node.put("allow_windows"s, named_cert.allow_windows);
+      named_cert_node.put("allow_admin"s, named_cert.allow_admin);
       named_cert_node.put("requested_resolution_only"s, named_cert.requested_resolution_only);
       if (!named_cert.hdr_profile.empty()) {
         named_cert_node.put("hdr_profile"s, named_cert.hdr_profile);
@@ -2396,6 +2399,7 @@ namespace nvhttp {
               named_cert.allow_sleep = element.get<bool>("allow_sleep", false);
               named_cert.allow_clipboard = element.get<bool>("allow_clipboard", false);
               named_cert.allow_windows = element.get<bool>("allow_windows", false);
+              named_cert.allow_admin = element.get<bool>("allow_admin", false);
               named_cert.requested_resolution_only = element.get<bool>("requested_resolution_only", true);
               named_cert.prefer_10bit_sdr = element.get<bool>("prefer_10bit_sdr", false);
               if (auto last_seen = element.get_optional<std::int64_t>("last_seen")) {
@@ -3895,6 +3899,8 @@ namespace nvhttp {
     // Fork extension (not in Apollo): the client may list, inspect and stream
     // individual host windows (app-window mode).
     constexpr std::uint32_t app_windows = 1u << 30;
+    // Fork extension: the client may use the web UI through /admin
+    constexpr std::uint32_t admin = 1u << 31;
     constexpr std::uint32_t paired_default = input_controller | input_touch | input_pen | input_mouse | input_keyboard |
                                              list_apps | view_streams | launch_apps;
   }  // namespace apollo_permission_e
@@ -4025,6 +4031,28 @@ namespace nvhttp {
       response->write(code, body.dump(), headers);
     }
   }  // namespace
+
+  /** The web UI for clients with the admin grant: /admin/<path> is the web UI's /<path> */
+  void relay_admin(resp_https_t response, req_https_t request) {
+    const auto identity = resolve_client_identity_from_request(request);
+    if (identity.uuid.empty() || !identity.allow_admin) {
+      if (!identity.uuid.empty()) {
+        BOOST_LOG(info) << "Web UI access denied for client [" << identity.name << "]: enable \"Allow web UI access\" for this device in the web UI.";
+      }
+      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      response->close_connection_after_response = true;
+      return;
+    }
+    auto path = request->path.substr(std::string_view("/admin").size());
+    if (path.empty()) {
+      path = "/";
+    }
+    if (!request->query_string.empty()) {
+      path += '?' + request->query_string;
+    }
+    auto relayed = confighttp::relay_admin_request(request->method, path, request->header, request->content.string(), identity.uuid, identity.name);
+    response->write(static_cast<SimpleWeb::StatusCode>(relayed.status), relayed.body, relayed.headers);
+  }
 
   /** The app launcher: what can be launched (Start menu apps, PATH programs) */
   void get_launchables(resp_https_t response, req_https_t request) {
@@ -4439,6 +4467,9 @@ namespace nvhttp {
         if (identity.allow_windows && host_windows::supported()) {
           apollo_permissions |= apollo_permission_e::app_windows;
         }
+        if (identity.allow_admin) {
+          apollo_permissions |= apollo_permission_e::admin;
+        }
       }
     }
 
@@ -4670,6 +4701,7 @@ namespace nvhttp {
       named_cert_node["allow_sleep"] = named_cert.allow_sleep;
       named_cert_node["allow_clipboard"] = named_cert.allow_clipboard;
       named_cert_node["allow_windows"] = named_cert.allow_windows;
+      named_cert_node["allow_admin"] = named_cert.allow_admin;
       named_cert_node["hdr_profile"] = named_cert.hdr_profile;
       named_cert_node["display_mode"] = named_cert.display_mode;
       named_cert_node["output_name_override"] = named_cert.output_name_override;
@@ -7120,6 +7152,13 @@ launch_session->exact_target_hold.reset();
     https_server.resource["^/actions/desk$"]["POST"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
       run_on_blocking_pool(layout_route_pool, [response, request] { post_desk(response, request); });
     };
+    thread_pool_util::ThreadPool admin_route_pool;
+    admin_route_pool.start(4);
+    for (const char *method : {"GET", "POST", "PUT", "PATCH", "DELETE"}) {
+      https_server.resource["^/admin(/.*)?$"][method] = [&admin_route_pool, run_on_blocking_pool](auto response, auto request) {
+        run_on_blocking_pool(admin_route_pool, [response, request] { relay_admin(response, request); });
+      };
+    }
     https_server.resource["^/actions/desk-layout$"]["GET"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
       run_on_blocking_pool(layout_route_pool, [response, request] { get_desk_layout(response, request); });
     };
@@ -7435,58 +7474,41 @@ launch_session->exact_target_hold.reset();
     return persisted;
   }
 
-  bool set_client_sleep_allowed(std::string_view uuid, bool allowed) {
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) return false;
-    if (!fresh_state) statefile::migrate_recent_state_keys();
-    std::lock_guard state_lock(statefile::state_mutex());
-    std::lock_guard client_lock(client_mutex);
-    for (auto &client : client_root.named_devices) {
-      if (client.uuid != uuid) continue;
-      const bool previous = client.allow_sleep;
-      client.allow_sleep = allowed;
-      const bool saved = fresh_state || save_state_snapshot_locked(client_root);
-      // A failed grant cannot expand authority. A failed revocation remains
-      // denied in this process and is reported as an unsuccessful save.
-      if (!saved && allowed) client.allow_sleep = previous;
-      return saved;
+  namespace {
+    bool set_client_grant(std::string_view uuid, bool named_cert_t::*grant, bool allowed) {
+      const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
+      if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) return false;
+      if (!fresh_state) statefile::migrate_recent_state_keys();
+      std::lock_guard state_lock(statefile::state_mutex());
+      std::lock_guard client_lock(client_mutex);
+      for (auto &client : client_root.named_devices) {
+        if (client.uuid != uuid) continue;
+        const bool previous = client.*grant;
+        client.*grant = allowed;
+        const bool saved = fresh_state || save_state_snapshot_locked(client_root);
+        // A failed grant cannot expand authority. A failed revocation remains
+        // denied in this process and is reported as an unsuccessful save.
+        if (!saved && allowed) client.*grant = previous;
+        return saved;
+      }
+      return false;
     }
-    return false;
+  }  // namespace
+
+  bool set_client_sleep_allowed(std::string_view uuid, bool allowed) {
+    return set_client_grant(uuid, &named_cert_t::allow_sleep, allowed);
   }
 
   bool set_client_clipboard_allowed(std::string_view uuid, bool allowed) {
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) return false;
-    if (!fresh_state) statefile::migrate_recent_state_keys();
-    std::lock_guard state_lock(statefile::state_mutex());
-    std::lock_guard client_lock(client_mutex);
-    for (auto &client : client_root.named_devices) {
-      if (client.uuid != uuid) continue;
-      const bool previous = client.allow_clipboard;
-      client.allow_clipboard = allowed;
-      const bool saved = fresh_state || save_state_snapshot_locked(client_root);
-      // Same rule as the sleep grant: a failed grant cannot expand authority.
-      if (!saved && allowed) client.allow_clipboard = previous;
-      return saved;
-    }
-    return false;
+    return set_client_grant(uuid, &named_cert_t::allow_clipboard, allowed);
   }
 
   bool set_client_windows_allowed(std::string_view uuid, bool allowed) {
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) return false;
-    if (!fresh_state) statefile::migrate_recent_state_keys();
-    std::lock_guard state_lock(statefile::state_mutex());
-    std::lock_guard client_lock(client_mutex);
-    for (auto &client : client_root.named_devices) {
-      if (client.uuid != uuid) continue;
-      const bool previous = client.allow_windows;
-      client.allow_windows = allowed;
-      const bool saved = fresh_state || save_state_snapshot_locked(client_root);
-      if (!saved && allowed) client.allow_windows = previous;
-      return saved;
-    }
-    return false;
+    return set_client_grant(uuid, &named_cert_t::allow_windows, allowed);
+  }
+
+  bool set_client_admin_allowed(std::string_view uuid, bool allowed) {
+    return set_client_grant(uuid, &named_cert_t::allow_admin, allowed);
   }
 
   bool has_client_uuid(std::string_view uuid) {

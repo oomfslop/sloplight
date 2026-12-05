@@ -10,6 +10,7 @@ pub mod mdns;
 pub mod pairing;
 pub mod platform;
 pub mod wol;
+pub mod web_ui;
 pub mod xml;
 
 pub use host::{Address, App, AppKey, Host, HostState, PairState};

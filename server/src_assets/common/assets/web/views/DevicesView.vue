@@ -34,6 +34,7 @@ interface PairedDevice {
   allow_sleep?: boolean;
   allow_clipboard?: boolean;
   allow_windows?: boolean;
+  allow_admin?: boolean;
   connected: boolean;
   last_seen?: number | string | null;
   hdr_profile?: string | null;
@@ -60,6 +61,7 @@ interface MutationResponse {
   allow_sleep_updated?: boolean;
   allow_clipboard_updated?: boolean;
   allow_windows_updated?: boolean;
+  allow_admin_updated?: boolean;
 }
 
 interface PendingAction {
@@ -179,6 +181,7 @@ function normalizeDevice(device: unknown, index: number): PairedDevice {
     allow_sleep: raw.allow_sleep === true,
     allow_clipboard: raw.allow_clipboard === true,
     allow_windows: raw.allow_windows === true,
+    allow_admin: raw.allow_admin === true,
     connected: booleanValue(raw.connected, false),
     last_seen:
       typeof raw.last_seen === 'number' || typeof raw.last_seen === 'string' ? raw.last_seen : null,
@@ -363,6 +366,7 @@ function draftFromDevice(device: PairedDevice): ClientDeviceDraft {
     allowSleep: device.allow_sleep === true,
     allowClipboard: device.allow_clipboard === true,
     allowWindows: device.allow_windows === true,
+    allowAdmin: device.allow_admin === true,
     enabled: device.enabled,
     displayMode: device.display_mode ?? '',
     displayOverrideEnabled,
@@ -578,6 +582,7 @@ function updatePayload(device: PairedDevice, draft: ClientDeviceDraft): Record<s
     allow_sleep: draft.allowSleep,
     allow_clipboard: draft.allowClipboard,
     allow_windows: draft.allowWindows,
+    allow_admin: draft.allowAdmin,
     enabled: draft.enabled,
     display_mode: draft.displayMode.trim(),
     output_name_override: outputName,
@@ -606,6 +611,7 @@ const draftScalarKeys = [
   'allowSleep',
   'allowClipboard',
   'allowWindows',
+  'allowAdmin',
   'enabled',
   'displayMode',
   'displayOverrideEnabled',
@@ -706,7 +712,8 @@ async function saveDevice(device: PairedDevice): Promise<void> {
       response.enabled_updated === false ||
       response.allow_sleep_updated !== true ||
       response.allow_clipboard_updated !== true ||
-      response.allow_windows_updated !== true
+      response.allow_windows_updated !== true ||
+      response.allow_admin_updated !== true
     ) {
       throw new Error(t('ui.devices.error.partial_update'));
     }

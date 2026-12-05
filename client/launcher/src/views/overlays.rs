@@ -264,6 +264,13 @@ impl Root {
             );
             first_in_group = false;
         }
+        if host.is_online() && host.is_paired() && host.is_sloplight {
+            let u2 = u.clone();
+            entries.push(MenuEntry::new("Web UI", cx.listener(move |this, _, _, cx| {
+                close_popup(this, cx);
+                this.open_web_ui(&u2, cx);
+            })));
+        }
         {
             let addr = host.active_address.clone().or_else(|| host.unique_addresses().into_iter().next()).map(|a| a.host).unwrap_or_default();
             let has = !addr.is_empty();

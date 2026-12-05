@@ -4,6 +4,8 @@
 pub const INPUT_CONTROLLER: u32 = 0x0000_0100;
 /// Sloplight server: this client may list and stream individual host windows.
 pub const APP_WINDOWS: u32 = 0x4000_0000;
+/// Sloplight server: this client may use the web UI through /admin.
+pub const ADMIN: u32 = 0x8000_0000;
 pub const INPUT_TOUCH: u32 = 0x0000_0200;
 pub const INPUT_PEN: u32 = 0x0000_0400;
 pub const INPUT_MOUSE: u32 = 0x0000_0800;
@@ -33,6 +35,7 @@ pub fn describe(mask: u32) -> Vec<(&'static str, bool)> {
         ("Set host clipboard", CLIPBOARD_SET),
         ("Read host clipboard", CLIPBOARD_READ),
         ("Server commands", SERVER_CMD),
+        ("Web UI", ADMIN),
     ]
     .into_iter()
     .map(|(name, bit)| (name, has(mask, bit)))

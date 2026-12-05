@@ -2463,7 +2463,7 @@ namespace confighttp {
         input_tree.contains("virtual_display_layout") ||
         input_tree.contains("config_overrides") ||
         input_tree.contains("prefer_10bit_sdr");
-      const bool has_extended_fields = has_device_fields || input_tree.contains("enabled") || input_tree.contains("allow_sleep") || input_tree.contains("allow_clipboard") || input_tree.contains("allow_windows");
+      const bool has_extended_fields = has_device_fields || input_tree.contains("enabled") || input_tree.contains("allow_sleep") || input_tree.contains("allow_clipboard") || input_tree.contains("allow_windows") || input_tree.contains("allow_admin");
 
       if (!has_extended_fields) {
         output_tree["status"] = nvhttp::set_client_hdr_profile(uuid, hdr_profile.value_or(""));
@@ -2483,7 +2483,11 @@ namespace confighttp {
         bad_request(response, request, "allow_windows must be a boolean");
         return;
       }
-      const bool has_grant_fields = input_tree.contains("allow_sleep") || input_tree.contains("allow_clipboard") || input_tree.contains("allow_windows");
+      if (input_tree.contains("allow_admin") && !input_tree["allow_admin"].is_boolean()) {
+        bad_request(response, request, "allow_admin must be a boolean");
+        return;
+      }
+      const bool has_grant_fields = input_tree.contains("allow_sleep") || input_tree.contains("allow_clipboard") || input_tree.contains("allow_windows") || input_tree.contains("allow_admin");
       // Apply a requested disable before introducing a separate sleep grant.
       if (input_tree.contains("enabled")) {
         output_tree["enabled_updated"] = nvhttp::set_client_enabled(uuid, input_tree.value("enabled", true));
@@ -2512,6 +2516,14 @@ namespace confighttp {
       if (input_tree.contains("allow_windows")) {
         output_tree["allow_windows_updated"] = nvhttp::set_client_windows_allowed(uuid, input_tree["allow_windows"].get<bool>());
         if (!output_tree["allow_windows_updated"].get<bool>()) {
+          output_tree["status"] = false;
+          send_response(response, output_tree);
+          return;
+        }
+      }
+      if (input_tree.contains("allow_admin")) {
+        output_tree["allow_admin_updated"] = nvhttp::set_client_admin_allowed(uuid, input_tree["allow_admin"].get<bool>());
+        if (!output_tree["allow_admin_updated"].get<bool>()) {
           output_tree["status"] = false;
           send_response(response, output_tree);
           return;
@@ -5665,6 +5677,98 @@ namespace confighttp {
     } catch (const std::exception &e) {
       bad_request(response, request, e.what());
     }
+  }
+
+  namespace {
+    std::size_t append_to_string(char *data, std::size_t size, std::size_t count, void *out) {
+      static_cast<std::string *>(out)->append(data, size * count);
+      return size * count;
+    }
+
+    std::size_t collect_relayed_header(char *data, std::size_t size, std::size_t count, void *out) {
+      std::string_view line(data, size * count);
+      // curl reports the headers of every response it reads, including 100 Continue
+      if (line.starts_with("HTTP/")) {
+        static_cast<SimpleWeb::CaseInsensitiveMultimap *>(out)->clear();
+        return size * count;
+      }
+      const auto colon = line.find(':');
+      if (colon == std::string_view::npos) {
+        return size * count;
+      }
+      std::string name(line.substr(0, colon));
+      std::string value(line.substr(colon + 1));
+      boost::algorithm::trim(value);
+      static const std::set<std::string, std::less<>> dropped {"connection", "content-length", "set-cookie", "transfer-encoding", "keep-alive"};
+      if (!dropped.contains(boost::algorithm::to_lower_copy(name))) {
+        static_cast<SimpleWeb::CaseInsensitiveMultimap *>(out)->emplace(std::move(name), std::move(value));
+      }
+      return size * count;
+    }
+
+    std::string relay_session_token(const std::string &client_uuid, const std::string &client_name) {
+      static std::mutex mutex;
+      static std::unordered_map<std::string, std::string> tokens;
+      std::lock_guard lock(mutex);
+      auto &token = tokens[client_uuid];
+      if (token.empty() || !session_token_manager.validate_session_token(token)) {
+        token = session_token_manager.generate_session_token(config::sunshine.username, std::chrono::seconds::zero(), "Sloplight (" + client_name + ")", "paired client");
+      }
+      return token;
+    }
+  }  // namespace
+
+  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const SimpleWeb::CaseInsensitiveMultimap &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name) {
+    relayed_response_t out;
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+      return out;
+    }
+    http::configure_curl_tls(curl);
+    // Loopback to this server, whose certificate is self-signed
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+    const auto url = std::format("https://127.0.0.1:{}{}", net::map_port(PORT_HTTPS), path_and_query);
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 120000L);
+    if (!body.empty() || method == "POST" || method == "PUT" || method == "PATCH") {
+      curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
+      curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    }
+
+    curl_slist *request_headers = nullptr;
+    static const std::set<std::string, std::less<>> forwarded {"accept", "accept-language", "content-type", "if-none-match", "if-modified-since", "range", "x-csrf-token"};
+    for (const auto &[name, value] : headers) {
+      if (forwarded.contains(boost::algorithm::to_lower_copy(name))) {
+        request_headers = curl_slist_append(request_headers, (name + ": " + value).c_str());
+      }
+    }
+    // Keeps curl from waiting for 100 Continue on large uploads
+    request_headers = curl_slist_append(request_headers, "Expect:");
+    if (!config::sunshine.username.empty()) {
+      request_headers = curl_slist_append(request_headers, ("Authorization: Session " + relay_session_token(client_uuid, client_name)).c_str());
+    }
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_to_string);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out.body);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, collect_relayed_header);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &out.headers);
+
+    if (const auto result = curl_easy_perform(curl); result == CURLE_OK) {
+      long status = 0;
+      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+      out.status = static_cast<int>(status);
+    } else {
+      BOOST_LOG(warning) << "Web UI relay: " << method << ' ' << path_and_query << " failed: " << curl_easy_strerror(result);
+      out.headers.clear();
+      out.body.clear();
+    }
+    curl_slist_free_all(request_headers);
+    curl_easy_cleanup(curl);
+    return out;
   }
 
   void start() {

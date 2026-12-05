@@ -29,6 +29,7 @@ namespace nvhttp::tls_identity {
     bool allow_sleep = false;
     bool allow_clipboard = false;
     bool allow_windows = false;
+    bool allow_admin = false;
   };
 
   struct identity_t {
@@ -37,6 +38,7 @@ namespace nvhttp::tls_identity {
     bool allow_sleep = false;
     bool allow_clipboard = false;
     bool allow_windows = false;
+    bool allow_admin = false;
   };
 
   struct authentication_result_t {

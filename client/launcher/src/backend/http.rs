@@ -416,7 +416,7 @@ impl NvHttp {
         stream.set_write_timeout(Some(REQUEST_TIMEOUT)).ok();
         stream.set_nodelay(true).ok();
 
-        let host_header = if self.address.host.contains(':') { format!("[{}]:{}", self.address.host, port) } else { format!("{}:{}", self.address.host, port) };
+        let host_header = self.host_header(port);
         let mut req = String::new();
         let method = if post.is_some() { "POST" } else { "GET" };
         req.push_str(&format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: sloplight\r\nAccept: */*\r\nConnection: close\r\n"));
@@ -426,12 +426,7 @@ impl NvHttp {
         req.push_str("\r\n");
 
         let raw = if https {
-            let config = self.tls.clone().ok_or_else(|| HttpError::Network("HTTPS request without a pinned certificate".into()))?;
-            let server_name = ServerName::try_from(self.address.host.clone())
-                .or_else(|_| ServerName::try_from("moonlight.invalid".to_string()))
-                .map_err(|e| HttpError::Network(e.to_string()))?;
-            let conn = ClientConnection::new(config, server_name).map_err(|e| HttpError::Network(e.to_string()))?;
-            let mut tls = StreamOwned::new(conn, stream);
+            let mut tls = self.wrap_tls(stream)?;
             write_all(&mut tls, req.as_bytes(), post.map(|p| p.1)).map_err(map_tls_io)?;
             read_to_end(&mut tls, read_timeout.is_some()).map_err(map_tls_io)?
         } else {
@@ -454,6 +449,26 @@ impl NvHttp {
             return Err(HttpError::Status { code: status as i32, message: http_reason(status).to_string() });
         }
         Ok(Response { status, body })
+    }
+}
+
+impl NvHttp {
+    pub fn host_header(&self, port: u16) -> String {
+        if self.address.host.contains(':') { format!("[{}]:{}", self.address.host, port) } else { format!("{}:{}", self.address.host, port) }
+    }
+
+    /// A connection to the HTTPS port with the pinned server certificate and our client certificate
+    pub fn connect_https(&self) -> Result<StreamOwned<ClientConnection, TcpStream>, HttpError> {
+        self.wrap_tls(connect(&self.address.host, self.https_port, REQUEST_TIMEOUT)?)
+    }
+
+    fn wrap_tls(&self, stream: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, HttpError> {
+        let config = self.tls.clone().ok_or_else(|| HttpError::Network("HTTPS request without a pinned certificate".into()))?;
+        let server_name = ServerName::try_from(self.address.host.clone())
+            .or_else(|_| ServerName::try_from("moonlight.invalid".to_string()))
+            .map_err(|e| HttpError::Network(e.to_string()))?;
+        let conn = ClientConnection::new(config, server_name).map_err(|e| HttpError::Network(e.to_string()))?;
+        Ok(StreamOwned::new(conn, stream))
     }
 }
 

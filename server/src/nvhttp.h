@@ -214,6 +214,8 @@ namespace nvhttp {
   // Administrator opt-in for app-window streaming: listing the host's
   // windows, fetching their icons, acting on them (/actions/windows). Off by default.
   bool set_client_windows_allowed(std::string_view uuid, bool allowed);
+  // Administrator opt-in for the web UI through the paired connection (/admin). Off by default.
+  bool set_client_admin_allowed(std::string_view uuid, bool allowed);
   bool has_client_uuid(std::string_view uuid);
   std::string get_cert_by_uuid(std::string_view uuid);
 

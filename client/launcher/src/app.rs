@@ -1,6 +1,6 @@
 //! Application state: one `Root` entity owns everything the window shows.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -198,6 +198,8 @@ pub struct Root {
     pub standby_failures: u32,
     /// A regular stream waiting for the standby desk stream to end
     pub after_standby: Option<(String, AppKey)>,
+    /// Local ports relaying to each host's web UI
+    pub web_ui_ports: HashMap<String, u16>,
     /// The system-wide launcher shortcut, as registered
     pub hotkeys: [Option<crate::hotkey::HotKey>; 2],
     pub hotkey_bindings: [String; 2],
@@ -295,6 +297,7 @@ impl Root {
             standby_retry_at: None,
             standby_failures: 0,
             after_standby: None,
+            web_ui_ports: HashMap::new(),
             hotkeys: [None, None],
             hotkey_bindings: [String::new(), String::new()],
             recording_hotkey: None,
@@ -1313,6 +1316,25 @@ impl Root {
         });
         self.popup = None;
         cx.notify();
+    }
+
+    pub fn open_web_ui(&mut self, uuid: &str, cx: &mut Context<Self>) {
+        let Some(host) = self.host_by_uuid(uuid) else { return };
+        if !crate::backend::apollo::has(host.apollo_permissions, crate::backend::apollo::ADMIN) {
+            self.toast(ToastKind::Error, format!("Turn on \"Allow web UI access\" for this Mac in {}'s web UI", host.name), cx);
+            return;
+        }
+        let port = match self.web_ui_ports.get(uuid) {
+            Some(port) => *port,
+            None => match crate::backend::web_ui::start(self.manager.clone(), self.identity.clone(), uuid.to_string()) {
+                Ok(port) => *self.web_ui_ports.entry(uuid.to_string()).or_insert(port),
+                Err(e) => {
+                    self.toast(ToastKind::Error, format!("Couldn't open the web UI: {e}"), cx);
+                    return;
+                }
+            },
+        };
+        cx.open_url(&format!("http://127.0.0.1:{port}/"));
     }
 
     pub fn start_variant_name(&mut self, uuid: &str, key: &AppKey, duplicate: bool, cx: &mut Context<Self>) {
