@@ -1123,10 +1123,11 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
                                  hostPyroWaveBitstreamId, sizeof(hostPyroWaveBitstreamId));
 
         // PyroWave is only ever requested explicitly by the client, so it takes
-        // precedence whenever the host advertises it. Some PyroWave hosts omit the
-        // "PYROWAVE/90000" DESCRIBE marker, so the capability bits decide.
+        // precedence whenever the host advertises it. The capability bits alone
+        // aren't enough: upstream Sunshine reuses them for MPEG-2/H.263+.
         if ((StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_PYROWAVE) &&
-                (serverInfo->serverCodecModeSupport & SCM_PYROWAVE)) {
+                (serverInfo->serverCodecModeSupport & SCM_PYROWAVE) &&
+                hostPyroWaveBitstreamId[0] != '\0') {
             if ((serverInfo->serverCodecModeSupport & SCM_PYROWAVE_HDR10_444) && (StreamConfig.supportedVideoFormats & VIDEO_FORMAT_PYROWAVE_HDR10_444)) {
                 NegotiatedVideoFormat = VIDEO_FORMAT_PYROWAVE_HDR10_444;
             }
@@ -1140,10 +1141,7 @@ int performRtspHandshake(PSERVER_INFORMATION serverInfo) {
                 NegotiatedVideoFormat = VIDEO_FORMAT_PYROWAVE;
             }
 
-            if (hostPyroWaveBitstreamId[0] == '\0') {
-                Limelog("PyroWave host did not advertise its bitstream revision (expected %s)\n", PYROWAVE_BITSTREAM_ID);
-            }
-            else if (strcmp(hostPyroWaveBitstreamId, PYROWAVE_BITSTREAM_ID) != 0) {
+            if (strcmp(hostPyroWaveBitstreamId, PYROWAVE_BITSTREAM_ID) != 0) {
                 Limelog("WARNING: PyroWave bitstream revision mismatch (host %s, client %s)\n",
                         hostPyroWaveBitstreamId, PYROWAVE_BITSTREAM_ID);
             }
