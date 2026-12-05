@@ -424,7 +424,8 @@ void SdlInputHandler::setHostCursor(const HOST_CURSOR& cursor, const QByteArray&
     m_AbsoluteMouseMode = cursor.visible;
 
     if (captured) {
-        if (cursor.visible && cursor.displayWidth != 0 && cursor.displayHeight != 0) {
+        if (cursor.visible && cursor.displayWidth != 0 && cursor.displayHeight != 0 &&
+            (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_INPUT_FOCUS)) {
             // Put our cursor where the host's is, so capture doesn't move the host's to ours
             SDL_Rect src = { 0, 0, m_StreamWidth, m_StreamHeight };
             SDL_Rect dst = { 0, 0, 0, 0 };
