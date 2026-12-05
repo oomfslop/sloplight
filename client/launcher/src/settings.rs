@@ -399,7 +399,6 @@ pub struct Settings {
     pub gamepad_mouse: bool,
     pub background_gamepad: bool,
     // Host
-    pub game_optimizations: bool,
     pub quit_app_after: bool,
     /// Apps without a process on the host (Desktop) quit when the stream ends
     pub quit_processless_app_after: bool,
@@ -488,7 +487,6 @@ impl Default for Settings {
             swap_face_buttons: false,
             gamepad_mouse: true,
             background_gamepad: false,
-            game_optimizations: true,
             quit_app_after: false,
             quit_processless_app_after: true,
             language: 0,

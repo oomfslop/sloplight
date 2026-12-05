@@ -172,7 +172,6 @@ void Launcher::applySettings(const QJsonObject& s)
     p->swapFaceButtons = jsonBool(s, "swap_face_buttons", p->swapFaceButtons);
     p->gamepadMouse = jsonBool(s, "gamepad_mouse", p->gamepadMouse);
     p->backgroundGamepad = jsonBool(s, "background_gamepad", p->backgroundGamepad);
-    p->gameOptimizations = jsonBool(s, "game_optimizations", p->gameOptimizations);
     p->quitAppAfter = jsonBool(s, "quit_app_after", p->quitAppAfter);
     p->connectionWarnings = jsonBool(s, "connection_warnings", p->connectionWarnings);
     p->configurationWarnings = jsonBool(s, "configuration_warnings", p->configurationWarnings);

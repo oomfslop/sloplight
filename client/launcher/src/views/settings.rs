@@ -17,14 +17,16 @@ pub struct Section {
     pub description: &'static str,
 }
 
-pub const SECTIONS: [Section; 9] = [
+pub const SECTIONS: [Section; 11] = [
     Section { id: "stream", title: "Stream", icon: icon::MONITOR_PLAY, description: "Values your PC or network can't handle cause lag, stutter or errors." },
-    Section { id: "apollo", title: "Apollo host", icon: icon::SERVER, description: "" },
+    Section { id: "display", title: "Display", icon: icon::MONITOR, description: "" },
+    Section { id: "bandwidth", title: "Bandwidth", icon: icon::ZAP, description: "" },
+    Section { id: "appwindows", title: "App windows", icon: icon::APP_WINDOW, description: "" },
     Section { id: "audio", title: "Audio", icon: icon::VOLUME, description: "" },
-    Section { id: "input", title: "Input", icon: icon::KEYBOARD, description: "" },
+    Section { id: "input", title: "Mouse & keyboard", icon: icon::KEYBOARD, description: "" },
     Section { id: "gamepad", title: "Gamepad", icon: icon::GAMEPAD, description: "" },
-    Section { id: "host", title: "Host", icon: icon::MONITOR, description: "" },
-    Section { id: "interface", title: "Interface", icon: icon::APP_WINDOW, description: "" },
+    Section { id: "session", title: "Session", icon: icon::SERVER, description: "" },
+    Section { id: "interface", title: "Interface", icon: icon::LAYOUT_GRID, description: "" },
     Section { id: "advanced", title: "Advanced", icon: icon::SLIDERS, description: "" },
     Section { id: "about", title: "About", icon: icon::INFO, description: "" },
 ];
@@ -32,15 +34,17 @@ pub const SECTIONS: [Section; 9] = [
 /// Row labels per section (for the palette and the filter).
 pub fn section_rows(id: &str) -> Vec<&'static str> {
     match id {
-        "stream" => vec!["Preset", "Resolution", "Frame rate", "Video bitrate", "Display mode", "V-Sync", "Frame pacing", "HDR", "Performance stats overlay"],
-        "apollo" => vec!["Stream from a virtual display", "Host render scale", "App window size", "App window density", "App window bitrate", "Background window frame rate", "Background window quality", "Efficient encoding", "Quiet when idle", "Skip covered windows", "Launcher shortcut", "Window picker shortcut", "Stream new windows automatically", "Sync clipboard"],
-        "audio" => vec!["Audio channels", "Mute host speakers while streaming", "Mute when Moonlight isn't focused"],
-        "input" => vec!["Remote desktop mouse mode", "Capture system shortcuts", "Touchscreen as trackpad", "Swap left and right mouse buttons", "Reverse scroll direction"],
-        "gamepad" => vec!["Swap A/B and X/Y", "Always connect gamepad 1", "Mouse control by holding Start", "Gamepad input in background"],
-        "host" => vec!["Optimize game settings for streaming", "Quit app on host when the stream ends"],
-        "interface" => vec!["Language", "Window at launch", "Connection quality warnings", "Configuration warnings", "Discord Rich Presence", "Keep display awake while streaming"],
-        "advanced" => vec!["Video decoder", "Video codec", "Renderer", "YUV 4:4:4", "Unlock bitrate limit", "Discover hosts on the local network", "Detect blocked connections", "Exclusive fullscreen", "Streaming helper"],
-        "about" => vec!["Version", "Setup guide", "Troubleshooting", "Log file", "Gamepad mapping guide", "Moonlight Discord"],
+        "stream" => vec!["Preset", "Resolution", "Frame rate", "Bitrate", "Unlock bitrate", "Codec", "HDR", "YUV 4:4:4", "Render scale", "Virtual display"],
+        "display" => vec!["Display mode", "Exclusive fullscreen", "V-Sync", "Frame pacing", "Stats overlay", "Keep awake"],
+        "bandwidth" => vec!["Efficient encoding", "Quiet when idle", "Capture on present"],
+        "appwindows" => vec!["Launcher shortcut", "Window picker shortcut", "Size", "Density", "Window bitrate", "Background fps", "Background quality", "Skip covered", "Follow new windows"],
+        "audio" => vec!["Channels", "Mute host", "Mute when unfocused"],
+        "input" => vec!["Desktop mouse", "Local cursor", "Mouse sensitivity", "Trackpad gestures", "System shortcuts", "Touchscreen as trackpad", "Swap buttons", "Reverse scroll"],
+        "gamepad" => vec!["Swap A/B and X/Y", "Force gamepad 1", "Gamepad mouse", "Background input"],
+        "session" => vec!["Sync clipboard", "Quit on disconnect", "Quit Desktop too"],
+        "interface" => vec!["Language", "Window at launch", "Connection warnings", "Config warnings", "Discord status"],
+        "advanced" => vec!["Decoder", "Renderer", "LAN discovery", "Detect blocking", "Streaming helper"],
+        "about" => vec!["Version", "Setup guide", "Troubleshooting", "Log file", "Gamepad mapping", "Moonlight Discord"],
         _ => vec![],
     }
 }
@@ -708,7 +712,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             });
             rows.push(Row {
                 label: "Preset",
-                help: "Full quality is for home Wi-Fi and wired networks, Efficient for other networks, like hotels, offices, cafés and phone hotspots. Choosing one sets the settings it covers (resolution, frame rate, bitrates, codec and the app window ones). You can change any of them freely and keep the result as a preset of your own if you like.".into(),
+                help: "Full quality for home networks, Efficient for hotels, cafés and hotspots.".into(),
                 modified: s.preset_modified(),
                 disabled_reason: None,
                 badge: None,
@@ -733,7 +737,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             });
             rows.push(Row {
                 label: "Resolution",
-                help: if root.settings_view.custom_res { "GeForce Experience won't change the host resolution for custom values. Unsupported resolutions may fail to stream.".into() } else { String::new() },
+                help: if root.settings_view.custom_res { "Unsupported resolutions may fail.".into() } else { String::new() },
                 modified: s.width != d.width || s.height != d.height || s.primary_display_resolution != d.primary_display_resolution,
                 disabled_reason: None,
                 badge: None,
@@ -752,7 +756,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             let extra = root.settings_view.custom_fps_mode.then(|| numeric_control(theme, root.settings_view.custom_fps.clone(), 72., "fps"));
             rows.push(Row {
                 label: "Frame rate",
-                help: if root.settings_view.custom_fps_mode { "Fractional rates like 59.94 need an Apollo host.".into() } else { String::new() },
+                help: if root.settings_view.custom_fps_mode { "Fractional rates need an Apollo-based host.".into() } else { String::new() },
                 modified: s.fps != d.fps || s.fractional_fps != d.fractional_fps,
                 disabled_reason: None,
                 badge: None,
@@ -769,8 +773,8 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             });
             let default_kbps = s.current_default_bitrate();
             rows.push(Row {
-                label: "Video bitrate",
-                help: "Lower on slow connections, raise for quality.".into(),
+                label: "Bitrate",
+                help: String::new(),
                 modified: if scoped { s.auto_adjust_bitrate != d.auto_adjust_bitrate || (!s.auto_adjust_bitrate && s.bitrate_kbps != d.bitrate_kbps) } else { s.bitrate_kbps != default_kbps },
                 disabled_reason: None,
                 badge: None,
@@ -785,34 +789,58 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                     }
                 })),
             });
+            let mut r = toggle_row(root, cx, theme, "tg-unlock", "Unlock bitrate", "Up to 500 Mbps. Wired LAN only.", |s| s.unlock_bitrate, |s, v| s.unlock_bitrate = v, None);
+            r.badge = Some(("Experimental", true));
+            rows.push(r);
+            rows.push(segmented_row(root, cx, theme, "seg-codec", "Codec", "", VideoCodec::ALL, &["Auto", "H.264", "HEVC", "AV1", "PyroWave"], |s| s.video_codec_config, |s, v| s.video_codec_config = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-hdr", "HDR", "", |s| s.enable_hdr, |s, v| s.enable_hdr = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-yuv444", "YUV 4:4:4", "Sharper text, more bitrate.", |s| s.enable_yuv444, |s, v| {
+                s.enable_yuv444 = v;
+                s.apply_auto_bitrate();
+            }, None));
+            rows.push(Row {
+                label: "Render scale",
+                help: "50–200%. Above 100 supersamples.".into(),
+                modified: s.resolution_scale_factor != d.resolution_scale_factor,
+                disabled_reason: None,
+                badge: None,
+                control: numeric_control(theme, root.settings_view.scale.clone(), 72., "%"),
+                extra: None,
+                reset: Some(Box::new({
+                    let v = d.resolution_scale_factor;
+                    move |s| s.resolution_scale_factor = v
+                })),
+            });
+            rows.push(toggle_row(root, cx, theme, "tg-vd", "Virtual display", "Host creates a display matching the stream.", |s| s.use_virtual_display, |s, v| s.use_virtual_display = v, None));
+        }
+        "display" => {
             let window_help = if is_macos {
                 if s.exclusive_fullscreen {
-                    "Fullscreen switches the display mode (exclusive). Borderless is an overlay that covers the whole panel, notch included."
+                    "Borderless covers the notch."
                 } else {
-                    "Fullscreen is a macOS Space placed below the notch; pick the \"Below notch\" resolution to fill it without bars. Borderless is an overlay that covers the whole panel, notch included."
+                    "Fullscreen sits below the notch, Borderless covers it."
                 }
             } else {
-                "Borderless works better with Spaces, Alt+Tab and overlays."
+                ""
             };
             rows.push(segmented_row(root, cx, theme, "seg-window", "Display mode", window_help, WindowMode::ALL, &["Fullscreen", "Borderless", "Windowed"], |s| s.window_mode, |s, v| s.window_mode = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-vsync", "V-Sync", "Off allows sub-frame latency but may tear.", |s| s.enable_vsync, |s, v| s.enable_vsync = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-pacing", "Frame pacing", "Needs V-Sync. Reduces micro-stutter.", |s| s.frame_pacing, |s, v| s.frame_pacing = v, if s.enable_vsync { None } else { Some("Needs V-Sync.") }));
-            rows.push(toggle_row(root, cx, theme, "tg-hdr", "HDR", "Some games need an HDR monitor on the host.", |s| s.enable_hdr, |s, v| s.enable_hdr = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-perf", "Performance stats overlay", "Ctrl+Alt+Shift+S or Select+L1+R1+X while streaming.", |s| s.show_performance_overlay, |s, v| s.show_performance_overlay = v, None));
+            if is_macos {
+                rows.push(toggle_row(root, cx, theme, "tg-exclusive-fs", "Exclusive fullscreen", "Switches the display mode. Can hang.", |s| s.exclusive_fullscreen, |s, v| s.exclusive_fullscreen = v, if s.window_mode == WindowMode::Fullscreen { None } else { Some("Needs the Fullscreen display mode.") }));
+            }
+            rows.push(toggle_row(root, cx, theme, "tg-vsync", "V-Sync", "Off: lower latency, may tear.", |s| s.enable_vsync, |s, v| s.enable_vsync = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-pacing", "Frame pacing", "Reduces micro-stutter.", |s| s.frame_pacing, |s, v| s.frame_pacing = v, if s.enable_vsync { None } else { Some("Needs V-Sync.") }));
+            rows.push(toggle_row(root, cx, theme, "tg-perf", "Stats overlay", "Ctrl+Alt+Shift+S or Select+L1+R1+X.", |s| s.show_performance_overlay, |s, v| s.show_performance_overlay = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-awake", "Keep awake", "", |s| s.keep_awake, |s, v| s.keep_awake = v, None));
         }
-        "apollo" => {
-            rows.push(toggle_row(root, cx, theme, "tg-vd", "Stream from a virtual display", "The host creates a display matching your stream instead of capturing a monitor.", |s| s.use_virtual_display, |s, v| s.use_virtual_display = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-aw-scale", "App window size", "How big host windows are on this screen, relative to the Mac's own interface. Every setting keeps one host pixel per screen pixel; the host renders at the matching scale.", &[50, 75, 100, 125], &["50%", "75%", "100%", "125%"], |s| s.app_window_scale, |s, v| s.app_window_scale = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-aw-density", "App window density", "Retina draws host windows with two pixels to the point, as sharp as the Mac's own (a 4K stream). Standard draws them with one, like a non-Retina screen: a quarter of the pixels to encode and send whenever they change, for slow links.", WindowDensity::ALL, &["Retina", "Standard"], |s| s.app_window_density, |s, v| s.app_window_density = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-aw-bitrate", "App window bitrate", "The desk stream carries still windows most of the time; a lower rate than for games avoids packet loss, and every lost frame freezes the picture until it recovers.", &[8000, 12000, 20000, 40000, 80000], &["8 Mbps", "12 Mbps", "20 Mbps", "40 Mbps", "80 Mbps"], |s| s.app_window_bitrate_kbps, |s, v| s.app_window_bitrate_kbps = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-aw-background", "Background window frame rate", "Windows other than the one you work in update at a fraction of the stream's frame rate. Pixels that do not change cost almost nothing, so this saves bandwidth on what animates in the background (videos, spinners).", &[1, 2, 4, 8, 16], &["Full", "1/2", "1/4", "1/8", "1/16"], |s| s.app_window_background_divisor, |s, v| s.app_window_background_divisor = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-aw-bgquality", "Background window quality", "Windows other than the one you work in are encoded coarser, so their changes cost fewer bits. The window you click becomes sharp as soon as it has the focus.", BackgroundQuality::ALL, &["Full", "Lower", "Low"], |s| s.app_window_background_quality, |s, v| s.app_window_background_quality = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-aw-quiet", "Quiet when idle", "While nothing on the screen changes, the host sends a frame a second instead of repeating the picture many times a second, and its text cursor stops blinking (it stays visible). Saves most of the data an idle stream uses. Applies to games and desktop streams too.", |s| s.app_window_quiet_idle, |s, v| s.app_window_quiet_idle = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-aw-efficient", "Efficient encoding", "The host's encoder stops refining still areas once they look right: much less data for desktop work and slow-moving content, fine detail slightly softer, no added latency. Applies to games and desktop streams too.", |s| s.app_window_efficient_encoding, |s, v| s.app_window_efficient_encoding = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-aw-covered", "Skip covered windows", "Windows completely hidden behind others are not sent at all. The Mac shows their last frame until they are visible again.", |s| s.app_window_skip_covered, |s, v| s.app_window_skip_covered = v, None));
+        "bandwidth" => {
+            rows.push(toggle_row(root, cx, theme, "tg-aw-efficient", "Efficient encoding", "Stops refining still areas. Much less data, slightly softer detail.", |s| s.app_window_efficient_encoding, |s, v| s.app_window_efficient_encoding = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-aw-quiet", "Quiet when idle", "One frame a second while nothing changes.", |s| s.app_window_quiet_idle, |s, v| s.app_window_quiet_idle = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-vrr", "Capture on present", "Grabs each frame as the game presents it.", |s| s.vrr_capture, |s, v| s.vrr_capture = v, None));
+        }
+        "appwindows" => {
             for (kind, label, help) in [
-                (PanelKind::Launcher, "Launcher shortcut", "Opens the app launcher from any app, over everything."),
-                (PanelKind::Windows, "Window picker shortcut", "Opens the window picker from any app, over everything."),
+                (PanelKind::Launcher, "Launcher shortcut", "Opens the launcher anywhere."),
+                (PanelKind::Windows, "Window picker shortcut", "Opens the window picker anywhere."),
             ] {
                 let binding = kind.binding(&s).clone();
                 let recording = root.recording_hotkey == Some(kind);
@@ -825,7 +853,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                 };
                 rows.push(Row {
                     label,
-                    help: format!("{help} Click and press a shortcut with ⌘, ⌃ or ⌥ (Esc keeps the old one, Delete turns it off)."),
+                    help: format!("{help} Click to record, Delete clears."),
                     modified: !binding.is_empty(),
                     disabled_reason: None,
                     badge: None,
@@ -842,38 +870,25 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                     reset: Some(Box::new(move |s| kind.binding_mut(s).clear())),
                 });
             }
-            rows.push(toggle_row(root, cx, theme, "tg-aw-follow", "Stream new windows automatically", "While a window is streamed, windows that newly appear on the host (opened from it, or dialogs grabbing focus) get a Mac window too.", |s| s.app_window_follow_new, |s, v| s.app_window_follow_new = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-vrr", "Capture on present", "Vibeshine/Vibepollo run the virtual display at 1000 Hz and grab each frame right after the game presents it, instead of on the display's refresh grid.", |s| s.vrr_capture, |s, v| s.vrr_capture = v, None));
-            rows.push(Row {
-                label: "Host render scale",
-                help: "Below 100% is faster, above supersamples. 50–200.".into(),
-                modified: s.resolution_scale_factor != d.resolution_scale_factor,
-                disabled_reason: None,
-                badge: None,
-                control: numeric_control(theme, root.settings_view.scale.clone(), 72., "%"),
-                extra: None,
-                reset: Some(Box::new({
-                    let v = d.resolution_scale_factor;
-                    move |s| s.resolution_scale_factor = v
-                })),
-            });
-            rows.push(toggle_row(root, cx, theme, "tg-clip", "Sync clipboard", "Sends your clipboard on stream start and focus, fetches the host's on focus loss.", |s| s.clipboard_sync, |s, v| s.clipboard_sync = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-hide-cursor", "Draw the cursor on the Mac", "The host cursor is drawn by your Mac, so it moves without stream lag. When a game hides it, the mouse switches to relative mode. Always on for app windows.", |s| s.hide_host_cursor, |s, v| s.hide_host_cursor = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-aw-scale", "Size", "Relative to the Mac's interface.", &[50, 75, 100, 125], &["50%", "75%", "100%", "125%"], |s| s.app_window_scale, |s, v| s.app_window_scale = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-aw-density", "Density", "Standard sends a quarter of the pixels.", WindowDensity::ALL, &["Retina", "Standard"], |s| s.app_window_density, |s, v| s.app_window_density = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-aw-bitrate", "Window bitrate", "Lower avoids freezes from packet loss.", &[8000, 12000, 20000, 40000, 80000], &["8 Mbps", "12 Mbps", "20 Mbps", "40 Mbps", "80 Mbps"], |s| s.app_window_bitrate_kbps, |s, v| s.app_window_bitrate_kbps = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-aw-background", "Background fps", "", &[1, 2, 4, 8, 16], &["Full", "1/2", "1/4", "1/8", "1/16"], |s| s.app_window_background_divisor, |s, v| s.app_window_background_divisor = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-aw-bgquality", "Background quality", "", BackgroundQuality::ALL, &["Full", "Lower", "Low"], |s| s.app_window_background_quality, |s, v| s.app_window_background_quality = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-aw-covered", "Skip covered", "Fully hidden windows aren't sent.", |s| s.app_window_skip_covered, |s, v| s.app_window_skip_covered = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-aw-follow", "Follow new windows", "New host windows, like dialogs, open too.", |s| s.app_window_follow_new, |s, v| s.app_window_follow_new = v, None));
         }
         "audio" => {
-            rows.push(segmented_row(root, cx, theme, "seg-audio", "Audio channels", "", AudioConfig::ALL, &["Stereo", "5.1", "7.1"], |s| s.audio_config, |s, v| s.audio_config = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-hostaudio", "Mute host speakers while streaming", "Restart a running game for this to take effect.", |s| !s.play_audio_on_host, |s, v| s.play_audio_on_host = !v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-mutefocus", "Mute when Moonlight isn't focused", "Mutes the stream when you switch to another window.", |s| s.mute_on_focus_loss, |s, v| s.mute_on_focus_loss = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-audio", "Channels", "", AudioConfig::ALL, &["Stereo", "5.1", "7.1"], |s| s.audio_config, |s, v| s.audio_config = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-hostaudio", "Mute host", "Restart the game to apply.", |s| !s.play_audio_on_host, |s, v| s.play_audio_on_host = !v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-mutefocus", "Mute when unfocused", "", |s| s.mute_on_focus_loss, |s, v| s.mute_on_focus_loss = v, None));
         }
         "input" => {
-            rows.push(toggle_row(root, cx, theme, "tg-absmouse", "Remote desktop mouse mode", "Mouse isn't captured. Good for desktop use, breaks most games. Ctrl+Alt+Shift+M in stream.", |s| s.absolute_mouse_mode, |s, v| s.absolute_mouse_mode = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-syskeys", "Capture system shortcuts", "Sends shortcuts like Alt+Tab to the host.", CaptureSysKeys::ALL, &["Off", "In fullscreen", "Always"], |s| s.capture_sys_keys_mode, |s, v| s.capture_sys_keys_mode = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-touch", "Touchscreen as trackpad", "On: touch acts like a trackpad. Off: touch moves the pointer directly.", |s| !s.absolute_touch_mode, |s, v| s.absolute_touch_mode = !v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-swapmouse", "Swap left and right mouse buttons", "", |s| s.swap_mouse_buttons, |s, v| s.swap_mouse_buttons = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-revscroll", "Reverse scroll direction", "", |s| s.reverse_scroll_direction, |s, v| s.reverse_scroll_direction = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-absmouse", "Desktop mouse", "Mouse isn't captured. Breaks most games. Ctrl+Alt+Shift+M.", |s| s.absolute_mouse_mode, |s, v| s.absolute_mouse_mode = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-hide-cursor", "Local cursor", "No cursor lag. Always on for app windows.", |s| s.hide_host_cursor, |s, v| s.hide_host_cursor = v, None));
             rows.push(Row {
                 label: "Mouse sensitivity",
-                help: "While the game hides the cursor, like when aiming.".into(),
+                help: "While the cursor is hidden.".into(),
                 modified: s.mouse_sensitivity_x != d.mouse_sensitivity_x || s.mouse_sensitivity_y != d.mouse_sensitivity_y,
                 disabled_reason: None,
                 badge: None,
@@ -887,20 +902,24 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                     }
                 })),
             });
-            rows.push(toggle_row(root, cx, theme, "tg-trackpad", "Trackpad gestures on the host", "Two fingers on the trackpad act as a Windows touchpad: smooth scrolling, pinch to zoom. Off: they scroll like a mouse wheel. App windows always do this.", |s| s.trackpad_gestures, |s, v| s.trackpad_gestures = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-trackpad", "Trackpad gestures", "Smooth scroll and pinch zoom. Always on for app windows.", |s| s.trackpad_gestures, |s, v| s.trackpad_gestures = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-syskeys", "System shortcuts", "Sends Alt+Tab and the like to the host.", CaptureSysKeys::ALL, &["Off", "In fullscreen", "Always"], |s| s.capture_sys_keys_mode, |s, v| s.capture_sys_keys_mode = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-touch", "Touchscreen as trackpad", "Off: touch moves the pointer directly.", |s| !s.absolute_touch_mode, |s, v| s.absolute_touch_mode = !v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-swapmouse", "Swap buttons", "", |s| s.swap_mouse_buttons, |s, v| s.swap_mouse_buttons = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-revscroll", "Reverse scroll", "", |s| s.reverse_scroll_direction, |s, v| s.reverse_scroll_direction = v, None));
         }
         "gamepad" => {
-            rows.push(toggle_row(root, cx, theme, "tg-swapface", "Swap A/B and X/Y", "Nintendo-style button layout.", |s| s.swap_face_buttons, |s, v| s.swap_face_buttons = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-single", "Always connect gamepad 1", "For games that don't detect gamepads plugged in after launch.", |s| !s.multi_controller, |s, v| s.multi_controller = !v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-gpmouse", "Mouse control by holding Start", "", |s| s.gamepad_mouse, |s, v| s.gamepad_mouse = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-bggp", "Gamepad input in background", "Captures gamepads while Moonlight isn't the focused window.", |s| s.background_gamepad, |s, v| s.background_gamepad = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-swapface", "Swap A/B and X/Y", "Nintendo layout.", |s| s.swap_face_buttons, |s, v| s.swap_face_buttons = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-single", "Force gamepad 1", "For games that miss late gamepads.", |s| !s.multi_controller, |s, v| s.multi_controller = !v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-gpmouse", "Gamepad mouse", "", |s| s.gamepad_mouse, |s, v| s.gamepad_mouse = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-bggp", "Background input", "", |s| s.background_gamepad, |s, v| s.background_gamepad = v, None));
         }
-        "host" => {
-            rows.push(toggle_row(root, cx, theme, "tg-gameopts", "Optimize game settings for streaming", "Lets GeForce Experience adjust in-game settings.", |s| s.game_optimizations, |s, v| s.game_optimizations = v, None));
-            let mut r = toggle_row(root, cx, theme, "tg-quitafter", "Quit app on host when the stream ends", "Closes the app when you disconnect. Unsaved progress is lost.", |s| s.quit_app_after, |s, v| s.quit_app_after = v, None);
+        "session" => {
+            rows.push(toggle_row(root, cx, theme, "tg-clip", "Sync clipboard", "", |s| s.clipboard_sync, |s, v| s.clipboard_sync = v, None));
+            let mut r = toggle_row(root, cx, theme, "tg-quitafter", "Quit on disconnect", "Unsaved progress is lost.", |s| s.quit_app_after, |s, v| s.quit_app_after = v, None);
             r.badge = Some(("Danger", true));
             rows.push(r);
-            rows.push(toggle_row(root, cx, theme, "tg-quitdesktop", "Quit Desktop when the stream ends", "Apps that run nothing on the host, like Desktop, end instead of staying open in the background.", |s| s.quit_processless_app_after, |s, v| s.quit_processless_app_after = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-quitdesktop", "Quit Desktop too", "Apps without a host process, like Desktop.", |s| s.quit_processless_app_after, |s, v| s.quit_processless_app_after = v, None));
         }
         "interface" => {
             let lang = LANGUAGES.get(s.language.max(0) as usize).map(|l| l.1).unwrap_or("Automatic").to_string();
@@ -915,14 +934,12 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                 reset: Some(Box::new(|s| s.language = 0)),
             });
             rows.push(segmented_row(root, cx, theme, "seg-uimode", "Window at launch", "", UiDisplayMode::ALL, &["Windowed", "Maximized", "Fullscreen"], |s| s.ui_display_mode, |s, v| s.ui_display_mode = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-connwarn", "Connection quality warnings", "Shows a warning in the stream when the network struggles.", |s| s.connection_warnings, |s, v| s.connection_warnings = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-confwarn", "Configuration warnings", "Shows warnings about unsupported settings when a stream starts.", |s| s.configuration_warnings, |s, v| s.configuration_warnings = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-discord", "Discord Rich Presence", "Shows the game you're streaming in your Discord status.", |s| s.rich_presence, |s, v| s.rich_presence = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-awake", "Keep display awake while streaming", "Prevents the screensaver and display sleep.", |s| s.keep_awake, |s, v| s.keep_awake = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-connwarn", "Connection warnings", "", |s| s.connection_warnings, |s, v| s.connection_warnings = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-confwarn", "Config warnings", "", |s| s.configuration_warnings, |s, v| s.configuration_warnings = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-discord", "Discord status", "", |s| s.rich_presence, |s, v| s.rich_presence = v, None));
         }
         "advanced" => {
-            rows.push(segmented_row(root, cx, theme, "seg-decoder", "Video decoder", "Forcing software decoding may hurt performance.", VideoDecoder::ALL, &["Auto", "Hardware", "Software"], |s| s.video_decoder_selection, |s, v| s.video_decoder_selection = v, None));
-            rows.push(segmented_row(root, cx, theme, "seg-codec", "Video codec", "", VideoCodec::ALL, &["Auto", "H.264", "HEVC", "AV1", "PyroWave"], |s| s.video_codec_config, |s, v| s.video_codec_config = v, None));
+            rows.push(segmented_row(root, cx, theme, "seg-decoder", "Decoder", "", VideoDecoder::ALL, &["Auto", "Hardware", "Software"], |s| s.video_decoder_selection, |s, v| s.video_decoder_selection = v, None));
             if is_macos {
                 rows.push(Row {
                     label: "Renderer",
@@ -938,22 +955,12 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
                     })),
                 });
             }
-            rows.push(toggle_row(root, cx, theme, "tg-yuv444", "YUV 4:4:4", "Sharper text, not for fast games. Raises the default bitrate.", |s| s.enable_yuv444, |s, v| {
-                s.enable_yuv444 = v;
-                s.apply_auto_bitrate();
-            }, None));
-            let mut r = toggle_row(root, cx, theme, "tg-unlock", "Unlock bitrate limit", "Up to 500 Mbps for Sunshine/Apollo. Wired LAN only.", |s| s.unlock_bitrate, |s, v| s.unlock_bitrate = v, None);
-            r.badge = Some(("Experimental", true));
-            rows.push(r);
-            rows.push(toggle_row(root, cx, theme, "tg-mdns", "Discover hosts on the local network", "Recommended.", |s| s.enable_mdns, |s, v| s.enable_mdns = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-netblock", "Detect blocked connections", "Explains failures caused by firewalls or filters.", |s| s.detect_network_blocking, |s, v| s.detect_network_blocking = v, None));
-            if is_macos {
-                rows.push(toggle_row(root, cx, theme, "tg-exclusive-fs", "Exclusive fullscreen", "Real display-mode switching for the Fullscreen display mode. Moonlight disables it on macOS because it can hang or deadlock.", |s| s.exclusive_fullscreen, |s, v| s.exclusive_fullscreen = v, if s.window_mode == WindowMode::Fullscreen { None } else { Some("Needs the Fullscreen display mode.") }));
-            }
+            rows.push(toggle_row(root, cx, theme, "tg-mdns", "LAN discovery", "", |s| s.enable_mdns, |s, v| s.enable_mdns = v, None));
+            rows.push(toggle_row(root, cx, theme, "tg-netblock", "Detect blocking", "Explains firewall failures.", |s| s.detect_network_blocking, |s, v| s.detect_network_blocking = v, None));
             let detected = root.helper_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "not found".into());
             rows.push(Row {
                 label: "Streaming helper",
-                help: format!("Moonlight binary that runs the stream. Detected: {detected}"),
+                help: format!("Detected: {detected}"),
                 modified: !s.helper_path.is_empty(),
                 disabled_reason: None,
                 badge: None,
@@ -978,7 +985,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             };
             rows.push(Row {
                 label: "Version",
-                help: "Moonlight Qt streaming core with the sloplight launcher.".into(),
+                help: String::new(),
                 modified: false,
                 disabled_reason: None,
                 badge: None,
@@ -989,7 +996,7 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             rows.push(link_row("Setup guide", "https://github.com/moonlight-stream/moonlight-docs/wiki/Setup-Guide"));
             rows.push(link_row("Troubleshooting", "https://github.com/moonlight-stream/moonlight-docs/wiki/Troubleshooting"));
             rows.push(link_row("Log file", &format!("file://{}", crate::log_path().display())));
-            rows.push(link_row("Gamepad mapping guide", "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping"));
+            rows.push(link_row("Gamepad mapping", "https://github.com/moonlight-stream/moonlight-docs/wiki/Gamepad-Mapping"));
             rows.push(link_row("Moonlight Discord", "https://moonlight-stream.org/discord"));
         }
         _ => {}
@@ -1004,7 +1011,10 @@ fn reset_target(root: &Root) -> Settings {
 
 /// Sections and rows that are the same for every app
 const SHARED_ONLY_SECTIONS: &[&str] = &["interface", "about"];
-const SHARED_ONLY_ROWS: &[&str] = &["Preset", "Launcher shortcut", "Window picker shortcut", "Discover hosts on the local network", "Detect blocked connections", "Streaming helper"];
+const SHARED_ONLY_ROWS: &[&str] = &["Preset", "Launcher shortcut", "Window picker shortcut", "LAN discovery", "Detect blocking", "Streaming helper"];
+
+/// Rows only our server implements
+const SLOPLIGHT_ROWS: &[&str] = &["Efficient encoding", "Quiet when idle", "Local cursor", "Mouse sensitivity", "Trackpad gestures", "Sync clipboard", "Quit Desktop too"];
 
 pub fn section_shown(root: &Root, id: &str) -> bool {
     root.app_settings.is_none() || !SHARED_ONLY_SECTIONS.contains(&id)
@@ -1203,6 +1213,10 @@ pub fn render_content(root: &mut Root, theme: &Theme, content_w: f32, window: &m
     if let Some(app) = &root.app_settings {
         content = content.child(div().pt(px(4.)).pb(px(12.)).child(callout(theme, CalloutKind::Info, format!("Changes apply to {} only. Unchanged settings follow the ones for all apps.", app.app_name))));
     }
+    let foreign_host = match &root.app_settings {
+        Some(app) => root.host_by_uuid(&app.uuid).is_some_and(|h| h.is_online() && !h.is_sloplight),
+        None => root.hosts.iter().any(|h| h.is_online() && h.is_paired() && !h.is_sloplight),
+    };
     let sections_to_show: Vec<usize> = if filtering { (0..SECTIONS.len()).filter(|i| section_shown(root, SECTIONS[*i].id)).collect() } else { vec![current] };
     for si in sections_to_show {
         let section = &SECTIONS[si];
@@ -1210,14 +1224,17 @@ pub fn render_content(root: &mut Root, theme: &Theme, content_w: f32, window: &m
             .into_iter()
             .filter(|r| !scoped || !SHARED_ONLY_ROWS.contains(&r.label))
             .filter(|r| !filtering || r.label.to_lowercase().contains(&filter) || r.help.to_lowercase().contains(&filter))
+            .map(|mut r| {
+                if foreign_host && (section.id == "appwindows" || SLOPLIGHT_ROWS.contains(&r.label)) {
+                    r.badge = Some(("Needs Sloplight host", true));
+                }
+                r
+            })
             .collect();
         if rows.is_empty() {
             continue;
         }
-        let mut description = section.description.to_string();
-        if section.id == "apollo" {
-            description = "These options need Apollo on the host. Sunshine and GeForce Experience ignore them.".into();
-        }
+        let description = section.description;
         content = content.child(
             div()
                 .flex()
