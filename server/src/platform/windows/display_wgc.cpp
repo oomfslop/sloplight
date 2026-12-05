@@ -246,10 +246,12 @@ namespace platf::dxgi {
     _constant_frame_rate = is_wgc_constant_mode();
     // The shared capture serves every live consumer, so any PyroWave consumer
     // (not just the config this display was opened for) keeps the copy path.
+    // A desk does too: its background windows are held back in the copy.
     _direct_encoder_input = wgc_policy::direct_encoder_input_allowed(
       config::video.wgc_direct_encoder_input,
       _constant_frame_rate,
-      config.shared_capture_pyrowave || ::video::consumer_is_pyrowave(config)
+      config.shared_capture_pyrowave || ::video::consumer_is_pyrowave(config),
+      !config.desk_client.empty()
     );
     BOOST_LOG(info) << "WGC encoder input: "sv << (_direct_encoder_input ? "direct from the helper's shared frame"sv : "host snapshot copy"sv);
 

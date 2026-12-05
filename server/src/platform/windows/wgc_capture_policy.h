@@ -391,8 +391,8 @@ namespace platf::dxgi::wgc_policy {
    * frame cursor would drop as a repeat, and PyroWave pins and reads the
    * capture image's own texture and keyed mutex.
    */
-  constexpr bool direct_encoder_input_allowed(const bool enabled, const bool constant_frame_rate, const bool pyrowave) noexcept {
-    return enabled && !constant_frame_rate && !pyrowave;
+  constexpr bool direct_encoder_input_allowed(const bool enabled, const bool constant_frame_rate, const bool pyrowave, const bool desk) noexcept {
+    return enabled && !constant_frame_rate && !pyrowave && !desk;
   }
 
   constexpr bool buffer_pool_is_quiet(
