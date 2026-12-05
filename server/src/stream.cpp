@@ -34,6 +34,9 @@
 #include <openssl/err.h>
 #include <enet/time.h>
 
+// moonlight-common-c uses C11 atomics; in C++ this header pulls in <atomic>, which can't be included with C linkage
+#include <stdatomic.h>
+
 extern "C" {
   // clang-format off
 #include <moonlight-common-c/src/Limelight-internal.h>
