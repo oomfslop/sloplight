@@ -2,12 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>GCSupportsGameMode</key>
-	<true/>
 	<key>CFBundleExecutable</key>
 	<string>Moonlight</string>
 	<key>LSSupportsGameMode</key>
-	<true/>
+	<false/>
 	<key>NSApplicationUpdateCycleEnabled</key>
 	<false/>
 	<key>CFBundleGetInfoString</key>
@@ -61,6 +59,6 @@
 	<key>CFBundleDisplayName</key>
 	<string>Moonlight</string>
     <key>LSApplicationCategoryType</key>
-	<string>public.app-category.games</string>
+	<string>public.app-category.utilities</string>
 </dict>
 </plist>
