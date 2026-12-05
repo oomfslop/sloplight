@@ -1004,9 +1004,9 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
     rows
 }
 
-/// What a setting resets to: the defaults, or for an app, the shared settings
+/// What a setting resets to: the defaults, or what the app's settings follow
 fn reset_target(root: &Root) -> Settings {
-    if root.app_settings.is_some() { root.settings.clone() } else { Settings::default() }
+    root.app_settings.as_ref().map_or_else(Settings::default, |a| a.base.clone())
 }
 
 /// Sections and rows that are the same for every app
@@ -1113,7 +1113,7 @@ fn render_row(theme: &Theme, row: Row, index: usize, last: bool, scoped: bool, c
                                         d.child(
                                             icon_button(gpui::ElementId::NamedInteger("reset".into(), index as u64), icon::ROTATE_CCW)
                                                 .size(20., 12.)
-                                                .tooltip(if scoped { "Use the setting for all apps" } else { "Reset to default" }, None)
+                                                .tooltip(if scoped { "Inherit" } else { "Reset to default" }, None)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(r) = &reset {
                                                         r(this.edited_settings_mut());
@@ -1211,7 +1211,7 @@ pub fn render_content(root: &mut Root, theme: &Theme, content_w: f32, window: &m
     let mut row_index = 0usize;
     let scoped = root.app_settings.is_some();
     if let Some(app) = &root.app_settings {
-        content = content.child(div().pt(px(4.)).pb(px(12.)).child(callout(theme, CalloutKind::Info, format!("Changes apply to {} only. Unchanged settings follow the ones for all apps.", app.app_name))));
+        content = content.child(div().pt(px(4.)).pb(px(12.)).child(callout(theme, CalloutKind::Info, format!("Changes apply to {} only. Unchanged settings follow {}.", app.app_name, app.base_name.as_deref().unwrap_or("the ones for all apps")))));
     }
     let foreign_host = match &root.app_settings {
         Some(app) => root.host_by_uuid(&app.uuid).is_some_and(|h| h.is_online() && !h.is_sloplight),

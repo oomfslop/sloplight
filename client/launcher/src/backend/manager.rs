@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures::channel::mpsc::UnboundedSender;
 use rustls_pki_types::CertificateDer;
 
-use super::host::{Address, App, Host, HostState, PairState};
+use super::host::{Address, App, AppKey, AppLocal, AppVariant, Host, HostState, PairState};
 use super::http::{CancelToken, HttpError, NvHttp};
 use super::identity::{Identity, der_to_pem};
 use super::mdns::{Discovered, MdnsBrowser};
@@ -772,41 +772,70 @@ impl HostManager {
         self.emit(ManagerEvent::HostsChanged);
     }
 
-    pub fn set_app_hidden(&self, uuid: &str, app_id: i32, hidden: bool) {
+    fn update_host(&self, uuid: &str, f: impl FnOnce(&mut Host)) {
         if let Some(host) = self.host_arc(uuid) {
-            let mut h = host.write().unwrap();
-            if let Some(app) = h.apps.iter_mut().find(|a| a.id == app_id) {
-                app.hidden = hidden;
-            }
+            f(&mut host.write().unwrap());
         }
         self.save_hosts();
         self.emit(ManagerEvent::HostsChanged);
     }
 
-    pub fn set_app_settings_overrides(&self, uuid: &str, app_id: i32, overrides: serde_json::Map<String, serde_json::Value>) {
-        if let Some(host) = self.host_arc(uuid) {
-            let mut h = host.write().unwrap();
-            if let Some(app) = h.apps.iter_mut().find(|a| a.id == app_id) {
-                app.settings_overrides = overrides;
+    pub fn set_app_hidden(&self, uuid: &str, key: &AppKey, hidden: bool) {
+        self.update_host(uuid, |h| {
+            if let Some(local) = h.local_mut(key) {
+                local.hidden = hidden;
             }
-        }
-        self.save_hosts();
-        self.emit(ManagerEvent::HostsChanged);
+        });
     }
 
-    pub fn set_app_direct_launch(&self, uuid: &str, app_id: i32, direct: bool) {
-        if let Some(host) = self.host_arc(uuid) {
-            let mut h = host.write().unwrap();
-            for app in h.apps.iter_mut() {
-                if direct {
-                    app.direct_launch = app.id == app_id;
-                } else if app.id == app_id {
-                    app.direct_launch = false;
+    pub fn set_app_settings_overrides(&self, uuid: &str, key: &AppKey, overrides: serde_json::Map<String, serde_json::Value>) {
+        self.update_host(uuid, |h| {
+            if let Some(local) = h.local_mut(key) {
+                local.settings_overrides = overrides;
+            }
+        });
+    }
+
+    pub fn set_app_direct_launch(&self, uuid: &str, key: &AppKey, direct: bool) {
+        self.update_host(uuid, |h| {
+            for entry in h.app_entries() {
+                let k = entry.key();
+                if let Some(local) = h.local_mut(&k)
+                    && (direct || k == *key) {
+                    local.direct_launch = direct && k == *key;
                 }
             }
-        }
-        self.save_hosts();
-        self.emit(ManagerEvent::HostsChanged);
+        });
+    }
+
+    /// Adds a variant of `from`'s app with `from`'s settings; returns its key
+    pub fn add_app_variant(&self, uuid: &str, from: &AppKey, name: String) -> AppKey {
+        let key = AppKey { id: from.id, variant: Some(uuid::Uuid::new_v4().to_string()) };
+        self.update_host(uuid, |h| {
+            let Some(app) = h.apps.iter_mut().find(|a| a.id == from.id) else { return };
+            let settings_overrides = app.variants.iter().find(|v| Some(&v.id) == from.variant.as_ref()).map(|v| v.local.settings_overrides.clone()).unwrap_or_default();
+            app.variants.push(AppVariant { id: key.variant.clone().unwrap(), name, local: AppLocal { settings_overrides, ..AppLocal::default() } });
+        });
+        key
+    }
+
+    pub fn rename_app_variant(&self, uuid: &str, key: &AppKey, name: String) {
+        self.update_host(uuid, |h| {
+            if let Some(v) = h.apps.iter_mut().find(|a| a.id == key.id).and_then(|a| a.variants.iter_mut().find(|v| Some(&v.id) == key.variant.as_ref())) {
+                v.name = name;
+            }
+        });
+    }
+
+    pub fn remove_app_variant(&self, uuid: &str, key: &AppKey) {
+        self.update_host(uuid, |h| {
+            if let Some(app) = h.apps.iter_mut().find(|a| a.id == key.id) {
+                app.variants.retain(|v| Some(&v.id) != key.variant.as_ref());
+            }
+            if h.current_variant == key.variant {
+                h.current_variant = None;
+            }
+        });
     }
 
     pub fn set_show_hidden_apps(&self, uuid: &str, show: bool) {
@@ -827,9 +856,11 @@ impl HostManager {
     }
 
     /// Marks a host as the one we are currently streaming from (UI hint only).
-    pub fn note_app_running(&self, uuid: &str, app_id: i32) {
+    pub fn note_app_running(&self, uuid: &str, key: &AppKey) {
         if let Some(host) = self.host_arc(uuid) {
-            host.write().unwrap().current_game_id = app_id;
+            let mut h = host.write().unwrap();
+            h.current_game_id = key.id;
+            h.current_variant = key.variant.clone();
         }
         self.emit(ManagerEvent::HostsChanged);
     }

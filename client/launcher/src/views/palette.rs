@@ -4,13 +4,14 @@ use gpui::{AnyElement, Context, IntoElement, KeyDownEvent, ParentElement, Styled
 
 use crate::app::{Root, ViewMode};
 use crate::app::fuzzy_score;
+use crate::backend::AppKey;
 use crate::assets::icon;
 use crate::theme::Theme;
 use crate::ui::*;
 
 #[derive(Clone)]
 pub enum PaletteAction {
-    LaunchApp { uuid: String, app_id: i32 },
+    LaunchApp { uuid: String, app: AppKey },
     /// The app launcher of a host (window streaming)
     OpenLauncher { uuid: String },
     /// The window picker of a host (window streaming)
@@ -92,9 +93,9 @@ fn run_selected(root: &mut Root, cx: &mut Context<Root>) {
     root.palette = None;
     root.focus_main(cx);
     match item.action {
-        PaletteAction::LaunchApp { uuid, app_id } => {
+        PaletteAction::LaunchApp { uuid, app } => {
             root.select_host(Some(uuid.clone()), cx);
-            root.launch(&uuid, app_id, cx);
+            root.launch(&uuid, &app, cx);
         }
         PaletteAction::OpenLauncher { uuid } => root.pending_launcher = Some(uuid),
         PaletteAction::OpenWindowPicker { uuid } => root.pending_window_picker = Some(uuid),
@@ -136,11 +137,12 @@ pub fn items(root: &Root) -> Vec<PaletteItem> {
     };
     for host in &root.hosts {
         if host.is_online() && host.is_paired() {
-            for app in &host.apps {
-                if app.hidden && !host.show_hidden_apps {
+            let running = host.running_key();
+            for app in host.app_entries() {
+                if app.local.hidden && !host.show_hidden_apps {
                     continue;
                 }
-                push(0, PaletteItem { label: app.name.clone(), detail: host.name.clone(), icon: icon::PLAY, running: host.current_game_id == app.id, action: PaletteAction::LaunchApp { uuid: host.uuid.clone(), app_id: app.id } });
+                push(0, PaletteItem { label: app.name.clone(), detail: host.name.clone(), icon: icon::PLAY, running: running.as_ref() == Some(&app.key()), action: PaletteAction::LaunchApp { uuid: host.uuid.clone(), app: app.key() } });
             }
         }
     }

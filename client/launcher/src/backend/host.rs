@@ -77,16 +77,50 @@ pub struct App {
     pub hdr_supported: bool,
     #[serde(default)]
     pub is_app_collector_game: bool,
+    /// False for apps that run nothing on the host (Desktop): quitting them loses nothing
+    #[serde(default = "crate::settings::default_true")]
+    pub has_process: bool,
+    #[serde(flatten)]
+    pub local: AppLocal,
+    /// Client-side configurations of this app, listed after it
+    #[serde(default)]
+    pub variants: Vec<AppVariant>,
+    /// Set on the entries `Host::app_entries` makes for variants
+    #[serde(skip)]
+    pub variant: Option<String>,
+}
+
+/// Client-side attributes of an app or a variant
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLocal {
     #[serde(default)]
     pub hidden: bool,
     #[serde(default)]
     pub direct_launch: bool,
-    /// False for apps that run nothing on the host (Desktop): quitting them loses nothing
-    #[serde(default = "crate::settings::default_true")]
-    pub has_process: bool,
-    /// Client-side: settings for this app only (`Settings` field name -> value)
+    /// Settings for this entry only (`Settings` field name -> value); a variant's go over its app's
     #[serde(default)]
     pub settings_overrides: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppVariant {
+    pub id: String,
+    pub name: String,
+    #[serde(flatten)]
+    pub local: AppLocal,
+}
+
+/// An app tile: a host app, or one of its variants
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AppKey {
+    pub id: i32,
+    pub variant: Option<String>,
+}
+
+impl App {
+    pub fn key(&self) -> AppKey {
+        AppKey { id: self.id, variant: self.variant.clone() }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +215,9 @@ pub struct Host {
     pub active_https_port: u16,
     #[serde(skip)]
     pub current_game_id: i32,
+    /// The variant of the running app we launched, while it runs
+    #[serde(skip)]
+    pub current_variant: Option<String>,
     #[serde(skip)]
     pub gfe_version: String,
     #[serde(skip)]
@@ -285,10 +322,10 @@ pub fn parse_app_list(app_xml: &str) -> Result<Vec<App>, String> {
             uuid: text("UUID").unwrap_or_default(),
             hdr_supported: text("IsHdrSupported").map(|v| v == "1").unwrap_or(false),
             is_app_collector_game: text("IsAppCollectorGame").map(|v| v == "1").unwrap_or(false),
-            hidden: false,
-            direct_launch: false,
             has_process: text("HasProcess").map(|v| v != "0").unwrap_or(true),
-            settings_overrides: Default::default(),
+            local: AppLocal::default(),
+            variants: Vec::new(),
+            variant: None,
         });
     }
     Ok(apps)
@@ -381,15 +418,47 @@ impl Host {
         self.pair_state == PairState::Paired
     }
 
-    pub fn running_app(&self) -> Option<&App> {
-        if self.current_game_id == 0 {
-            return None;
+    /// Every app followed by its variants, each variant resolved into an entry of its own
+    pub fn app_entries(&self) -> Vec<App> {
+        let mut out = Vec::new();
+        for app in &self.apps {
+            out.push(app.clone());
+            for v in &app.variants {
+                let mut entry = app.clone();
+                entry.name = v.name.clone();
+                entry.local = v.local.clone();
+                entry.local.settings_overrides = app.local.settings_overrides.clone();
+                entry.local.settings_overrides.extend(v.local.settings_overrides.clone());
+                entry.variants = Vec::new();
+                entry.variant = Some(v.id.clone());
+                out.push(entry);
+            }
         }
-        self.apps.iter().find(|a| a.id == self.current_game_id)
+        out
     }
 
-    pub fn direct_launch_app(&self) -> Option<&App> {
-        self.apps.iter().find(|a| a.direct_launch && !a.hidden)
+    pub fn app(&self, key: &AppKey) -> Option<App> {
+        self.app_entries().into_iter().find(|a| a.key() == *key)
+    }
+
+    pub fn local_mut(&mut self, key: &AppKey) -> Option<&mut AppLocal> {
+        let app = self.apps.iter_mut().find(|a| a.id == key.id)?;
+        match &key.variant {
+            None => Some(&mut app.local),
+            Some(id) => app.variants.iter_mut().find(|v| v.id == *id).map(|v| &mut v.local),
+        }
+    }
+
+    pub fn running_key(&self) -> Option<AppKey> {
+        (self.current_game_id != 0).then(|| AppKey { id: self.current_game_id, variant: self.current_variant.clone() })
+    }
+
+    pub fn running_app(&self) -> Option<App> {
+        self.app(&self.running_key()?)
+    }
+
+    pub fn direct_launch_app(&self) -> Option<App> {
+        self.app_entries().into_iter().find(|a| a.local.direct_launch && !a.local.hidden)
     }
 
     pub fn mac_string(&self) -> String {
@@ -453,6 +522,9 @@ impl Host {
         assign!(external_port);
         assign!(pair_state);
         assign!(server_codec_mode_support);
+        if self.current_game_id != that.current_game_id {
+            self.current_variant = None;
+        }
         assign!(current_game_id);
         assign!(active_address);
         assign!(state);
@@ -489,9 +561,8 @@ impl Host {
     pub fn update_app_list(&mut self, mut new_apps: Vec<App>) -> bool {
         for new_app in new_apps.iter_mut() {
             if let Some(existing) = self.apps.iter().find(|a| a.id == new_app.id) {
-                new_app.hidden = existing.hidden;
-                new_app.direct_launch = existing.direct_launch;
-                new_app.settings_overrides = existing.settings_overrides.clone();
+                new_app.local = existing.local.clone();
+                new_app.variants = existing.variants.clone();
             }
         }
         sort_apps(&mut new_apps);

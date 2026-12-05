@@ -3,6 +3,7 @@
 use gpui::{AnyElement, ClickEvent, Context, IntoElement, ParentElement, Styled, Window, anchored, deferred, div, prelude::*, px};
 
 use crate::app::{Popup, PopupKind, Root};
+use crate::backend::AppKey;
 use crate::assets::icon;
 use crate::theme::Theme;
 use crate::ui::*;
@@ -105,7 +106,7 @@ impl Root {
         match popup.kind.clone() {
             PopupKind::HostMenu(uuid) => self.host_menu_entries(&uuid, cx),
             PopupKind::HostInfo(_) => Vec::new(),
-            PopupKind::AppMenu(uuid, app_id) => self.app_menu_entries(&uuid, app_id, cx),
+            PopupKind::AppMenu(uuid, key) => self.app_menu_entries(&uuid, key, cx),
             PopupKind::Dropdown(kind) => crate::views::settings::dropdown_entries(self, kind, cx),
         }
     }
@@ -258,7 +259,7 @@ impl Root {
                     this.action_toggle_hidden(&crate::app::ToggleHiddenApps, w, cx);
                 }))
                 .shortcut("⇧⌘H")
-                .disabled(!host.apps.iter().any(|a| a.hidden))
+                .disabled(!host.app_entries().iter().any(|a| a.local.hidden))
                 .separator(),
             );
             first_in_group = false;
@@ -309,17 +310,18 @@ impl Root {
         entries
     }
 
-    fn app_menu_entries(&mut self, uuid: &str, app_id: i32, cx: &mut Context<Self>) -> Vec<MenuEntry> {
+    fn app_menu_entries(&mut self, uuid: &str, key: AppKey, cx: &mut Context<Self>) -> Vec<MenuEntry> {
         let Some(host) = self.host_by_uuid(uuid).cloned() else { return Vec::new() };
-        let Some(app) = host.apps.iter().find(|a| a.id == app_id).cloned() else { return Vec::new() };
-        let running = host.current_game_id == app.id;
+        let Some(app) = host.app(&key) else { return Vec::new() };
+        let running = host.running_key().as_ref() == Some(&key);
         let mut entries = Vec::new();
         {
             let u = uuid.to_string();
+            let k = key.clone();
             entries.push(
                 MenuEntry::new(if running { "Resume" } else { "Start" }, cx.listener(move |this, _, _, cx| {
                     close_popup(this, cx);
-                    this.launch(&u, app_id, cx);
+                    this.launch(&u, &k, cx);
                 }))
                 .shortcut("⏎"),
             );
@@ -344,31 +346,53 @@ impl Root {
         }
         {
             let u = uuid.to_string();
-            let direct = app.direct_launch;
+            let k = key.clone();
+            let direct = app.local.direct_launch;
             entries.push(
                 MenuEntry::new("Direct launch", cx.listener(move |this, _, _, cx| {
                     close_popup(this, cx);
-                    this.manager.set_app_direct_launch(&u, app_id, !direct);
+                    this.manager.set_app_direct_launch(&u, &k, !direct);
                 }))
                 .checked(direct)
-                .disabled(app.hidden)
+                .disabled(app.local.hidden)
                 .separator(),
             );
         }
         {
             let u = uuid.to_string();
-            let hidden = app.hidden;
+            let k = key.clone();
+            let hidden = app.local.hidden;
             entries.push(
                 MenuEntry::new(if hidden { "Unhide" } else { "Hide" }, cx.listener(move |this, _, _, cx| {
                     close_popup(this, cx);
-                    this.set_app_hidden(&u, app_id, !hidden);
+                    this.set_app_hidden(&u, &k, !hidden);
                 }))
-                .disabled(!hidden && (running || app.direct_launch)),
+                .disabled(!hidden && (running || app.local.direct_launch)),
             );
         }
         {
             let u = uuid.to_string();
-            entries.push(MenuEntry::new("Settings…", cx.listener(move |this, _, _, cx| this.open_app_settings(&u, app_id, cx))));
+            let k = key.clone();
+            entries.push(MenuEntry::new("Settings…", cx.listener(move |this, _, _, cx| this.open_app_settings(&u, &k, cx))));
+        }
+        {
+            let u = uuid.to_string();
+            let k = key.clone();
+            entries.push(MenuEntry::new("Duplicate…", cx.listener(move |this, _, _, cx| this.start_variant_name(&u, &k, true, cx))));
+        }
+        if key.variant.is_some() {
+            let u = uuid.to_string();
+            let k = key.clone();
+            entries.push(MenuEntry::new("Rename…", cx.listener(move |this, _, _, cx| this.start_variant_name(&u, &k, false, cx))));
+            let u = uuid.to_string();
+            let k = key.clone();
+            entries.push(
+                MenuEntry::new("Delete", cx.listener(move |this, _, _, cx| {
+                    close_popup(this, cx);
+                    this.manager.remove_app_variant(&u, &k);
+                }))
+                .destructive(),
+            );
         }
         {
             let name = app.name.clone();

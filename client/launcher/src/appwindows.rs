@@ -15,7 +15,7 @@ use gpui::Context;
 
 use crate::app::Root;
 use crate::ui::ToastKind;
-use crate::backend::Host;
+use crate::backend::{AppKey, Host};
 use crate::backend::http::{DeskInfo, HostWindow};
 use crate::settings::{self, Settings, WindowDensity};
 use crate::stream::{self, AppWindowConfig, HelperEvent, StreamEvent, StreamProcess};
@@ -644,9 +644,9 @@ impl Root {
                 }
                 self.stop_window_watch();
                 // A regular stream was waiting for this one to end
-                if let Some((uuid, app_id)) = self.after_standby.take()
+                if let Some((uuid, key)) = self.after_standby.take()
                     && let Some(host) = self.host_by_uuid(&uuid).cloned() {
-                        self.start_stream(&host, app_id, cx);
+                        self.start_stream(&host, &key, cx);
                     }
             }
             _ => {}
@@ -712,10 +712,10 @@ impl Root {
 
     /// Before a regular stream: ends the standby desk stream when nothing is
     /// on it. True: the stream starts once it has ended.
-    pub fn end_standby_for(&mut self, uuid: &str, app_id: i32, cx: &mut Context<Self>) -> bool {
+    pub fn end_standby_for(&mut self, uuid: &str, key: &AppKey, cx: &mut Context<Self>) -> bool {
         match &self.desk_stream {
             Some(ds) if ds.adopted.is_empty() => {
-                self.after_standby = Some((uuid.to_string(), app_id));
+                self.after_standby = Some((uuid.to_string(), key.clone()));
                 self.close_desk_stream(cx);
                 true
             }

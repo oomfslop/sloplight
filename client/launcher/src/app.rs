@@ -9,7 +9,7 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Point, Window, actions, prelude::*};
 
-use crate::backend::{Address, App as NvApp, Host, HostManager, Identity, ManagerEvent};
+use crate::backend::{Address, App as NvApp, AppKey, Host, HostManager, Identity, ManagerEvent};
 use crate::settings::Settings;
 use crate::stream::{self, HelperEvent, StreamEvent, StreamProcess};
 use crate::ui::{InputKind, TextInput, TextInputEvent, ToastKind};
@@ -44,6 +44,8 @@ pub enum InputPurpose {
     AddHost,
     Rename { uuid: String },
     EditAddresses { uuid: String },
+    /// A new variant of `key`'s app, or a new name for the variant `key`
+    VariantName { uuid: String, key: AppKey, duplicate: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,8 +57,8 @@ pub enum ViewMode {
 #[derive(Clone, Debug)]
 pub enum ConfirmAction {
     QuitApp { uuid: String },
-    QuitAndStart { uuid: String, next_app_id: i32 },
-    EndSessionAndStart { uuid: String, next_app_id: i32 },
+    QuitAndStart { uuid: String, next: AppKey },
+    EndSessionAndStart { uuid: String, next: AppKey },
     RemoveHost { uuid: String },
     QuitWhileStreaming,
 }
@@ -97,7 +99,7 @@ pub enum PopupKind {
     HostMenu(String),
     /// The ⌘I info popover for a host.
     HostInfo(String),
-    AppMenu(String, i32),
+    AppMenu(String, AppKey),
     Dropdown(crate::views::settings::Dropdown),
 }
 
@@ -118,7 +120,7 @@ pub struct StreamState {
     pub process: StreamProcess,
     pub host_uuid: String,
     pub host_name: String,
-    pub app_id: i32,
+    pub app: AppKey,
     pub app_name: String,
     pub is_resume: bool,
     pub stage: String,
@@ -132,14 +134,17 @@ pub struct StreamState {
 
 pub struct PendingLaunch {
     pub uuid: String,
-    pub app_id: i32,
+    pub app: AppKey,
 }
 
 pub struct AppSettingsScope {
     pub uuid: String,
-    pub app_id: i32,
+    pub app: AppKey,
     pub app_name: String,
-    /// The shared settings with the app's overrides on top
+    /// What the entry's settings follow: the shared settings, or for a variant its app's
+    pub base: Settings,
+    pub base_name: Option<String>,
+    /// `base` with the entry's overrides on top
     pub settings: Settings,
 }
 
@@ -170,7 +175,7 @@ pub struct Root {
     pub next_toast_id: u64,
     pub stream: Option<StreamState>,
     /// Host and app of a stream waiting for the host's address to answer
-    pub connecting: Option<(String, i32)>,
+    pub connecting: Option<(String, AppKey)>,
     pub stream_tx: UnboundedSender<StreamEvent>,
     /// App-window streaming: window list of the selected host and the streamed windows
     pub windows: crate::appwindows::WindowsState,
@@ -192,7 +197,7 @@ pub struct Root {
     pub standby_retry_at: Option<Instant>,
     pub standby_failures: u32,
     /// A regular stream waiting for the standby desk stream to end
-    pub after_standby: Option<(String, i32)>,
+    pub after_standby: Option<(String, AppKey)>,
     /// The system-wide launcher shortcut, as registered
     pub hotkeys: [Option<crate::hotkey::HotKey>; 2],
     pub hotkey_bindings: [String; 2],
@@ -474,23 +479,24 @@ impl Root {
         let Some(host) = self.selected() else { return Vec::new() };
         let filter = self.filter_text.clone();
         let matches = |a: &NvApp| filter.is_empty() || fuzzy_match(&a.name, &filter);
-        let mut out: Vec<NvApp> = host.apps.iter().filter(|a| !a.hidden && matches(a)).cloned().collect();
+        let entries = host.app_entries();
+        let mut out: Vec<NvApp> = entries.iter().filter(|a| !a.local.hidden && matches(a)).cloned().collect();
         if host.show_hidden_apps {
-            out.extend(host.apps.iter().filter(|a| a.hidden && matches(a)).cloned());
+            out.extend(entries.into_iter().filter(|a| a.local.hidden && matches(a)));
         }
         out
     }
 
     /// How many of `visible_apps()` are not hidden (the hidden section starts there).
     pub fn visible_count(&self) -> usize {
-        self.visible_apps().iter().filter(|a| !a.hidden).count()
+        self.visible_apps().iter().filter(|a| !a.local.hidden).count()
     }
 
     /// Hidden apps on the selected host that match the filter, shown or not.
     pub fn hidden_matching(&self) -> usize {
         let Some(host) = self.selected() else { return 0 };
         let filter = self.filter_text.clone();
-        host.apps.iter().filter(|a| a.hidden && (filter.is_empty() || fuzzy_match(&a.name, &filter))).count()
+        host.app_entries().iter().filter(|a| a.local.hidden && (filter.is_empty() || fuzzy_match(&a.name, &filter))).count()
     }
 
     pub fn clamp_grid_selection(&mut self) {
@@ -673,12 +679,12 @@ impl Root {
             }
             ManagerEvent::BoxArtLoaded { .. } => cx.notify(),
             ManagerEvent::AddressResolved { uuid, address } => {
-                let Some((_, app_id)) = self.connecting.take_if(|(u, _)| *u == uuid) else { return };
+                let Some((_, key)) = self.connecting.take_if(|(u, _)| *u == uuid) else { return };
                 let Some(mut host) = self.host_by_uuid(&uuid).cloned() else { return };
                 match address {
                     Some(address) => {
                         host.active_address = Some(address);
-                        self.launch_stream(&host, app_id, cx);
+                        self.launch_stream(&host, &key, cx);
                     }
                     None => {
                         let tried = host.unique_addresses().iter().map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
@@ -721,19 +727,19 @@ impl Root {
             return;
         }
         if host.current_game_id == 0
-            && let Some(app) = host.direct_launch_app().cloned() {
+            && let Some(app) = host.direct_launch_app() {
                 self.direct_launch_done.insert(host.uuid.clone());
-                self.launch(&host.uuid, app.id, cx);
+                self.launch(&host.uuid, &app.key(), cx);
             }
     }
 
     // ------------------------------------------------------------ launching
 
     /// Starts or resumes an app, asking to quit a different running app first.
-    pub fn launch(&mut self, uuid: &str, app_id: i32, cx: &mut Context<Self>) {
+    pub fn launch(&mut self, uuid: &str, key: &AppKey, cx: &mut Context<Self>) {
         let Some(host) = self.host_by_uuid(uuid).cloned() else { return };
         if let Some(stream) = &self.stream {
-            if stream.host_uuid == uuid && stream.app_id == app_id {
+            if stream.host_uuid == uuid && stream.app == *key {
                 if let Some(pid) = stream.process.pid() {
                     crate::backend::platform::activate_app(pid);
                 }
@@ -741,46 +747,46 @@ impl Root {
             }
             if stream.host_uuid != uuid {
                 // The app streamed from the other host keeps running there
-                self.launch_after_stream = Some(PendingLaunch { uuid: uuid.to_string(), app_id });
+                self.launch_after_stream = Some(PendingLaunch { uuid: uuid.to_string(), app: key.clone() });
                 self.cancel_stream(cx);
                 return;
             }
         }
-        if host.current_game_id != 0 && host.current_game_id != app_id {
+        if host.running_key().is_some_and(|running| running != *key) {
             if host.running_app().is_some_and(|a| !a.has_process) {
-                self.confirm(ConfirmAction::QuitAndStart { uuid: uuid.to_string(), next_app_id: app_id }, cx);
+                self.confirm(ConfirmAction::QuitAndStart { uuid: uuid.to_string(), next: key.clone() }, cx);
                 return;
             }
             let running = host.running_app().map(|a| a.name.clone()).unwrap_or_else(|| "the running app".into());
-            let next = host.apps.iter().find(|a| a.id == app_id).map(|a| a.name.clone()).unwrap_or_default();
+            let next = host.app(key).map(|a| a.name).unwrap_or_default();
             self.dialog = Some(Dialog::Confirm {
                 title: format!("Quit {running} and start {next}?"),
                 body: format!("Unsaved progress in {running} will be lost."),
                 primary: "Quit and start".into(),
                 danger: true,
-                action: ConfirmAction::QuitAndStart { uuid: uuid.to_string(), next_app_id: app_id },
+                action: ConfirmAction::QuitAndStart { uuid: uuid.to_string(), next: key.clone() },
                 secondary: host.keep_app_on_cancel.then(|| {
-                    ("End session and start".to_string(), ConfirmAction::EndSessionAndStart { uuid: uuid.to_string(), next_app_id: app_id })
+                    ("End session and start".to_string(), ConfirmAction::EndSessionAndStart { uuid: uuid.to_string(), next: key.clone() })
                 }),
             });
             cx.notify();
             return;
         }
-        self.start_stream(&host, app_id, cx);
+        self.start_stream(&host, key, cx);
     }
 
-    pub(crate) fn start_stream(&mut self, host: &Host, app_id: i32, cx: &mut Context<Self>) {
+    pub(crate) fn start_stream(&mut self, host: &Host, key: &AppKey, cx: &mut Context<Self>) {
         // The standby desk stream gives way first
-        if self.end_standby_for(&host.uuid, app_id, cx) || self.connecting.is_some() {
+        if self.end_standby_for(&host.uuid, key, cx) || self.connecting.is_some() {
             return;
         }
-        self.connecting = Some((host.uuid.clone(), app_id));
+        self.connecting = Some((host.uuid.clone(), key.clone()));
         self.manager.verify_address(&host.uuid);
         cx.notify();
     }
 
-    fn launch_stream(&mut self, host: &Host, app_id: i32, cx: &mut Context<Self>) {
-        let Some(app) = host.apps.iter().find(|a| a.id == app_id).cloned() else { return };
+    fn launch_stream(&mut self, host: &Host, key: &AppKey, cx: &mut Context<Self>) {
+        let Some(app) = host.app(key) else { return };
         let helper = self.helper_path.clone().or_else(|| stream::find_helper(&self.settings));
         let Some(helper) = helper else {
             self.dialog = Some(Dialog::Error {
@@ -797,14 +803,14 @@ impl Root {
             return;
         };
         self.helper_path = Some(helper.clone());
-        let is_resume = host.current_game_id == app.id;
+        let is_resume = host.running_key().as_ref() == Some(key);
         match stream::start(&helper, &self.identity, host, &app, &self.settings, None, self.stream_tx.clone()) {
             Ok(process) => {
                 self.stream = Some(StreamState {
                     process,
                     host_uuid: host.uuid.clone(),
                     host_name: host.name.clone(),
-                    app_id: app.id,
+                    app: key.clone(),
                     app_name: app.name.clone(),
                     is_resume,
                     stage: String::new(),
@@ -836,9 +842,9 @@ impl Root {
             return;
         };
         if host.current_game_id == 0 && host.pending_quit.is_none() {
-            let app_id = pending.app_id;
+            let key = pending.app.clone();
             self.pending_launch = None;
-            self.start_stream(&host, app_id, cx);
+            self.start_stream(&host, &key, cx);
         }
     }
 
@@ -856,7 +862,7 @@ impl Root {
             return;
         }
         let Some(stream) = &mut self.stream else { return };
-        if stream.host_uuid != event.host_uuid || stream.app_id != event.app_id {
+        if stream.host_uuid != event.host_uuid || stream.app.id != event.app_id {
             return;
         }
         match event.event {
@@ -871,8 +877,7 @@ impl Root {
             HelperEvent::ConnectionStarted => {
                 stream.connected = true;
                 let uuid = stream.host_uuid.clone();
-                let app_id = stream.app_id;
-                self.manager.note_app_running(&uuid, app_id);
+                self.manager.note_app_running(&uuid, &stream.app);
                 // Get out of the way of the stream window
                 cx.hide();
             }
@@ -895,7 +900,7 @@ impl Root {
                 if stream.network_path_changed {
                     log::info!("Network path to {} changed, resuming {}", stream.host_name, stream.app_name);
                     if let Some(host) = self.host_by_uuid(&stream.host_uuid).cloned() {
-                        self.start_stream(&host, stream.app_id, cx);
+                        self.start_stream(&host, &stream.app, cx);
                     }
                     cx.notify();
                     return;
@@ -927,7 +932,7 @@ impl Root {
                 // Select the app we just streamed
                 if self.selected_host.as_deref() == Some(&stream.host_uuid) {
                     let apps = self.visible_apps();
-                    self.grid_selected = apps.iter().position(|a| a.id == stream.app_id);
+                    self.grid_selected = apps.iter().position(|a| a.key() == stream.app);
                     self.region = Region::Grid;
                 }
                 cx.activate(true);
@@ -939,7 +944,7 @@ impl Root {
                 }
                 self.try_pending_launch(cx);
                 if let Some(next) = self.launch_after_stream.take() {
-                    self.launch(&next.uuid, next.app_id, cx);
+                    self.launch(&next.uuid, &next.app, cx);
                 }
             }
         }
@@ -966,13 +971,13 @@ impl Root {
             ConfirmAction::QuitApp { uuid } => {
                 self.manager.quit_running_app(&uuid, false);
             }
-            ConfirmAction::QuitAndStart { uuid, next_app_id } => {
-                self.pending_launch = Some(PendingLaunch { uuid: uuid.clone(), app_id: next_app_id });
+            ConfirmAction::QuitAndStart { uuid, next } => {
+                self.pending_launch = Some(PendingLaunch { uuid: uuid.clone(), app: next });
                 self.cancel_stream(cx);
                 self.manager.quit_running_app(&uuid, false);
             }
-            ConfirmAction::EndSessionAndStart { uuid, next_app_id } => {
-                self.pending_launch = Some(PendingLaunch { uuid: uuid.clone(), app_id: next_app_id });
+            ConfirmAction::EndSessionAndStart { uuid, next } => {
+                self.pending_launch = Some(PendingLaunch { uuid: uuid.clone(), app: next });
                 self.cancel_stream(cx);
                 self.manager.quit_running_app(&uuid, true);
             }
@@ -1147,6 +1152,16 @@ impl Root {
                 self.close_dialog(cx);
                 self.toast(ToastKind::Success, format!("Renamed to {text}"), cx);
             }
+            InputPurpose::VariantName { uuid, key, duplicate } => {
+                self.close_dialog(cx);
+                if duplicate {
+                    let key = self.manager.add_app_variant(&uuid, &key, text);
+                    self.hosts = self.manager.snapshot();
+                    self.open_app_settings(&uuid, &key, cx);
+                } else {
+                    self.manager.rename_app_variant(&uuid, &key, text);
+                }
+            }
             InputPurpose::EditAddresses { uuid } => {
                 let parts: Vec<&str> = text.split([',', ' ']).filter(|p| !p.is_empty()).collect();
                 let mut addresses: Vec<Address> = Vec::new();
@@ -1225,13 +1240,18 @@ impl Root {
     }
 
     /// Settings view for one app: what changes there is the app's own
-    pub fn open_app_settings(&mut self, uuid: &str, app_id: i32, cx: &mut Context<Self>) {
-        let Some(app) = self.host_by_uuid(uuid).and_then(|h| h.apps.iter().find(|a| a.id == app_id)).cloned() else { return };
+    pub fn open_app_settings(&mut self, uuid: &str, key: &AppKey, cx: &mut Context<Self>) {
+        let Some(host) = self.host_by_uuid(uuid) else { return };
+        let Some(app) = host.app(key) else { return };
+        let parent = key.variant.as_ref().and_then(|_| host.app(&AppKey { id: key.id, variant: None }));
+        let base = parent.as_ref().map_or_else(|| self.settings.clone(), |p| self.settings.with_overrides(&p.local.settings_overrides));
         self.app_settings = Some(AppSettingsScope {
             uuid: uuid.to_string(),
-            app_id,
+            app: key.clone(),
             app_name: app.name.clone(),
-            settings: self.settings.with_overrides(&app.settings_overrides),
+            base_name: parent.map(|p| p.name),
+            settings: self.settings.with_overrides(&app.local.settings_overrides),
+            base,
         });
         self.view = ViewMode::Settings;
         self.popup = None;
@@ -1266,7 +1286,7 @@ impl Root {
     /// An app's settings are kept as what differs from the shared ones
     pub fn save_edited_settings(&mut self) {
         match &self.app_settings {
-            Some(a) => self.manager.set_app_settings_overrides(&a.uuid, a.app_id, self.settings.overrides_for(&a.settings)),
+            Some(a) => self.manager.set_app_settings_overrides(&a.uuid, &a.app, a.base.overrides_for(&a.settings)),
             None => self.save_settings(),
         }
     }
@@ -1286,6 +1306,30 @@ impl Root {
             title: format!("Rename {}", host.name),
             help: None,
             primary: "Rename".into(),
+            input,
+            in_progress: false,
+            error: None,
+            blocked_by_os: false,
+        });
+        self.popup = None;
+        cx.notify();
+    }
+
+    pub fn start_variant_name(&mut self, uuid: &str, key: &AppKey, duplicate: bool, cx: &mut Context<Self>) {
+        let Some(app) = self.host_by_uuid(uuid).and_then(|h| h.app(key)) else { return };
+        let input = cx.new(|cx| {
+            let mut t = TextInput::new(cx, app.name.clone(), InputKind::Text);
+            t.set_text(app.name.clone(), cx);
+            t.select_all_text(cx);
+            t
+        });
+        cx.subscribe(&input, Self::on_input_dialog_event).detach();
+        self.pending_focus = Some(input.read(cx).focus_handle.clone());
+        self.dialog = Some(Dialog::Input {
+            purpose: InputPurpose::VariantName { uuid: uuid.to_string(), key: key.clone(), duplicate },
+            title: if duplicate { format!("Duplicate {}", app.name) } else { format!("Rename {}", app.name) },
+            help: None,
+            primary: if duplicate { "Duplicate".into() } else { "Rename".into() },
             input,
             in_progress: false,
             error: None,
@@ -1330,8 +1374,8 @@ impl Root {
             }
             if host.is_paired() {
                 if host.current_game_id == 0
-                    && let Some(app) = host.direct_launch_app().cloned() {
-                        self.launch(uuid, app.id, cx);
+                    && let Some(app) = host.direct_launch_app() {
+                        self.launch(uuid, &app.key(), cx);
                         return;
                     }
                 self.region = Region::Grid;
@@ -1361,7 +1405,7 @@ impl Root {
                 let apps = self.visible_apps();
                 if apps.len() == 1 {
                     if let Some(uuid) = self.selected_host.clone() {
-                        self.launch(&uuid, apps[0].id, cx);
+                        self.launch(&uuid, &apps[0].key(), cx);
                     }
                 } else if !apps.is_empty() {
                     self.grid_selected = Some(self.grid_selected.unwrap_or(0).min(apps.len() - 1));
@@ -1680,7 +1724,7 @@ impl Root {
             "enter" => {
                 if let (Some(i), Some(uuid)) = (sel, self.selected_host.clone()) {
                     if let Some(app) = apps.get(i) {
-                        self.launch(&uuid, app.id, cx);
+                        self.launch(&uuid, &app.key(), cx);
                     }
                 } else if let Some(uuid) = self.selected_host.clone() {
                     self.activate_host(&uuid, cx);
@@ -1713,7 +1757,7 @@ impl Root {
             "menu" | "f10" => {
                 if let (Some(i), Some(uuid)) = (sel, self.selected_host.clone())
                     && let Some(app) = apps.get(i) {
-                        self.popup = Some(Popup { kind: PopupKind::AppMenu(uuid, app.id), position: window.mouse_position(), highlighted: Some(0) });
+                        self.popup = Some(Popup { kind: PopupKind::AppMenu(uuid, app.key()), position: window.mouse_position(), highlighted: Some(0) });
                         cx.notify();
                     }
             }
@@ -1794,8 +1838,8 @@ impl Root {
             "windows" => self.pending_window_picker = Some(uuid.clone()),
             "host-menu" => self.popup = Some(Popup { kind: PopupKind::HostMenu(uuid.clone()), position: gpui::point(gpui::px(120.), gpui::px(120.)), highlighted: Some(0) }),
             "app-menu" => {
-                let app_id = self.visible_apps().first().map(|a| a.id).unwrap_or(0);
-                self.popup = Some(Popup { kind: PopupKind::AppMenu(uuid.clone(), app_id), position: gpui::point(gpui::px(400.), gpui::px(200.)), highlighted: Some(0) });
+                let key = self.visible_apps().first().map(|a| a.key()).unwrap_or_default();
+                self.popup = Some(Popup { kind: PopupKind::AppMenu(uuid.clone(), key), position: gpui::point(gpui::px(400.), gpui::px(200.)), highlighted: Some(0) });
             }
             "toast" => {
                 self.toast(ToastKind::Success, "Paired with desk-pc", cx);
@@ -1876,7 +1920,7 @@ impl Root {
 
     pub fn action_toggle_hidden(&mut self, _: &ToggleHiddenApps, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(host) = self.selected().cloned() else { return };
-        if !host.apps.iter().any(|a| a.hidden) {
+        if !host.app_entries().iter().any(|a| a.local.hidden) {
             return;
         }
         let show = !host.show_hidden_apps;
@@ -1893,11 +1937,11 @@ impl Root {
     }
 
     /// Hides or unhides an app; unhiding the last hidden app collapses the section.
-    pub fn set_app_hidden(&mut self, uuid: &str, app_id: i32, hidden: bool) {
-        self.manager.set_app_hidden(uuid, app_id, hidden);
+    pub fn set_app_hidden(&mut self, uuid: &str, key: &AppKey, hidden: bool) {
+        self.manager.set_app_hidden(uuid, key, hidden);
         if !hidden
             && let Some(host) = self.host_by_uuid(uuid)
-                && !host.apps.iter().any(|a| a.hidden && a.id != app_id) {
+                && !host.app_entries().iter().any(|a| a.local.hidden && a.key() != *key) {
                     self.manager.set_show_hidden_apps(uuid, false);
                 }
     }

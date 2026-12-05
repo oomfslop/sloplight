@@ -53,7 +53,7 @@ pub fn host_state_label(host: &Host, streaming_from: bool, waking: bool) -> Opti
 /// Long state sentence for the Info popover headline.
 pub fn host_state_sentence(host: &Host, streaming_from: bool, waking: bool) -> String {
     if streaming_from {
-        return format!("Streaming {}", host.running_app().map(|a| a.name.as_str()).unwrap_or("an app"));
+        return format!("Streaming {}", host.running_app().map_or_else(|| "an app".to_string(), |a| a.name));
     }
     if host.pairing_in_progress {
         return "Pairing…".into();
@@ -416,7 +416,7 @@ impl Root {
 
     fn render_grid(&mut self, theme: &Theme, host: &Host, content_w: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let apps = self.visible_apps();
-        let hidden_count = host.apps.iter().filter(|a| a.hidden).count();
+        let hidden_count = host.app_entries().iter().filter(|a| a.local.hidden).count();
         let body_h = Self::body_height(window);
         let l = layout(content_w, body_h);
         let (cols, tile_w, tile_h) = Self::grid_geometry(content_w, body_h);
@@ -441,8 +441,9 @@ impl Root {
         }
 
         let focused = self.region == Region::Grid;
-        let stream = self.stream.as_ref().filter(|s| s.host_uuid == host.uuid).map(|s| (s.app_id, s.connected))
-            .or_else(|| self.connecting.as_ref().filter(|(u, _)| *u == host.uuid).map(|(_, app_id)| (*app_id, false)));
+        let stream = self.stream.as_ref().filter(|s| s.host_uuid == host.uuid).map(|s| (s.app.clone(), s.connected))
+            .or_else(|| self.connecting.as_ref().filter(|(u, _)| *u == host.uuid).map(|(_, key)| (key.clone(), false)));
+        let running = host.running_key();
         let quitting = match host.pending_quit {
             Some(true) => Some("Ending session…"),
             Some(false) => Some("Quitting…"),
@@ -453,7 +454,10 @@ impl Root {
         let mut tiles: Vec<AnyElement> = Vec::with_capacity(apps.len());
         for (i, app) in apps.iter().enumerate() {
             let selected = self.grid_selected == Some(i);
-            tiles.push(self.render_tile(theme, &uuid, app, i, tile_w, tile_h, selected && focused, host.current_game_id == app.id, quitting.filter(|_| host.current_game_id == app.id), stream.filter(|(id, _)| *id == app.id).map(|(_, connected)| connected), cx));
+            let key = app.key();
+            let is_running = running.as_ref() == Some(&key);
+            let streaming = stream.as_ref().filter(|(k, _)| *k == key).map(|(_, connected)| *connected);
+            tiles.push(self.render_tile(theme, &uuid, app, i, tile_w, tile_h, selected && focused, is_running, quitting.filter(|_| is_running), streaming, cx));
         }
         let hidden_tiles: Vec<AnyElement> = tiles.split_off(split);
         // Window streaming: keep the host ready (after the visible apps)
@@ -584,9 +588,9 @@ impl Root {
     #[allow(clippy::too_many_arguments)]
     fn render_tile(&mut self, theme: &Theme, uuid: &str, app: &NvApp, index: usize, tile_w: f32, tile_h: f32, selected: bool, running: bool, quitting: Option<&'static str>, streaming: Option<bool>, cx: &mut Context<Self>) -> AnyElement {
         let busy = streaming == Some(false) || quitting.is_some();
-        let key = (uuid.to_string(), app.id);
-        if !self.box_art_requested.contains(&key) {
-            self.box_art_requested.insert(key.clone());
+        let art_key = (uuid.to_string(), app.id);
+        if !self.box_art_requested.contains(&art_key) {
+            self.box_art_requested.insert(art_key);
             if self.manager.box_art_path(uuid, app.id).is_none() && !self.manager.box_art_known_missing(uuid, app.id) {
                 self.manager.request_box_art(uuid, app);
             }
@@ -594,9 +598,10 @@ impl Root {
         let art_path = self.manager.box_art_path(uuid, app.id);
         let uuid_s = uuid.to_string();
         let uuid_menu = uuid.to_string();
-        let app_id = app.id;
+        let key = app.key();
+        let key_menu = key.clone();
         let name = app.name.clone();
-        let hidden = app.hidden;
+        let hidden = app.local.hidden;
 
         let large = tile_w >= LARGE_TILE_W;
         // The ring sits 4pt outside the art (2pt gap + 2pt stroke), so its outer
@@ -627,7 +632,7 @@ impl Root {
             None => name.clone().into(),
         };
         div()
-            .id(ElementId::NamedInteger("tile".into(), app_id as u64))
+            .id(ElementId::NamedInteger("tile".into(), index as u64))
             .group("tile")
             .flex()
             .flex_col()
@@ -671,7 +676,7 @@ impl Root {
                 this.region = Region::Grid;
                 this.grid_selected = Some(index);
                 this.focus_main(cx);
-                this.launch(&uuid_s, app_id, cx);
+                this.launch(&uuid_s, &key, cx);
                 cx.notify();
             }))
             .on_mouse_down(
@@ -679,7 +684,7 @@ impl Root {
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     this.region = Region::Grid;
                     this.grid_selected = Some(index);
-                    this.popup = Some(Popup { kind: PopupKind::AppMenu(uuid_menu.clone(), app_id), position: ev.position, highlighted: None });
+                    this.popup = Some(Popup { kind: PopupKind::AppMenu(uuid_menu.clone(), key_menu.clone()), position: ev.position, highlighted: None });
                     cx.notify();
                 }),
             )
