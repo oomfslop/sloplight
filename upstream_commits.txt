@@ -14,8 +14,8 @@ moonlight-common-c            https://github.com/Nonary/moonlight-common-c      
 
 # Vendored unmodified (were git submodules)
 client/qmdnsengine/qmdnsengine     https://github.com/cgutman/qmdnsengine           920c097ffa742e2968290f15d4dde6693aec02e5
-client/app/SDL_GameControllerDB    https://github.com/gabomdq/SDL_GameControllerDB  8d9fefd7b810f2541f78cc7a8ccbd185bc84c7a5
-client/pyrowave/pyrowave           https://github.com/Themaister/pyrowave           7fe0e2667cd3076b8b2bf04bcb80bc8d691b800b
-moonlight-common-c/enet            https://github.com/cgutman/enet                  aca87840b57f045a1f7f9299e4b1b9b8e2a5e2f1
-moonlight-common-c/nanors          https://github.com/sleepybishop/nanors           b1e3c22ca0cdc0bb83e3cd6ed1a2fc77869ed99a
+client/app/SDL_GameControllerDB    https://github.com/gabomdq/SDL_GameControllerDB  7593c5fe37f730b9a0dba7f60e1cb2d22ee6e4de
+client/pyrowave/pyrowave           https://github.com/Themaister/pyrowave           a32b05e03d70826b19d4d11ff74fe166ed74371b
+moonlight-common-c/enet            https://github.com/cgutman/enet                  dc2b340ad5014bdda041b331a118410569475e04
+moonlight-common-c/nanors          https://github.com/sleepybishop/nanors           5438d0e7a3740edd3986b3d844a0988113bfa228
 # server/third-party/pyrowave lists its own commits in VENDOR.txt
