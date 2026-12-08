@@ -4,6 +4,7 @@
 
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
@@ -24,7 +25,9 @@ namespace managed_app_focus {
                 NSArray *windows = (__bridge NSArray *) copied;
                 for (NSRunningApplication *candidate in NSWorkspace.sharedWorkspace.runningApplications) {
                   const char *path = candidate.executableURL.fileSystemRepresentation;
-                  if (!path || !platf::steam::lifecycle::path_is_within(path, app.install_dir)) {
+                  if (!path || std::none_of(app.install_dirs.begin(), app.install_dirs.end(), [&](const auto &dir) {
+                        return platf::steam::lifecycle::path_is_within(path, dir);
+                      })) {
                     continue;
                   }
                   bool has_window = false;
@@ -81,7 +84,7 @@ namespace managed_app_focus {
   }  // namespace
 
   std::unique_ptr<session> start(const target &app, policy options) {
-    if (!options.enabled() || app.install_dir.empty()) {
+    if (!options.enabled() || app.install_dirs.empty()) {
       return {};
     }
     return std::make_unique<macos_session>(app, options);

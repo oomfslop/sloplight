@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace managed_app_focus {
   struct policy {
@@ -93,7 +94,7 @@ namespace managed_app_focus {
   struct target {
     std::string provider;
     std::string id;
-    std::filesystem::path install_dir;
+    std::vector<std::filesystem::path> install_dirs;
   };
 
   // Owned by the application session: destruction cancels pending focus work.

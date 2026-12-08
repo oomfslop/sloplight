@@ -172,7 +172,7 @@ TEST(SteamProcessTracker, AssociatesOnlyNewInstallProcesses) {
   const auto after = snapshot({old_game, process(1, 0, "/sbin/init"),
                                process(20, 1, "/tmp/steam/library/steamapps/common/Game/game", root.string().c_str())});
 
-  const auto result = lifecycle::associate(baseline, after, root);
+  const auto result = lifecycle::associate(baseline, after, {root});
   ASSERT_TRUE(result.associated());
   ASSERT_EQ(result.tree.processes.size(), 1U);
   EXPECT_TRUE(result.tree.processes.contains(20));
@@ -184,7 +184,7 @@ TEST(SteamProcessTracker, PathBoundaryDoesNotMatchSiblingDirectory) {
   const auto after = snapshot({process(20, 1, "/tmp/steam/library/steamapps/common/Gamepad/game",
                                        "/tmp/steam/library/steamapps/common/Gamepad")});
   const auto result = lifecycle::associate(baseline, after,
-                                           "/tmp/steam/library/steamapps/common/Game");
+                                           {"/tmp/steam/library/steamapps/common/Game"});
   EXPECT_EQ(result.outcome, lifecycle::association_outcome::untrackable);
   EXPECT_FALSE(lifecycle::path_is_within("/tmp/SteamGame", "/tmp/Steam"));
 }
@@ -197,7 +197,7 @@ TEST(SteamProcessTracker, ProtectsSteamClientAndExplicitRoot) {
   const auto after = snapshot({steam, wrapper});
   lifecycle::association_options options;
   options.protected_steam_roots = {31};
-  const auto result = lifecycle::associate(baseline, after, root, options);
+  const auto result = lifecycle::associate(baseline, after, {root}, options);
   EXPECT_EQ(result.outcome, lifecycle::association_outcome::untrackable);
   EXPECT_TRUE(lifecycle::is_protected_steam_process(steam));
   EXPECT_TRUE(lifecycle::is_protected_steam_process(wrapper, options));
@@ -210,7 +210,7 @@ TEST(SteamProcessTracker, ExpandsNewDescendantsOutsideInstallDirectory) {
                                process(40, 1, "/games/Example/game", root.string().c_str()),
                                process(41, 40, "/usr/bin/renderer", "/tmp"),
                                process(42, 41, "/usr/bin/child", "/tmp")});
-  const auto result = lifecycle::associate(baseline, after, root);
+  const auto result = lifecycle::associate(baseline, after, {root});
   ASSERT_TRUE(result.associated());
   EXPECT_EQ(result.tree.root_pid, 40U);
   EXPECT_EQ(result.tree.processes.size(), 3U);
@@ -223,7 +223,7 @@ TEST(SteamProcessTracker, ProtonCommandLineIsAssociationEvidence) {
   const auto proton = process(50, 1, "/usr/bin/proton", "/tmp",
                              {"proton", "/games/Example/Game.exe"});
   const auto baseline = lifecycle::process_snapshot {};
-  const auto result = lifecycle::associate(baseline, snapshot({proton}), root);
+  const auto result = lifecycle::associate(baseline, snapshot({proton}), {root});
   ASSERT_TRUE(result.associated());
   EXPECT_TRUE(result.tree.processes.contains(50));
 }
@@ -232,10 +232,10 @@ TEST(SteamProcessTracker, ReportsBaselineOnlyAndUntrackableSeparately) {
   const auto root = std::filesystem::path("/games/Example");
   const auto existing = process(60, 1, "/games/Example/game", root.string().c_str());
   const auto baseline = snapshot({existing});
-  EXPECT_EQ(lifecycle::associate(baseline, baseline, root).outcome,
+  EXPECT_EQ(lifecycle::associate(baseline, baseline, {root}).outcome,
             lifecycle::association_outcome::baseline_only);
   const auto unrelated = snapshot({existing, process(61, 1, "/usr/bin/editor", "/tmp")});
-  EXPECT_EQ(lifecycle::associate(baseline, unrelated, root).outcome,
+  EXPECT_EQ(lifecycle::associate(baseline, unrelated, {root}).outcome,
             lifecycle::association_outcome::untrackable);
 }
 
@@ -244,7 +244,7 @@ TEST(SteamProcessTracker, UsesAvailableRecordsFromAnIncompleteProcSnapshot) {
   const auto baseline = lifecycle::process_snapshot {};
   auto after = snapshot({process(62, 1, "/games/Example/game", root.string().c_str())});
   after.complete = false;  // another /proc entry disappeared during enumeration
-  const auto result = lifecycle::associate(baseline, after, root);
+  const auto result = lifecycle::associate(baseline, after, {root});
   EXPECT_EQ(result.outcome, lifecycle::association_outcome::associated);
   EXPECT_TRUE(result.tree.processes.contains(62));
 }
@@ -314,7 +314,7 @@ TEST(SteamProcessTracker, GameExecutableIsTrackedWithoutItsLauncher) {
                               process(7, 5, "/games/genshin/GenshinImpact.exe"),
                               process(8, 7, "/games/genshin/crash_reporter.exe")});
 
-  const auto result = lifecycle::associate(before, after, "/games/genshin/GenshinImpact.exe");
+  const auto result = lifecycle::associate(before, after, {"/games/genshin/GenshinImpact.exe"});
 
   ASSERT_TRUE(result.associated());
   EXPECT_EQ(result.tree.root_pid, 7u);

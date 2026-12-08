@@ -56,7 +56,6 @@ namespace platf::steam::lifecycle {
 
   struct tracked_tree {
     process_id_t root_pid = 0;
-    std::filesystem::path install_dir;
     std::map<process_id_t, tracked_process> processes;
 
     bool empty() const { return processes.empty(); }
@@ -80,10 +79,10 @@ namespace platf::steam::lifecycle {
   };
 
   // Pure policy: compare the post-launch snapshot with the pre-launch
-  // baseline and associate only new processes belonging to install_dir.
+  // baseline and associate only new processes belonging to one of install_dirs.
   association_result associate(const process_snapshot &baseline,
                                const process_snapshot &after,
-                               const std::filesystem::path &install_dir,
+                               const std::vector<std::filesystem::path> &install_dirs,
                                const association_options &options = {});
 
   bool path_is_within(const std::filesystem::path &path,
@@ -106,7 +105,7 @@ namespace platf::steam::lifecycle {
     explicit tracker(std::shared_ptr<process_snapshot_provider> provider = {});
 
     // The baseline must be captured immediately before Steam is launched.
-    bool begin(const std::filesystem::path &install_dir,
+    bool begin(const std::vector<std::filesystem::path> &install_dirs,
               const association_options &options = {});
     association_result finish();
     association_result finish(const process_snapshot &after);
@@ -125,7 +124,7 @@ namespace platf::steam::lifecycle {
     std::map<process_id_t, std::shared_ptr<void>> watched_;
     std::shared_ptr<process_snapshot_provider> provider_;
     process_snapshot baseline_;
-    std::filesystem::path install_dir_;
+    std::vector<std::filesystem::path> install_dirs_;
     association_options options_;
     tracked_tree tree_;
     bool begun_ = false;

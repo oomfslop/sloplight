@@ -11,7 +11,7 @@ export interface App {
   cmd?: string | string[];
   uuid?: string;
   'working-dir'?: string;
-  'game-path'?: string;
+  'game-path'?: string | string[];
   'image-path'?: string;
   'playnite-icon-path'?: string;
   'image-version'?: number | string;

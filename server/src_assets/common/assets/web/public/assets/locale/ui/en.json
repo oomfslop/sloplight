@@ -176,9 +176,9 @@
           "label": "Wait for every process"
         },
         "gamePath": {
-          "label": "Game process",
+          "label": "Game processes",
           "placeholder": "C:\\Games\\Genshin Impact Game\\GenshinImpact.exe",
-          "help": "For apps started through a launcher. If the game is already running, it is taken over instead of starting the command. The stream ends when the game exits, or when the launcher closes before the game starts (only if the game is installed inside the launcher's folder)."
+          "help": "One executable or folder per line, for apps started through a launcher. If the game is already running, it is taken over instead of starting the command. The stream ends when the game exits, or when the launcher closes before the game starts (only if a game path is inside the launcher's folder)."
         }
       },
       "framegenHealth": {
@@ -1716,18 +1716,7 @@
       },
       "integrations": {
         "automatic_path_hint": "This path was detected on the host. It is not saved until you choose “Save detected path”; leaving it this way keeps automatic detection.",
-        "browse_computer": "This PC",
-        "browse_description": "Choose an executable from the host filesystem. Use the selection to update this draft, then save settings to apply it.",
-        "browse_empty": "This folder has no executable files or folders.",
-        "browse_entries": "Host filesystem entries",
-        "browse_executable": "Executable",
-        "browse_failed": "The host folder could not be read.",
-        "browse_folder": "Folder",
         "browse_host": "Browse host",
-        "browse_loading": "Reading host folder…",
-        "browse_parent": "Parent folder",
-        "browse_path": "Host folder",
-        "browse_selected": "Selected executable: {path}",
         "browse_title": "Choose Lossless Scaling executable",
         "browse_detected": "Browse detected paths",
         "checking": "Checking…",
@@ -1747,9 +1736,7 @@
         "playnite": {
           "directory_label": "Playnite directory",
           "directory_hint": "If automatic detection fails, choose the host folder containing Playnite.DesktopApp.exe. Save settings before installing the plugin. Clear the path to restore automatic detection.",
-          "browse_title": "Choose Playnite directory",
-          "browse_selected": "Selected folder: {path}",
-          "browse_empty": "This folder has no subfolders. You can select the current folder."
+          "browse_title": "Choose Playnite directory"
         },
         "lossless": {
           "not_detected": "Lossless Scaling was not found. Install it from Steam or enter the full path to LosslessScaling.exe.",
@@ -2461,6 +2448,17 @@
     "system": {
       "host_status_unavailable": "Host status is temporarily unavailable.",
       "unreachable": "Unable to reach Vibeshine."
+    },
+    "hostPicker": {
+      "browse": "Browse",
+      "computer": "This PC",
+      "empty": "Nothing here",
+      "failed": "Couldn't read folder",
+      "folder": "Host folder",
+      "loading": "Loading…",
+      "parent": "Parent folder",
+      "refresh": "Refresh",
+      "select": "Select"
     }
   },
   "sessions": {

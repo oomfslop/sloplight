@@ -4987,7 +4987,7 @@ namespace nvhttp {
         // Without a process (Desktop) quitting loses nothing, so clients may do it freely
         const bool has_process = !configured->cmd.empty() || !configured->detached.empty() || !configured->playnite_id.empty() ||
                                  configured->playnite_fullscreen || !configured->steam_id.empty() || !configured->lutris_id.empty() ||
-                                 !configured->game_path.empty();
+                                 !configured->game_paths.empty();
         app.put("HasProcess", has_process ? 1 : 0);
       }
 

@@ -385,11 +385,16 @@ bool is_protected_steam_process(const process_info &process,
 
 association_result associate(const process_snapshot &baseline,
                              const process_snapshot &after,
-                             const std::filesystem::path &install_dir,
+                             const std::vector<std::filesystem::path> &install_dirs,
                              const association_options &options) {
   association_result result;
-  result.tree.install_dir = normalize(install_dir);
-  if (result.tree.install_dir.empty()) {
+  std::vector<std::filesystem::path> dirs;
+  for (const auto &install_dir : install_dirs) {
+    if (auto dir = normalize(install_dir); !dir.empty()) {
+      dirs.push_back(std::move(dir));
+    }
+  }
+  if (dirs.empty()) {
     result.reason = "process snapshot or install directory is unavailable";
     return result;
   }
@@ -410,10 +415,13 @@ association_result associate(const process_snapshot &baseline,
 
   std::set<process_id_t> selected;
   for (const auto &[pid, process] : fresh) {
-    if (!is_protected_steam_process(process, options) &&
-        (direct_install_evidence(process, result.tree.install_dir) ||
-         (looks_like_compatibility_runtime(process) &&
-          command_line_contains_install(process, result.tree.install_dir)))) {
+    if (is_protected_steam_process(process, options)) {
+      continue;
+    }
+    const bool runtime = looks_like_compatibility_runtime(process);
+    if (std::any_of(dirs.begin(), dirs.end(), [&](const auto &dir) {
+          return direct_install_evidence(process, dir) || (runtime && command_line_contains_install(process, dir));
+        })) {
       selected.insert(pid);
     }
   }
@@ -530,14 +538,14 @@ tracker::tracker(std::shared_ptr<process_snapshot_provider> provider):
   }
 }
 
-bool tracker::begin(const std::filesystem::path &install_dir,
+bool tracker::begin(const std::vector<std::filesystem::path> &install_dirs,
                    const association_options &options) {
   clear();
   const auto baseline = provider_->snapshot();
   if (!baseline) {
     return false;
   }
-  install_dir_ = install_dir;
+  install_dirs_ = install_dirs;
   options_ = options;
   baseline_ = *baseline;
   begun_ = true;
@@ -565,7 +573,7 @@ association_result tracker::finish(const process_snapshot &after) {
     result.reason = "tracker was not started";
     return result;
   }
-  auto result = associate(baseline_, after, install_dir_, options_);
+  auto result = associate(baseline_, after, install_dirs_, options_);
   if (result.associated()) {
     if (!tree_.empty()) {
       // Preserve already-associated processes and add descendants discovered
@@ -683,7 +691,7 @@ bool tracker::has_live_processes(const process_snapshot &current) const {
 
 void tracker::clear() {
   baseline_ = {};
-  install_dir_.clear();
+  install_dirs_.clear();
   options_ = {};
   tree_ = {};
   watched_.clear();

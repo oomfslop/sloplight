@@ -15,7 +15,11 @@ namespace managed_app_focus {
           worker_([this, app = std::move(app), options] {
             budget remaining(options, budget::clock::now());
             while (!cancelled_ && remaining.active(budget::clock::now())) {
-              const auto windows = playnite_launcher::focus::discover_game_windows(app.install_dir.wstring());
+              std::vector<HWND> windows;
+              for (const auto &dir : app.install_dirs) {
+                const auto found = playnite_launcher::focus::discover_game_windows(dir.wstring());
+                windows.insert(windows.end(), found.begin(), found.end());
+              }
               for (auto window : windows) {
                 remaining.observe(playnite_launcher::focus::window_identity(window), budget::clock::now());
               }
@@ -59,7 +63,7 @@ namespace managed_app_focus {
   }  // namespace
 
   std::unique_ptr<session> start(const target &app, policy options) {
-    if (!options.enabled() || app.install_dir.empty()) {
+    if (!options.enabled() || app.install_dirs.empty()) {
       return {};
     }
     return std::make_unique<windows_session>(app, options);

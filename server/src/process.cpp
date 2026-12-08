@@ -2047,7 +2047,7 @@ namespace proc {
 
   int proc_t::launch_app_commands(bool stream_lifecycle_lock_held, bool config_read_gate_held) {
     std::error_code ec;
-    std::string app_focus_dir = _app.game_path;
+    std::vector<std::filesystem::path> app_focus_dirs(_app.game_paths.begin(), _app.game_paths.end());
     // Executed when returning from function
     auto fg = util::fail_guard([&]() {
       terminate(false, stream_lifecycle_lock_held, config_read_gate_held);
@@ -2329,13 +2329,14 @@ namespace proc {
       // the process baseline immediately before handing the URI to Steam so
       // the game can be owned independently of that launcher process.
       const auto provider_id = !_app.steam_id.empty() ? _app.steam_id : _app.lutris_id;
-      const auto provider_directory = !_app.game_path.empty()      ? _app.game_path :
-                                      !_app.steam_install_dir.empty() ? _app.steam_install_dir :
-                                                                        _app.lutris_directory;
+      const bool has_game_paths = !_app.game_paths.empty();
+      const auto provider_directory = !_app.steam_install_dir.empty() ? _app.steam_install_dir : _app.lutris_directory;
       bool game_already_running = false;
-      if (!_app.game_path.empty() || (!provider_id.empty() && !provider_directory.empty())) {
+      if (has_game_paths || (!provider_id.empty() && !provider_directory.empty())) {
+        const auto tracked_directories = has_game_paths ? std::vector<std::filesystem::path>(_app.game_paths.begin(), _app.game_paths.end()) :
+                                                          std::vector<std::filesystem::path> {provider_directory};
         _steam_tracker.clear();
-        _steam_tracking_active = _steam_tracker.begin(provider_directory, {.adopt_existing = !_app.game_path.empty()});
+        _steam_tracking_active = _steam_tracker.begin(tracked_directories, {.adopt_existing = has_game_paths});
         _steam_tracking_associated = false;
         _steam_tracking_deadline = std::chrono::steady_clock::now() + 15s;
         _steam_last_tracking_poll = {};
@@ -2343,10 +2344,8 @@ namespace proc {
           BOOST_LOG(warning) << tracked_app_label()
                              << " could not capture a process baseline; continuing with untrackable detached behavior.";
         } else {
-          BOOST_LOG(debug) << tracked_app_label()
-                           << " process baseline captured for install directory ["
-                           << provider_directory << "]";
-          game_already_running = !_app.game_path.empty() && _steam_tracker.finish().associated();
+          BOOST_LOG(debug) << tracked_app_label() << " process baseline captured";
+          game_already_running = has_game_paths && _steam_tracker.finish().associated();
           publish_tracked_game_pids();
         }
       }
@@ -2354,20 +2353,22 @@ namespace proc {
       _launcher_tracking_active = false;
       _launcher_tracking_associated = false;
       bool launcher_already_running = false;
-      if (!_app.game_path.empty()) {
+      if (has_game_paths) {
         // Only a launcher that installs the game is tracked: a shared directory
         // such as System32 or a drive root would adopt unrelated processes.
         const auto launcher_dir = find_working_directory(_app.cmd, _env);
         if (launcher_dir.has_relative_path() &&
-            platf::steam::lifecycle::path_is_within(_app.game_path, launcher_dir.string())) {
-          _launcher_tracking_active = _launcher_tracker.begin(launcher_dir.string(), {.adopt_existing = true});
+            std::any_of(_app.game_paths.begin(), _app.game_paths.end(), [&](const auto &game_path) {
+              return platf::steam::lifecycle::path_is_within(game_path, launcher_dir.string());
+            })) {
+          _launcher_tracking_active = _launcher_tracker.begin({launcher_dir.string()}, {.adopt_existing = true});
 #ifdef _WIN32
           // A launcher hidden in the tray has no window to focus: its command is what shows it.
           launcher_already_running = !game_already_running && _launcher_tracking_active &&
                                      _launcher_tracker.finish().associated() &&
                                      !playnite_launcher::focus::discover_game_windows(launcher_dir.wstring()).empty();
           if (launcher_already_running) {
-            app_focus_dir = launcher_dir.string();
+            app_focus_dirs = {launcher_dir.string()};
           }
 #endif
         }
@@ -2411,13 +2412,13 @@ namespace proc {
     }
 #endif
 
-    if (_app.playnite_id.empty() && !_app.game_path.empty()) {
-      _app_focus = managed_app_focus::start({"game", _app.name, app_focus_dir}, managed_app_focus::settings);
+    if (_app.playnite_id.empty() && !_app.game_paths.empty()) {
+      _app_focus = managed_app_focus::start({"game", _app.name, app_focus_dirs}, managed_app_focus::settings);
     } else if (_app.playnite_id.empty() && (!_app.steam_id.empty() || !_app.lutris_id.empty())) {
       const bool steam = !_app.steam_id.empty();
       _app_focus = managed_app_focus::start({steam ? "steam" : "lutris",
         steam ? _app.steam_id : _app.lutris_id,
-        steam ? _app.steam_install_dir : _app.lutris_directory}, managed_app_focus::settings);
+        {steam ? _app.steam_install_dir : _app.lutris_directory}}, managed_app_focus::settings);
     }
 
     _app_launch_time = std::chrono::steady_clock::now();
@@ -2598,7 +2599,7 @@ namespace proc {
       if (_steam_tracking_associated) {
         return _app_id;
       }
-      if (_steam_tracking_active && (!_app.game_path.empty() || now < _steam_tracking_deadline)) {
+      if (_steam_tracking_active && (!_app.game_paths.empty() || now < _steam_tracking_deadline)) {
         // Keep the stream alive while Steam is still starting the game. This
         // preserves the existing detached/placebo behavior if association
         // eventually fails, without turning polling into a blocking wait.
@@ -2648,7 +2649,7 @@ namespace proc {
   }
 
   std::string proc_t::tracked_app_label() const {
-    if (!_app.game_path.empty()) return "App '" + _app.name + "' game [" + _app.game_path + "]";
+    if (!_app.game_paths.empty()) return "App '" + _app.name + "' game [" + boost::algorithm::join(_app.game_paths, ", ") + "]";
     return !_app.steam_id.empty() ? "Steam app " + _app.steam_id : "Lutris app " + _app.lutris_id;
   }
 
@@ -3894,7 +3895,7 @@ namespace proc {
         auto steam_install_dir = app_node.get_optional<std::string>("steam-install-dir"s);
         auto lutris_id = app_node.get_optional<std::string>("lutris-id"s);
         auto lutris_directory = app_node.get_optional<std::string>("lutris-directory"s);
-        auto game_path = app_node.get_optional<std::string>("game-path"s);
+        auto game_path_node = app_node.get_child_optional("game-path"s);
         auto playnite_id = app_node.get_optional<std::string>("playnite-id"s);
         auto elevated = app_node.get_optional<bool>("elevated"s);
         auto auto_detach = app_node.get_optional<bool>("auto-detach"s);
@@ -4107,9 +4108,22 @@ namespace proc {
         if (lutris_directory) {
           ctx.lutris_directory = parse_env_val(this_env, *lutris_directory);
         }
-        if (game_path) {
-          ctx.game_path = parse_env_val(this_env, *game_path);
-          boost::erase_all(ctx.game_path, "\"");
+        if (game_path_node) {
+          std::vector<std::string> raw_paths;
+          if (game_path_node->empty()) {
+            raw_paths.push_back(game_path_node->data());
+          }
+          for (const auto &[_, child] : *game_path_node) {
+            raw_paths.push_back(child.data());
+          }
+          for (const auto &raw_path : raw_paths) {
+            auto path = parse_env_val(this_env, raw_path);
+            boost::erase_all(path, "\"");
+            boost::trim(path);
+            if (!path.empty()) {
+              ctx.game_paths.push_back(std::move(path));
+            }
+          }
         }
 
         if (image_path) {

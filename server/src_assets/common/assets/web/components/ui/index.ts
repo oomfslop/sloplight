@@ -2,6 +2,7 @@
 export { default as AppButton } from './AppButton.vue';
 export { default as ConfirmDialog } from './ConfirmDialog.vue';
 export { default as EmptyState } from './EmptyState.vue';
+export { default as HostPathPicker } from './HostPathPicker.vue';
 export { default as InlineAlert } from './InlineAlert.vue';
 export { default as LoadingSkeleton } from './LoadingSkeleton.vue';
 export { default as PageHeader } from './PageHeader.vue';

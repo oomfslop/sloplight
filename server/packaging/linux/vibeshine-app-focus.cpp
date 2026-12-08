@@ -159,7 +159,7 @@ int main(int argc, char **argv) {
       for (const auto &game:platf::lutris::discover()) {
         if (std::to_string(game.id)!=identity) continue;
         if (auto snapshot=platf::steam::lifecycle::snapshot_processes()) {
-          const auto pids=managed_app_focus::candidates({provider,identity,game.directory},*snapshot);
+          const auto pids=managed_app_focus::candidates({provider,identity,{game.directory}},*snapshot);
           matches=std::find(pids.begin(),pids.end(),pid)!=pids.end();
         }
         break;
@@ -227,7 +227,7 @@ int main(int argc, char **argv) {
           }
         }
       }
-      pids = managed_app_focus::candidates({provider, id, directory}, *snapshot);
+      pids = managed_app_focus::candidates({provider, id, {directory}}, *snapshot);
     }
     const auto observed = focus.apply(pids);
     if (observed.is_object() && observed.contains("windows") && observed["windows"].is_array()) {

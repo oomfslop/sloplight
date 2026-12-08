@@ -15,6 +15,7 @@ import type { CoverCandidate } from '@/components/app-edit/AppEditCoverModal.typ
 import {
   AppButton,
   ConfirmDialog,
+  HostPathPicker,
   InlineAlert,
   LoadingSkeleton,
   PageHeader,
@@ -86,7 +87,7 @@ interface EditorForm {
   displayOutput: string;
   cmd: string;
   workingDir: string;
-  gamePath: string;
+  gamePathsText: string;
   imagePath: string;
   playniteIconPath: string;
   playniteId: string;
@@ -342,6 +343,13 @@ const commandWasArray = ref(false);
 const coverFailed = ref(false);
 const selectedCoverPreview = ref('');
 const coverPickerOpen = ref(false);
+const hostPathPicker = ref<{
+  title: string;
+  type: 'directory' | 'executable' | 'file';
+  pickDirectory?: boolean;
+  initialPath: string;
+  pick: (path: string) => void;
+} | null>(null);
 const coverSearching = ref(false);
 const coverBusy = ref(false);
 const coverCandidates = ref<CoverCandidate[]>([]);
@@ -1305,7 +1313,7 @@ function emptyForm(): EditorForm {
     displayOutput: '',
     cmd: '',
     workingDir: '',
-    gamePath: '',
+    gamePathsText: '',
     imagePath: '',
     playniteIconPath: '',
     playniteId: '',
@@ -1750,7 +1758,9 @@ function hydrate(app: AppRecord): void {
     displayOutput: asString(app['display-output']),
     cmd: command,
     workingDir: asString(app['working-dir']),
-    gamePath: asString(app['game-path']),
+    gamePathsText: (Array.isArray(app['game-path']) ? app['game-path'] : [app['game-path']])
+      .filter((value): value is string => typeof value === 'string')
+      .join('\n'),
     imagePath: asString(app['image-path']),
     playniteIconPath: asString(app['playnite-icon-path']),
     playniteId: asString(app['playnite-id']),
@@ -2011,7 +2021,12 @@ function buildPayload(): AppRecord {
   setOptionalString(payload, 'output', form.output);
   setOptionalString(payload, 'display-output', form.displayOutput);
   setOptionalString(payload, 'working-dir', form.workingDir);
-  setOptionalString(payload, 'game-path', form.gamePath);
+  const gamePaths = form.gamePathsText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (gamePaths.length) payload['game-path'] = gamePaths;
+  else delete payload['game-path'];
   setOptionalString(payload, 'image-path', form.imagePath);
   setOptionalString(payload, 'playnite-icon-path', form.playniteIconPath);
   setOptionalString(payload, 'playnite-id', form.playniteId);
@@ -2424,6 +2439,12 @@ function selectPlayniteGame(game: PlayniteGame): void {
   form.playniteIconPath = '';
   gamePickerOpen.value = false;
   gameActiveIndex.value = -1;
+}
+
+function appendGamePath(path: string): void {
+  const paths = form.gamePathsText.split(/\r?\n/).filter((line) => line.trim());
+  if (!paths.includes(path)) paths.push(path);
+  form.gamePathsText = paths.join('\n');
 }
 
 async function openCoverPicker(): Promise<void> {
@@ -3407,13 +3428,29 @@ onBeforeUnmount(() => {
               for="app-command"
             >
               <span class="vs-field__label">{{ t('apps.cmd') }}</span>
-              <textarea
-                id="app-command"
-                v-model="form.cmd"
-                class="vs-textarea vs-monospace"
-                rows="3"
-                :placeholder="t('ui.application.fields.command.placeholder')"
-              />
+              <div class="editor-path-control">
+                <textarea
+                  id="app-command"
+                  v-model="form.cmd"
+                  class="vs-textarea vs-monospace"
+                  rows="3"
+                  :placeholder="t('ui.application.fields.command.placeholder')"
+                />
+                <AppButton
+                  variant="secondary"
+                  icon="library"
+                  :label="t('ui.hostPicker.browse')"
+                  @click="
+                    hostPathPicker = {
+                      title: t('apps.cmd'),
+                      type: 'executable',
+                      initialPath: form.workingDir,
+                      pick: (path) =>
+                        (form.cmd = path.includes(' ') ? `&quot;${path}&quot;` : path),
+                    }
+                  "
+                />
+              </div>
               <span class="vs-field__helper">
                 {{
                   t(
@@ -3431,12 +3468,27 @@ onBeforeUnmount(() => {
               for="app-working-dir"
             >
               <span class="vs-field__label">{{ t('apps.working_dir') }}</span>
-              <input
-                id="app-working-dir"
-                v-model="form.workingDir"
-                class="vs-input vs-monospace"
-                type="text"
-              />
+              <div class="editor-path-control">
+                <input
+                  id="app-working-dir"
+                  v-model="form.workingDir"
+                  class="vs-input vs-monospace"
+                  type="text"
+                />
+                <AppButton
+                  variant="secondary"
+                  icon="library"
+                  :label="t('ui.hostPicker.browse')"
+                  @click="
+                    hostPathPicker = {
+                      title: t('apps.working_dir'),
+                      type: 'directory',
+                      initialPath: form.workingDir,
+                      pick: (path) => (form.workingDir = path),
+                    }
+                  "
+                />
+              </div>
             </label>
 
             <label
@@ -3445,13 +3497,29 @@ onBeforeUnmount(() => {
               for="app-game-path"
             >
               <span class="vs-field__label">{{ t('ui.application.fields.gamePath.label') }}</span>
-              <input
-                id="app-game-path"
-                v-model="form.gamePath"
-                class="vs-input vs-monospace"
-                type="text"
-                :placeholder="t('ui.application.fields.gamePath.placeholder')"
-              />
+              <div class="editor-path-control">
+                <textarea
+                  id="app-game-path"
+                  v-model="form.gamePathsText"
+                  class="vs-textarea vs-monospace"
+                  rows="2"
+                  :placeholder="t('ui.application.fields.gamePath.placeholder')"
+                />
+                <AppButton
+                  variant="secondary"
+                  icon="library"
+                  :label="t('ui.hostPicker.browse')"
+                  @click="
+                    hostPathPicker = {
+                      title: t('ui.application.fields.gamePath.label'),
+                      type: 'executable',
+                      pickDirectory: true,
+                      initialPath: form.workingDir,
+                      pick: appendGamePath,
+                    }
+                  "
+                />
+              </div>
               <span class="vs-field__helper">{{ t('ui.application.fields.gamePath.help') }}</span>
             </label>
 
@@ -3462,7 +3530,7 @@ onBeforeUnmount(() => {
               <span v-else class="vs-field__label">
                 {{ t('ui.application.coverPicker.title') }}
               </span>
-              <div class="editor-cover-control">
+              <div class="editor-path-control">
                 <input
                   v-if="!isProviderLinked"
                   id="app-image-path"
@@ -3470,6 +3538,20 @@ onBeforeUnmount(() => {
                   class="vs-input vs-monospace"
                   type="text"
                   :placeholder="t('ui.application.fields.imagePath.placeholder')"
+                />
+                <AppButton
+                  v-if="!isProviderLinked"
+                  variant="secondary"
+                  icon="library"
+                  :label="t('ui.hostPicker.browse')"
+                  @click="
+                    hostPathPicker = {
+                      title: t('ui.application.fields.imagePath.label'),
+                      type: 'file',
+                      initialPath: form.imagePath,
+                      pick: (path) => (form.imagePath = path),
+                    }
+                  "
                 />
                 <AppButton
                   variant="secondary"
@@ -4722,6 +4804,15 @@ onBeforeUnmount(() => {
       </div>
     </form>
 
+    <HostPathPicker
+      v-if="hostPathPicker"
+      :title="hostPathPicker.title"
+      :type="hostPathPicker.type"
+      :pick-directory="hostPathPicker.pickDirectory"
+      :initial-path="hostPathPicker.initialPath"
+      @pick="hostPathPicker.pick"
+      @close="hostPathPicker = null"
+    />
     <AppEditCoverModal
       v-model:open="coverPickerOpen"
       v-model:query="coverSearchQuery"
@@ -4950,7 +5041,7 @@ onBeforeUnmount(() => {
 }
 
 .editor-name-control,
-.editor-cover-control,
+.editor-path-control,
 .editor-playnite-link,
 .framegen-health__heading,
 .framegen-health__row-title,
@@ -4968,12 +5059,14 @@ onBeforeUnmount(() => {
   flex: 1 1 14rem;
 }
 
-.editor-cover-control .vs-input {
+.editor-path-control .vs-input,
+.editor-path-control .vs-textarea {
   min-inline-size: 0;
   flex: 1;
 }
 
-.editor-cover-control {
+.editor-path-control {
+  align-items: flex-start;
   gap: var(--vs-space-8);
 }
 
@@ -5483,6 +5576,7 @@ onBeforeUnmount(() => {
 }
 
 .rtx-hdr__number {
+
   inline-size: 5.5rem;
   text-align: end;
 }
@@ -5575,7 +5669,6 @@ onBeforeUnmount(() => {
   font-size: var(--vs-type-size-control);
   line-height: var(--vs-type-line-height-control);
 }
-
 
 .application-overrides__catalog-tools {
   display: grid;
@@ -5716,6 +5809,7 @@ onBeforeUnmount(() => {
   background: var(--vs-color-bg-surface);
 }
 
+
 .application-overrides__active-groups {
   display: grid;
   border-block-start: var(--vs-border-width) solid var(--vs-color-border-subtle);
@@ -5809,7 +5903,6 @@ onBeforeUnmount(() => {
   font-size: var(--vs-type-size-control);
 }
 
-
 .editor-save-bar__actions {
   gap: var(--vs-space-8);
 }
@@ -5863,7 +5956,7 @@ onBeforeUnmount(() => {
   .editor-danger,
   .editor-save-bar,
   .editor-name-control,
-  .editor-cover-control,
+  .editor-path-control,
   .framegen-health__heading,
   .rtx-hdr__calibration-heading,
   .lossless-editor__group-heading {
@@ -5874,7 +5967,7 @@ onBeforeUnmount(() => {
   .editor-section__heading--actions .vs-button,
   .editor-danger .vs-button,
   .editor-name-control .vs-button,
-  .editor-cover-control .vs-button,
+  .editor-path-control .vs-button,
   .framegen-health__heading .vs-button {
     align-self: flex-start;
   }

@@ -122,7 +122,7 @@ export interface ServerApp {
   cmd?: string | string[];
   uuid?: string;
   'working-dir'?: string;
-  'game-path'?: string;
+  'game-path'?: string | string[];
   'image-path'?: string;
   'playnite-icon-path'?: string;
   'exclude-global-prep-cmd'?: boolean;
