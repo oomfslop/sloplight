@@ -13,7 +13,8 @@ use sdl3_sys::everything::*;
 use super::pacer::{PACER_MAX_OUTSTANDING_FRAMES, Pacer};
 use super::*;
 use crate::config::{Settings, VDS_FORCE_HARDWARE, VDS_FORCE_SOFTWARE};
-use crate::stats::VIDEO_STATS;
+use crate::overlay::{self, OverlayType};
+use crate::stats::{VIDEO_STATS, VideoStats};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
@@ -898,6 +899,7 @@ impl DecodeState {
             return DR_NEED_IDR;
         }
 
+        let mut overlay_text = None;
         {
             let mut stats = VIDEO_STATS.lock().unwrap();
             if self.last_frame_number == 0 {
@@ -912,8 +914,15 @@ impl DecodeState {
 
             // Flip stats windows roughly every second
             if LiGetMicroseconds() > stats.active.measurement_start_us + 1_000_000 {
-                // ponytail: the performance overlay (the last two windows as text) is
-                // updated here once the overlay is ported
+                // Update overlay stats if it's enabled
+                if overlay::is_enabled(OverlayType::Debug) {
+                    let mut last_two = VideoStats::default();
+                    stats.last.add_to(&mut last_two);
+                    stats.active.add_to(&mut last_two);
+                    let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
+                    overlay_text = Some(last_two.to_text(unsafe { (*self.format_choice).video_format }, width, height));
+                }
+
                 // Accumulate these values into the global stats, move this window into
                 // the last window slot and clear it for next window
                 let active = stats.active;
@@ -936,6 +945,9 @@ impl DecodeState {
             active.received_frames += 1;
             active.total_frames += 1;
             active.total_reassembly_time_us += du.enqueue_time_us - du.receive_time_us;
+        }
+        if let Some(text) = overlay_text {
+            overlay::update_text(OverlayType::Debug, &text);
         }
 
         self.buffer.clear();

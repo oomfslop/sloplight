@@ -914,6 +914,8 @@ impl Session {
         // Now that we're about to stream, any quit is expected unless it
         // comes from the connection termination callback
         UNEXPECTED_TERMINATION.store(false, Ordering::Relaxed);
+        // Toggle the stats overlay if requested by the user
+        crate::overlay::set_state(crate::overlay::OverlayType::Debug, settings.show_performance_overlay);
         std::thread::scope(|scope| self.run_event_loop(scope, window, &mut input));
 
         input.set_capture_active(false);

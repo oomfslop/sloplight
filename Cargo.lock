@@ -4942,6 +4942,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sdl3-ttf-sys"
+version = "0.7.2+SDL-ttf-3.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1af01a48820050da8beb1c38aa8b7f1dd4cd967d449a5d7a79a2b08a7392c312"
+dependencies = [
+ "pkg-config",
+ "sdl3-sys",
+ "vcpkg",
+]
+
+[[package]]
 name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5332,6 +5343,7 @@ version = "0.1.0"
 dependencies = [
  "block2 0.6.2",
  "deskwm",
+ "dispatch2",
  "ffmpeg-sys-next",
  "gamestream",
  "getrandom 0.2.17",
@@ -5355,6 +5367,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "opusic-sys",
  "sdl3-sys",
+ "sdl3-ttf-sys",
  "serde",
  "serde_json",
 ]

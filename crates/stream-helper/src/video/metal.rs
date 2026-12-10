@@ -21,6 +21,7 @@ use objc2_quartz_core::{
 use sdl3_sys::everything::*;
 
 use super::vt::{HdrMetadata, check_decoder_capabilities, is_apple_silicon};
+use crate::overlay::{self, OverlayType};
 use super::*;
 
 const MAX_VIDEO_PLANES: usize = 3;
@@ -76,8 +77,7 @@ pub struct MetalRenderer {
     state: Mutex<RenderState>,
     latest_unrendered_frame: Mutex<Option<Frame>>,
     frame_ready: Condvar,
-    // ponytail: the overlay manager isn't ported; once it is, it puts its BGRA surfaces
-    // here as managed textures (Debug, StatusUpdate, QuickMenu) and they are drawn over the video
+    /// Indexed by `OverlayType`
     overlays: Mutex<[Option<Retained<ProtocolObject<dyn MTLTexture>>>; 3]>,
 }
 
@@ -540,7 +540,8 @@ impl MetalRenderer {
                 // Bottom left
                 1 => (0.0, 0.0),
                 // Centered
-                _ => ((drawable_width - w) / 2.0, (drawable_height - h) / 2.0),
+                // Whole pixels, or the texture is sampled between texels and blurs
+                _ => (((drawable_width - w) / 2.0).floor(), ((drawable_height - h) / 2.0).floor()),
             };
             // Convert screen space to normalized device coordinates
             let verts = get_quad(
@@ -697,6 +698,35 @@ impl Renderer for MetalRenderer {
         let mut st = self.state.lock().unwrap();
         st.hdr = HdrMetadata::get(enabled);
         st.hdr_changed = true;
+    }
+
+    fn notify_overlay_updated(&self, kind: OverlayType) {
+        let texture = overlay::get_surface(kind).and_then(|surface| {
+            autoreleasepool(|_| {
+                // Create a texture to hold our pixel data
+                let desc = unsafe {
+                    MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                        MTLPixelFormat::BGRA8Unorm,
+                        surface.width,
+                        surface.height,
+                        false,
+                    )
+                };
+                desc.setCpuCacheMode(MTLCPUCacheMode::WriteCombined);
+                desc.setStorageMode(MTLStorageMode::Managed);
+                desc.setUsage(MTLTextureUsage::ShaderRead);
+                let texture = self.device.newTextureWithDescriptor(&desc)?;
+                // Load the pixel data into the new texture
+                let region = MTLRegion {
+                    origin: MTLOrigin { x: 0, y: 0, z: 0 },
+                    size: MTLSize { width: surface.width, height: surface.height, depth: 1 },
+                };
+                let pixels = NonNull::new(surface.pixels.as_ptr().cast_mut())?;
+                unsafe { texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, pixels.cast(), surface.pitch) };
+                Some(texture)
+            })
+        });
+        self.overlays.lock().unwrap()[kind as usize] = texture;
     }
 }
 

@@ -16,8 +16,8 @@
       }));
       cargoSrc = nixpkgs.lib.fileset.toSource {
         root = ./.;
-        # (the helper embeds the gamepad mappings the C++ client ships)
-        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ./client/app/SDL_GameControllerDB/gamecontrollerdb.txt ];
+        # (the helper embeds the gamepad mappings and the overlay font the C++ client ships)
+        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ./client/app/SDL_GameControllerDB/gamecontrollerdb.txt ./client/app/ModeSeven.ttf ];
       };
       cargoLock = {
         lockFile = ./Cargo.lock;
@@ -97,7 +97,7 @@
           inherit cargoLock;
           cargoBuildFlags = [ "-p" "stream-helper" ];
           nativeBuildInputs = [ pkgs.pkg-config pkgs.rustPlatform.bindgenHook ];
-          buildInputs = [ pkgs.sdl3 ffmpeg pkgs.libopus ]
+          buildInputs = [ pkgs.sdl3 pkgs.sdl3-ttf ffmpeg pkgs.libopus ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk_15 ];
           doCheck = false;
         };
