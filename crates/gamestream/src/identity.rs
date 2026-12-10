@@ -79,6 +79,14 @@ impl Identity {
         })
     }
 
+    pub fn from_pem(unique_id: &str, certificate_pem: &str, private_key_pem: &str) -> Result<Identity> {
+        Identity::from_stored(StoredIdentity {
+            unique_id: unique_id.into(),
+            certificate_pem: certificate_pem.into(),
+            private_key_pem: private_key_pem.into(),
+        })
+    }
+
     fn from_stored(stored: StoredIdentity) -> Result<Identity> {
         let cert_der = rustls_pemfile::certs(&mut stored.certificate_pem.as_bytes())
             .next()
