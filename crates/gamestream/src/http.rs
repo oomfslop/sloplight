@@ -249,6 +249,64 @@ impl NvHttp {
         Ok(resp.body)
     }
 
+    /// `launch`, or `resume` for the app already running; returns the RTSP
+    /// session URL when the host sends one (older hosts don't)
+    pub fn start_app(&self, resume: bool, request: &LaunchRequest) -> Result<Option<String>, HttpError> {
+        let resp = self.get_string(true, if resume { "resume" } else { "launch" }, &self.launch_arguments(request), LAUNCH_TIMEOUT)?;
+        log::info!("Launch response: {resp}");
+        xml::verify_status(&resp)?;
+        Ok(xml::get_string(&resp, "sessionUrl0").filter(|url| !url.is_empty()))
+    }
+
+    fn launch_arguments(&self, r: &LaunchRequest) -> String {
+        let is_gfe = !self.use_true_uid;
+        let fps = if r.fractional_fps > 0.0 && !is_gfe {
+            // Qt's fixed notation rounds exact ties up, Rust's rounds them to even
+            let exact = format!("{:.1100}", r.fractional_fps);
+            let tie = exact.find('.').is_some_and(|dot| exact[dot + 4..].trim_end_matches('0') == "5");
+            format!("{:.3}", if tie { r.fractional_fps.next_up() } else { r.fractional_fps })
+        } else {
+            // GFE falls back to 720p60 for an fps over 60, and 60 locks GFE 3.20.3 to 60 fps
+            (if r.fps > 60 && is_gfe { 0 } else { r.fps }).to_string()
+        };
+        let mut q = format!("appid={}", r.app_id);
+        if !r.app_uuid.is_empty() {
+            q.push_str(&format!("&appuuid={}", r.app_uuid));
+        }
+        if r.virtual_display {
+            q.push_str("&virtualDisplay=1");
+        }
+        if r.scale_factor > 0 && r.scale_factor != 100 {
+            q.push_str(&format!("&scaleFactor={}", r.scale_factor));
+        }
+        if r.vrr {
+            q.push_str("&clientVrrRequested=1");
+        }
+        if r.hide_cursor {
+            q.push_str("&hideCursor=1");
+        }
+        if r.desk {
+            q.push_str("&desk=1");
+        } else {
+            if r.efficient {
+                q.push_str("&efficient=1");
+            }
+            if r.quiet_idle {
+                q.push_str("&quiet=1");
+            }
+        }
+        let key_id = i32::from_be_bytes(r.remote_input_iv[..4].try_into().unwrap());
+        q.push_str(&format!("&mode={}x{}x{fps}&additionalStates=1&sops={}&rikey={}&rikeyid={key_id}", r.width, r.height, r.sops as i32, hex::encode(r.remote_input_key)));
+        if r.hdr {
+            q.push_str("&hdrMode=1&clientHdrCapVersion=0&clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1&clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0");
+        }
+        q.push_str(&format!(
+            "&localAudioPlayMode={}&continuousAudio=1&surroundAudioInfo={}&remoteControllersBitmap={}&gcmap={}&gcpersist={}{}",
+            r.local_audio as i32, r.surround_audio_info, r.gamepad_mask, r.gamepad_mask, r.persist_gamepads as i32, r.core_query
+        ));
+        q
+    }
+
     /// Sends `cancel` and verifies the game actually stopped. `keep_app` ends
     /// only the session, leaving the app running (see `Host::keep_app_on_cancel`).
     pub fn quit_app(&mut self, keep_app: bool) -> Result<(), HttpError> {
@@ -652,6 +710,94 @@ mod tests {
             Err(e) => println!("ERR {e:?}"),
         }
     }
+
+    /// Queries the C++ client (`moonlight stream-helper`) sent to a local listener
+    #[test]
+    fn launch_arguments_match_cpp_client() {
+        let launch = |gfe: bool, r: LaunchRequest| {
+            let identity = Identity::load_or_create(&std::env::temp_dir().join("gamestream-test-identity")).unwrap();
+            NvHttp::new(Address::new("127.0.0.1", 47989), 47984, None, !gfe, identity).launch_arguments(&r)
+        };
+        let key_iv = |key: &str, id: i32| {
+            let mut iv = [0u8; 16];
+            iv[..4].copy_from_slice(&id.to_be_bytes());
+            (hex::decode(key).unwrap().try_into().unwrap(), iv)
+        };
+        let base = LaunchRequest { app_id: 12345, width: 1920, height: 1080, fps: 120, sops: true, local_audio: true, core_query: "&corever=1".into(), ..LaunchRequest::default() };
+
+        let (remote_input_key, remote_input_iv) = key_iv("1292c98b277a2480335437851526ffb1", -660628054);
+        assert_eq!(
+            launch(false, LaunchRequest { app_uuid: "360AC3A5-4ECF-EA2E-6D8B-8E429BB853A4".into(), remote_input_key, remote_input_iv, surround_audio_info: 196610, ..base.clone() }),
+            "appid=12345&appuuid=360AC3A5-4ECF-EA2E-6D8B-8E429BB853A4&mode=1920x1080x120&additionalStates=1&sops=1&rikey=1292c98b277a2480335437851526ffb1&rikeyid=-660628054&localAudioPlayMode=1&continuousAudio=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
+        );
+
+        let (remote_input_key, remote_input_iv) = key_iv("5a69cf916ec78129d64ae7a6a6c7e82e", -288597943);
+        assert_eq!(
+            launch(false, LaunchRequest {
+                app_uuid: "360AC3A5-4ECF-EA2E-6D8B-8E429BB853A4".into(),
+                fractional_fps: 119.88,
+                remote_input_key,
+                remote_input_iv,
+                surround_audio_info: 4128774,
+                gamepad_mask: 1,
+                persist_gamepads: true,
+                virtual_display: true,
+                scale_factor: 150,
+                vrr: true,
+                hide_cursor: true,
+                efficient: true,
+                quiet_idle: true,
+                ..base.clone()
+            }),
+            "appid=12345&appuuid=360AC3A5-4ECF-EA2E-6D8B-8E429BB853A4&virtualDisplay=1&scaleFactor=150&clientVrrRequested=1&hideCursor=1&efficient=1&quiet=1&mode=1920x1080x119.880&additionalStates=1&sops=1&rikey=5a69cf916ec78129d64ae7a6a6c7e82e&rikeyid=-288597943&localAudioPlayMode=1&continuousAudio=1&surroundAudioInfo=4128774&remoteControllersBitmap=1&gcmap=1&gcpersist=1&corever=1"
+        );
+
+        let (remote_input_key, remote_input_iv) = key_iv("231339ac6195786bc94dbe87d7b6c534", -100900950);
+        assert_eq!(
+            launch(true, LaunchRequest { fractional_fps: 59.94, sops: false, remote_input_key, remote_input_iv, surround_audio_info: 104792072, ..base }),
+            "appid=12345&mode=1920x1080x0&additionalStates=1&sops=0&rikey=231339ac6195786bc94dbe87d7b6c534&rikeyid=-100900950&localAudioPlayMode=1&continuousAudio=1&surroundAudioInfo=104792072&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
+        );
+    }
+}
+
+/// What `start_app` asks the host for
+#[derive(Debug, Clone, Default)]
+pub struct LaunchRequest {
+    pub app_id: i32,
+    /// Apollo's app UUID, "" when the host lists none
+    pub app_uuid: String,
+    pub width: i32,
+    pub height: i32,
+    pub fps: i32,
+    /// A refresh rate with a fraction (59.94) that replaces `fps`; 0 for none. Not sent to GFE
+    pub fractional_fps: f64,
+    /// Let the host change its display mode and game settings
+    pub sops: bool,
+    pub remote_input_key: [u8; 16],
+    pub remote_input_iv: [u8; 16],
+    /// The client takes a 10-bit format (`VIDEO_FORMAT_MASK_10BIT`)
+    pub hdr: bool,
+    /// Keep playing audio on the host
+    pub local_audio: bool,
+    /// `SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION` of the stream's audio configuration
+    pub surround_audio_info: i32,
+    pub gamepad_mask: i32,
+    /// Keep the host's virtual gamepads after a disconnect
+    pub persist_gamepads: bool,
+    pub virtual_display: bool,
+    /// Host render scale in percent; 0 and 100 leave it alone
+    pub scale_factor: i32,
+    /// Vibeshine's VRR capture: a 1000 Hz virtual display, frames captured as the game presents them
+    pub vrr: bool,
+    pub hide_cursor: bool,
+    /// Sloplight server: stream this client's desk (opened with `open_desk` beforehand)
+    pub desk: bool,
+    /// Sloplight server, streams other than a desk: a quality ceiling on the encoder
+    pub efficient: bool,
+    /// Sloplight server, streams other than a desk: about a frame a second while nothing changes
+    pub quiet_idle: bool,
+    /// moonlight-common's `LiGetLaunchUrlQueryParameters()`
+    pub core_query: String,
 }
 
 /// How the host runs a desk (`open_desk`)
