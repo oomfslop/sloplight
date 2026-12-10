@@ -25,7 +25,15 @@
       };
     in
     {
-      packages = forAll (pkgs: rec {
+      packages = forAll (pkgs:
+        let
+          # Upstream's prebuilt FFmpeg carries the same patch: VideoToolbox decodes into
+          # OpenGL-compatible buffers otherwise, ~3 ms more per 4K frame on Apple silicon
+          ffmpeg = if pkgs.stdenv.hostPlatform.isDarwin
+            then pkgs.ffmpeg_8.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/ffmpeg_metal_vt.patch ]; doCheck = false; })
+            else pkgs.ffmpeg_8;
+        in
+        rec {
         # The desk windows of app-window streaming (Rust, crates/deskwm): a static
         # library the helper links on macOS.
         deskwm = pkgs.rustPlatform.buildRustPackage {
@@ -60,11 +68,7 @@
           '';
         };
         # Reuse the nixpkgs derivation (qmake + pkg-config, CONFIG+=disable-prebuilts)
-        moonlight-qt = (pkgs.moonlight-qt.override (pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
-          # Upstream's prebuilt FFmpeg carries the same patch: VideoToolbox decodes into
-          # OpenGL-compatible buffers otherwise, ~3 ms more per 4K frame on Apple silicon
-          ffmpeg_8 = pkgs.ffmpeg_8.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./nix/ffmpeg_metal_vt.patch ]; doCheck = false; });
-        })).overrideAttrs (old: {
+        moonlight-qt = (pkgs.moonlight-qt.override { ffmpeg_8 = ffmpeg; }).overrideAttrs (old: {
           version = "6.1.0-sloplight";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
@@ -83,6 +87,19 @@
           qmakeFlags = old.qmakeFlags ++ [ "COMMON_LIB=${moonlight-common}/lib/libmoonlight_common.a" ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "CONFIG+=disable-libplacebo" "DESKWM_LIB=${deskwm}/lib/libdeskwm.a" ];
         });
+        # The Rust streaming helper (crates/stream-helper), selected in the launcher
+        # with SLOPLIGHT_HELPER until it replaces the C++ one
+        stream-helper = pkgs.rustPlatform.buildRustPackage {
+          pname = "stream-helper";
+          version = "0.1.0";
+          src = cargoSrc;
+          inherit cargoLock;
+          cargoBuildFlags = [ "-p" "stream-helper" ];
+          nativeBuildInputs = [ pkgs.pkg-config pkgs.rustPlatform.bindgenHook ];
+          buildInputs = [ pkgs.sdl3 ffmpeg pkgs.libopus ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk_15 ];
+          doCheck = false;
+        };
         # The GPUI launcher. Built with cargoLock so no vendor hash is needed.
         sloplight = pkgs.rustPlatform.buildRustPackage {
           pname = "sloplight";
@@ -126,7 +143,7 @@
       #   cd client && qmake6 moonlight-qt.pro CONFIG+=disable-prebuilts && make -j$(nproc)
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${pkgs.system}.default ];
+          inputsFrom = [ self.packages.${pkgs.system}.default self.packages.${pkgs.system}.stream-helper ];
           packages = [ pkgs.qt6.qttools pkgs.cargo pkgs.rustc pkgs.rust-analyzer ];
           shellHook = ''
             export QT_PLUGIN_PATH=${pkgs.qt6.qtbase}/${pkgs.qt6.qtbase.qtPluginPrefix}:${pkgs.qt6.qtsvg}/${pkgs.qt6.qtbase.qtPluginPrefix}:${pkgs.qt6.qtdeclarative}/${pkgs.qt6.qtbase.qtPluginPrefix}

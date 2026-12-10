@@ -1,0 +1,140 @@
+use std::cell::Cell;
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::io::Write;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+use ffmpeg_sys_next::{av_log_format_line, av_log_get_level, av_log_set_callback, va_list};
+use sdl3_sys::everything::*;
+
+macro_rules! info {
+    ($($arg:tt)*) => { $crate::log::log_message(sdl3_sys::everything::SDL_LOG_PRIORITY_INFO, &format!($($arg)*)) };
+}
+
+macro_rules! warn {
+    ($($arg:tt)*) => { $crate::log::log_message(sdl3_sys::everything::SDL_LOG_PRIORITY_WARN, &format!($($arg)*)) };
+}
+
+macro_rules! error {
+    ($($arg:tt)*) => { $crate::log::log_message(sdl3_sys::everything::SDL_LOG_PRIORITY_ERROR, &format!($($arg)*)) };
+}
+
+struct Sink {
+    out: Box<dyn Write + Send>,
+    budget: Option<usize>,
+}
+
+static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
+static START: OnceLock<Instant> = OnceLock::new();
+
+pub fn init() {
+    START.get_or_init(Instant::now);
+    let sink = match open_log_file() {
+        Some((file, path)) => {
+            eprintln!("Redirecting log output to {path}");
+            Sink { out: Box::new(file), budget: Some(10 * 1024 * 1024) }
+        }
+        None => Sink { out: Box::new(std::io::stderr()), budget: None },
+    };
+    let _ = SINK.set(Mutex::new(sink));
+    unsafe {
+        SDL_SetLogOutputFunction(Some(write_sdl_message), std::ptr::null_mut());
+        av_log_set_callback(Some(write_ffmpeg_message));
+    }
+}
+
+fn open_log_file() -> Option<(std::fs::File, String)> {
+    if !cfg!(target_os = "macos") || cfg!(debug_assertions) {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+        let path = format!("/tmp/Moonlight-{secs}.log");
+        // /tmp is shared with other users: never open what someone else planted there
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).ok()?;
+        prune_old_logs();
+        Some((file, path))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
+fn prune_old_logs() {
+    let Ok(entries) = std::fs::read_dir("/tmp") else { return };
+    let mut logs: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("Moonlight-") && n.ends_with(".log")))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in logs.into_iter().skip(10) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn get_timestamp() -> String {
+    let secs = START.get().map(|s| s.elapsed().as_secs()).unwrap_or(0);
+    format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+}
+
+fn write_line(text: &str) {
+    let Some(sink) = SINK.get() else {
+        eprint!("{text}");
+        return;
+    };
+    let mut sink = sink.lock().unwrap_or_else(|e| e.into_inner());
+    let text = match sink.budget {
+        Some(0) => return,
+        Some(left) if left <= text.len() => {
+            sink.budget = Some(0);
+            "Log size limit reached!\n"
+        }
+        Some(left) => {
+            sink.budget = Some(left - text.len());
+            text
+        }
+        None => text,
+    };
+    let _ = sink.out.write_all(text.as_bytes());
+    let _ = sink.out.flush();
+}
+
+pub fn log_message(priority: SDL_LogPriority, text: &str) {
+    let text = CString::new(text.replace('\0', " ")).unwrap_or_default();
+    unsafe { SDL_LogMessage(SDL_LOG_CATEGORY_APPLICATION.0, priority, c"%s".as_ptr(), text.as_ptr()) };
+}
+
+unsafe extern "C" fn write_sdl_message(_: *mut c_void, category: c_int, priority: SDL_LogPriority, message: *const c_char) {
+    let priority = match priority {
+        SDL_LOG_PRIORITY_TRACE | SDL_LOG_PRIORITY_VERBOSE => "Verbose",
+        SDL_LOG_PRIORITY_DEBUG => "Debug",
+        SDL_LOG_PRIORITY_INFO => "Info",
+        SDL_LOG_PRIORITY_WARN => "Warn",
+        SDL_LOG_PRIORITY_ERROR => "Error",
+        SDL_LOG_PRIORITY_CRITICAL => "Critical",
+        _ => "Unknown",
+    };
+    let message = unsafe { CStr::from_ptr(message) }.to_string_lossy();
+    write_line(&format!("{} - SDL {priority} ({category}): {message}\n", get_timestamp()));
+}
+
+unsafe extern "C" fn write_ffmpeg_message(ptr: *mut c_void, level: c_int, fmt: *const c_char, args: va_list) {
+    thread_local!(static PRINT_PREFIX: Cell<c_int> = const { Cell::new(1) });
+    if level & 0xFF > unsafe { av_log_get_level() } {
+        return;
+    }
+    let mut line = [0 as c_char; 1024];
+    let mut print_prefix = PRINT_PREFIX.get();
+    // av_log_format_line() tells whether the *next* line needs the prefix
+    let prefix_this_line = print_prefix != 0;
+    unsafe { av_log_format_line(ptr, level, fmt, args, line.as_mut_ptr(), line.len() as c_int, &mut print_prefix) };
+    PRINT_PREFIX.set(print_prefix);
+    let text = unsafe { CStr::from_ptr(line.as_ptr()) }.to_string_lossy();
+    if prefix_this_line {
+        write_line(&format!("{} - FFmpeg: {text}", get_timestamp()));
+    } else {
+        write_line(&text);
+    }
+}
