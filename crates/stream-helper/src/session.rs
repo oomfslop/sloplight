@@ -19,7 +19,6 @@ use crate::video::present::Presenter;
 
 #[repr(i32)]
 pub enum UserEvent {
-    FrameReady,
     /// data1: a `Box<serde_json::Map>`
     AppWindowCommand,
     NetworkPathChanged,
@@ -195,7 +194,8 @@ impl Session {
     }
 
     fn get_availability(&self, video_format: c_int) -> Availability {
-        decode::get_availability(self.config.settings.video_decoder_selection, video_format)
+        let sc = &self.stream_config;
+        decode::get_availability(self.config.settings.video_decoder_selection, video_format, sc.width, sc.height, sc.fps)
     }
 
     fn initialize(&mut self) -> bool {
@@ -310,16 +310,15 @@ impl Session {
         // Video format is now locked in
         let format = self.formats.get_first();
         self.stream_config.supported_video_formats = format;
-        let selection = self.config.settings.video_decoder_selection;
-        let Some(capabilities) = decode::get_capabilities(selection, format) else {
+        let sc = &self.stream_config;
+        let Some(properties) = decode::get_decoder_properties(&self.config.settings, format, sc.width, sc.height, sc.fps) else {
             unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO) };
             return false;
         };
-        self.video_callbacks = decode::create_callbacks(selection, capabilities);
+        self.video_callbacks = decode::create_callbacks(properties.capabilities);
         self.audio_callbacks = audio::create_callbacks();
-        // Unmarked frames are presented as full range Rec. 601
-        self.stream_config.color_space = COLORSPACE_REC_601;
-        self.stream_config.color_range = COLOR_RANGE_FULL;
+        self.stream_config.color_space = properties.color_space;
+        self.stream_config.color_range = properties.color_range;
         true
     }
 
@@ -939,8 +938,7 @@ impl Session {
             warn!("Disabling V-sync because refresh rate limit exceeded");
             vsync = false;
         }
-        info!("V-sync {}", if vsync { "enabled" } else { "disabled" });
-        Presenter::new(window, vsync)
+        Presenter::new(window, vsync, &self.config.settings)
     }
 
     fn run_event_loop<'scope, 'env>(&'env self, scope: &'scope Scope<'scope, 'env>, window: *mut SDL_Window, input: &mut Input) {
@@ -986,13 +984,6 @@ impl Session {
                 }
                 SDL_EVENT_USER => {
                     match unsafe { event.user.code } {
-                        c if c == UserEvent::FrameReady as i32 => {
-                            if let Some(frame) = decode::take_frame()
-                                && let Some(presenter) = &mut presenter
-                            {
-                                presenter.render(frame);
-                            }
-                        }
                         c if c == UserEvent::AppWindowCommand as i32 => {
                             let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
                             crate::app_window::handle_command(&cmd);
@@ -1004,6 +995,9 @@ impl Session {
                                 _connecting = crate::connecting::show(window);
                             }
                             recreation_needed = false;
+                            if let Some(presenter) = &presenter {
+                                presenter.set_stream_suspended(true);
+                            }
                             reconnect = Some(scope.spawn(move || {
                                 LiStopConnection();
                                 let connected = self.connect(true);
@@ -1030,7 +1024,8 @@ impl Session {
                                 let mut reset: SDL_Event = unsafe { std::mem::zeroed() };
                                 reset.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
                                 unsafe { SDL_PushEvent(&mut reset) };
-                            } else {
+                            } else if let Some(presenter) = &presenter {
+                                presenter.set_stream_suspended(false);
                                 LiRequestIdrFrame();
                             }
                             for mut deferred in events_deferred_by_reconnect.drain(..) {
@@ -1285,6 +1280,7 @@ fn create_listener_callbacks() -> ConnectionListenerCallbacks {
     callbacks.set_controller_led = Some(gamepad::on_set_controller_led);
     callbacks.set_adaptive_triggers = Some(gamepad::on_set_adaptive_triggers);
     callbacks.host_cursor = Some(crate::input::on_host_cursor);
+    callbacks.set_hdr_mode = Some(decode::set_hdr_mode);
     callbacks
 }
 
