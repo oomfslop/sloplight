@@ -43,7 +43,7 @@ pub struct Pacer {
 
 impl Pacer {
     pub fn new(renderer: Arc<dyn Renderer>, window: *mut SDL_Window, max_video_fps: i32, enable_pacing: bool) -> Option<Pacer> {
-        let display_fps = get_display_refresh_rate(window);
+        let display_fps = crate::display::get_display_refresh_rate(window);
         if enable_pacing {
             info!("Frame pacing: target {display_fps} Hz with {max_video_fps} FPS stream");
         } else {
@@ -137,31 +137,4 @@ fn render_frame(shared: &Shared, mut frame: Frame, deferred_free: &mut Option<Fr
     if !dropped.is_empty() {
         VIDEO_STATS.lock().unwrap().active.pacer_dropped_frames += dropped.len() as u32;
     }
-}
-
-pub fn get_display_refresh_rate(window: *mut SDL_Window) -> i32 {
-    let mut display = unsafe { SDL_GetDisplayForWindow(window) };
-    if display.0 == 0 {
-        error!("Failed to get current display: {}", crate::session::get_sdl_error());
-        // Assume the primary display if it fails
-        display = unsafe { SDL_GetPrimaryDisplay() };
-    }
-    let fullscreen_mode = unsafe { SDL_GetWindowFullscreenMode(window) };
-    // Use the window display mode for full-screen exclusive mode, the current one for windowed and borderless
-    let mode = if !fullscreen_mode.is_null() && unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_FULLSCREEN != 0 {
-        fullscreen_mode
-    } else {
-        unsafe { SDL_GetCurrentDisplayMode(display) }
-    };
-    let Some(mode) = (unsafe { mode.as_ref() }) else {
-        error!("SDL_GetCurrentDisplayMode() failed: {}", crate::session::get_sdl_error());
-        // Assume 60 Hz
-        return 60;
-    };
-    // May be zero if undefined
-    if mode.refresh_rate == 0.0 {
-        warn!("Refresh rate unknown; assuming 60 Hz");
-        return 60;
-    }
-    mode.refresh_rate.round() as i32
 }

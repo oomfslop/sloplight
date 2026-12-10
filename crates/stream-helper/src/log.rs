@@ -37,10 +37,35 @@ pub fn init() {
         None => Sink { out: Box::new(std::io::stderr()), budget: None },
     };
     let _ = SINK.set(Mutex::new(sink));
+    let _ = ::log::set_logger(&LogBridge);
+    ::log::set_max_level(::log::LevelFilter::Debug);
     unsafe {
         SDL_SetLogOutputFunction(Some(write_sdl_message), std::ptr::null_mut());
         av_log_set_callback(Some(write_ffmpeg_message));
     }
+}
+
+struct LogBridge;
+
+impl ::log::Log for LogBridge {
+    // gamestream logs its requests at debug, where the C++ helper logs them at info
+    fn enabled(&self, metadata: &::log::Metadata) -> bool {
+        metadata.level() <= ::log::Level::Info || (metadata.level() == ::log::Level::Debug && metadata.target().starts_with("gamestream"))
+    }
+
+    fn log(&self, record: &::log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let priority = match record.level() {
+            ::log::Level::Error => SDL_LOG_PRIORITY_ERROR,
+            ::log::Level::Warn => SDL_LOG_PRIORITY_WARN,
+            _ => SDL_LOG_PRIORITY_INFO,
+        };
+        log_message(priority, &record.args().to_string());
+    }
+
+    fn flush(&self) {}
 }
 
 fn open_log_file() -> Option<(std::fs::File, String)> {
@@ -79,7 +104,33 @@ fn get_timestamp() -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
 }
 
+// Strip session encryption keys, IVs, and client certificate from the logs
+fn redact_secrets(text: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_number = |c: char| c.is_ascii_digit() || c == '-';
+    let secrets: [(&str, &dyn Fn(char) -> bool); 3] = [("&rikey=", &is_word), ("&rikeyid=", &is_number), ("&clientcert=", &is_word)];
+    let mut redacted = String::with_capacity(text.len());
+    let mut rest = text;
+    'scan: while let Some(c) = rest.chars().next() {
+        for (key, is_value) in secrets {
+            if let Some(value) = rest.strip_prefix(key) {
+                let len = value.find(|c| !is_value(c)).unwrap_or(value.len());
+                if len > 0 {
+                    redacted.push_str(key);
+                    redacted.push_str("REDACTED");
+                    rest = &value[len..];
+                    continue 'scan;
+                }
+            }
+        }
+        redacted.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    redacted
+}
+
 fn write_line(text: &str) {
+    let text = &redact_secrets(text);
     let Some(sink) = SINK.get() else {
         eprint!("{text}");
         return;

@@ -8,7 +8,7 @@ use ffmpeg_sys_next::*;
 use moonlight_common::*;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSView, NSWindow};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindow};
 use objc2_av_foundation::{
     AVLayerVideoGravityResizeAspect, AVQueuedSampleBufferRenderingStatus, AVSampleBufferDisplayLayer,
 };
@@ -23,7 +23,6 @@ use objc2_foundation::{NSNumber, NSPoint, NSString};
 use objc2_metal::MTLCreateSystemDefaultDevice;
 use sdl3_sys::everything::*;
 
-use super::metal::push_render_device_reset;
 use super::vt::{HdrMetadata, check_decoder_capabilities, is_apple_silicon};
 use super::*;
 
@@ -116,6 +115,8 @@ impl SampleLayerRenderer {
         let bounds = content_view.bounds();
         let view: Retained<VtView> = unsafe { msg_send![super(VtView::alloc(mtm).set_ivars(())), initWithFrame: bounds] };
         let view = Retained::into_super(view);
+        // The window's size and display changes don't recreate the renderer
+        view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
 
         let layer = unsafe { AVSampleBufferDisplayLayer::new() };
         layer.setBounds(view.bounds());

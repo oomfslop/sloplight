@@ -10,10 +10,9 @@ use ffmpeg_sys_next::*;
 use moonlight_common::*;
 use sdl3_sys::everything::*;
 
-use super::pacer::{PACER_MAX_OUTSTANDING_FRAMES, Pacer, get_display_refresh_rate};
+use super::pacer::{PACER_MAX_OUTSTANDING_FRAMES, Pacer};
 use super::*;
 use crate::config::{Settings, VDS_FORCE_HARDWARE, VDS_FORCE_SOFTWARE};
-use crate::session::{UserEvent, push_user_event};
 use crate::stats::VIDEO_STATS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,9 +41,9 @@ enum TestMode {
 }
 
 // The stream's decoder: created, replaced and destroyed on the main thread
-static DECODER: Mutex<Option<VideoDecoder>> = Mutex::new(None);
+pub(super) static DECODER: Mutex<Option<VideoDecoder>> = Mutex::new(None);
 // Format, width, height and frame rate from the connection's video setup
-static ACTIVE_VIDEO: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
+pub(super) static ACTIVE_VIDEO: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
 
 pub fn get_availability(vds: i32, video_format: i32, width: i32, height: i32, frame_rate: i32) -> Availability {
     let params = DecoderParams {
@@ -130,167 +129,7 @@ pub fn destroy_decoder() {
     drop(decoder);
 }
 
-pub struct VideoStream {
-    window: *mut SDL_Window,
-    vds: i32,
-    renderer: i32,
-    enable_vsync: bool,
-    frame_pacing: bool,
-    stream_fps: i32,
-    display: SDL_DisplayID,
-    flushing_window_events: u32,
-}
-
-impl VideoStream {
-    pub fn new(window: *mut SDL_Window, settings: &Settings, stream_fps: i32) -> VideoStream {
-        VideoStream {
-            window,
-            vds: settings.video_decoder_selection,
-            renderer: settings.renderer_selection,
-            enable_vsync: settings.enable_vsync,
-            frame_pacing: settings.frame_pacing,
-            stream_fps,
-            display: unsafe { SDL_GetDisplayForWindow(window) },
-            flushing_window_events: 0,
-        }
-    }
-
-    /// False when the decoder can't be recreated and the stream can't go on
-    pub fn handle_event(&mut self, event: &SDL_Event) -> bool {
-        let event_type = unsafe { event.r#type };
-        if event_type == SDL_EVENT_USER.0 && unsafe { event.user.code } == UserEvent::WindowEventBarrier as i32 {
-            self.flushing_window_events -= 1;
-            return true;
-        }
-        match SDL_EventType(event_type) {
-            SDL_EVENT_RENDER_DEVICE_RESET => {
-                warn!("Recreating renderer by internal request: {event_type}");
-                self.recreate_decoder()
-            }
-            // We want to recreate the decoder for resizes (full-screen toggles) and the initial shown event
-            SDL_EVENT_WINDOW_SHOWN | SDL_EVENT_WINDOW_RESIZED | SDL_EVENT_WINDOW_DISPLAY_CHANGED => {
-                let has_decoder = DECODER.lock().unwrap().is_some();
-                if has_decoder && event_type == SDL_EVENT_WINDOW_SHOWN.0 {
-                    return true;
-                }
-                self.handle_window_event(event, has_decoder)
-            }
-            _ => true,
-        }
-    }
-
-    fn handle_window_event(&mut self, event: &SDL_Event, has_decoder: bool) -> bool {
-        let window = unsafe { event.window };
-        if self.flushing_window_events > 0 {
-            // Ignore window events for renderer reset if flushing
-            info!("Dropping window event during flush: {} ({} {})", window.r#type.0, window.data1, window.data2);
-            return true;
-        }
-
-        // Allow the renderer to handle the state change without being recreated
-        if has_decoder {
-            let mut flags = 0;
-            if window.r#type == SDL_EVENT_WINDOW_RESIZED {
-                flags |= WINDOW_STATE_CHANGE_SIZE;
-            }
-            let display = unsafe { SDL_GetDisplayForWindow(self.window) };
-            let mut force_recreation = false;
-            if display != self.display {
-                flags |= WINDOW_STATE_CHANGE_DISPLAY;
-                // If the refresh rates have changed, we will need to go through the full
-                // decoder recreation path to ensure Pacer is switched to the new display
-                // and that we apply any V-Sync disablement rules that may be needed for
-                // this display.
-                let old_mode = unsafe { SDL_GetCurrentDisplayMode(self.display).as_ref() };
-                let new_mode = unsafe { SDL_GetCurrentDisplayMode(display).as_ref() };
-                if !old_mode.zip(new_mode).is_some_and(|(old, new)| old.refresh_rate == new.refresh_rate) {
-                    info!("Forcing renderer recreation due to refresh rate change between displays");
-                    force_recreation = true;
-                }
-            }
-            let handled = !force_recreation
-                && DECODER.lock().unwrap().as_ref().is_some_and(|decoder| decoder.renderer.notify_window_changed(flags));
-            if handled {
-                self.display = display;
-                return true;
-            }
-        }
-
-        info!("Recreating renderer for window event: {} ({} {})", window.r#type.0, window.data1, window.data2);
-        self.recreate_decoder()
-    }
-
-    fn recreate_decoder(&mut self) -> bool {
-        let mut decoder = DECODER.lock().unwrap();
-
-        // Destroy the old decoder
-        decoder.take();
-
-        // Insert a barrier to discard any additional window events
-        // that could cause the renderer to be and recreated again.
-        // We don't use SDL_FlushEvent() here because it could cause
-        // important events to be lost.
-        unsafe { SDL_PumpEvents() };
-        self.flushing_window_events += 1;
-        push_user_event(UserEvent::WindowEventBarrier, null_mut());
-
-        self.display = unsafe { SDL_GetDisplayForWindow(self.window) };
-
-        // Now that the old decoder is dead, flush any events it may
-        // have queued to reset itself (if this reset was the result
-        // of device loss or an internal error).
-        unsafe {
-            SDL_PumpEvents();
-            SDL_FlushEvent(SDL_EVENT_RENDER_DEVICE_RESET.0);
-        }
-
-        // If the stream exceeds the display refresh rate (plus some slack),
-        // forcefully disable V-sync to allow the stream to render faster
-        // than the display.
-        let display_hz = get_display_refresh_rate(self.window);
-        let mut enable_vsync = self.enable_vsync;
-        if display_hz + 5 < self.stream_fps {
-            warn!("Disabling V-sync because refresh rate limit exceeded");
-            enable_vsync = false;
-        }
-
-        // Choose a new decoder (hopefully the same one, but possibly
-        // not if a GPU was removed or something).
-        let (video_format, width, height, frame_rate) = *ACTIVE_VIDEO.lock().unwrap();
-        *decoder = choose_decoder(&DecoderParams {
-            window: self.window,
-            vds: self.vds,
-            renderer: self.renderer,
-            video_format,
-            width,
-            height,
-            frame_rate,
-            enable_vsync,
-            enable_frame_pacing: enable_vsync && self.frame_pacing,
-            test_only: false,
-        });
-        let Some(decoder) = decoder.as_ref() else {
-            error!("Failed to recreate decoder after reset");
-            return false;
-        };
-
-        // Request an IDR frame to complete the reset
-        LiRequestIdrFrame();
-
-        // Set HDR mode. We may miss the callback if we're in the middle
-        // of recreating our decoder at the time the HDR transition happens.
-        decoder.renderer.set_hdr_mode(LiGetCurrentHostDisplayHdrMode());
-        true
-    }
-}
-
-impl Drop for VideoStream {
-    fn drop(&mut self) {
-        destroy_decoder();
-    }
-}
-
-fn choose_decoder(params: &DecoderParams) -> Option<VideoDecoder> {
+pub(super) fn choose_decoder(params: &DecoderParams) -> Option<VideoDecoder> {
     info!("V-sync {}", if params.enable_vsync { "enabled" } else { "disabled" });
     let decoder = VideoDecoder::initialize(params);
     match decoder {
@@ -951,9 +790,7 @@ impl DecodeState {
         self.consecutive_failed_decodes += 1;
         if self.consecutive_failed_decodes == 20 {
             error!("Resetting decoder due to consistent failure");
-            let mut event: SDL_Event = unsafe { std::mem::zeroed() };
-            event.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
-            unsafe { SDL_PushEvent(&mut event) };
+            push_render_device_reset();
             // Don't consume any additional data
             quit.store(true, Ordering::Relaxed);
         }
@@ -1260,21 +1097,59 @@ impl VideoDecoder {
             state.needs_sps_fixup = true;
         }
 
-        let pacer = Arc::new(Pacer::new(decoder.renderer.clone(), params.window, params.frame_rate, params.enable_frame_pacing)?);
-        decoder.pacer = Some(pacer.clone());
+        decoder.pacer =
+            Some(Arc::new(Pacer::new(decoder.renderer.clone(), params.window, params.frame_rate, params.enable_frame_pacing)?));
 
         // Only create the decoder thread when instantiating the decoder for real. It will use APIs from
         // moonlight-common that can only be legally called with an established connection.
-        let quit = decoder.quit.clone();
-        match std::thread::Builder::new().name("FFDecoder".into()).spawn(move || state.run(pacer, quit)) {
-            Ok(thread) => decoder.thread = Some(thread),
-            Err(e) => {
-                error!("Failed to create decoder thread: {e}");
-                return None;
-            }
+        if !decoder.start_decoder_thread(state) {
+            return None;
         }
         info!("Renderer '{}' chosen", decoder.renderer.get_type().get_name());
         Some(decoder)
+    }
+
+    fn start_decoder_thread(&mut self, state: DecodeState) -> bool {
+        let (Some(pacer), quit) = (self.pacer.clone(), self.quit.clone()) else { return false };
+        match std::thread::Builder::new().name("FFDecoder".into()).spawn(move || state.run(pacer, quit)) {
+            Ok(thread) => {
+                self.thread = Some(thread);
+                true
+            }
+            Err(e) => {
+                error!("Failed to create decoder thread: {e}");
+                false
+            }
+        }
+    }
+
+    fn stop_decoder_thread(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.quit.store(true, Ordering::Relaxed);
+            LiWakeWaitForVideoFrame();
+            self.state = thread.join().ok();
+            self.quit.store(false, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn set_stream_suspended(&mut self, suspended: bool) {
+        if suspended {
+            self.stop_decoder_thread();
+            if let Some(state) = &mut self.state {
+                unsafe { avcodec_flush_buffers(state.ctx) };
+                state.frames_in = 0;
+                state.frames_out = 0;
+                // The new connection numbers its frames from the start again
+                state.last_frame_number = 0;
+                state.frame_info.clear();
+            }
+        } else if self.thread.is_none() && !self.state.take().is_some_and(|state| self.start_decoder_thread(state)) {
+            push_render_device_reset();
+        }
+    }
+
+    pub(super) fn set_hdr_mode(&self, enabled: bool) {
+        self.renderer.set_hdr_mode(enabled);
     }
 
     fn is_hardware_accelerated(&self) -> bool {
@@ -1318,11 +1193,7 @@ impl Drop for VideoDecoder {
     fn drop(&mut self) {
         // Terminate the decoder thread before doing anything else.
         // It might be touching things we're about to free.
-        if let Some(thread) = self.thread.take() {
-            self.quit.store(true, Ordering::Relaxed);
-            LiWakeWaitForVideoFrame();
-            self.state = thread.join().ok();
-        }
+        self.stop_decoder_thread();
         // The pacer may be holding frames from the codec context
         self.pacer.take();
         self.state.take();

@@ -698,11 +698,6 @@ impl Renderer for MetalRenderer {
         st.hdr = HdrMetadata::get(enabled);
         st.hdr_changed = true;
     }
-
-    fn notify_window_changed(&self, flags: u32) -> bool {
-        // We can always handle size and monitor changes
-        flags & !(WINDOW_STATE_CHANGE_SIZE | WINDOW_STATE_CHANGE_DISPLAY) == 0
-    }
 }
 
 impl Drop for MetalRenderer {
@@ -743,12 +738,6 @@ impl DisplayLinkDelegate {
         let this = Self::alloc().set_ivars(renderer);
         unsafe { msg_send![super(this), init] }
     }
-}
-
-pub fn push_render_device_reset() {
-    let mut event: SDL_Event = unsafe { std::mem::zeroed() };
-    event.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
-    unsafe { SDL_PushEvent(&mut event) };
 }
 
 fn get_quad(x: f32, y: f32, w: f32, h: f32) -> [Vertex; 4] {

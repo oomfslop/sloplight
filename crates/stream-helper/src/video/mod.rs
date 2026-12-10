@@ -1,4 +1,5 @@
 pub mod decode;
+pub mod present;
 #[cfg(target_os = "macos")]
 mod metal;
 mod pacer;
@@ -16,13 +17,10 @@ use std::ops::{Deref, DerefMut};
 
 use ffmpeg_sys_next::*;
 use moonlight_common::*;
-use sdl3_sys::everything::SDL_Window;
+use sdl3_sys::everything::*;
 
 pub const RS_PROBE_ONLY: i32 = -1;
 pub const RS_AVSBDL: i32 = 3;
-
-pub const WINDOW_STATE_CHANGE_SIZE: u32 = 0x01;
-pub const WINDOW_STATE_CHANGE_DISPLAY: u32 = 0x02;
 
 pub struct DecoderParams {
     pub window: *mut SDL_Window,
@@ -86,10 +84,6 @@ pub trait Renderer: Send + Sync {
         get_preferred_pixel_format(video_format) == format
     }
     fn set_hdr_mode(&self, enabled: bool);
-    /// Whether the renderer handles the change (WINDOW_STATE_CHANGE_*) without being recreated
-    fn notify_window_changed(&self, _flags: u32) -> bool {
-        false
-    }
 }
 
 pub fn get_preferred_pixel_format(video_format: i32) -> AVPixelFormat {
@@ -163,4 +157,11 @@ impl Drop for Frame {
     fn drop(&mut self) {
         unsafe { av_frame_free(&mut self.0) };
     }
+}
+
+/// Asks the main thread to recreate the decoder and renderer
+pub fn push_render_device_reset() {
+    let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+    event.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
+    unsafe { SDL_PushEvent(&mut event) };
 }
