@@ -1045,6 +1045,7 @@ fn parse_host_cursor(payload: &[u8]) -> Option<HostCursor> {
         let pixels = cursor.width as usize * cursor.height as usize;
         if pixels == 0
             || pixels > 16000
+            || cursor.scale_shift > 8
             || payload.len() != STATE_SIZE + IMAGE_HEADER_SIZE + pixels * 4
         {
             return None;

@@ -485,7 +485,7 @@ impl MetalRenderer {
         let height = shift(frame.height, desc.log2_chroma_h) as usize;
 
         // Recreate the texture if the plane size changes
-        let slot = &mut st.sw_textures[plane];
+        let slot = st.sw_textures.get_mut(plane)?;
         if slot.as_ref().is_some_and(|t| t.width() != width || t.height() != height) {
             *slot = None;
         }

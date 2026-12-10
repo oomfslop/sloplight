@@ -380,7 +380,7 @@ impl NvHttp {
 
     /// PNG bytes of a host window's icon.
     pub fn get_window_icon(&self, hwnd: &str) -> Result<Vec<u8>, HttpError> {
-        let resp = self.request(true, "actions/window-icon", &format!("hwnd={hwnd}"), REQUEST_TIMEOUT, None)?;
+        let resp = self.request(true, "actions/window-icon", &format!("hwnd={hwnd}"), Duration::from_millis(3000), None)?;
         Ok(resp.body)
     }
 
@@ -415,7 +415,7 @@ impl NvHttp {
     /// Act on a host window: activate, move (x,y), resize (w,h), minimize, restore, maximize, close,
     /// adopt (onto the desk at desk-relative x,y; moves it when already there), release.
     pub fn window_action(&self, hwnd: &str, op: &str, x: i32, y: i32, w: i32, h: i32) -> Result<(), HttpError> {
-        self.request(true, "actions/window", &format!("hwnd={hwnd}&op={op}&x={x}&y={y}&w={w}&h={h}"), REQUEST_TIMEOUT, Some(("text/plain", b"")))?;
+        self.request(true, "actions/window", &format!("hwnd={hwnd}&op={op}&x={x}&y={y}&w={w}&h={h}"), Duration::from_millis(2000), Some(("text/plain", b"")))?;
         Ok(())
     }
 
@@ -554,11 +554,15 @@ impl NvHttp {
             if https {
                 let mut tls = self.wrap_tls(stream)?;
                 write_all(&mut tls, req.as_bytes(), post.map(|p| p.1)).map_err(map_tls_io)?;
-                read_to_end(&mut tls, read_timeout.is_some()).map_err(map_tls_io)?
+                let mut raw = Vec::new();
+                read_response(&mut tls, read_timeout, &mut raw).map_err(map_tls_io)?;
+                raw
             } else {
                 let mut s = stream;
                 write_all(&mut s, req.as_bytes(), post.map(|p| p.1)).map_err(map_io)?;
-                read_to_end(&mut s, read_timeout.is_some()).map_err(map_io)?
+                let mut raw = Vec::new();
+                read_response(&mut s, read_timeout, &mut raw).map_err(map_io)?;
+                raw
             }
         };
 
@@ -605,8 +609,9 @@ impl NvHttp {
         let read_timeout = get_read_timeout();
         tls.sock.set_read_timeout(read_timeout).ok();
         let timed_out = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
-        match write_all(&mut tls, head, body).and_then(|()| read_to_end(&mut tls, read_timeout.is_some())) {
-            Ok(raw) if !raw.is_empty() => {
+        let mut raw = Vec::new();
+        match write_all(&mut tls, head, body).and_then(|()| read_response(&mut tls, read_timeout, &mut raw)) {
+            Ok(()) if !raw.is_empty() => {
                 let closes = parse_response(&raw).is_ok_and(|(_, headers, _)| {
                     headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close"))
                 });
@@ -616,9 +621,9 @@ impl NvHttp {
                 Ok(raw)
             }
             // The host closed the idle connection meanwhile: once more on a new one
-            Ok(_) if reused => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
-            Err(e) if reused && !timed_out(&e) => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
-            Ok(_) => Err(HttpError::Network("empty HTTP response".into())),
+            Ok(()) if reused => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
+            Err(e) if reused && raw.is_empty() && !timed_out(&e) => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
+            Ok(()) => Err(HttpError::Network("empty HTTP response".into())),
             Err(e) => Err(map_tls_io(e)),
         }
     }
@@ -673,31 +678,32 @@ fn write_all<W: Write>(w: &mut W, head: &[u8], body: Option<&[u8]>) -> std::io::
     w.flush()
 }
 
-fn read_to_end<R: Read>(r: &mut R, has_timeout: bool) -> std::io::Result<Vec<u8>> {
-    let mut buf = Vec::with_capacity(4096);
+fn read_response<R: Read>(r: &mut R, timeout: Option<Duration>, buf: &mut Vec<u8>) -> std::io::Result<()> {
+    let start = Instant::now();
     let mut chunk = [0u8; 8192];
     loop {
         match r.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
-                if response_complete(&buf) {
+                if response_complete(buf) {
                     break;
+                }
+                if buf.len() > 64 * 1024 * 1024 {
+                    return Err(std::io::Error::other("the response is too large"));
+                }
+                if timeout.is_some_and(|t| start.elapsed() > t) {
+                    return Err(std::io::ErrorKind::TimedOut.into());
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             // rustls close_notify is sometimes missing; a clean TCP close is fine
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !buf.is_empty() => break,
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted && !buf.is_empty() => break,
-            Err(e) => {
-                if has_timeout && (e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut) && response_complete(&buf) {
-                    break;
-                }
-                return Err(e);
-            }
+            Err(e) => return Err(e),
         }
     }
-    Ok(buf)
+    Ok(())
 }
 
 /// True when `raw` holds a full response (headers plus Content-Length body or
@@ -721,7 +727,7 @@ fn response_complete(raw: &[u8]) -> bool {
     if let Some(len) = content_length {
         body.len() >= len
     } else if chunked {
-        body.ends_with(b"0\r\n\r\n")
+        read_chunks(body, |_| {})
     } else {
         false
     }
@@ -759,7 +765,9 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8>), H
     }
     let body = &raw[header_len..];
     let body = if chunked {
-        decode_chunked(body)
+        let mut decoded = Vec::with_capacity(body.len());
+        read_chunks(body, |chunk| decoded.extend_from_slice(chunk));
+        decoded
     } else if let Some(len) = content_length {
         body[..body.len().min(len)].to_vec()
     } else {
@@ -769,19 +777,25 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8>), H
     Ok((status, headers, body))
 }
 
-fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(body.len());
+/// Returns whether the body holds its terminating chunk
+fn read_chunks(mut body: &[u8], mut on_chunk: impl FnMut(&[u8])) -> bool {
     while let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") {
-        let size_str = std::str::from_utf8(&body[..line_end]).unwrap_or("0");
-        let size = usize::from_str_radix(size_str.split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
-        body = &body[line_end + 2..];
-        if size == 0 || body.len() < size {
-            break;
+        let size = std::str::from_utf8(&body[..line_end])
+            .ok()
+            .and_then(|line| usize::from_str_radix(line.split(';').next()?.trim(), 16).ok());
+        let Some(size) = size else { return false };
+        if size == 0 {
+            let trailer = &body[line_end..];
+            return trailer.windows(4).any(|w| w == b"\r\n\r\n");
         }
-        out.extend_from_slice(&body[..size]);
+        body = &body[line_end + 2..];
+        if body.len() < size {
+            return false;
+        }
+        on_chunk(&body[..size]);
         body = body.get(size + 2..).unwrap_or(&[]);
     }
-    out
+    false
 }
 
 fn connect(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, HttpError> {

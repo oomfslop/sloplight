@@ -864,6 +864,24 @@ impl DecodeState {
             unsafe { av_frame_apply_cropping(frame.as_ptr(), 0) };
         }
 
+        // FFmpeg passes color metadata through from the bitstream even when its enums
+        // don't define the value, and a Rust enum must never hold such a value
+        unsafe {
+            let raw = frame.as_ptr();
+            let primaries = (&raw mut (*raw).color_primaries).cast::<c_int>();
+            if !matches!(*primaries, 0..=12 | 22) {
+                *primaries = AVColorPrimaries::AVCOL_PRI_UNSPECIFIED as c_int;
+            }
+            let trc = (&raw mut (*raw).color_trc).cast::<c_int>();
+            if !matches!(*trc, 0..=18) {
+                *trc = AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED as c_int;
+            }
+            let colorspace = (&raw mut (*raw).colorspace).cast::<c_int>();
+            if !matches!(*colorspace, 0..=17) {
+                *colorspace = AVColorSpace::AVCOL_SPC_UNSPECIFIED as c_int;
+            }
+        }
+
         // Some decoders don't propagate color metadata from the bitstream,
         // so we will try to guess it here if it was unset.
         if frame.color_range == AVColorRange::AVCOL_RANGE_UNSPECIFIED {
@@ -957,7 +975,8 @@ impl DecodeState {
                     let mut last_two = VideoStats::default();
                     stats.last.add_to(&mut last_two);
                     stats.active.add_to(&mut last_two);
-                    let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
+                    let (width, height) =
+                        unsafe { self.ctx.as_ref() }.map_or((self.original_width, self.original_height), |ctx| (ctx.width, ctx.height));
                     overlay_text = Some(last_two.to_text(unsafe { (*self.format_choice).video_format }, width, height));
                 }
 

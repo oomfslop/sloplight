@@ -25,5 +25,12 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     session::block_termination_signals();
     log::init();
+    // A panicked worker thread would leave the stream frozen. Not abort(): the launcher
+    // only reports a crash that has an exit code
+    let report_panic = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report_panic(info);
+        unsafe { libc::_exit(101) };
+    }));
     contract::run()
 }

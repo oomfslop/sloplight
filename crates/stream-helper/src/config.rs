@@ -25,8 +25,8 @@ pub struct HelperConfig {
     pub app: App,
     pub settings: Settings,
     pub display_origin: Option<[i32; 2]>,
-    pub max_duration_ms: u32,
-    pub test_input_period_ms: u32,
+    pub max_duration_ms: u64,
+    pub test_input_period_ms: u64,
     pub test_window: Option<[i32; 4]>,
     pub app_window: Option<AppWindow>,
 }

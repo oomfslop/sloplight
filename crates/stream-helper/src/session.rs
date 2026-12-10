@@ -790,12 +790,12 @@ impl Session {
     fn start_test_timers(&mut self) {
         let (max_ms, input_ms) = (self.config.max_duration_ms, self.config.test_input_period_ms);
         if max_ms > 0 {
-            self.timers.push(unsafe { SDL_AddTimer(max_ms, Some(end_stream_timer), null_mut()) });
+            self.timers.push(unsafe { SDL_AddTimer(max_ms.min(u32::MAX.into()) as u32, Some(end_stream_timer), null_mut()) });
         }
         // End-to-end input test: send a relative mouse move every N ms and report
         // the wall-clock send time so a host-side probe can measure input latency.
         if input_ms > 0 {
-            self.timers.push(unsafe { SDL_AddTimer(input_ms, Some(send_test_input_timer), null_mut()) });
+            self.timers.push(unsafe { SDL_AddTimer(input_ms.min(u32::MAX.into()) as u32, Some(send_test_input_timer), null_mut()) });
         }
     }
 

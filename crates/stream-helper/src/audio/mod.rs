@@ -175,7 +175,8 @@ unsafe extern "C" fn decode_and_play_sample(data: *mut c_char, length: c_int) {
         return;
     }
     if let Some(output) = playback.output.as_mut() {
-        let sample = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length as usize) };
+        // No data asks Opus to conceal a lost packet
+        let sample = if data.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length as usize) } };
         if !output.play(sample) {
             warn!("Reinitializing audio renderer after failure");
             playback.output = None;
