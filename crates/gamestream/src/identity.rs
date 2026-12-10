@@ -54,6 +54,10 @@ impl Identity {
         Ok(Arc::new(Identity::from_stored(stored)?))
     }
 
+    pub fn from_pem(unique_id: String, certificate_pem: String, private_key_pem: String) -> Result<Arc<Identity>> {
+        Ok(Arc::new(Identity::from_stored(StoredIdentity { unique_id, certificate_pem, private_key_pem })?))
+    }
+
     fn generate() -> Result<StoredIdentity> {
         let mut rng = rand::thread_rng();
         let key = RsaPrivateKey::new(&mut rng, 2048).context("RSA key generation failed")?;

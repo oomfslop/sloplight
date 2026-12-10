@@ -45,6 +45,10 @@ pub fn verify_status(xml: &str) -> Result<(), HttpError> {
         return Ok(());
     }
     let mut message = root.attribute("status_message").unwrap_or("").to_string();
+    // 401 is expected for unpaired PCs when we fetch serverinfo over HTTPS
+    if code != 401 {
+        log::warn!("Request failed: {code} {message}");
+    }
     let mut code = code;
     if code == -1 && message == "Invalid" {
         // Audio capture error that GFE doesn't describe

@@ -3,9 +3,12 @@ mod log;
 mod app_window;
 mod audio;
 mod config;
+#[cfg(target_os = "macos")]
+mod connecting;
 mod contract;
+mod display;
 mod input;
-mod launch;
+mod network;
 mod overlay;
 mod session;
 mod stats;
