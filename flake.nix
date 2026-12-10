@@ -16,7 +16,8 @@
       }));
       cargoSrc = nixpkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ];
+        # (the helper embeds the gamepad mappings the C++ client ships)
+        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ./client/app/SDL_GameControllerDB/gamecontrollerdb.txt ];
       };
       cargoLock = {
         lockFile = ./Cargo.lock;

@@ -26,6 +26,8 @@ pub enum UserEvent {
     /// data1: non-null when the stream reconnected
     Reconnected,
     FlushWindowEventBarrier,
+    /// data1: a `Box<input::InputEvent>`
+    Input,
     ToggleFullscreen,
 }
 
@@ -86,6 +88,8 @@ static UNEXPECTED_TERMINATION: AtomicBool = AtomicBool::new(true);
 static CONNECTION_WARNINGS: AtomicBool = AtomicBool::new(true);
 static STREAM_BITRATE: AtomicI32 = AtomicI32::new(0);
 static NETWORK_PATH_CHANGED: AtomicBool = AtomicBool::new(false);
+/// The user asked to quit the host app along with the stream
+pub static QUIT_APP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 struct VideoFormats(Vec<c_int>);
 
@@ -589,9 +593,7 @@ impl Session {
     }
 
     fn start(mut self) {
-        if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
-            warn!("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: {}", get_sdl_error());
-        }
+        gamepad::init_subsystems(&self.config.settings);
         CONNECTION_WARNINGS.store(self.config.settings.connection_warnings, Ordering::Relaxed);
         if self.config.app_window.is_some() {
             contract::start_stdin_command_reader();
@@ -626,12 +628,13 @@ impl Session {
             unsafe { SDL_RemoveTimer(timer) };
         }
         decode::destroy_decoder();
-        unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) };
+        unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK) };
 
         // Only quit the running app if our session terminated gracefully
         let network_path_changed = NETWORK_PATH_CHANGED.load(Ordering::Relaxed);
         let quit_app =
-            !UNEXPECTED_TERMINATION.load(Ordering::Relaxed) && !network_path_changed && self.config.settings.quit_app_after;
+            !UNEXPECTED_TERMINATION.load(Ordering::Relaxed) && !network_path_changed
+            && (self.config.settings.quit_app_after || QUIT_APP_REQUESTED.load(Ordering::Relaxed));
         let finish = || {
             if network_path_changed {
                 emit(Event::NetworkPathChanged);
@@ -886,7 +889,7 @@ impl Session {
         }
 
         let settings = &self.config.settings;
-        let mut input = Input::new(settings, window);
+        let mut input = Input::new(&self.config, self.http.clone(), self.stream_config.width, self.stream_config.height, window);
 
         // Update the window display mode based on our current monitor
         // for if/when we enter full-screen mode.
@@ -1035,7 +1038,13 @@ impl Session {
                             }
                         }
                         c if c == UserEvent::FlushWindowEventBarrier as i32 => flushing_window_events -= 1,
-                        c if c == UserEvent::ToggleFullscreen as i32 => self.toggle_full_screen(window, &mut presenter),
+                        c if c == UserEvent::ToggleFullscreen as i32 => {
+                            self.toggle_full_screen(window, &mut presenter);
+                            input.update_window_grabs();
+                        }
+                        c if c == UserEvent::Input as i32 => {
+                            input.handle_input_event(*unsafe { Box::from_raw(event.user.data1.cast()) });
+                        }
                         _ => {}
                     }
                     false
@@ -1062,6 +1071,7 @@ impl Session {
                             if settings.mute_on_focus_loss {
                                 audio::MUTED.store(false, Ordering::Relaxed);
                             }
+                            input.notify_focus_gained();
                         }
                         _ => input.handle_event(&event),
                     }
@@ -1269,6 +1279,12 @@ fn create_listener_callbacks() -> ConnectionListenerCallbacks {
     callbacks.connection_terminated = Some(on_connection_terminated);
     callbacks.log_message = Some(log_connection_message);
     callbacks.connection_status_update = Some(on_connection_status_update);
+    callbacks.rumble = Some(gamepad::on_rumble);
+    callbacks.rumble_triggers = Some(gamepad::on_rumble_triggers);
+    callbacks.set_motion_event_state = Some(gamepad::on_set_motion_event_state);
+    callbacks.set_controller_led = Some(gamepad::on_set_controller_led);
+    callbacks.set_adaptive_triggers = Some(gamepad::on_set_adaptive_triggers);
+    callbacks.host_cursor = Some(crate::input::on_host_cursor);
     callbacks
 }
 
@@ -1355,7 +1371,8 @@ unsafe extern "C" fn log_connection_message(format: *const c_char, args: ...) {
 
 unsafe extern "C" fn on_connection_status_update(status: c_int) {
     info!("Connection status update: {status}");
-    if !CONNECTION_WARNINGS.load(Ordering::Relaxed) {
+    // Don't display the overlay if mouse emulation is already using it
+    if !CONNECTION_WARNINGS.load(Ordering::Relaxed) || gamepad::is_mouse_emulation_active() {
         return;
     }
     match status {

@@ -83,6 +83,7 @@ impl Identity {
         })
     }
 
+
     fn from_stored(stored: StoredIdentity) -> Result<Identity> {
         let cert_der = rustls_pemfile::certs(&mut stored.certificate_pem.as_bytes())
             .next()

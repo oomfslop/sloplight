@@ -26,6 +26,7 @@ pub const FAST_FAIL_TIMEOUT: Duration = Duration::from_millis(2000);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_millis(5000);
 pub const LAUNCH_TIMEOUT: Duration = Duration::from_millis(120_000);
 pub const QUIT_TIMEOUT: Duration = Duration::from_millis(30_000);
+pub const CLIPBOARD_FORMATS_TIMEOUT: Duration = Duration::from_millis(30_000);
 
 #[derive(Debug, Clone)]
 pub enum HttpError {
@@ -159,7 +160,14 @@ pub struct NvHttp {
 
 pub struct Response {
     pub status: u16,
+    pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn get_header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
 }
 
 impl NvHttp {
@@ -410,6 +418,43 @@ impl NvHttp {
         Ok(())
     }
 
+    /// Sloplight host: every clipboard format, nothing while the host clipboard
+    /// sequence still equals `since`. Hosts without formats (Apollo) answer 400.
+    pub fn get_clipboard_formats(&self, since: &str) -> Result<HostClipboard, HttpError> {
+        let resp = self.request(true, "actions/clipboard", &format!("type=formats&since={since}"), CLIPBOARD_FORMATS_TIMEOUT, None)?;
+        let sequence = resp.get_header("X-Clipboard-Sequence").unwrap_or_default().to_string();
+        let mut formats = Vec::new();
+        let mut body = resp.body.as_slice();
+        while !body.is_empty() {
+            let (Some(kind), Some(data)) = (read_byte_array(&mut body), read_byte_array(&mut body)) else {
+                return Err(HttpError::Network("Malformed clipboard formats".into()));
+            };
+            formats.push((String::from_utf8_lossy(&kind).into_owned(), data));
+        }
+        Ok(HostClipboard { sequence, unchanged: resp.status == 204, formats })
+    }
+
+    /// Returns the host clipboard sequence afterwards
+    pub fn set_clipboard_formats(&self, formats: &[(String, Vec<u8>)]) -> Result<String, HttpError> {
+        let mut body = Vec::new();
+        for (kind, data) in formats {
+            for bytes in [kind.as_bytes(), data] {
+                body.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+                body.extend_from_slice(bytes);
+            }
+        }
+        let resp = self.request(true, "actions/clipboard", "type=formats", CLIPBOARD_FORMATS_TIMEOUT, Some(("application/octet-stream", &body)))?;
+        Ok(resp.get_header("X-Clipboard-Sequence").unwrap_or_default().to_string())
+    }
+
+    /// Sloplight host: type in this language's layout
+    pub fn set_keyboard_language(&self, language: &str) -> Result<(), HttpError> {
+        const UNRESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+        let q = format!("lang={}", percent_encoding::utf8_percent_encode(language, UNRESERVED));
+        self.request(true, "actions/keyboard-language", &q, Duration::from_millis(3000), Some(("text/plain", b"")))?;
+        Ok(())
+    }
+
     /// GET and decode the body as UTF-8. `timeout == 0` disables the read
     /// timeout (pairing waits for the user to type a PIN on the host).
     pub fn get_string(&self, https: bool, command: &str, arguments: &str, timeout: Duration) -> Result<String, HttpError> {
@@ -475,7 +520,7 @@ impl NvHttp {
         if self.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
             return Err(HttpError::Cancelled);
         }
-        let (status, body) = parse_response(&raw)?;
+        let (status, headers, body) = parse_response(&raw)?;
         if status >= 400 {
             let text = String::from_utf8_lossy(&body);
             if let Some((code, message)) = xml::root_status(&text) {
@@ -485,7 +530,7 @@ impl NvHttp {
             log::warn!("{command} failed with HTTP {status}");
             return Err(HttpError::Status { code: status as i32, message: http_reason(status).to_string() });
         }
-        Ok(Response { status, body })
+        Ok(Response { status, headers, body })
     }
 }
 
@@ -603,7 +648,19 @@ fn response_complete(raw: &[u8]) -> bool {
     }
 }
 
-fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), HttpError> {
+/// A QDataStream QByteArray: u32 big-endian length (0xFFFFFFFF: null), then the bytes
+fn read_byte_array(data: &mut &[u8]) -> Option<Vec<u8>> {
+    let len = u32::from_be_bytes(data.get(..4)?.try_into().ok()?);
+    *data = &data[4..];
+    if len == u32::MAX {
+        return Some(Vec::new());
+    }
+    let bytes = data.get(..len as usize)?.to_vec();
+    *data = &data[len as usize..];
+    Some(bytes)
+}
+
+fn parse_response(raw: &[u8]) -> Result<(u16, Vec<(String, String)>, Vec<u8>), HttpError> {
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut resp = httparse::Response::new(&mut headers);
     let header_len = match resp.parse(raw) {
@@ -629,7 +686,8 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), HttpError> {
     } else {
         body.to_vec()
     };
-    Ok((status, body))
+    let headers = resp.headers.iter().map(|h| (h.name.to_string(), String::from_utf8_lossy(h.value).into_owned())).collect();
+    Ok((status, headers, body))
 }
 
 fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
@@ -758,6 +816,13 @@ mod tests {
             "appid=12345&mode=1920x1080x0&additionalStates=1&sops=0&rikey=231339ac6195786bc94dbe87d7b6c534&rikeyid=-100900950&localAudioPlayMode=1&continuousAudio=1&surroundAudioInfo=104792072&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
         );
     }
+}
+
+pub struct HostClipboard {
+    pub sequence: String,
+    pub unchanged: bool,
+    /// (type, data)
+    pub formats: Vec<(String, Vec<u8>)>,
 }
 
 /// What `start_app` asks the host for

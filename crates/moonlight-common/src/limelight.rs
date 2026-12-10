@@ -212,6 +212,10 @@ pub const CONN_STATUS_OKAY: c_int = 0;
 pub const CONN_STATUS_POOR: c_int = 1;
 
 pub const DS_EFFECT_PAYLOAD_SIZE: usize = 10;
+pub const DS_EFFECT_RIGHT_TRIGGER: u8 = 0x04;
+pub const DS_EFFECT_LEFT_TRIGGER: u8 = 0x08;
+
+pub const ML_HOST_CURSOR_CACHE_SIZE: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -323,7 +327,12 @@ pub struct ServerInformation {
 pub const LI_ERR_UNSUPPORTED: c_int = -5501;
 
 pub const LI_TOUCH_EVENT_HOVER: u8 = 0x00;
+pub const LI_TOUCH_EVENT_DOWN: u8 = 0x01;
+pub const LI_TOUCH_EVENT_UP: u8 = 0x02;
 pub const LI_TOUCH_EVENT_MOVE: u8 = 0x03;
+pub const LI_ROT_UNKNOWN: u16 = 0xFFFF;
+pub const LI_TOOL_TYPE_PEN: u8 = 0x01;
+pub const LI_TILT_UNKNOWN: u8 = 0xFF;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -355,13 +364,51 @@ pub const MODIFIER_ALT: c_char = 0x04;
 pub const MODIFIER_META: c_char = 0x08;
 pub const MODIFIER_EXTENDED: c_char = 0x10;
 
+pub const A_FLAG: c_int = 0x1000;
+pub const B_FLAG: c_int = 0x2000;
+pub const X_FLAG: c_int = 0x4000;
+pub const Y_FLAG: c_int = 0x8000;
+pub const UP_FLAG: c_int = 0x0001;
+pub const DOWN_FLAG: c_int = 0x0002;
+pub const LEFT_FLAG: c_int = 0x0004;
+pub const RIGHT_FLAG: c_int = 0x0008;
+pub const LB_FLAG: c_int = 0x0100;
+pub const RB_FLAG: c_int = 0x0200;
+pub const PLAY_FLAG: c_int = 0x0010;
+pub const BACK_FLAG: c_int = 0x0020;
+pub const LS_CLK_FLAG: c_int = 0x0040;
+pub const RS_CLK_FLAG: c_int = 0x0080;
 pub const SPECIAL_FLAG: c_int = 0x0400;
+pub const PADDLE1_FLAG: c_int = 0x010000;
+pub const PADDLE2_FLAG: c_int = 0x020000;
+pub const PADDLE3_FLAG: c_int = 0x040000;
+pub const PADDLE4_FLAG: c_int = 0x080000;
+pub const TOUCHPAD_FLAG: c_int = 0x100000;
 pub const MISC_FLAG: c_int = 0x200000;
 
+pub const LI_CTYPE_UNKNOWN: u8 = 0x00;
+pub const LI_CTYPE_XBOX: u8 = 0x01;
+pub const LI_CTYPE_PS: u8 = 0x02;
+pub const LI_CTYPE_NINTENDO: u8 = 0x03;
+pub const LI_CTYPE_STEAM: u8 = 0x04;
+
+pub const LI_CCAP_ANALOG_TRIGGERS: u16 = 0x01;
+pub const LI_CCAP_RUMBLE: u16 = 0x02;
+pub const LI_CCAP_TRIGGER_RUMBLE: u16 = 0x04;
 pub const LI_CCAP_TOUCHPAD: u16 = 0x08;
+pub const LI_CCAP_ACCEL: u16 = 0x10;
+pub const LI_CCAP_GYRO: u16 = 0x20;
+pub const LI_CCAP_BATTERY_STATE: u16 = 0x40;
+pub const LI_CCAP_RGB_LED: u16 = 0x80;
 pub const LI_CCAP_DUAL_TOUCHPAD: u16 = 0x100;
 
+pub const LI_MOTION_TYPE_ACCEL: u8 = 0x01;
 pub const LI_MOTION_TYPE_GYRO: u8 = 0x02;
+
+pub const LI_BATTERY_STATE_UNKNOWN: u8 = 0x00;
+pub const LI_BATTERY_STATE_DISCHARGING: u8 = 0x02;
+pub const LI_BATTERY_STATE_CHARGING: u8 = 0x03;
+pub const LI_BATTERY_PERCENTAGE_UNKNOWN: u8 = 0xFF;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
