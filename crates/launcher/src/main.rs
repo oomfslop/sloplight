@@ -43,29 +43,29 @@ fn migrated_dir(base: PathBuf) -> PathBuf {
 
 /// `sloplight --probe <address>`: fetch serverinfo from a host and print the result.
 fn probe(address: &str) -> i32 {
-    let Some(addr) = backend::host::Address::parse_user_input(address) else {
+    let Some(addr) = gamestream::host::Address::parse_user_input(address) else {
         eprintln!("Invalid address: {address}");
         return 2;
     };
     let dir = std::env::temp_dir().join("sloplight-probe");
-    let identity = match backend::Identity::load_or_create(&dir) {
+    let identity = match gamestream::Identity::load_or_create(&dir) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("identity: {e}");
             return 2;
         }
     };
-    let mut http = backend::http::NvHttp::new(addr.clone(), 0, None, false, identity);
+    let mut http = gamestream::http::NvHttp::new(addr.clone(), 0, None, false, identity);
     let started = std::time::Instant::now();
     match http.get_server_info(false) {
         Ok(info) => {
-            let host = backend::Host::from_server_info(&http, &info);
+            let host = gamestream::Host::from_server_info(&http, &info);
             println!("OK in {:?}: {} ({}) uuid={} https_port={} paired={:?} apollo={}", started.elapsed(), host.name, host.software().label(), host.uuid, host.active_https_port, host.pair_state, host.has_apollo_extensions);
             0
         }
         Err(e) => {
             eprintln!("FAILED after {:?}: {e} ({e:?})", started.elapsed());
-            if let Some(r) = e.resolution() {
+            if let Some(r) = backend::platform::resolution_for(&e) {
                 eprintln!("Hint: {r}");
             }
             1
@@ -135,14 +135,14 @@ fn stream_cli(host_q: &str, app_q: &str, seconds: u64) -> i32 {
         };
         s
     };
-    let identity = match backend::Identity::load_or_create(&config_dir) {
+    let identity = match gamestream::Identity::load_or_create(&config_dir) {
         Ok(i) => i,
         Err(e) => {
             eprintln!("identity: {e}");
             return 2;
         }
     };
-    let hosts: Vec<backend::Host> = match std::fs::read_to_string(config_dir.join("hosts.json")) {
+    let hosts: Vec<gamestream::Host> = match std::fs::read_to_string(config_dir.join("hosts.json")) {
         Ok(t) => match serde_json::from_str(&t) {
             Ok(h) => h,
             Err(e) => {
@@ -166,10 +166,10 @@ fn stream_cli(host_q: &str, app_q: &str, seconds: u64) -> i32 {
     let mut host = host.clone();
     let mut reached = false;
     for addr in host.unique_addresses() {
-        let mut http = backend::http::NvHttp::new(addr.clone(), 0, host.server_cert(), !host.is_nvidia_server_software, identity.clone());
+        let mut http = gamestream::http::NvHttp::new(addr.clone(), 0, host.server_cert(), !host.is_nvidia_server_software, identity.clone());
         match http.get_server_info(true) {
             Ok(info) => {
-                let fresh = backend::Host::from_server_info(&http, &info);
+                let fresh = gamestream::Host::from_server_info(&http, &info);
                 host.update(&fresh);
                 reached = true;
                 break;
@@ -204,7 +204,7 @@ fn stream_cli(host_q: &str, app_q: &str, seconds: u64) -> i32 {
     let standby = window_hwnd.as_deref() == Some("standby");
     let http = {
         let addr = host.active_address.clone().or_else(|| host.unique_addresses().into_iter().next()).expect("host address");
-        backend::http::NvHttp::new(addr, host.active_https_port, host.server_cert(), !host.is_nvidia_server_software, identity.clone())
+        gamestream::http::NvHttp::new(addr, host.active_https_port, host.server_cert(), !host.is_nvidia_server_software, identity.clone())
     };
     let mut settings = settings;
     // Desk mode: open the host's desk for a screen like this Mac's, stream it,
@@ -361,7 +361,7 @@ fn main() {
     let config_dir = config_dir();
     let cache_dir = cache_dir();
     let settings = settings::Settings::load(&config_dir);
-    let identity = match backend::Identity::load_or_create(&config_dir) {
+    let identity = match gamestream::Identity::load_or_create(&config_dir) {
         Ok(id) => id,
         Err(e) => {
             eprintln!("Fatal: could not create a client identity: {e}");

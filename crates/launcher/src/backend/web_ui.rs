@@ -6,7 +6,9 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{HostManager, Identity};
+use gamestream::Identity;
+
+use super::HostManager;
 
 const MAX_HEAD: usize = 64 * 1024;
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(130);

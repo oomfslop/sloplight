@@ -5,7 +5,7 @@
 use gpui::{AnyWindowHandle, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, px};
 
 use crate::app::Root;
-use crate::backend::Host;
+use gamestream::Host;
 use crate::theme::{Theme, type_scale};
 use crate::ui::ToastKind;
 

@@ -3,7 +3,7 @@
 use gpui::{AnyElement, ClickEvent, Context, IntoElement, ParentElement, Styled, Window, anchored, deferred, div, prelude::*, px};
 
 use crate::app::{Popup, PopupKind, Root};
-use crate::backend::AppKey;
+use gamestream::AppKey;
 use crate::assets::icon;
 use crate::theme::Theme;
 use crate::ui::*;
