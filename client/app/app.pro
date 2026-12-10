@@ -435,7 +435,6 @@ macx {
         $$PWD/../../crates/deskwm/deskwm.h
 
     # Desk windows (Rust, crates/deskwm): built by cargo, or handed in by nix
-    INCLUDEPATH += $$PWD/../../crates
     isEmpty(DESKWM_LIB): DESKWM_LIB = $$PWD/../../target/release/libdeskwm.a
     LIBS += $$DESKWM_LIB
     PRE_TARGETDEPS += $$DESKWM_LIB
@@ -535,6 +534,7 @@ LIBS += $$COMMON_LIB
 PRE_TARGETDEPS += $$COMMON_LIB
 
 INCLUDEPATH += $$PWD/../../moonlight-common-c/src
+INCLUDEPATH += $$PWD/../../crates
 DEPENDPATH += $$PWD/../../moonlight-common-c/src
 
 win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../qmdnsengine/release/ -lqmdnsengine

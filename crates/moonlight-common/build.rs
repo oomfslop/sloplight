@@ -48,7 +48,7 @@ fn main() {
             .flag_if_supported("-mbranch-protection=standard");
     }
     if std::env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc" {
-        build.flag("/guard:cf").flag("/guard:ehcont");
+        build.flag("/guard:cf");
     }
     build.compile("moonlight_common_c");
 }
