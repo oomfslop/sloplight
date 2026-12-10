@@ -1,6 +1,6 @@
 # Sloplight client
 
-A hard fork of [Moonlight PC](https://github.com/moonlight-stream/moonlight-qt) for streaming from a [Sloplight server](../server). On macOS it ships as `Sloplight.app`: the [launcher](launcher) with the streaming client inside. On Windows it is the Moonlight app with this fork's changes. There are no Linux builds for now.
+A hard fork of [Moonlight PC](https://github.com/moonlight-stream/moonlight-qt) for streaming from a [Sloplight server](../server). On macOS it ships as `Sloplight.app`: the [launcher](../crates/launcher) with the streaming client inside. On Windows it is the Moonlight app with this fork's changes. There are no Linux builds for now.
 
 It remains a regular Moonlight client for Sunshine, Apollo and GeForce Experience hosts. Most additions require a Sloplight server, and many are macOS only for now.
 
@@ -8,7 +8,7 @@ It remains a regular Moonlight client for Sunshine, Apollo and GeForce Experienc
 
 ### Launcher
 
-The [launcher](launcher), written in Rust with GPUI, replaces the QML interface on macOS. Streaming is still handled by the C++ client, which the launcher runs as a helper process.
+The [launcher](../crates/launcher), written in Rust with GPUI, replaces the QML interface on macOS. Streaming is still handled by the C++ client, which the launcher runs as a helper process.
 
 ### App windows
 
@@ -56,13 +56,13 @@ nix build
 This builds the streaming client into `result/`. To build the launcher and bundle it with the client inside:
 
 ```sh
-cd client/launcher
+cd crates/launcher
 ./scripts/bundle-macos.sh
 ```
 
-The result is `client/launcher/target/Sloplight.app`.
+The result is `target/Sloplight.app`.
 
-Use `nix build` rather than `nix build path:.`, which copies the entire working tree, including the multi-gigabyte `launcher/target` and the server's submodules, into the Nix store.
+Use `nix build` rather than `nix build path:.`, which copies the entire working tree, including the multi-gigabyte `target` and the server's submodules, into the Nix store.
 
 The Windows build follows the [upstream instructions](https://github.com/moonlight-stream/moonlight-qt#building). The app-window features are macOS only.
 

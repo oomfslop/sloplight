@@ -14,28 +14,52 @@
           })
         ];
       }));
+      cargoSrc = nixpkgs.lib.fileset.toSource {
+        root = ./.;
+        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ];
+      };
+      cargoLock = {
+        lockFile = ./Cargo.lock;
+        # GPUI comes from Zed's repository at the commit the lockfile pins
+        allowBuiltinFetchGit = true;
+      };
     in
     {
       packages = forAll (pkgs: rec {
-        # The desk windows of app-window streaming (Rust, client/app/deskwm): a static
+        # The desk windows of app-window streaming (Rust, crates/deskwm): a static
         # library the helper links on macOS.
         deskwm = pkgs.rustPlatform.buildRustPackage {
           pname = "deskwm";
           version = "0.1.0";
-          src = ./client/app/deskwm;
-          cargoLock.lockFile = ./client/app/deskwm/Cargo.lock;
+          src = cargoSrc;
+          inherit cargoLock;
+          cargoBuildFlags = [ "-p" "deskwm" ];
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk_15 ];
           doCheck = false;
           installPhase = ''
             runHook preInstall
             mkdir -p $out/lib $out/include
             cp "$(find target -path '*/release/libdeskwm.a' | head -n 1)" $out/lib/libdeskwm.a
-            cp deskwm.h $out/include/
+            cp crates/deskwm/deskwm.h $out/include/
+            runHook postInstall
+          '';
+        };
+        # The protocol library behind Limelight.h (Rust, crates/moonlight-common)
+        moonlight-common = pkgs.rustPlatform.buildRustPackage {
+          pname = "moonlight-common";
+          version = "0.1.0";
+          src = cargoSrc;
+          inherit cargoLock;
+          cargoBuildFlags = [ "-p" "moonlight-common" ];
+          doCheck = false;
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out/lib
+            cp "$(find target -path '*/release/libmoonlight_common.a' | head -n 1)" $out/lib/
             runHook postInstall
           '';
         };
         # Reuse the nixpkgs derivation (qmake + pkg-config, CONFIG+=disable-prebuilts)
-        # but build the client with the shared moonlight-common-c.
         moonlight-qt = (pkgs.moonlight-qt.override (pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           # Upstream's prebuilt FFmpeg carries the same patch: VideoToolbox decodes into
           # OpenGL-compatible buffers otherwise, ~3 ms more per 4K frame on Apple silicon
@@ -44,7 +68,7 @@
           version = "6.1.0-sloplight";
           src = pkgs.lib.fileset.toSource {
             root = ./.;
-            fileset = pkgs.lib.fileset.unions [ ./client ./moonlight-common-c ];
+            fileset = pkgs.lib.fileset.unions [ ./client ./moonlight-common-c ./crates/deskwm/deskwm.h ];
           };
           sourceRoot = "source/client";
           # Upstream master already contains the fix that nixpkgs patches in
@@ -56,19 +80,16 @@
           # Upstream's MoltenVK HDR path needs a libplacebo newer than nixpkgs has
           # (PL_COLOR_TRC_SCRGB). Metal is the primary renderer on macOS anyway, so
           # build without the Vulkan renderer there.
-          qmakeFlags = old.qmakeFlags
+          qmakeFlags = old.qmakeFlags ++ [ "COMMON_LIB=${moonlight-common}/lib/libmoonlight_common.a" ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ "CONFIG+=disable-libplacebo" "DESKWM_LIB=${deskwm}/lib/libdeskwm.a" ];
         });
         # The GPUI launcher. Built with cargoLock so no vendor hash is needed.
         sloplight = pkgs.rustPlatform.buildRustPackage {
           pname = "sloplight";
           version = "0.1.0";
-          src = ./client/launcher;
-          cargoLock = {
-            lockFile = ./client/launcher/Cargo.lock;
-            # GPUI comes from Zed's repository at the commit the lockfile pins
-            allowBuiltinFetchGit = true;
-          };
+          src = cargoSrc;
+          inherit cargoLock;
+          cargoBuildFlags = [ "-p" "sloplight" ];
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.cmake ];
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [ pkgs.apple-sdk_15 ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.fontconfig pkgs.freetype pkgs.libxkbcommon pkgs.wayland pkgs.xorg.libX11 pkgs.xorg.libxcb pkgs.vulkan-loader ];

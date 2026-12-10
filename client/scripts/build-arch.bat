@@ -159,6 +159,15 @@ mkdir %BUILD_FOLDER%
 mkdir %INSTALLER_FOLDER%
 mkdir %SYMBOLS_FOLDER%
 
+rem Built before the LTCG flags are set: the cc crate would pass CFLAGS=/GL to the C files it compiles
+if /I "%ARCH%" EQU "x64" set RUST_TARGET=x86_64-pc-windows-msvc
+if /I "%ARCH%" EQU "arm64" set RUST_TARGET=aarch64-pc-windows-msvc
+if /I "%ARCH%" EQU "x86" set RUST_TARGET=i686-pc-windows-msvc
+echo Building moonlight-common
+cargo build --release -p moonlight-common --target %RUST_TARGET% --manifest-path %SOURCE_ROOT%\..\Cargo.toml
+if !ERRORLEVEL! NEQ 0 goto Error
+set COMMON_LIB=%SOURCE_ROOT%\..\target\%RUST_TARGET%\release\moonlight_common.lib
+
 rem Enable LTCG for official builds
 set CFLAGS=/GL
 set CXXFLAGS=/GL
@@ -171,7 +180,7 @@ if !ERRORLEVEL! EQU 0 set CACHE_ARGS=CONFIG+=ccache QMAKE_CACHE_LAUNCHER_PREFIX=
 
 echo Configuring the project
 pushd %BUILD_FOLDER%
-%QMAKE_CMD% %SOURCE_ROOT%\moonlight-qt.pro %CACHE_ARGS%
+%QMAKE_CMD% %SOURCE_ROOT%\moonlight-qt.pro COMMON_LIB=%COMMON_LIB:\=/% %CACHE_ARGS%
 if !ERRORLEVEL! NEQ 0 goto Error
 popd
 

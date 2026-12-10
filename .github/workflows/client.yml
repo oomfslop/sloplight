@@ -9,8 +9,11 @@ on:
     tags: ['sloplight-v*']
     paths:
       - client/**
+      - crates/**
       - android/**
       - moonlight-common-c/**
+      - Cargo.toml
+      - Cargo.lock
       - flake.nix
       - flake.lock
       - nix/**
@@ -20,8 +23,11 @@ on:
       - master
     paths:
       - client/**
+      - crates/**
       - android/**
       - moonlight-common-c/**
+      - Cargo.toml
+      - Cargo.lock
       - flake.nix
       - flake.lock
       - nix/**
@@ -76,17 +82,15 @@ jobs:
           brew install node
           npm install --global create-dmg
 
-      - name: Install Rust (macOS)
-        if: runner.os == 'macOS'
+      - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
+          targets: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc,aarch64-pc-windows-msvc' || 'x86_64-apple-darwin,aarch64-apple-darwin' }}
 
-      - name: Cache cargo (macOS)
-        if: runner.os == 'macOS'
+      - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: client/launcher
+          workspaces: .
 
       - name: Compiler cache
         uses: hendrikmuhs/ccache-action@v1.2
@@ -178,8 +182,8 @@ jobs:
 
       - name: Build Sloplight.app (macOS)
         if: runner.os == 'macOS'
-        working-directory: client/launcher
-        run: HELPER_SRC=../build/build-Release/app/Moonlight.app ./scripts/bundle-macos.sh
+        working-directory: crates/launcher
+        run: HELPER_SRC=../../client/build/build-Release/app/Moonlight.app ./scripts/bundle-macos.sh
         env:
           # gpui needs macOS 12+, the helper declares 13.0 in its Info.plist.
           MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -187,7 +191,7 @@ jobs:
       - name: Package Sloplight (macOS)
         if: runner.os == 'macOS'
         run: |
-          ditto -c -k --keepParent launcher/target/Sloplight.app "Sloplight-${{ matrix.name }}-arm64.zip"
+          ditto -c -k --keepParent ../target/Sloplight.app "Sloplight-${{ matrix.name }}-arm64.zip"
           shasum -a 256 "Sloplight-${{ matrix.name }}-arm64.zip" | tee -a "$GITHUB_STEP_SUMMARY"
           echo 'The app is ad-hoc signed and not notarized: after unzipping, run `xattr -dr com.apple.quarantine Sloplight.app` or right-click → Open the first time.' >> "$GITHUB_STEP_SUMMARY"
 
@@ -233,6 +237,16 @@ jobs:
         uses: android-actions/setup-android@v3
         with:
           packages: platforms;android-37.0 build-tools;37.0.0 ndk;27.2.12479018
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> android/app/build/rust
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5

@@ -41,17 +41,20 @@ mkdir $BUILD_ROOT
 mkdir $BUILD_FOLDER
 mkdir $INSTALLER_FOLDER
 
+# Built before the LTO flags are exported: the cc crate would pass CFLAGS to the C files it compiles
+echo Building Rust libraries
+RUST_TARGET=$BUILD_FOLDER/rust
+cargo build --release --manifest-path $SOURCE_ROOT/../Cargo.toml -p deskwm -p moonlight-common --target-dir $RUST_TARGET \
+  --target x86_64-apple-darwin --target aarch64-apple-darwin || fail "Cargo build failed!"
+for lib in libdeskwm.a libmoonlight_common.a; do
+  lipo -create $RUST_TARGET/x86_64-apple-darwin/release/$lib $RUST_TARGET/aarch64-apple-darwin/release/$lib \
+    -output $RUST_TARGET/$lib || fail "Lipo failed!"
+done
+
 # Enable LTO for official builds
 export CFLAGS=-flto=thin
 export CXXFLAGS=-flto=thin
 export LDFLAGS=-flto=thin
-
-echo Building deskwm
-DESKWM_TARGET=$BUILD_FOLDER/deskwm
-cargo build --release --manifest-path $SOURCE_ROOT/app/deskwm/Cargo.toml --target-dir $DESKWM_TARGET \
-  --target x86_64-apple-darwin --target aarch64-apple-darwin || fail "Cargo build failed!"
-lipo -create $DESKWM_TARGET/x86_64-apple-darwin/release/libdeskwm.a $DESKWM_TARGET/aarch64-apple-darwin/release/libdeskwm.a \
-  -output $DESKWM_TARGET/libdeskwm.a || fail "Lipo failed!"
 
 # Cache compiles with ccache when it is installed
 CACHE_ARGS=
@@ -59,7 +62,7 @@ command -v ccache >/dev/null && CACHE_ARGS=CONFIG+=ccache
 
 echo Configuring the project
 pushd $BUILD_FOLDER
-qmake $SOURCE_ROOT/moonlight-qt.pro QMAKE_APPLE_DEVICE_ARCHS="x86_64 arm64" DESKWM_LIB=$DESKWM_TARGET/libdeskwm.a $CACHE_ARGS || fail "Qmake failed!"
+qmake $SOURCE_ROOT/moonlight-qt.pro QMAKE_APPLE_DEVICE_ARCHS="x86_64 arm64" DESKWM_LIB=$RUST_TARGET/libdeskwm.a COMMON_LIB=$RUST_TARGET/libmoonlight_common.a $CACHE_ARGS || fail "Qmake failed!"
 popd
 
 echo Compiling Moonlight in $BUILD_CONFIG configuration

@@ -1,0 +1,23 @@
+[package]
+name = "moonlight-common"
+version = "0.1.0"
+edition = "2024"
+description = "The GameStream protocol library behind Limelight.h, being ported from moonlight-common-c"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[build-dependencies]
+cc = "1"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+cbc = "0.1"
+getrandom = "0.2"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Media", "Win32_NetworkManagement_WiFi", "Win32_Networking_WinSock", "Win32_Security", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Threading"] }

@@ -2,7 +2,7 @@
 
 Streams single Windows apps to a Mac as native windows, plus regular game streaming.
 
-- [client](client): the Sloplight client, a hard fork of Moonlight PC. On macOS it ships as `Sloplight.app`, the [launcher](client/launcher) (Rust, GPUI) with the streaming client inside. On Windows it is the Moonlight app with this fork's changes. No Linux builds for now.
+- [client](client): the Sloplight client, a hard fork of Moonlight PC. On macOS it ships as `Sloplight.app`, the [launcher](crates/launcher) (Rust, GPUI) with the streaming client inside. On Windows it is the Moonlight app with this fork's changes. No Linux builds for now.
 - [server](server): the Sloplight server, a hard fork of Nonary's Vibeshine (Sunshine-based).
 - [moonlight-common-c](moonlight-common-c): the protocol library both build against.
 

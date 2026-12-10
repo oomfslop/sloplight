@@ -51,6 +51,8 @@ win32 {
 
     INCLUDEPATH += $$PWD/../libs/windows/include
     LIBS += ws2_32.lib winmm.lib dxva2.lib ole32.lib gdi32.lib user32.lib d3d9.lib dwmapi.lib dbghelp.lib
+    # System libraries the Rust standard library needs
+    LIBS += ntdll.lib userenv.lib bcrypt.lib advapi32.lib
 }
 macx:!disable-prebuilts {
     !exists($$PWD/../libs/mac) {
@@ -430,10 +432,11 @@ macx {
     HEADERS += \
         streaming/video/ffmpeg-renderers/vt.h \
         streaming/audio/renderers/coreaudio.h \
-        deskwm/deskwm.h
+        $$PWD/../../crates/deskwm/deskwm.h
 
-    # Desk windows (Rust, app/deskwm): built by cargo, or handed in by nix
-    isEmpty(DESKWM_LIB): DESKWM_LIB = $$PWD/deskwm/target/release/libdeskwm.a
+    # Desk windows (Rust, crates/deskwm): built by cargo, or handed in by nix
+    INCLUDEPATH += $$PWD/../../crates
+    isEmpty(DESKWM_LIB): DESKWM_LIB = $$PWD/../../target/release/libdeskwm.a
     LIBS += $$DESKWM_LIB
     PRE_TARGETDEPS += $$DESKWM_LIB
 
@@ -523,9 +526,13 @@ QML_IMPORT_PATH =
 # Additional import path used to resolve QML modules just for Qt Quick Designer
 QML_DESIGNER_IMPORT_PATH =
 
-win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../moonlight-common-c/release/ -lmoonlight-common-c
-else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../moonlight-common-c/debug/ -lmoonlight-common-c
-else:unix: LIBS += -L$$OUT_PWD/../moonlight-common-c/ -lmoonlight-common-c
+# Protocol library (Rust, crates/moonlight-common): built by cargo, or handed in by nix
+isEmpty(COMMON_LIB) {
+    win32: COMMON_LIB = $$PWD/../../target/release/moonlight_common.lib
+    else: COMMON_LIB = $$PWD/../../target/release/libmoonlight_common.a
+}
+LIBS += $$COMMON_LIB
+PRE_TARGETDEPS += $$COMMON_LIB
 
 INCLUDEPATH += $$PWD/../../moonlight-common-c/src
 DEPENDPATH += $$PWD/../../moonlight-common-c/src

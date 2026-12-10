@@ -3,7 +3,7 @@
 // App-window streaming (desk mode): every host window on the client's desk
 // is a native Mac window of its own; the SDL window is a hidden key window
 // that only carries the keyboard. The windows themselves are deskwm's (Rust,
-// app/deskwm): Mac windows, mouse input, drags, resizes, stacking and focus.
+// crates/deskwm): Mac windows, mouse input, drags, resizes, stacking and focus.
 // This is the helper's side of it: the process icon, starting and ending the
 // desk, and telling the renderer it is a desk session.
 //

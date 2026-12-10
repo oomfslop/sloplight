@@ -171,6 +171,28 @@ androidComponents {
     }
 }
 
+def rustTargets = [
+        'aarch64-linux-android'  : 'aarch64-linux-android',
+        'armv7-linux-androideabi': 'armv7a-linux-androideabi',
+        'i686-linux-android'     : 'i686-linux-android',
+        'x86_64-linux-android'   : 'x86_64-linux-android',
+]
+['Debug', 'Release'].each { profile ->
+    def cargoBuild = tasks.register("cargoBuild$profile", Exec) {
+        def ndkBin = androidComponents.sdkComponents.ndkDirectory.get().asFile.toPath()
+                .resolve("toolchains/llvm/prebuilt/${org.gradle.internal.os.OperatingSystem.current().macOsX ? 'darwin' : 'linux'}-x86_64/bin")
+        workingDir rootDir.parentFile
+        commandLine 'cargo', 'build', '-p', 'moonlight-common', '--target-dir', layout.buildDirectory.dir('rust').get().asFile
+        if (profile == 'Release') args '--release'
+        rustTargets.each { target, clang ->
+            args '--target', target
+            environment "CC_$target", "$ndkBin/$clang${android.defaultConfig.minSdk}-clang"
+            environment "AR_$target", "$ndkBin/llvm-ar"
+        }
+    }
+    tasks.matching { it.name.startsWith("configureNdkBuild$profile") }.configureEach { dependsOn cargoBuild }
+}
+
 dependencies {
     implementation 'org.bouncycastle:bcprov-jdk18on:1.81'
     implementation 'org.bouncycastle:bcpkix-jdk18on:1.81'
