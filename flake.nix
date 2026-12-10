@@ -16,7 +16,7 @@
       }));
       cargoSrc = nixpkgs.lib.fileset.toSource {
         root = ./.;
-        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ];
+        fileset = nixpkgs.lib.fileset.unions [ ./.cargo ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ];
       };
       cargoLock = {
         lockFile = ./Cargo.lock;

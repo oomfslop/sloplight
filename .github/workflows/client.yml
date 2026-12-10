@@ -12,6 +12,7 @@ on:
       - crates/**
       - android/**
       - moonlight-common-c/**
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - flake.nix
@@ -26,6 +27,7 @@ on:
       - crates/**
       - android/**
       - moonlight-common-c/**
+      - .cargo/**
       - Cargo.toml
       - Cargo.lock
       - flake.nix
