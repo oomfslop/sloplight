@@ -1,6 +1,9 @@
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
+use gamestream::http::NvHttp;
+use gamestream::identity::pem_to_der;
+use gamestream::{Address, Identity};
 use serde::Serialize;
 
 use crate::config::{HelperConfig, WM_WINDOWED};
@@ -15,6 +18,7 @@ pub enum Event {
     ConnectionStarted,
     LaunchError { text: String },
     QuitStarting,
+    NetworkPathChanged,
     SessionFinished { port_test_result: i32 },
     TestInput { t_ms: u64 },
     AppWindow(serde_json::Map<String, serde_json::Value>),
@@ -41,19 +45,29 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if crate::launch::load_identity(&config.identity).is_none() {
+    let identity = &config.identity;
+    let Ok(identity) = Identity::from_pem(identity.unique_id.clone(), identity.certificate_pem.clone(), identity.private_key_pem.clone())
+    else {
         emit(Event::LaunchError { text: "Invalid client identity in helper config".into() });
         return ExitCode::FAILURE;
-    }
+    };
     if config.app_window.is_some() {
         // App windows are always plain windows on the client.
         config.settings.window_mode = WM_WINDOWED;
     }
-    if crate::launch::load_certificate(&config.host.server_cert_pem).is_none() {
+    let Some(server_cert) = pem_to_der(&config.host.server_cert_pem) else {
         emit(Event::LaunchError { text: "The host certificate in the helper config is invalid".into() });
         return ExitCode::FAILURE;
-    }
-    session::run(config);
+    };
+    let host = &config.host;
+    let http = NvHttp::new(
+        Address::new(host.address.clone(), host.port),
+        host.https_port,
+        Some(server_cert),
+        !host.is_nvidia_server_software,
+        identity,
+    );
+    session::run(config, http);
     ExitCode::SUCCESS
 }
 

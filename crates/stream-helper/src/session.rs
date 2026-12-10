@@ -1,16 +1,19 @@
 use std::ffi::{CStr, CString, VaList, c_char, c_int, c_void};
-use std::ptr::null_mut;
+use std::ptr::{NonNull, null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::thread::{Scope, ScopedJoinHandle};
 use std::time::Duration;
 
+use gamestream::http::{HttpError, LaunchRequest, NvHttp};
 use moonlight_common::*;
 use sdl3_sys::everything::*;
 
 use crate::audio;
 use crate::config::*;
 use crate::contract::{self, Event, emit};
+use crate::display;
 use crate::input::{Input, gamepad};
-use crate::launch::{self, HttpError};
+use crate::network::{self, Reachability, WATCH_NETWORK_PATH};
 use crate::video::decode::{self, Availability};
 use crate::video::present::Presenter;
 
@@ -19,6 +22,11 @@ pub enum UserEvent {
     FrameReady,
     /// data1: a `Box<serde_json::Map>`
     AppWindowCommand,
+    NetworkPathChanged,
+    /// data1: non-null when the stream reconnected
+    Reconnected,
+    FlushWindowEventBarrier,
+    ToggleFullscreen,
 }
 
 pub fn push_user_event(code: UserEvent, data: *mut c_void) -> bool {
@@ -77,6 +85,7 @@ static PORT_TEST_RESULT: AtomicI32 = AtomicI32::new(0);
 static UNEXPECTED_TERMINATION: AtomicBool = AtomicBool::new(true);
 static CONNECTION_WARNINGS: AtomicBool = AtomicBool::new(true);
 static STREAM_BITRATE: AtomicI32 = AtomicI32::new(0);
+static NETWORK_PATH_CHANGED: AtomicBool = AtomicBool::new(false);
 
 struct VideoFormats(Vec<c_int>);
 
@@ -122,19 +131,30 @@ impl VideoFormats {
 
 struct Session {
     config: HelperConfig,
+    http: NvHttp,
     stream_config: StreamConfiguration,
     formats: VideoFormats,
     warnings: Vec<String>,
     full_screen: bool,
+    /// Full screen switches the display mode rather than covering the desktop
+    exclusive_full_screen: bool,
     video_callbacks: DecoderRendererCallbacks,
     audio_callbacks: AudioRendererCallbacks,
     timers: Vec<SDL_TimerID>,
 }
 
-pub fn run(config: HelperConfig) {
+pub fn run(config: HelperConfig, http: NvHttp) {
     let mut session = Session {
         full_screen: config.settings.window_mode != WM_WINDOWED,
+        exclusive_full_screen: match config.settings.window_mode {
+            // Modesetting on modern macOS leads to hangs and deadlocks (moonlight-qt
+            // issues 973, 999, 1211, 1218), so only I_WANT_BUGGY_FULLSCREEN asks for it
+            WM_FULLSCREEN => !cfg!(target_os = "macos") || wants_buggy_fullscreen(),
+            // Real fullscreen on a slow GPU lets the display assist with the video scaling work
+            _ => display::is_gpu_slow(),
+        },
         config,
+        http,
         stream_config: unsafe { std::mem::zeroed() },
         formats: VideoFormats(Vec::new()),
         warnings: Vec::new(),
@@ -181,6 +201,20 @@ impl Session {
             // "Borderless" covers the screen on the current Space
             let spaces = if self.config.settings.window_mode == WM_FULLSCREEN { c"1" } else { c"0" };
             unsafe { SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, spaces.as_ptr()) };
+        }
+
+        unsafe {
+            // Allow the display to sleep by default. We will manually use SDL_DisableScreenSaver()
+            // and SDL_EnableScreenSaver() when appropriate. This hint must be set before
+            // initializing the SDL video subsystem to have any effect.
+            SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, c"1".as_ptr());
+            // Disable minimize on focus loss by default. Users seem to want this off by default.
+            SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, c"0".as_ptr());
+            // Avoid the default behavior of changing the timer resolution to 1 ms.
+            // We will set it manually when we start streaming.
+            SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, c"0".as_ptr());
+            // SDL uses it for the screensaver inhibitor
+            SDL_SetHint(SDL_HINT_APP_NAME, c"Moonlight".as_ptr());
         }
 
         if !unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO) } {
@@ -511,6 +545,10 @@ impl Session {
             self.add_launch_warning("Failed to open audio device. Audio will be unavailable during this session.");
         }
 
+        if !gamepad::get_unmapped_gamepads().is_empty() {
+            self.add_launch_warning("An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this.");
+        }
+
         // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
         if self.formats.0.is_empty() {
             self.formats.0.push(VIDEO_FORMAT_H264);
@@ -554,9 +592,7 @@ impl Session {
         if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
             warn!("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: {}", get_sdl_error());
         }
-        let gamepad_mask = gamepad::get_attached_gamepad_mask(self.config.settings.multi_controller);
         CONNECTION_WARNINGS.store(self.config.settings.connection_warnings, Ordering::Relaxed);
-        STREAM_BITRATE.store(self.stream_config.bitrate, Ordering::Relaxed);
         if self.config.app_window.is_some() {
             contract::start_stdin_command_reader();
         }
@@ -566,11 +602,11 @@ impl Session {
         // macOS wants the main thread to keep handling window server events while we connect
         let connected = std::thread::scope(|scope| {
             let main = std::thread::current();
-            let session = &mut self;
+            let session = &self;
             let connection = std::thread::Builder::new()
                 .name("Async Conn Start".into())
                 .spawn_scoped(scope, move || {
-                    let connected = session.connect(gamepad_mask);
+                    let connected = session.connect(session.config.host.current_game_id != 0);
                     main.unpark();
                     connected
                 })
@@ -583,6 +619,7 @@ impl Session {
         });
 
         if connected {
+            self.start_test_timers();
             self.stream();
         }
         for timer in self.timers.drain(..) {
@@ -592,40 +629,85 @@ impl Session {
         unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) };
 
         // Only quit the running app if our session terminated gracefully
-        let quit_app = !UNEXPECTED_TERMINATION.load(Ordering::Relaxed) && self.config.settings.quit_app_after;
-        let port_test_result = PORT_TEST_RESULT.load(Ordering::Relaxed);
+        let network_path_changed = NETWORK_PATH_CHANGED.load(Ordering::Relaxed);
+        let quit_app =
+            !UNEXPECTED_TERMINATION.load(Ordering::Relaxed) && !network_path_changed && self.config.settings.quit_app_after;
+        let finish = || {
+            if network_path_changed {
+                emit(Event::NetworkPathChanged);
+            }
+            emit(Event::SessionFinished { port_test_result: PORT_TEST_RESULT.load(Ordering::Relaxed) });
+        };
         if quit_app {
             emit(Event::QuitStarting);
         } else {
-            emit(Event::SessionFinished { port_test_result });
+            finish();
         }
         LiStopConnection();
+        // Perform a best-effort app quit; gamestream logs why it failed
         if quit_app {
-            if let Err(e) = launch::quit_app(&self.config) {
-                warn!("Quitting the app failed: {e}");
-            }
-            emit(Event::SessionFinished { port_test_result });
+            let _ = self.http.quit_app(false);
+            finish();
         }
     }
 
-    fn connect(&mut self, gamepad_mask: i32) -> bool {
-        // Always send SOPS to Sunshine because we may repurpose the option to control
-        // whether the display mode is adjusted. GFE sets all settings to 720p60 if it
-        // doesn't recognize the resolution, and the helper doesn't know GFE's modes.
-        let sops = !self.config.host.is_nvidia_server_software;
-        let session_url = match launch::launch_or_resume_app(&self.config, &self.stream_config, sops, gamepad_mask) {
-            Ok(url) => url,
-            Err(e @ HttpError::Status { .. }) => {
-                emit(Event::LaunchError { text: format!("Host returned error: {e}") });
-                return false;
-            }
-            Err(e) => {
-                emit(Event::LaunchError { text: e.to_string() });
-                return false;
+    // Called on a thread other than the main one
+    fn connect(&self, resume: bool) -> bool {
+        let (host, s) = (&self.config.host, &self.config.settings);
+        let mut sc = self.stream_config;
+        let desk = self.config.app_window.is_some();
+        let request = LaunchRequest {
+            app_id: self.config.app.id,
+            app_uuid: self.config.app.uuid.clone(),
+            width: sc.width,
+            height: sc.height,
+            fps: sc.fps,
+            fractional_fps: s.fractional_fps,
+            // Always send SOPS to Sunshine because we may repurpose the option to control
+            // whether the display mode is adjusted. GFE sets all settings to 720p60 if it
+            // doesn't recognize the resolution, and the helper doesn't know GFE's modes.
+            sops: !host.is_nvidia_server_software,
+            remote_input_key: sc.remote_input_aes_key.map(|b| b as u8),
+            remote_input_iv: sc.remote_input_aes_iv.map(|b| b as u8),
+            hdr: sc.supported_video_formats & VIDEO_FORMAT_MASK_10BIT != 0,
+            local_audio: s.play_audio_on_host,
+            surround_audio_info: get_surround_audio_info_from_audio_configuration(sc.audio_configuration),
+            gamepad_mask: gamepad::get_attached_gamepad_mask(s.multi_controller),
+            persist_gamepads: !s.multi_controller,
+            virtual_display: s.use_virtual_display,
+            scale_factor: s.resolution_scale_factor,
+            vrr: s.vrr_capture,
+            hide_cursor: s.hide_host_cursor || desk,
+            desk,
+            efficient: s.app_window_efficient_encoding,
+            quiet_idle: s.app_window_quiet_idle,
+            core_query: unsafe { CStr::from_ptr(LiGetLaunchUrlQueryParameters()) }.to_string_lossy().into_owned(),
+        };
+        let mut attempt = 0;
+        let session_url = loop {
+            match self.http.start_app(resume, &request) {
+                Ok(url) => break url.unwrap_or_default(),
+                // The host admits one launch/resume at a time and answers 503 while
+                // another is being set up. App-window sessions are routinely started
+                // in bursts (several windows, dialogs), so wait our turn.
+                Err(e) if desk && attempt < 40 && e.is_service_unavailable() => {
+                    attempt += 1;
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+                Err(e) => {
+                    let text = match e {
+                        HttpError::Status { code, message } => format!("Host returned error: {message} (Error {code})"),
+                        HttpError::CertMismatch => "Host returned error: Server certificate mismatch (Error 401)".into(),
+                        // QNetworkReply::TimeoutError
+                        HttpError::Timeout { .. } => format!("{e} (Error 4)"),
+                        e => e.to_string(),
+                    };
+                    emit(Event::LaunchError { text });
+                    return false;
+                }
             }
         };
 
-        let (host, s) = (&self.config.host, &self.config.settings);
         let to_c_string = |s: &str| CString::new(s).unwrap_or_default();
         let (address, app_version, gfe_version, session_url) =
             (to_c_string(&host.address), to_c_string(&host.app_version), to_c_string(&host.gfe_version), to_c_string(&session_url));
@@ -643,7 +725,6 @@ impl Session {
         }
         server_info.server_codec_mode_support = host.server_codec_mode_support;
 
-        let sc = &mut self.stream_config;
         if s.packet_size != 0 {
             // Override default packet size and remote streaming detection
             // NB: Using STREAM_CFG_AUTO will cap our packet size at 1024 for remote hosts.
@@ -651,9 +732,21 @@ impl Session {
             sc.packet_size = s.packet_size;
             warn!("Using custom packet size: {} bytes", s.packet_size);
         } else {
-            // ponytail: no LAN/VPN reachability probe yet, moonlight-common decides from the address
+            // Use 1392 byte video packets by default
             sc.packet_size = 1392;
-            sc.streaming_remotely = STREAM_CFG_AUTO;
+            match network::get_reachability(&host.address, host.port) {
+                // This address is on-link, so treat it as a local address
+                // even if it's not in RFC 1918 space or it's an IPv6 address.
+                Reachability::Lan => sc.streaming_remotely = STREAM_CFG_LOCAL,
+                // It looks like our route to this PC is over a VPN, so cap at 1024 bytes.
+                // Treat it as remote even if the target address is in RFC 1918 address space.
+                Reachability::Vpn => {
+                    sc.streaming_remotely = STREAM_CFG_REMOTE;
+                    sc.packet_size = 1024;
+                }
+                // If we don't have reachability info, let moonlight-common decide.
+                Reachability::Unknown => sc.streaming_remotely = STREAM_CFG_AUTO,
+            }
         }
 
         // If the user has chosen YUV444 without adjusting the bitrate but the host doesn't
@@ -664,19 +757,21 @@ impl Session {
         {
             sc.bitrate = get_default_bitrate(sc.width, sc.height, sc.fps, false);
         }
+        STREAM_BITRATE.store(sc.bitrate, Ordering::Relaxed);
+
+        network::record_network_path(&host.address, host.port);
 
         let mut listener = create_listener_callbacks();
         // LiStartConnection() fills unset callbacks in place
         let (mut video, mut audio) = (self.video_callbacks, self.audio_callbacks);
         let err = unsafe {
-            LiStartConnection(&mut server_info, sc, &mut listener, &mut video, &mut audio, null_mut(), 0, null_mut(), 0)
+            LiStartConnection(&mut server_info, &mut sc, &mut listener, &mut video, &mut audio, null_mut(), 0, null_mut(), 0)
         };
         if err != 0 {
             // The stage failure listener already reported why
             return false;
         }
         emit(Event::ConnectionStarted);
-        self.start_test_timers();
         true
     }
 
@@ -692,15 +787,12 @@ impl Session {
         }
     }
 
-    fn stream(&mut self) {
-        let (x, y, width, height) = self.get_window_dimensions();
-        info!("Initial window dimensions: {width}x{height}");
-        let app_window = self.config.app_window.is_some();
-        let mut flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+    fn create_window(&self, x: c_int, y: c_int, width: c_int, height: c_int) -> *mut SDL_Window {
+        let mut flags = SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_RESIZABLE;
         if self.config.test_window.is_some() {
             flags |= SDL_WINDOW_ALWAYS_ON_TOP;
         }
-        if app_window {
+        if self.config.app_window.is_some() {
             // The host window's own decorations are in the video; ours stay hidden.
             flags |= SDL_WINDOW_BORDERLESS;
         }
@@ -711,63 +803,122 @@ impl Session {
             format!("{} - Moonlight", self.config.host.name)
         };
         let title = CString::new(title).unwrap_or_default();
-        let window = unsafe { SDL_CreateWindow(title.as_ptr(), width, height, flags) };
+        let create = |flags: SDL_WindowFlags| unsafe {
+            let props = SDL_CreateProperties();
+            SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title.as_ptr());
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, x as i64);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, y as i64);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, width as i64);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, height as i64);
+            SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags.0 as i64);
+            let window = SDL_CreateWindowWithProperties(props);
+            SDL_DestroyProperties(props);
+            window
+        };
+        let platform_flags = if cfg!(target_os = "macos") { SDL_WINDOW_METAL } else { SDL_WindowFlags(0) };
+        let mut window = create(flags | platform_flags);
         if window.is_null() {
-            error!("SDL_CreateWindow() failed: {}", get_sdl_error());
-            return;
+            warn!("SDL_CreateWindow() failed with platform flags: {}", get_sdl_error());
+            window = create(flags);
+            if window.is_null() {
+                error!("SDL_CreateWindow() failed: {}", get_sdl_error());
+            }
         }
-        unsafe {
-            SDL_SetWindowPosition(window, x, y);
-            SDL_ShowWindow(window);
+        window
+    }
+
+    fn update_optimal_window_display_mode(&self, window: *mut SDL_Window) {
+        let sc = &self.stream_config;
+        display::update_optimal_window_display_mode(window, self.exclusive_full_screen, (sc.width, sc.height), sc.fps);
+    }
+
+    fn set_full_screen(&self, window: *mut SDL_Window, full_screen: bool) {
+        if !self.exclusive_full_screen && !unsafe { SDL_SetWindowFullscreenMode(window, null()) } {
+            warn!("SDL_SetWindowFullscreenMode() failed: {}", get_sdl_error());
+        }
+        unsafe { SDL_SetWindowFullscreen(window, full_screen) };
+    }
+
+    fn toggle_full_screen(&self, window: *mut SDL_Window, presenter: &mut Option<Presenter>) {
+        let full_screen = unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_FULLSCREEN == SDL_WindowFlags(0);
+
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            // Destroy the video decoder before toggling full-screen because D3D9 can try
+            // to put the window back into full-screen before we've managed to destroy
+            // the renderer. This leads to excessive flickering and can cause the window
+            // decorations to get messed up as SDL and D3D9 fight over the window style.
+            //
+            // On Apple Silicon Macs, the AVSampleBufferDisplayLayer may cause WindowServer
+            // to deadlock when transitioning out of fullscreen. Destroy the decoder before
+            // exiting fullscreen as a workaround. See issue #973.
+            presenter.take();
+
+            // Fake that the renderer died to ensure it's re-created even if the window
+            // size doesn't change when entering or leaving full-screen mode.
+            let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+            event.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
+            unsafe { SDL_PushEvent(&mut event) };
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let _ = presenter;
+
+        self.set_full_screen(window, full_screen);
+
+        // SDL on macOS has a bug that causes the window size to be reset to crazy
+        // large dimensions when exiting out of true fullscreen mode. We can work
+        // around the issue by manually resetting the position and size here.
+        if cfg!(target_os = "macos") && !full_screen && self.exclusive_full_screen {
+            let (x, y, width, height) = self.get_window_dimensions(Some(window));
+            unsafe {
+                SDL_SetWindowSize(window, width, height);
+                SDL_SetWindowPosition(window, x, y);
+            }
+        }
+    }
+
+    fn stream(&mut self) {
+        let (x, y, width, height) = self.get_window_dimensions(None);
+        info!("Initial window dimensions: {width}x{height}");
+        let window = self.create_window(x, y, width, height);
+        if window.is_null() {
+            return;
         }
 
         let settings = &self.config.settings;
         let mut input = Input::new(settings, window);
+
+        // Update the window display mode based on our current monitor
+        // for if/when we enter full-screen mode.
+        self.update_optimal_window_display_mode(window);
         if self.full_screen {
-            if wants_buggy_fullscreen() {
-                // ponytail: exclusive (display mode) fullscreen not ported, borderless desktop fullscreen instead
-                warn!("Exclusive fullscreen is not supported yet");
-            }
             let spaces = unsafe { SDL_GetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES).as_ref() }
-                .map_or("unset".into(), |h| unsafe { CStr::from_ptr(h) }.to_string_lossy());
-            info!("Window mode: {} (macOS Spaces {spaces})", if settings.window_mode == WM_FULLSCREEN { "fullscreen" } else { "borderless" });
-            unsafe { SDL_SetWindowFullscreen(window, true) };
-        }
-        // SDL keeps the screen awake unless asked otherwise
-        if !settings.keep_awake {
-            unsafe { SDL_EnableScreenSaver() };
+                .map_or("(null)".into(), |h| unsafe { CStr::from_ptr(h) }.to_string_lossy());
+            // The SDL 2 fullscreen flags the C++ helper logs: SDL_WINDOW_FULLSCREEN and SDL_WINDOW_FULLSCREEN_DESKTOP
+            let flag = if self.exclusive_full_screen { 0x1 } else { 0x1001 };
+            let mode = if settings.window_mode == WM_FULLSCREEN { "fullscreen" } else { "borderless" };
+            info!("Window mode: {mode} (SDL flag 0x{flag:x}, macOS Spaces {spaces})");
+            self.set_full_screen(window, true);
         }
 
-        // If the stream exceeds the display refresh rate (plus some slack),
-        // forcefully disable V-sync to allow the stream to render faster
-        // than the display.
-        let display_hz = unsafe { SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)).as_ref() }.map_or(60.0, |m| m.refresh_rate);
-        let mut vsync = settings.enable_vsync;
-        if display_hz + 5.0 < self.stream_config.fps as f32 {
-            warn!("Disabling V-sync because refresh rate limit exceeded");
-            vsync = false;
+        // Disable the screen saver if requested
+        if settings.keep_awake {
+            unsafe { SDL_DisableScreenSaver() };
         }
-        info!("V-sync {}", if vsync { "enabled" } else { "disabled" });
+        // Set timer resolution to 1 ms on Windows for greater
+        // sleep precision and more accurate callback timing.
+        unsafe { SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, c"1".as_ptr()) };
 
-        if let Some(mut presenter) = Presenter::new(window, vsync) {
-            // Avoid capturing the mouse initially for windowed relative mode.
-            // We still capture in windowed absolute mode because it doesn't
-            // constrain the motion of the cursor.
-            if self.full_screen || settings.absolute_mouse_mode {
-                input.set_capture_active(true);
-            }
-            // Now that we're about to stream, any quit is expected unless it
-            // comes from the connection termination callback
-            UNEXPECTED_TERMINATION.store(false, Ordering::Relaxed);
-            self.run_event_loop(window, &mut input, &mut presenter);
-        } else {
-            emit(Event::LaunchError {
-                text: "Unable to initialize video decoder. Please check your streaming settings and try again.".into(),
-            });
-        }
+        // Now that we're about to stream, any quit is expected unless it
+        // comes from the connection termination callback
+        UNEXPECTED_TERMINATION.store(false, Ordering::Relaxed);
+        std::thread::scope(|scope| self.run_event_loop(scope, window, &mut input));
 
         input.set_capture_active(false);
-        unsafe { SDL_EnableScreenSaver() };
+        unsafe {
+            SDL_EnableScreenSaver();
+            SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, c"0".as_ptr());
+        }
         // Raise any keys that are still down
         input.raise_all_keys();
         drop(input);
@@ -776,66 +927,259 @@ impl Session {
         unsafe { SDL_DestroyWindow(window) };
     }
 
-    fn run_event_loop(&mut self, window: *mut SDL_Window, input: &mut Input, presenter: &mut Presenter) {
+    fn create_presenter(&self, window: *mut SDL_Window) -> Option<Presenter> {
+        // If the stream exceeds the display refresh rate (plus some slack),
+        // forcefully disable V-sync to allow the stream to render faster
+        // than the display.
+        let mut vsync = self.config.settings.enable_vsync;
+        if display::get_display_refresh_rate(window) + 5 < self.stream_config.fps {
+            warn!("Disabling V-sync because refresh rate limit exceeded");
+            vsync = false;
+        }
+        info!("V-sync {}", if vsync { "enabled" } else { "disabled" });
+        Presenter::new(window, vsync)
+    }
+
+    fn run_event_loop<'scope, 'env>(&'env self, scope: &'scope Scope<'scope, 'env>, window: *mut SDL_Window, input: &mut Input) {
         let settings = &self.config.settings;
         let app_window = self.config.app_window.is_some();
+        let mut presenter: Option<Presenter> = None;
+        let mut current_display = unsafe { SDL_GetDisplayForWindow(window) };
+        let mut flushing_window_events = 0;
+        // Avoid capturing the mouse initially for windowed relative mode.
+        // We still capture in windowed absolute mode because it doesn't
+        // constrain the motion of the cursor. Capture only after the
+        // renderer exists, it may recreate the window.
+        let mut needs_capture = self.full_screen || settings.absolute_mouse_mode;
+        let mut reconnect: Option<ScopedJoinHandle<'scope, ()>> = None;
+        let mut events_deferred_by_reconnect: Vec<SDL_Event> = Vec::new();
+        let mut recreation_needed = false;
+        #[cfg(target_os = "macos")]
+        let mut _connecting: Option<crate::connecting::Placeholder> = None;
+        let mut path_watcher = None;
+        if !app_window {
+            WATCH_NETWORK_PATH.store(true, Ordering::Relaxed);
+            path_watcher = network::start_network_path_watcher();
+        }
+
         let mut event: SDL_Event = unsafe { std::mem::zeroed() };
         loop {
             if !unsafe { SDL_WaitEventTimeout(&mut event, 1000) } {
                 continue;
             }
-            match SDL_EventType(unsafe { event.r#type }) {
+            let kind = SDL_EventType(unsafe { event.r#type });
+            let is_window_event = (SDL_EVENT_WINDOW_FIRST.0..=SDL_EVENT_WINDOW_LAST.0).contains(&kind.0);
+            if reconnect.is_some()
+                && !is_window_event
+                && !matches!(kind, SDL_EVENT_QUIT | SDL_EVENT_USER | SDL_EVENT_RENDER_DEVICE_RESET | SDL_EVENT_RENDER_DEVICE_LOST)
+            {
+                events_deferred_by_reconnect.push(event);
+                continue;
+            }
+            let recreate = match kind {
                 SDL_EVENT_QUIT => {
                     info!("Quit event received");
-                    return;
+                    break;
                 }
-                SDL_EVENT_USER => match unsafe { event.user.code } {
-                    c if c == UserEvent::FrameReady as i32 => {
-                        if let Some(frame) = decode::take_frame() {
-                            presenter.render(frame);
+                SDL_EVENT_USER => {
+                    match unsafe { event.user.code } {
+                        c if c == UserEvent::FrameReady as i32 => {
+                            if let Some(frame) = decode::take_frame()
+                                && let Some(presenter) = &mut presenter
+                            {
+                                presenter.render(frame);
+                            }
                         }
+                        c if c == UserEvent::AppWindowCommand as i32 => {
+                            let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
+                            crate::app_window::handle_command(&cmd);
+                        }
+                        c if c == UserEvent::NetworkPathChanged as i32 => {
+                            network::stop_network_path_watcher(&mut path_watcher);
+                            #[cfg(target_os = "macos")]
+                            {
+                                _connecting = crate::connecting::show(window);
+                            }
+                            recreation_needed = false;
+                            reconnect = Some(scope.spawn(move || {
+                                LiStopConnection();
+                                let connected = self.connect(true);
+                                push_user_event(UserEvent::Reconnected, if connected { NonNull::<c_void>::dangling().as_ptr() } else { null_mut() });
+                            }));
+                        }
+                        c if c == UserEvent::Reconnected as i32 => {
+                            if let Some(reconnect) = reconnect.take() {
+                                let _ = reconnect.join();
+                            }
+                            network::finish_reconnect();
+                            if unsafe { event.user.data1 }.is_null() {
+                                // The launcher retries with a fresh address check
+                                UNEXPECTED_TERMINATION.store(true, Ordering::Relaxed);
+                                NETWORK_PATH_CHANGED.store(true, Ordering::Relaxed);
+                                break;
+                            }
+                            #[cfg(target_os = "macos")]
+                            {
+                                _connecting = None;
+                            }
+                            path_watcher = network::start_network_path_watcher();
+                            if recreation_needed || presenter.is_none() {
+                                let mut reset: SDL_Event = unsafe { std::mem::zeroed() };
+                                reset.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
+                                unsafe { SDL_PushEvent(&mut reset) };
+                            } else {
+                                LiRequestIdrFrame();
+                            }
+                            for mut deferred in events_deferred_by_reconnect.drain(..) {
+                                unsafe { SDL_PushEvent(&mut deferred) };
+                            }
+                        }
+                        c if c == UserEvent::FlushWindowEventBarrier as i32 => flushing_window_events -= 1,
+                        c if c == UserEvent::ToggleFullscreen as i32 => self.toggle_full_screen(window, &mut presenter),
+                        _ => {}
                     }
-                    c if c == UserEvent::AppWindowCommand as i32 => {
-                        let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
-                        crate::app_window::handle_command(&cmd);
-                    }
-                    _ => {}
-                },
-                SDL_EVENT_WINDOW_CLOSE_REQUESTED if app_window => {
-                    let mut close = serde_json::Map::new();
-                    close.insert("kind".into(), "close".into());
-                    emit(Event::AppWindow(close));
+                    false
                 }
-                // The hidden key window has nothing to minimize
-                SDL_EVENT_WINDOW_MINIMIZED if app_window => unsafe {
-                    SDL_RestoreWindow(window);
-                },
-                SDL_EVENT_WINDOW_FOCUS_LOST => {
-                    if settings.mute_on_focus_loss {
-                        audio::MUTED.store(true, Ordering::Relaxed);
+                SDL_EVENT_RENDER_DEVICE_RESET | SDL_EVENT_RENDER_DEVICE_LOST => true,
+                _ if is_window_event => {
+                    match kind {
+                        SDL_EVENT_WINDOW_CLOSE_REQUESTED if app_window => {
+                            let mut close = serde_json::Map::new();
+                            close.insert("kind".into(), "close".into());
+                            emit(Event::AppWindow(close));
+                        }
+                        // The hidden key window has nothing to minimize
+                        SDL_EVENT_WINDOW_MINIMIZED if app_window => unsafe {
+                            SDL_RestoreWindow(window);
+                        },
+                        SDL_EVENT_WINDOW_FOCUS_LOST => {
+                            if settings.mute_on_focus_loss {
+                                audio::MUTED.store(true, Ordering::Relaxed);
+                            }
+                            input.notify_focus_lost();
+                        }
+                        SDL_EVENT_WINDOW_FOCUS_GAINED => {
+                            if settings.mute_on_focus_loss {
+                                audio::MUTED.store(false, Ordering::Relaxed);
+                            }
+                        }
+                        _ => input.handle_event(&event),
                     }
-                    input.notify_focus_lost();
-                }
-                SDL_EVENT_WINDOW_FOCUS_GAINED => {
-                    if settings.mute_on_focus_loss {
-                        audio::MUTED.store(false, Ordering::Relaxed);
+
+                    // The renderer follows size and display changes itself; a new refresh rate needs a new one
+                    let recreate = match kind {
+                        SDL_EVENT_WINDOW_SHOWN => presenter.is_none(),
+                        SDL_EVENT_WINDOW_DISPLAY_CHANGED => {
+                            let new_display = unsafe { SDL_GetDisplayForWindow(window) };
+                            let get_rate = |display| unsafe { SDL_GetCurrentDisplayMode(display).as_ref() }.map(|m| m.refresh_rate.round() as i32);
+                            if presenter.is_none() {
+                                true
+                            } else if new_display == current_display {
+                                false
+                            } else if get_rate(current_display).is_none() || get_rate(current_display) != get_rate(new_display) {
+                                info!("Forcing renderer recreation due to refresh rate change between displays");
+                                true
+                            } else {
+                                // NB: Avoid a useless modeset by only doing this if it changed.
+                                current_display = new_display;
+                                self.update_optimal_window_display_mode(window);
+                                false
+                            }
+                        }
+                        _ => false,
+                    };
+                    let (data1, data2) = unsafe { (event.window.data1, event.window.data2) };
+                    if recreate && flushing_window_events > 0 {
+                        // Ignore window events for renderer reset if flushing
+                        info!("Dropping window event during flush: {} ({data1} {data2})", kind.0);
+                        false
+                    } else {
+                        if recreate {
+                            info!("Recreating renderer for window event: {} ({data1} {data2})", kind.0);
+                        }
+                        recreate
                     }
                 }
-                _ => input.handle_event(&event),
+                _ => {
+                    input.handle_event(&event);
+                    false
+                }
+            };
+            if !recreate {
+                continue;
             }
+
+            if reconnect.is_some() {
+                recreation_needed = true;
+                continue;
+            }
+            if !is_window_event {
+                warn!("Recreating renderer by internal request: {}", kind.0);
+            }
+            drop(presenter.take());
+
+            // Insert a barrier to discard any additional window events
+            // that could cause the renderer to be recreated again.
+            // We don't use SDL_FlushEvent() here because it could cause
+            // important events to be lost.
+            unsafe { SDL_PumpEvents() };
+            flushing_window_events += 1;
+            push_user_event(UserEvent::FlushWindowEventBarrier, null_mut());
+
+            // Update the window display mode based on our current monitor
+            // NB: Avoid a useless modeset by only doing this if it changed.
+            let display = unsafe { SDL_GetDisplayForWindow(window) };
+            if display != current_display {
+                current_display = display;
+                self.update_optimal_window_display_mode(window);
+            }
+
+            // Now that the old renderer is dead, flush any events it may
+            // have queued to reset itself (if this reset was the result
+            // of device loss or an internal error).
+            unsafe {
+                SDL_PumpEvents();
+                SDL_FlushEvent(SDL_EVENT_RENDER_DEVICE_RESET.0);
+                SDL_FlushEvent(SDL_EVENT_RENDER_DEVICE_LOST.0);
+            }
+
+            presenter = self.create_presenter(window);
+            if presenter.is_none() {
+                error!("Failed to recreate decoder after reset");
+                emit(Event::LaunchError {
+                    text: "Unable to initialize video decoder. Please check your streaming settings and try again.".into(),
+                });
+                break;
+            }
+            if needs_capture {
+                input.set_capture_active(true);
+                needs_capture = false;
+            }
+            // Request an IDR frame to complete the reset
+            LiRequestIdrFrame();
+        }
+
+        WATCH_NETWORK_PATH.store(false, Ordering::Relaxed);
+        network::stop_network_path_watcher(&mut path_watcher);
+        if let Some(reconnect) = reconnect.take() {
+            LiInterruptConnection();
+            let _ = reconnect.join();
         }
     }
 
-    fn get_window_dimensions(&self) -> (c_int, c_int, c_int, c_int) {
-        let (desired_width, desired_height) = (self.stream_config.width, self.stream_config.height);
+    fn get_window_dimensions(&self, window: Option<*mut SDL_Window>) -> (c_int, c_int, c_int, c_int) {
+        let (mut desired_width, mut desired_height) = (self.stream_config.width, self.stream_config.height);
         let mut display = unsafe { SDL_GetPrimaryDisplay() };
-        if let Some([ox, oy]) = self.config.display_origin {
+        if let Some(window) = window {
+            display = unsafe { SDL_GetDisplayForWindow(window) };
+        } else if let Some([ox, oy]) = self.config.display_origin {
+            // Create our window on the same display that the launcher's window was on
             info!("Qt UI screen is at ({ox},{oy})");
             let mut count = 0;
             let displays = unsafe { SDL_GetDisplays(&mut count) };
             for i in 0..count.max(0) as usize {
                 let id = unsafe { *displays.add(i) };
-                let mut bounds = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+                let mut bounds = SDL_Rect::default();
                 if !unsafe { SDL_GetDisplayBounds(id, &mut bounds) } {
                     warn!("SDL_GetDisplayBounds({}) failed: {}", id.0, get_sdl_error());
                 } else if bounds.x == ox && bounds.y == oy {
@@ -847,14 +1191,31 @@ impl Session {
             unsafe { SDL_free(displays.cast()) };
         }
 
-        let mut usable = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+        let mut usable = SDL_Rect::default();
         if !unsafe { SDL_GetDisplayUsableBounds(display, &mut usable) } {
             error!("SDL_GetDisplayUsableBounds() failed: {}", get_sdl_error());
-            usable = SDL_Rect { x: 0, y: 0, w: 0, h: 0 };
+            usable = SDL_Rect::default();
+        }
+
+        let driver = unsafe { SDL_GetCurrentVideoDriver().as_ref() }.map(|d| unsafe { CStr::from_ptr(d) });
+        if driver != Some(c"cocoa") && driver != Some(c"wayland") {
+            // The window size is in physical pixels, so we must adjust for DPI scaling ourselves
+            let content_scale = unsafe { SDL_GetDisplayContentScale(display) };
+            if content_scale > 0.0 {
+                // Don't allow scaling below 50% to avoid bogus DPI EDID data
+                let scale = (content_scale * 96.0).max(0.48) / 96.0;
+                info!("DPI scaling factor: {scale:.02}");
+                desired_width = (desired_width as f32 * scale).round() as i32 & !1;
+                desired_height = (desired_height as f32 * scale).round() as i32 & !1;
+            }
         }
 
         let (mut width, mut height) = (desired_width, desired_height);
-        if usable.w != 0 && desired_width <= (usable.w as f32 * 0.95) as i32 && desired_height <= (usable.h as f32 * 0.95) as i32 {
+        if usable.w != 0
+            && display::has_display_usable_bounds()
+            && desired_width <= (usable.w as f32 * 0.95) as i32
+            && desired_height <= (usable.h as f32 * 0.95) as i32
+        {
             // We fit pixel-perfect in the usable area, so don't scale at all
         } else if usable.w != 0 || unsafe { SDL_GetDisplayBounds(display, &mut usable) } {
             // Otherwise, use 80% of usable bounds and preserve aspect ratio
@@ -937,7 +1298,13 @@ unsafe extern "C" fn on_stage_failed(stage: c_int, error_code: c_int) {
 }
 
 unsafe extern "C" fn on_connection_terminated(error_code: c_int) {
-    // ponytail: no reconnect when the network path changes (network_path_changed is never sent yet)
+    let host_reported = matches!(
+        error_code,
+        ML_ERROR_GRACEFUL_TERMINATION | ML_ERROR_UNEXPECTED_EARLY_TERMINATION | ML_ERROR_PROTECTED_CONTENT | ML_ERROR_FRAME_CONVERSION
+    );
+    if !host_reported && WATCH_NETWORK_PATH.load(Ordering::Relaxed) && network::reconnect_if_network_path_changed() {
+        return;
+    }
     let port_flags = LiGetPortFlagsFromTerminationErrorCode(error_code);
     test_client_connectivity(port_flags);
 
