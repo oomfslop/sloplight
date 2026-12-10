@@ -11,7 +11,7 @@ use std::thread;
 use futures::channel::mpsc::UnboundedSender;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::{App, Host, Identity};
+use gamestream::{App, Host, Identity};
 use crate::settings::{Settings, WindowMode};
 
 /// Config handed to the helper on stdin.

@@ -1,5 +1,4 @@
 //! Apollo permission bitmask, mirroring `app/backend/apollopermissions.h`.
-#![allow(dead_code)]
 
 pub const INPUT_CONTROLLER: u32 = 0x0000_0100;
 /// Sloplight server: this client may list and stream individual host windows.
@@ -19,25 +18,4 @@ pub const LAUNCH: u32 = 0x0400_0000;
 
 pub fn has(mask: u32, bit: u32) -> bool {
     mask & bit == bit
-}
-
-/// Human-readable permission names, in display order.
-pub fn describe(mask: u32) -> Vec<(&'static str, bool)> {
-    [
-        ("List apps", LIST),
-        ("View stream", VIEW),
-        ("Launch apps", LAUNCH),
-        ("Keyboard", INPUT_KBD),
-        ("Mouse", INPUT_MOUSE),
-        ("Controller", INPUT_CONTROLLER),
-        ("Touch", INPUT_TOUCH),
-        ("Pen", INPUT_PEN),
-        ("Set host clipboard", CLIPBOARD_SET),
-        ("Read host clipboard", CLIPBOARD_READ),
-        ("Server commands", SERVER_CMD),
-        ("Web UI", ADMIN),
-    ]
-    .into_iter()
-    .map(|(name, bit)| (name, has(mask, bit)))
-    .collect()
 }

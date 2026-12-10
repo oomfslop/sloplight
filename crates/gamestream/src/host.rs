@@ -1,5 +1,4 @@
 //! Host (`NvComputer`) and app (`NvApp`) models plus serverinfo/applist parsing.
-#![allow(dead_code)]
 
 use std::fmt;
 use std::net::IpAddr;
@@ -78,7 +77,7 @@ pub struct App {
     #[serde(default)]
     pub is_app_collector_game: bool,
     /// False for apps that run nothing on the host (Desktop): quitting them loses nothing
-    #[serde(default = "crate::settings::default_true")]
+    #[serde(default = "default_true")]
     pub has_process: bool,
     #[serde(flatten)]
     pub local: AppLocal,
@@ -331,6 +330,10 @@ pub fn parse_app_list(app_xml: &str) -> Result<Vec<App>, String> {
     Ok(apps)
 }
 
+fn default_true() -> bool {
+    true
+}
+
 fn sort_apps(apps: &mut [App]) {
     apps.sort_by_cached_key(|a| a.name.to_lowercase());
 }
@@ -338,10 +341,12 @@ fn sort_apps(apps: &mut [App]) {
 impl Host {
     /// Builds a host from a `serverinfo` document, as `NvComputer(NvHTTP&, QString)` does.
     pub fn from_server_info(http: &NvHttp, info: &str) -> Host {
-        let mut host = Host::default();
-        host.server_cert_pem = http.server_cert().map(|c| der_to_pem(c.as_ref()));
-        host.name = xml::get_string(info, "hostname").filter(|n| !n.is_empty()).unwrap_or_else(|| "UNKNOWN".into());
-        host.uuid = xml::get_string(info, "uniqueid").unwrap_or_default();
+        let mut host = Host {
+            server_cert_pem: http.server_cert().map(|c| der_to_pem(c.as_ref())),
+            name: xml::get_string(info, "hostname").filter(|n| !n.is_empty()).unwrap_or_else(|| "UNKNOWN".into()),
+            uuid: xml::get_string(info, "uniqueid").unwrap_or_default(),
+            ..Host::default()
+        };
 
         if let Some(mac) = xml::get_string(info, "mac")
             && mac != "00:00:00:00:00:00" {
@@ -571,23 +576,6 @@ impl Host {
         }
         self.apps = new_apps;
         true
-    }
-
-    /// Fields that are persisted to disk, for change detection.
-    pub fn persisted_equal(&self, that: &Host) -> bool {
-        self.name == that.name
-            && self.has_custom_name == that.has_custom_name
-            && self.uuid == that.uuid
-            && self.mac == that.mac
-            && self.local_address == that.local_address
-            && self.remote_address == that.remote_address
-            && self.ipv6_address == that.ipv6_address
-            && self.manual_addresses == that.manual_addresses
-            && self.server_cert_pem == that.server_cert_pem
-            && self.is_nvidia_server_software == that.is_nvidia_server_software
-            && self.apps == that.apps
-            && self.show_hidden_apps == that.show_hidden_apps
-            && self.last_seen == that.last_seen
     }
 
     pub fn http(&self, identity: std::sync::Arc<super::Identity>) -> Option<NvHttp> {

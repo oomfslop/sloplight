@@ -4,7 +4,7 @@ use gpui::{AnyElement, Context, IntoElement, KeyDownEvent, ParentElement, Styled
 
 use crate::app::{Root, ViewMode};
 use crate::app::fuzzy_score;
-use crate::backend::AppKey;
+use gamestream::AppKey;
 use crate::assets::icon;
 use crate::theme::Theme;
 use crate::ui::*;

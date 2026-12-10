@@ -15,8 +15,8 @@ use gpui::Context;
 
 use crate::app::Root;
 use crate::ui::ToastKind;
-use crate::backend::{AppKey, Host};
-use crate::backend::http::{DeskInfo, HostWindow};
+use gamestream::{AppKey, Host};
+use gamestream::http::{DeskInfo, HostWindow};
 use crate::settings::{self, Settings, WindowDensity};
 use crate::stream::{self, AppWindowConfig, HelperEvent, StreamEvent, StreamProcess};
 
@@ -108,8 +108,8 @@ pub fn desk_plan(settings: &Settings, screen_pts: (i32, i32), backing: f32) -> D
 }
 
 /// The host-side options of a desk planned so (`open_desk`)
-pub fn desk_options(settings: &Settings, plan: &DeskPlan) -> crate::backend::http::DeskOptions {
-    crate::backend::http::DeskOptions {
+pub fn desk_options(settings: &Settings, plan: &DeskPlan) -> gamestream::http::DeskOptions {
+    gamestream::http::DeskOptions {
         background_divisor: settings.app_window_background_divisor,
         keep_covered: !settings.app_window_skip_covered,
         atlas: plan.atlas,
@@ -126,7 +126,7 @@ pub enum WindowsEvent {
     /// A top-level window appeared on the host while windows were being streamed
     NewWindow { host_uuid: String, window: HostWindow },
     /// The app launcher's list of a host
-    Launchables { host_uuid: String, result: Result<(crate::backend::http::Launchables, HashMap<String, PathBuf>), String> },
+    Launchables { host_uuid: String, result: Result<(gamestream::http::Launchables, HashMap<String, PathBuf>), String> },
     /// The window of an app launched from the launcher
     Launched { host_uuid: String, window: HostWindow },
     LaunchFailed { message: String },
@@ -142,7 +142,7 @@ fn icon_dir(cache_dir: &std::path::Path) -> PathBuf {
 
 impl Root {
     pub fn host_supports_windows(host: &Host) -> bool {
-        crate::backend::apollo::has(host.apollo_permissions, crate::backend::apollo::APP_WINDOWS)
+        gamestream::apollo::has(host.apollo_permissions, gamestream::apollo::APP_WINDOWS)
     }
 
     /// Fetches the host's window list (and any missing icons) in the background.

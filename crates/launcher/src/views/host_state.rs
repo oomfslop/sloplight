@@ -6,8 +6,8 @@ use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, Styled, 
 
 use crate::app::Root;
 use crate::assets::icon;
-use crate::backend::host::Software;
-use crate::backend::{Host, HostState, PairState};
+use gamestream::host::Software;
+use gamestream::{Host, HostState, PairState};
 use crate::theme::{Theme, font, type_scale};
 use crate::ui::*;
 
@@ -50,7 +50,7 @@ pub fn primary_action(root: &Root, host: &Host) -> Option<PrimaryAction> {
     }
     match host.state {
         HostState::Unknown => None,
-        HostState::Offline if host.unreachable && crate::backend::platform::resolution_for(&crate::backend::http::HttpError::HostUnreachable).is_some() => Some(PrimaryAction::OpenLanSettings),
+        HostState::Offline if host.unreachable && crate::backend::platform::resolution_for(&gamestream::http::HttpError::HostUnreachable).is_some() => Some(PrimaryAction::OpenLanSettings),
         HostState::Offline if waking => None,
         HostState::Offline if !host.mac.is_empty() => Some(PrimaryAction::Wake),
         HostState::Offline => Some(PrimaryAction::Refresh),

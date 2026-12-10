@@ -10,7 +10,7 @@ use gpui::Context;
 
 use crate::app::Root;
 use crate::appwindows::WindowsEvent;
-use crate::backend::http::Launchables;
+use gamestream::http::Launchables;
 
 /// The launcher's list for one host, as last fetched
 #[derive(Default)]

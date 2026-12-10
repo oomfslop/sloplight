@@ -1725,6 +1725,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamestream"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "anyhow",
+ "env_logger",
+ "gethostname",
+ "hex",
+ "httparse",
+ "if-addrs",
+ "log",
+ "mdns-sd",
+ "percent-encoding",
+ "rand 0.8.8",
+ "rcgen",
+ "roxmltree 0.21.1",
+ "rsa",
+ "rustls",
+ "rustls-pemfile",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.10.9",
+ "time",
+ "uuid",
+ "x509-parser",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4978,39 +5008,24 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 name = "sloplight"
 version = "0.1.0"
 dependencies = [
- "aes",
  "anyhow",
  "dirs 7.0.0",
  "env_logger",
  "futures",
- "gethostname",
+ "gamestream",
  "gpui",
  "gpui_platform",
- "hex",
  "httparse",
- "if-addrs",
  "log",
- "mdns-sd",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "percent-encoding",
- "rand 0.8.8",
  "raw-window-handle",
- "rcgen",
- "roxmltree 0.21.1",
- "rsa",
  "rust-embed",
- "rustls",
- "rustls-pemfile",
  "rustls-pki-types",
  "serde",
  "serde_json",
- "sha1",
- "sha2 0.10.9",
- "time",
  "unicode-segmentation",
  "uuid",
- "x509-parser",
 ]
 
 [[package]]

@@ -14,12 +14,12 @@ use std::time::Duration;
 use futures::channel::mpsc::UnboundedSender;
 use rustls_pki_types::CertificateDer;
 
-use super::host::{Address, App, AppKey, AppLocal, AppVariant, Host, HostState, PairState};
-use super::http::{CancelToken, HttpError, NvHttp};
-use super::identity::{Identity, der_to_pem};
-use super::mdns::{Discovered, MdnsBrowser};
-use super::pairing::{self, PairOutcome};
-use super::wol;
+use gamestream::host::{Address, App, AppKey, AppLocal, AppVariant, Host, HostState, PairState};
+use gamestream::http::{CancelToken, HttpError, NvHttp};
+use gamestream::identity::{Identity, der_to_pem};
+use gamestream::mdns::{Discovered, MdnsBrowser};
+use gamestream::pairing::{self, PairOutcome};
+use gamestream::wol;
 
 const TRIES_BEFORE_OFFLINING: usize = 2;
 const POLLS_PER_APPLIST_FETCH: u32 = 10;
@@ -54,7 +54,7 @@ pub struct AddError {
 
 impl AddError {
     fn from_http(e: &HttpError) -> Self {
-        AddError { message: e.to_string(), port_blocked: false, resolution: e.resolution() }
+        AddError { message: e.to_string(), port_blocked: false, resolution: super::platform::resolution_for(e) }
     }
 }
 

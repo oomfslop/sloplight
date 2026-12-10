@@ -4,7 +4,6 @@
 //! our client certificate on HTTPS requests. Neither fits a general-purpose
 //! HTTP library well, so this does HTTP/1.1 with `Connection: close` over a
 //! `TcpStream`, with rustls for TLS.
-#![allow(dead_code)]
 
 use std::fmt;
 use std::io::{Read, Write};
@@ -47,28 +46,8 @@ pub enum HttpError {
 }
 
 impl HttpError {
-    pub fn status_code(&self) -> Option<i32> {
-        match self {
-            HttpError::Status { code, .. } => Some(*code),
-            _ => None,
-        }
-    }
-
     pub fn is_service_unavailable(&self) -> bool {
         matches!(self, HttpError::Status { code: 503, .. })
-    }
-
-    /// A platform-specific hint on how to fix this error, when there is one.
-    pub fn resolution(&self) -> Option<&'static str> {
-        crate::backend::platform::resolution_for(self)
-    }
-
-    /// The error text followed by its resolution hint, if any.
-    pub fn with_resolution(&self) -> String {
-        match self.resolution() {
-            Some(r) => format!("{self}. {r}"),
-            None => self.to_string(),
-        }
     }
 }
 
@@ -597,8 +576,7 @@ fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), HttpError> {
 
 fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(body.len());
-    loop {
-        let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") else { break };
+    while let Some(line_end) = body.windows(2).position(|w| w == b"\r\n") {
         let size_str = std::str::from_utf8(&body[..line_end]).unwrap_or("0");
         let size = usize::from_str_radix(size_str.split(';').next().unwrap_or("0").trim(), 16).unwrap_or(0);
         body = &body[line_end + 2..];
@@ -666,7 +644,7 @@ mod tests {
     fn fake_host_https() {
         let _ = env_logger::try_init();
         let s = std::env::var("FAKEHOST_DIR").unwrap();
-        let cert = super::super::identity::pem_to_der(&std::fs::read_to_string(format!("{s}/cert.pem")).unwrap()).unwrap();
+        let cert = crate::identity::pem_to_der(&std::fs::read_to_string(format!("{s}/cert.pem")).unwrap()).unwrap();
         let identity = Identity::load_or_create(std::path::Path::new(&format!("{s}/id"))).unwrap();
         let http = NvHttp::new(Address::new("127.0.0.1", 47989), 47984, Some(cert), true, identity);
         match http.get_string(true, "serverinfo", "", REQUEST_TIMEOUT) {

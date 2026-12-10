@@ -9,7 +9,8 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui::{App, ClipboardItem, Context, Entity, FocusHandle, Focusable, KeyDownEvent, Pixels, Point, Window, actions, prelude::*};
 
-use crate::backend::{Address, App as NvApp, AppKey, Host, HostManager, Identity, ManagerEvent};
+use crate::backend::{HostManager, ManagerEvent};
+use gamestream::{Address, App as NvApp, AppKey, Host, Identity};
 use crate::settings::Settings;
 use crate::stream::{self, HelperEvent, StreamEvent, StreamProcess};
 use crate::ui::{InputKind, TextInput, TextInputEvent, ToastKind};
@@ -578,8 +579,8 @@ impl Root {
 
     /// Hosts in sidebar order: paired first (by name), then unpaired.
     pub fn sidebar_order(&self) -> Vec<String> {
-        let mut paired: Vec<&Host> = self.hosts.iter().filter(|h| h.is_paired() || h.pair_state == crate::backend::PairState::Unknown).collect();
-        let mut unpaired: Vec<&Host> = self.hosts.iter().filter(|h| h.pair_state == crate::backend::PairState::NotPaired).collect();
+        let mut paired: Vec<&Host> = self.hosts.iter().filter(|h| h.is_paired() || h.pair_state == gamestream::PairState::Unknown).collect();
+        let mut unpaired: Vec<&Host> = self.hosts.iter().filter(|h| h.pair_state == gamestream::PairState::NotPaired).collect();
         paired.sort_by_cached_key(|h| h.name.to_lowercase());
         unpaired.sort_by_cached_key(|h| h.name.to_lowercase());
         paired.into_iter().chain(unpaired).map(|h| h.uuid.clone()).collect()
@@ -593,7 +594,7 @@ impl Root {
                 self.hosts = self.manager.snapshot();
                 if self.debug_state.is_none() && !self.debug_state_applied
                     && let Ok(state) = std::env::var("SLOPLIGHT_DEBUG_STATE")
-                        && self.selected().map(|h| h.state != crate::backend::HostState::Unknown).unwrap_or(true) {
+                        && self.selected().map(|h| h.state != gamestream::HostState::Unknown).unwrap_or(true) {
                             self.debug_state = Some(state);
                             self.debug_state_applied = true;
                         }
@@ -722,7 +723,7 @@ impl Root {
             self.startup = false;
             return;
         };
-        if host.state == crate::backend::HostState::Unknown {
+        if host.state == gamestream::HostState::Unknown {
             return;
         }
         self.startup = false;
@@ -1320,7 +1321,7 @@ impl Root {
 
     pub fn open_web_ui(&mut self, uuid: &str, cx: &mut Context<Self>) {
         let Some(host) = self.host_by_uuid(uuid) else { return };
-        if !crate::backend::apollo::has(host.apollo_permissions, crate::backend::apollo::ADMIN) {
+        if !gamestream::apollo::has(host.apollo_permissions, gamestream::apollo::ADMIN) {
             self.toast(ToastKind::Error, format!("Turn on \"Allow web UI access\" for this Mac in {}'s web UI", host.name), cx);
             return;
         }

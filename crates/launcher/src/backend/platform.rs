@@ -1,6 +1,6 @@
 //! Platform-specific explanations and fixes for connectivity failures.
 
-use super::http::HttpError;
+use gamestream::http::HttpError;
 
 /// Name of the setting the user has to flip when the OS blocks LAN access.
 #[cfg(target_os = "macos")]

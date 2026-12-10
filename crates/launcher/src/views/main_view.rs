@@ -5,7 +5,7 @@ use gpui::{AnyElement, ClickEvent, Context, ElementId, FontWeight, InteractiveEl
 
 use crate::app::{Popup, PopupKind, Region, Root, ViewMode};
 use crate::assets::icon;
-use crate::backend::{App as NvApp, Host, HostState, PairState};
+use gamestream::{App as NvApp, Host, HostState, PairState};
 use crate::theme::{HEADER_H, LARGE_TILE_W, Layout, ROW_H, SIDEBAR_W, Theme, layout, panel_top_pad, type_scale};
 use crate::ui::*;
 

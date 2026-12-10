@@ -5,8 +5,8 @@ use gpui::{AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentEleme
 
 use crate::app::Root;
 use crate::assets::icon;
-use crate::backend::host::{Software, scm};
-use crate::backend::{Host, apollo};
+use gamestream::host::{Software, scm};
+use gamestream::{Host, apollo};
 use crate::theme::{Theme, font, type_scale};
 use crate::ui::*;
 use crate::views::main_view::host_state_sentence;
