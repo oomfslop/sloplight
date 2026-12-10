@@ -86,6 +86,8 @@ pub trait Renderer: Send + Sync {
         get_preferred_pixel_format(video_format) == format
     }
     fn set_hdr_mode(&self, enabled: bool);
+    /// Called on any thread when an overlay's text or state changes
+    fn notify_overlay_updated(&self, _kind: crate::overlay::OverlayType) {}
 }
 
 pub fn get_preferred_pixel_format(video_format: i32) -> AVPixelFormat {

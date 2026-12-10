@@ -56,6 +56,7 @@ impl Pacer {
             .spawn(move || run_render_thread(&thread_shared))
             .map_err(|e| error!("Failed to create the render thread: {e}"))
             .ok()?;
+        crate::overlay::set_renderer(Some(shared.renderer.clone()));
         Some(Pacer { shared, thread: Some(thread) })
     }
 
@@ -75,6 +76,7 @@ impl Pacer {
 
 impl Drop for Pacer {
     fn drop(&mut self) {
+        crate::overlay::set_renderer(None);
         self.shared.queue.lock().unwrap().stopping = true;
         self.shared.not_empty.notify_all();
         if let Some(thread) = self.thread.take() {

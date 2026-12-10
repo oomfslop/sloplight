@@ -8,7 +8,8 @@ use ffmpeg_sys_next::*;
 use moonlight_common::*;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSView, NSWindow};
+use dispatch2::{DispatchQueue, MainThreadBound};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSFont, NSTextAlignment, NSTextField, NSView, NSWindow};
 use objc2_av_foundation::{
     AVLayerVideoGravityResizeAspect, AVQueuedSampleBufferRenderingStatus, AVSampleBufferDisplayLayer,
 };
@@ -25,6 +26,7 @@ use sdl3_sys::everything::*;
 
 use super::vt::{HdrMetadata, check_decoder_capabilities, is_apple_silicon};
 use super::*;
+use crate::overlay::{self, OverlayType};
 
 define_class!(
     #[unsafe(super(NSView))]
@@ -60,7 +62,8 @@ pub struct SampleLayerRenderer {
     display_link: Option<CFRetained<CVDisplayLink>>,
     vsync: Arc<Vsync>,
     state: Mutex<LayerState>,
-    // ponytail: overlays (NSTextField subviews of the stream view) come with the overlay manager
+    /// Indexed by `OverlayType`
+    overlay_text_fields: Option<Arc<MainThreadBound<[Retained<NSTextField>; 3]>>>,
 }
 
 // SAFETY: the view is only touched on the main thread (creation and destruction), and
@@ -91,6 +94,7 @@ impl SampleLayerRenderer {
                 display_link: None,
                 vsync: Default::default(),
                 state: Mutex::new(LayerState { format_desc: None, last_colorspace: -1, color_space: None, hdr: Default::default() }),
+                overlay_text_fields: None,
             };
             if !params.test_only && !renderer.create_view(params) {
                 return Err(InitFailure::Unknown);
@@ -150,6 +154,28 @@ impl SampleLayerRenderer {
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
         content_view.addSubview(&view);
+
+        let text_fields = OverlayType::ALL.map(|kind| {
+            let field = NSTextField::initWithFrame(NSTextField::alloc(mtm), view.bounds());
+            field.setBezeled(false);
+            field.setDrawsBackground(false);
+            field.setEditable(false);
+            field.setSelectable(false);
+            field.setAlignment(match kind {
+                OverlayType::Debug => NSTextAlignment::Left,
+                OverlayType::StatusUpdate => NSTextAlignment::Right,
+                OverlayType::QuickMenu => NSTextAlignment::Center,
+            });
+            let color = kind.get_color();
+            let [r, g, b, a] = [color.r, color.g, color.b, color.a].map(|c| c as f64 / 255.0);
+            field.setTextColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a)));
+            field.setFont(Some(&NSFont::messageFontOfSize(kind.get_font_size() as f64)));
+            field.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+            field.setHidden(true);
+            view.addSubview(&field);
+            field
+        });
+        self.overlay_text_fields = Some(Arc::new(MainThreadBound::new(text_fields, mtm)));
         self.view = Some(view);
         self.layer = Some(layer);
 
@@ -331,6 +357,18 @@ impl Renderer for SampleLayerRenderer {
 
     fn set_hdr_mode(&self, enabled: bool) {
         self.state.lock().unwrap().hdr = HdrMetadata::get(enabled);
+    }
+
+    fn notify_overlay_updated(&self, kind: OverlayType) {
+        let Some(text_fields) = self.overlay_text_fields.clone() else { return };
+        // We must do the actual UI updates on the main thread
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            let field = &text_fields.get(mtm)[kind as usize];
+            let text = overlay::get_text(kind);
+            field.setStringValue(&NSString::from_str(text.as_deref().unwrap_or_default()));
+            field.setHidden(text.is_none());
+        });
     }
 }
 
