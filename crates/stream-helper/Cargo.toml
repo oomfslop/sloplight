@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 moonlight-common = { path = "../moonlight-common" }
+base64 = "0.22"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 gamestream = { path = "../gamestream" }
 getrandom = "0.2"
@@ -27,6 +28,7 @@ serde_json = "1.0.154"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 deskwm = { path = "../deskwm" }
+dispatch2 = "0.3"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitParameters", "AudioUnitProperties", "objc2-core-audio-types"] }
@@ -35,6 +37,7 @@ objc2-core-audio = { version = "0.3", default-features = false, features = ["std
 objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
+objc2-core-image = "0.3"
 objc2-core-media = "0.3"
 objc2-core-video = "0.3"
 objc2-foundation = "0.3"

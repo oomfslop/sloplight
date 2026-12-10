@@ -266,6 +266,10 @@ impl Input {
         }
     }
 
+    pub fn sync_clipboard(&mut self, to_host: bool) {
+        self.clipboard.sync(if to_host { clipboard::Direction::ToHost } else { clipboard::Direction::FromHost }, false);
+    }
+
     pub fn notify_focus_gained(&mut self) {
         // Push anything copied while we were in the background to the host
         if self.clipboard_sync_enabled {

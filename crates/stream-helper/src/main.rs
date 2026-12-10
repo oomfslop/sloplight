@@ -1,5 +1,6 @@
 #[macro_use]
 mod log;
+#[cfg(target_os = "macos")]
 mod app_window;
 mod audio;
 mod config;

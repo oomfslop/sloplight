@@ -94,9 +94,8 @@ pub struct App {
     pub hdr_supported: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(default)]
-#[allow(dead_code)]
 pub struct AppWindow {
     pub icon_png_base64: String,
     pub dpi: i32,
