@@ -3,12 +3,12 @@
 //! Hosts use a self-signed certificate that we pin after pairing, and expect
 //! our client certificate on HTTPS requests. Neither fits a general-purpose
 //! HTTP library well, so this does HTTP/1.1 with `Connection: close` over a
-//! `TcpStream`, with rustls for TLS.
+//! `TcpStream` (or one kept-alive connection, see `set_keep_alive`), with rustls for TLS.
 
 use std::fmt;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -156,7 +156,10 @@ pub struct NvHttp {
     use_true_uid: bool,
     tls: Option<Arc<ClientConfig>>,
     cancel: Option<Arc<CancelToken>>,
+    keep_alive: Option<Arc<Mutex<Option<TlsStream>>>>,
 }
+
+type TlsStream = StreamOwned<ClientConnection, TcpStream>;
 
 pub struct Response {
     pub status: u16,
@@ -172,7 +175,7 @@ impl Response {
 
 impl NvHttp {
     pub fn new(address: Address, https_port: u16, server_cert: Option<CertificateDer<'static>>, use_true_uid: bool, identity: Arc<Identity>) -> Self {
-        let mut http = NvHttp { address, https_port, server_cert: None, identity, use_true_uid, tls: None, cancel: None };
+        let mut http = NvHttp { address, https_port, server_cert: None, identity, use_true_uid, tls: None, cancel: None, keep_alive: None };
         http.set_server_cert(server_cert);
         http
     }
@@ -208,6 +211,13 @@ impl NvHttp {
     pub fn set_server_cert(&mut self, cert: Option<CertificateDer<'static>>) {
         self.tls = cert.as_ref().map(|c| Arc::new(build_tls_config(c.clone(), &self.identity)));
         self.server_cert = cert;
+    }
+
+    /// HTTPS requests share one connection, kept open between them (clones
+    /// made afterwards too): a request is one round trip, not a TCP and TLS
+    /// handshake first. Sloplight hosts only, GFE breaks on persistent connections.
+    pub fn set_keep_alive(&mut self) {
+        self.keep_alive = Some(Arc::default());
     }
 
     fn unique_id(&self) -> &str {
@@ -409,6 +419,30 @@ impl NvHttp {
         Ok(())
     }
 
+    /// The desk's layout (JSON) once its etag differs from `etag`, or after
+    /// `wait_ms`. `DESK_LAYOUT_DELAY` has the host delay its answers (tests).
+    pub fn get_desk_layout(&self, etag: u64, wait_ms: u64) -> Result<String, HttpError> {
+        let mut query = format!("etag={etag}&wait={wait_ms}");
+        if let Ok(delay) = std::env::var("DESK_LAYOUT_DELAY") {
+            query.push_str(&format!("&delay={delay}"));
+        }
+        self.get_string(true, "actions/desk-layout", &query, Duration::from_millis(wait_ms + 3000))
+    }
+
+    /// Stacks the desk's windows like `hwnds` ("0x..,0x..", top-most first); focus: activates the first
+    pub fn order_desk(&self, hwnds: &str, focus: bool) -> Result<(), HttpError> {
+        let query = format!("op=order&hwnds={hwnds}{}", if focus { "&focus=1" } else { "" });
+        self.request(true, "actions/desk", &query, Duration::from_millis(2000), Some(("text/plain", b"")))?;
+        Ok(())
+    }
+
+    /// What the host window has under (x, y) (window-relative host px): "drag", "close", "client"...
+    pub fn hit_test_window(&self, hwnd: &str, x: i32, y: i32) -> Result<String, HttpError> {
+        let body = self.get_string(true, "actions/window-hittest", &format!("hwnd={hwnd}&x={x}&y={y}"), Duration::from_millis(2000))?;
+        let hit = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|v| v.get("hit")?.as_str().map(str::to_string));
+        Ok(hit.unwrap_or_else(|| "none".into()))
+    }
+
     pub fn get_clipboard_text(&self) -> Result<String, HttpError> {
         self.get_string(true, "actions/clipboard", "type=text", REQUEST_TIMEOUT)
     }
@@ -488,33 +522,44 @@ impl NvHttp {
             return Err(HttpError::Cancelled);
         }
         let connect_timeout = if timeout.is_zero() { REQUEST_TIMEOUT } else { timeout.min(REQUEST_TIMEOUT) };
-        let stream = connect(&self.address.host, port, connect_timeout)?;
-        if let Some(c) = &self.cancel
-            && !c.register(&stream) {
-                return Err(HttpError::Cancelled);
-            }
-        let read_timeout = if timeout.is_zero() { None } else { Some(timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(50))) };
-        stream.set_read_timeout(read_timeout).ok();
-        stream.set_write_timeout(Some(REQUEST_TIMEOUT)).ok();
-        stream.set_nodelay(true).ok();
+        let open = || -> Result<TcpStream, HttpError> {
+            let stream = connect(&self.address.host, port, connect_timeout)?;
+            if let Some(c) = &self.cancel
+                && !c.register(&stream) {
+                    return Err(HttpError::Cancelled);
+                }
+            stream.set_write_timeout(Some(REQUEST_TIMEOUT)).ok();
+            stream.set_nodelay(true).ok();
+            Ok(stream)
+        };
+        let get_read_timeout = || if timeout.is_zero() { None } else { Some(timeout.saturating_sub(start.elapsed()).max(Duration::from_millis(50))) };
+        let kept = self.keep_alive.as_ref().filter(|_| https);
 
         let host_header = self.host_header(port);
         let mut req = String::new();
         let method = if post.is_some() { "POST" } else { "GET" };
-        req.push_str(&format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: sloplight\r\nAccept: */*\r\nConnection: close\r\n"));
+        let connection = if kept.is_some() { "keep-alive" } else { "close" };
+        req.push_str(&format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: sloplight\r\nAccept: */*\r\nConnection: {connection}\r\n"));
         if let Some((content_type, body)) = post {
             req.push_str(&format!("Content-Type: {content_type}\r\nContent-Length: {}\r\n", body.len()));
         }
         req.push_str("\r\n");
 
-        let raw = if https {
-            let mut tls = self.wrap_tls(stream)?;
-            write_all(&mut tls, req.as_bytes(), post.map(|p| p.1)).map_err(map_tls_io)?;
-            read_to_end(&mut tls, read_timeout.is_some()).map_err(map_tls_io)?
+        let raw = if let Some(kept) = kept {
+            self.exchange_on_kept_connection(&mut kept.lock().unwrap(), &open, get_read_timeout, req.as_bytes(), post.map(|p| p.1))?
         } else {
-            let mut s = stream;
-            write_all(&mut s, req.as_bytes(), post.map(|p| p.1)).map_err(map_io)?;
-            read_to_end(&mut s, read_timeout.is_some()).map_err(map_io)?
+            let stream = open()?;
+            let read_timeout = get_read_timeout();
+            stream.set_read_timeout(read_timeout).ok();
+            if https {
+                let mut tls = self.wrap_tls(stream)?;
+                write_all(&mut tls, req.as_bytes(), post.map(|p| p.1)).map_err(map_tls_io)?;
+                read_to_end(&mut tls, read_timeout.is_some()).map_err(map_tls_io)?
+            } else {
+                let mut s = stream;
+                write_all(&mut s, req.as_bytes(), post.map(|p| p.1)).map_err(map_io)?;
+                read_to_end(&mut s, read_timeout.is_some()).map_err(map_io)?
+            }
         };
 
         if self.cancel.as_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
@@ -542,6 +587,40 @@ impl NvHttp {
     /// A connection to the HTTPS port with the pinned server certificate and our client certificate
     pub fn connect_https(&self) -> Result<StreamOwned<ClientConnection, TcpStream>, HttpError> {
         self.wrap_tls(connect(&self.address.host, self.https_port, REQUEST_TIMEOUT)?)
+    }
+
+    fn exchange_on_kept_connection(
+        &self,
+        kept: &mut Option<TlsStream>,
+        open: &dyn Fn() -> Result<TcpStream, HttpError>,
+        get_read_timeout: impl Fn() -> Option<Duration> + Copy,
+        head: &[u8],
+        body: Option<&[u8]>,
+    ) -> Result<Vec<u8>, HttpError> {
+        let reused = kept.is_some();
+        let mut tls = match kept.take() {
+            Some(tls) => tls,
+            None => self.wrap_tls(open()?)?,
+        };
+        let read_timeout = get_read_timeout();
+        tls.sock.set_read_timeout(read_timeout).ok();
+        let timed_out = |e: &std::io::Error| matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut);
+        match write_all(&mut tls, head, body).and_then(|()| read_to_end(&mut tls, read_timeout.is_some())) {
+            Ok(raw) if !raw.is_empty() => {
+                let closes = parse_response(&raw).is_ok_and(|(_, headers, _)| {
+                    headers.iter().any(|(n, v)| n.eq_ignore_ascii_case("connection") && v.eq_ignore_ascii_case("close"))
+                });
+                if !closes && response_complete(&raw) {
+                    *kept = Some(tls);
+                }
+                Ok(raw)
+            }
+            // The host closed the idle connection meanwhile: once more on a new one
+            Ok(_) if reused => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
+            Err(e) if reused && !timed_out(&e) => self.exchange_on_kept_connection(kept, open, get_read_timeout, head, body),
+            Ok(_) => Err(HttpError::Network("empty HTTP response".into())),
+            Err(e) => Err(map_tls_io(e)),
+        }
     }
 
     fn wrap_tls(&self, stream: TcpStream) -> Result<StreamOwned<ClientConnection, TcpStream>, HttpError> {
