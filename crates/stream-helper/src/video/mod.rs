@@ -2,6 +2,8 @@ pub mod decode;
 pub mod present;
 #[cfg(target_os = "macos")]
 mod metal;
+#[cfg(target_os = "macos")]
+pub use metal::{dump_next_desk_frame, redraw_desk_window};
 mod pacer;
 // AVSampleBufferDisplayLayer.status/enqueueSampleBuffer and CVDisplayLink are deprecated
 // (macOS 15, 14) but still what this renderer is built on

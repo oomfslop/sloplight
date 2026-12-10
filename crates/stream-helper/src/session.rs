@@ -944,6 +944,13 @@ impl Session {
     fn run_event_loop<'scope, 'env>(&'env self, scope: &'scope Scope<'scope, 'env>, window: *mut SDL_Window, input: &mut Input) {
         let settings = &self.config.settings;
         let app_window = self.config.app_window.is_some();
+        // Desk mode: nothing is drawn in the SDL window; every desk window is a
+        // Mac window of its own, fed by the layout poller. It ends after the
+        // presenter (declared below, so dropped first).
+        #[cfg(target_os = "macos")]
+        let mut desk = self.config.app_window.as_ref().map(|config| {
+            crate::app_window::Desk::begin(window, config, self.stream_config.width, self.stream_config.height, self.http.clone())
+        });
         let mut presenter: Option<Presenter> = None;
         let mut current_display = unsafe { SDL_GetDisplayForWindow(window) };
         let mut flushing_window_events = 0;
@@ -986,7 +993,10 @@ impl Session {
                     match unsafe { event.user.code } {
                         c if c == UserEvent::AppWindowCommand as i32 => {
                             let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
-                            crate::app_window::handle_command(&cmd);
+                            #[cfg(target_os = "macos")]
+                            if let Some(desk) = &mut desk {
+                                desk.handle_command(&cmd, input);
+                            }
                         }
                         c if c == UserEvent::NetworkPathChanged as i32 => {
                             network::stop_network_path_watcher(&mut path_watcher);
