@@ -21,11 +21,11 @@ CONFIG(release, debug|release) {
     DEFINES += NDEBUG
 }
 
-# Enable CFG, EHCont, and CET
+# Enable CFG and CET. EHCont needs every linked object to support it, and Rust's std doesn't
 *-msvc {
-    QMAKE_CFLAGS += -guard:cf -guard:ehcont
-    QMAKE_CXXFLAGS += -guard:cf -guard:ehcont
-    QMAKE_LFLAGS += -guard:cf -guard:ehcont
+    QMAKE_CFLAGS += -guard:cf
+    QMAKE_CXXFLAGS += -guard:cf
+    QMAKE_LFLAGS += -guard:cf
 
     contains(QT_ARCH, x86_64) {
         QMAKE_LFLAGS += -cetcompat
