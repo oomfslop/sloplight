@@ -27,3 +27,39 @@ mod simple_stun;
 mod video;
 mod video_depacketizer;
 mod video_stream;
+
+pub use audio_stream::{LiGetPendingAudioDuration, LiGetPendingAudioFrames, LiGetRTPAudioStats};
+pub use connection::{
+    LiGetLaunchUrlQueryParameters, LiGetStageName, LiInterruptConnection, LiStartConnection,
+    LiStopConnection,
+};
+pub use connection_tester::{
+    LiGetPortFlagsFromStage, LiGetPortFlagsFromTerminationErrorCode, LiGetPortFromPortFlagIndex,
+    LiGetProtocolFromPortFlagIndex, LiStringifyPortFlags, LiTestClientConnectivity,
+};
+pub use control_stream::{
+    LiGetCurrentHostDisplayHdrMode, LiGetEstimatedRttInfo, LiGetHdrMetadata, LiRequestIdrFrame,
+    LiSendEmptyPayload, LiSendExecServerCmd,
+};
+pub use input_stream::{
+    LiSendControllerArrivalEvent, LiSendControllerBatteryEvent, LiSendControllerEvent,
+    LiSendControllerMotionEvent, LiSendControllerTouchEvent, LiSendControllerTouchEvent2,
+    LiSendHScrollEvent, LiSendHighResHScrollEvent, LiSendHighResScrollEvent, LiSendKeyboardEvent,
+    LiSendKeyboardEvent2, LiSendMouseButtonEvent, LiSendMouseMoveAsMousePositionEvent,
+    LiSendMouseMoveEvent, LiSendMousePositionEvent, LiSendMultiControllerEvent, LiSendPenEvent,
+    LiSendScrollEvent, LiSendTouchEvent, LiSendTrackpadEvent, LiSendUtf8TextEvent,
+};
+pub use limelight::*;
+pub use misc::{
+    LiGetHostFeatureFlags, LiGetMicroseconds, LiGetMillis, LiInitializeAudioCallbacks,
+    LiInitializeConnectionCallbacks, LiInitializeServerInformation, LiInitializeStreamConfiguration,
+    LiInitializeVideoCallbacks,
+};
+pub use rtp_video_queue::LiSetVideoReassemblyDeadlineCallback;
+pub use rtsp_connection::LiGetHostPyroWaveBitstreamId;
+pub use simple_stun::LiFindExternalAddressIP4;
+pub use video_depacketizer::{
+    LiCompleteVideoFrame, LiGetPendingVideoFrames, LiPollNextVideoFrame, LiWaitForNextVideoFrame,
+    LiWakeWaitForVideoFrame,
+};
+pub use video_stream::LiGetRTPVideoStats;

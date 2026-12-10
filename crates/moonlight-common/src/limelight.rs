@@ -4,10 +4,17 @@ pub const STREAM_CFG_LOCAL: c_int = 0;
 pub const STREAM_CFG_REMOTE: c_int = 1;
 pub const STREAM_CFG_AUTO: c_int = 2;
 
+pub const COLORSPACE_REC_601: c_int = 0;
+pub const COLORSPACE_REC_709: c_int = 1;
 pub const COLORSPACE_REC_2020: c_int = 2;
 
+pub const COLOR_RANGE_LIMITED: c_int = 0;
+pub const COLOR_RANGE_FULL: c_int = 1;
+
+pub const ENCFLG_NONE: c_int = 0;
 pub const ENCFLG_AUDIO: c_int = 0x1;
 pub const ENCFLG_VIDEO: c_int = 0x2;
+pub const ENCFLG_ALL: c_int = -1;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -66,6 +73,19 @@ pub struct DecodeUnit {
     pub pyrowave_critical_packets: u16,
 }
 
+pub const fn make_audio_configuration(channel_count: c_int, channel_mask: c_int) -> c_int {
+    channel_mask << 16 | channel_count << 8 | 0xCA
+}
+
+pub const AUDIO_CONFIGURATION_STEREO: c_int = make_audio_configuration(2, 0x3);
+pub const AUDIO_CONFIGURATION_51_SURROUND: c_int = make_audio_configuration(6, 0x3F);
+pub const AUDIO_CONFIGURATION_71_SURROUND: c_int = make_audio_configuration(8, 0x63F);
+
+pub const fn get_surround_audio_info_from_audio_configuration(audio_configuration: c_int) -> c_int {
+    get_channel_mask_from_audio_configuration(audio_configuration) << 16
+        | get_channel_count_from_audio_configuration(audio_configuration)
+}
+
 pub const fn get_channel_count_from_audio_configuration(audio_configuration: c_int) -> c_int {
     audio_configuration >> 8 & 0xFF
 }
@@ -109,6 +129,10 @@ pub const CAPABILITY_SUPPORTS_ARBITRARY_AUDIO_DURATION: c_int = 0x10;
 pub const CAPABILITY_PULL_RENDERER: c_int = 0x20;
 pub const CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1: c_int = 0x40;
 pub const CAPABILITY_INTRA_REFRESH: c_int = 0x80;
+
+pub const fn capability_slices_per_frame(slices: u8) -> c_int {
+    (slices as c_int) << 24
+}
 
 pub const DR_OK: c_int = 0;
 pub const DR_NEED_IDR: c_int = -1;
@@ -252,7 +276,10 @@ pub struct ConnectionListenerCallbacks {
     pub host_cursor: Option<unsafe extern "C" fn(cursor: *const HostCursor)>,
 }
 
+pub const SCM_H264: c_int = 0x00000001;
+pub const SCM_HEVC: c_int = 0x00000100;
 pub const SCM_HEVC_MAIN10: c_int = 0x00000200;
+pub const SCM_AV1_MAIN8: c_int = 0x00010000;
 pub const SCM_AV1_MAIN10: c_int = 0x00020000;
 pub const SCM_H264_HIGH8_444: c_int = 0x00040000;
 pub const SCM_HEVC_REXT8_444: c_int = 0x00080000;
@@ -263,6 +290,25 @@ pub const SCM_PYROWAVE: c_int = 0x00800000;
 pub const SCM_PYROWAVE_444: c_int = 0x01000000;
 pub const SCM_PYROWAVE_HDR10: c_int = 0x02000000;
 pub const SCM_PYROWAVE_HDR10_444: c_int = 0x04000000;
+
+pub const SCM_MASK_H264: c_int = SCM_H264 | SCM_H264_HIGH8_444;
+pub const SCM_MASK_HEVC: c_int = SCM_HEVC | SCM_HEVC_MAIN10 | SCM_HEVC_REXT8_444 | SCM_HEVC_REXT10_444;
+pub const SCM_MASK_AV1: c_int = SCM_AV1_MAIN8 | SCM_AV1_MAIN10 | SCM_AV1_HIGH8_444 | SCM_AV1_HIGH10_444;
+pub const SCM_MASK_PYROWAVE: c_int =
+    SCM_PYROWAVE | SCM_PYROWAVE_444 | SCM_PYROWAVE_HDR10 | SCM_PYROWAVE_HDR10_444;
+pub const SCM_MASK_10BIT: c_int = SCM_HEVC_MAIN10
+    | SCM_HEVC_REXT10_444
+    | SCM_AV1_MAIN10
+    | SCM_AV1_HIGH10_444
+    | SCM_PYROWAVE_HDR10
+    | SCM_PYROWAVE_HDR10_444;
+pub const SCM_MASK_YUV444: c_int = SCM_H264_HIGH8_444
+    | SCM_HEVC_REXT8_444
+    | SCM_HEVC_REXT10_444
+    | SCM_AV1_HIGH8_444
+    | SCM_AV1_HIGH10_444
+    | SCM_PYROWAVE_444
+    | SCM_PYROWAVE_HDR10_444;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -286,6 +332,22 @@ pub struct LiTrackpadContact {
     pub x: f32,
     pub y: f32,
 }
+
+pub const KEY_ACTION_DOWN: c_char = 0x03;
+pub const KEY_ACTION_UP: c_char = 0x04;
+
+pub const BUTTON_ACTION_PRESS: c_char = 0x07;
+pub const BUTTON_ACTION_RELEASE: c_char = 0x08;
+
+pub const BUTTON_LEFT: c_int = 0x01;
+pub const BUTTON_MIDDLE: c_int = 0x02;
+pub const BUTTON_RIGHT: c_int = 0x03;
+pub const BUTTON_X1: c_int = 0x04;
+pub const BUTTON_X2: c_int = 0x05;
+
+pub const SS_KBE_FLAG_NON_NORMALIZED: c_char = 0x01;
+pub const SS_KBE_FLAG_REPEAT: c_char = 0x02;
+pub const SS_KBE_FLAG_CLIENT_REPEATS: c_char = 0x04;
 
 pub const MODIFIER_SHIFT: c_char = 0x01;
 pub const MODIFIER_CTRL: c_char = 0x02;
@@ -365,3 +427,4 @@ pub struct SsHdrMetadata {
 pub const LI_FF_PEN_TOUCH_EVENTS: u32 = 0x01;
 pub const LI_FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
 pub const LI_FF_TRACKPAD_EVENTS: u32 = 0x04;
+pub const LI_FF_CLIENT_KEY_REPEAT: u32 = 0x08;
