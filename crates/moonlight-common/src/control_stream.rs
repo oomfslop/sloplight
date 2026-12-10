@@ -419,7 +419,7 @@ fn decrypt_control_message(
         u32::from_le_bytes(data[header_length - 4..header_length].try_into().unwrap());
 
     // Make sure the host isn't lying to us about the packet length
-    let expected_length = length + header_length - 4;
+    let expected_length = length.saturating_add(header_length - 4);
     debug_assert!(data.len() == expected_length);
     if data.len() < expected_length {
         if jumbo {
