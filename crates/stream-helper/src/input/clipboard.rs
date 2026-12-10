@@ -27,6 +27,7 @@ pub struct SyncResult {
     force: bool,
     local_change_count: isize,
     succeeded: bool,
+    message: String,
 }
 
 pub struct ClipboardSync {
@@ -54,17 +55,14 @@ impl ClipboardSync {
         }
     }
 
-    pub fn sync(&mut self, direction: Direction, force: bool) {
+    /// A forced sync (from the quick menu) returns the toast when it can't start
+    pub fn sync(&mut self, direction: Direction, force: bool) -> Option<&'static str> {
         let allowed = if direction == Direction::ToHost { self.allowed_to_host } else { self.allowed_from_host };
         let Some(http) = self.http.clone().filter(|_| allowed) else {
-            if force {
-                // ponytail: no quick menu toasts yet
-                info!("Clipboard sync is not permitted for this client");
-            }
-            return;
+            return force.then_some("Clipboard sync is not permitted for this client");
         };
         if self.in_progress {
-            return;
+            return None;
         }
 
         let refetch = force && direction == Direction::FromHost;
@@ -75,18 +73,16 @@ impl ClipboardSync {
             force,
             local_change_count: pasteboard::get_change_count(),
             succeeded: false,
+            message: String::new(),
         };
         if direction == Direction::ToHost {
             if !force && request.local_change_count == self.local_change_count {
-                return;
+                return None;
             }
             // Matches the host's limit
             request.formats = pasteboard::read(32 * 1024 * 1024);
             if request.formats.is_empty() {
-                if force {
-                    info!("Clipboard is empty");
-                }
-                return;
+                return force.then_some("Clipboard is empty");
             }
         }
 
@@ -99,33 +95,34 @@ impl ClipboardSync {
                     .map(|_| if request.formats.is_empty() { "Host clipboard is unchanged" } else { "Clipboard received from host" }),
             };
             request.succeeded = result.is_ok();
-            match result {
-                Ok(message) => info!("{message}"),
-                Err(e) => info!("Clipboard sync failed: {e}"),
-            }
+            request.message = match result {
+                Ok(message) => message.into(),
+                Err(e) => format!("Clipboard sync failed: {e}"),
+            };
+            info!("{}", request.message);
             push_input_event(InputEvent::ClipboardSynced(request));
         });
+        None
     }
 
-    pub fn on_synced(&mut self, result: SyncResult) {
+    /// Returns what to toast for a forced sync
+    pub fn on_synced(&mut self, mut result: SyncResult) -> Option<String> {
         self.in_progress = false;
+        let toast = result.force.then(|| std::mem::take(&mut result.message));
         if !result.succeeded {
-            return;
+            return toast;
         }
         self.host_sequence = result.host_sequence;
         if result.direction == Direction::ToHost {
             self.local_change_count = result.local_change_count;
-            return;
-        }
-        if result.formats.is_empty() {
-            return;
+            return toast;
         }
         // Something copied here while the host was answering wins
-        if !result.force && pasteboard::get_change_count() != result.local_change_count {
-            return;
+        if !result.formats.is_empty() && (result.force || pasteboard::get_change_count() == result.local_change_count) {
+            pasteboard::write(&result.formats);
+            self.local_change_count = pasteboard::get_change_count();
         }
-        pasteboard::write(&result.formats);
-        self.local_change_count = pasteboard::get_change_count();
+        toast
     }
 }
 

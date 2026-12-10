@@ -327,6 +327,18 @@ impl Input {
         self.gamepads.get(controller as usize).map(|g| g.gamepad).filter(|g| !g.is_null())
     }
 
+    pub(super) fn release_all_gamepad_buttons(&mut self) {
+        for slot in 0..MAX_GAMEPADS {
+            let state = &mut self.gamepads[slot];
+            if !state.gamepad.is_null() && state.buttons != 0 {
+                state.buttons = 0;
+                if state.mouse_emulation_timer.0 == 0 {
+                    self.send_gamepad_state(slot);
+                }
+            }
+        }
+    }
+
     fn send_gamepad_state(&mut self, slot: usize) {
         let state = &mut self.gamepads[slot];
         // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
@@ -532,7 +544,7 @@ impl Input {
             // Clear buttons down on this gamepad before the menu takes over input
             state.buttons = 0;
             self.send_gamepad_state(slot);
-            // ponytail: no quick menu yet
+            self.toggle_quick_menu();
             return;
         }
         // Handle Select+L1+R1+X as a gamepad overlay combo

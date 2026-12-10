@@ -124,7 +124,7 @@ impl Input {
             }
             KeyCombo::ToggleQuickMenu => {
                 info!("Detected quick menu toggle combo");
-                // ponytail: no quick menu yet
+                self.toggle_quick_menu();
             }
             KeyCombo::ToggleKeyboardGrab => {
                 info!("Detected keyboard grab toggle combo");

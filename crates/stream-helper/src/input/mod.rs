@@ -3,6 +3,7 @@ pub mod gamepad;
 mod keyboard;
 mod keyboard_language;
 mod mouse;
+mod quick_menu;
 mod touch;
 
 pub use mouse::on_host_cursor;
@@ -112,6 +113,7 @@ pub struct Input {
 
     clipboard_sync_enabled: bool,
     clipboard: clipboard::ClipboardSync,
+    quick_menu: quick_menu::QuickMenu,
     keyboard_language: keyboard_language::KeyboardLanguageSync,
 }
 
@@ -173,6 +175,7 @@ impl Input {
             touch: Default::default(),
             clipboard_sync_enabled: settings.clipboard_sync,
             clipboard: clipboard::ClipboardSync::new(&config.host, http.clone()),
+            quick_menu: quick_menu::QuickMenu::new(&config.host),
             keyboard_language: keyboard_language::KeyboardLanguageSync::new(http),
         };
 
@@ -199,12 +202,22 @@ impl Input {
     pub fn handle_event(&mut self, event: &SDL_Event) {
         unsafe {
             match SDL_EventType(event.r#type) {
-                SDL_EVENT_KEY_DOWN | SDL_EVENT_KEY_UP => self.handle_key_event(&event.key),
+                SDL_EVENT_KEY_DOWN | SDL_EVENT_KEY_UP => {
+                    if !self.handle_quick_menu_key_event(&event.key) {
+                        self.handle_key_event(&event.key);
+                    }
+                }
                 SDL_EVENT_MOUSE_MOTION => self.handle_mouse_motion_event(&event.motion),
+                // Don't let clicks reach the host while the quick menu is open
+                SDL_EVENT_MOUSE_BUTTON_DOWN | SDL_EVENT_MOUSE_BUTTON_UP if self.quick_menu.is_open() => {}
                 SDL_EVENT_MOUSE_BUTTON_DOWN | SDL_EVENT_MOUSE_BUTTON_UP => self.handle_mouse_button_event(&event.button),
                 SDL_EVENT_MOUSE_WHEEL => self.handle_mouse_wheel_event(&event.wheel),
                 SDL_EVENT_GAMEPAD_AXIS_MOTION => self.handle_gamepad_axis_event(&event.gaxis),
-                SDL_EVENT_GAMEPAD_BUTTON_DOWN | SDL_EVENT_GAMEPAD_BUTTON_UP => self.handle_gamepad_button_event(&event.gbutton),
+                SDL_EVENT_GAMEPAD_BUTTON_DOWN | SDL_EVENT_GAMEPAD_BUTTON_UP => {
+                    if !self.handle_quick_menu_gamepad_button_event(&event.gbutton) {
+                        self.handle_gamepad_button_event(&event.gbutton);
+                    }
+                }
                 SDL_EVENT_GAMEPAD_SENSOR_UPDATE => self.handle_gamepad_sensor_event(&event.gsensor),
                 SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN | SDL_EVENT_GAMEPAD_TOUCHPAD_UP | SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION => {
                     self.handle_gamepad_touchpad_event(&event.gtouchpad)
@@ -235,13 +248,17 @@ impl Input {
             InputEvent::ControllerLed { controller, r, g, b } => self.set_controller_led(controller, r, g, b),
             InputEvent::AdaptiveTriggers { controller, report } => self.set_adaptive_triggers(controller, &report),
             InputEvent::HostCursor { cursor, pixels } => self.set_host_cursor(cursor, pixels),
-            InputEvent::ClipboardSynced(result) => self.clipboard.on_synced(result),
+            InputEvent::ClipboardSynced(result) => {
+                if let Some(toast) = self.clipboard.on_synced(result) {
+                    self.show_toast(&toast);
+                }
+            }
             InputEvent::KeyboardLanguageChanged => self.keyboard_language.sync(false),
         }
     }
 
     fn handle_timer(&mut self, timer: SDL_TimerID) {
-        if !self.handle_touch_timer(timer) {
+        if !self.handle_toast_timer(timer) && !self.handle_touch_timer(timer) {
             self.handle_mouse_emulation_timer(timer);
         }
     }
