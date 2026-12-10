@@ -427,7 +427,16 @@ impl Initializer<'_> {
         let choice = choice.ok_or(InitFailure::Unknown)?;
         let renderer = self.initialize_renderer_internal(choice, &test_params)?;
         let test_mode = if self.params.test_only || separate_test_decoder { TestMode::TestFrameOnly } else { TestMode::TestFrame };
-        let decoder = VideoDecoder::complete_initialization(codec, required_format, hw_config, renderer, &test_params, test_mode)
+        let decoder = VideoDecoder::complete_initialization(
+            codec,
+            required_format,
+            hw_config,
+            renderer,
+            &test_params,
+            test_mode,
+            #[cfg(target_os = "macos")]
+            None,
+        )
             .ok_or(InitFailure::Unknown)?;
         if self.params.test_only || !separate_test_decoder {
             return Ok(decoder);
@@ -437,7 +446,16 @@ impl Initializer<'_> {
         // The test worked, so now let's initialize it for real
         drop(decoder);
         let decoder = self.initialize_renderer_internal(choice, self.params).and_then(|renderer| {
-            VideoDecoder::complete_initialization(codec, required_format, hw_config, renderer, self.params, TestMode::NoTesting)
+            VideoDecoder::complete_initialization(
+                codec,
+                required_format,
+                hw_config,
+                renderer,
+                self.params,
+                TestMode::NoTesting,
+                #[cfg(target_os = "macos")]
+                None,
+            )
                 .ok_or(InitFailure::Unknown)
         });
         if decoder.is_err() {
@@ -528,6 +546,9 @@ struct DecodeState {
     original_height: c_int,
     decoder_colorspace: c_int,
     decoder_color_range: c_int,
+    #[cfg(target_os = "macos")]
+    pyrowave: Option<super::pyrowave::PyroWaveDecoder>,
+    pyrowave_frame: Option<Frame>,
 }
 
 // SAFETY: FFmpeg contexts have no thread affinity; one thread uses them at a time
@@ -551,9 +572,10 @@ impl DecodeState {
         renderer: &Arc<dyn Renderer>,
         params: &DecoderParams,
         test_mode: TestMode,
+        #[cfg(target_os = "macos")] pyrowave: Option<super::pyrowave::PyroWaveDecoder>,
     ) -> Option<DecodeState> {
-        let ctx = unsafe { avcodec_alloc_context3(codec) };
-        if ctx.is_null() {
+        let ctx = if codec.is_null() { null_mut() } else { unsafe { avcodec_alloc_context3(codec) } };
+        if ctx.is_null() && !codec.is_null() {
             error!("Unable to allocate video decoder context");
             return None;
         }
@@ -579,9 +601,15 @@ impl DecodeState {
             original_height: params.height,
             decoder_colorspace: renderer.get_decoder_colorspace(),
             decoder_color_range: renderer.get_decoder_color_range(),
+            #[cfg(target_os = "macos")]
+            pyrowave,
+            pyrowave_frame: None,
         };
         if state.pkt.is_null() {
             return None;
+        }
+        if codec.is_null() {
+            return Some(state);
         }
         let c = unsafe { &mut *ctx };
 
@@ -747,7 +775,17 @@ impl DecodeState {
             return;
         };
         loop {
-            let err = unsafe { avcodec_receive_frame(self.ctx, frame.as_ptr()) };
+            let err = if self.ctx.is_null() {
+                match self.pyrowave_frame.take() {
+                    Some(pyrowave_frame) => {
+                        frame = pyrowave_frame;
+                        0
+                    }
+                    None => AVERROR(EAGAIN),
+                }
+            } else {
+                unsafe { avcodec_receive_frame(self.ctx, frame.as_ptr()) }
+            };
             if err == 0 {
                 self.frames_out += 1;
                 self.prepare_frame(&mut frame);
@@ -876,7 +914,7 @@ impl DecodeState {
         // Capture a frame timestamp to measuring pacing delay
         frame.pkt_dts = LiGetMicroseconds() as i64;
 
-        if !self.logged_reorder_depth {
+        if !self.logged_reorder_depth && !self.ctx.is_null() {
             self.logged_reorder_depth = true;
             info!("Decoder reorder depth (has_b_frames): {}", unsafe { (*self.ctx).has_b_frames });
         }
@@ -968,8 +1006,26 @@ impl DecodeState {
             (*self.pkt).flags = if du.frame_type == FRAME_TYPE_IDR { AV_PKT_FLAG_KEY as c_int } else { 0 };
         }
 
-        // ponytail: PyroWave decodes here (its own frame instead of avcodec_send_packet())
-        // once its Metal decoder is ported
+        #[cfg(target_os = "macos")]
+        if let Some(pyrowave) = &mut self.pyrowave {
+            let decode_start_us = LiGetMicroseconds();
+            let Some(frame) = Frame::alloc().and_then(|mut frame| pyrowave.decode(&self.buffer[..size], du, &mut frame).then_some(frame))
+            else {
+                // Frames are independent, so the next one simply replaces this one
+                warn!("PyroWave dropped frame {}", du.frame_number);
+                return DR_OK;
+            };
+            VIDEO_STATS.lock().unwrap().active.total_submit_time_us += LiGetMicroseconds() - decode_start_us;
+            self.pyrowave_frame = Some(frame);
+            self.frame_info.push_back(FrameInfo {
+                frame_number: du.frame_number,
+                enqueue_time_us: du.enqueue_time_us,
+                rtp_timestamp: du.rtp_timestamp,
+            });
+            self.frames_in += 1;
+            return DR_OK;
+        }
+
         let submit_start_us = LiGetMicroseconds();
         let err = unsafe { avcodec_send_packet(self.ctx, self.pkt) };
         VIDEO_STATS.lock().unwrap().active.total_submit_time_us += LiGetMicroseconds() - submit_start_us;
@@ -1054,10 +1110,9 @@ unsafe impl Send for VideoDecoder {}
 
 impl VideoDecoder {
     fn initialize(params: &DecoderParams) -> Option<VideoDecoder> {
+        #[cfg(target_os = "macos")]
         if params.video_format & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
-            // ponytail: the PyroWave Metal decoder (and its renderer path) isn't ported yet
-            error!("PyroWave decoding is not supported yet");
-            return None;
+            return Self::initialize_pyrowave(params);
         }
         // Increase log level until the first frame is decoded
         unsafe { av_log_set_level(AV_LOG_DEBUG) };
@@ -1074,6 +1129,14 @@ impl VideoDecoder {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn initialize_pyrowave(params: &DecoderParams) -> Option<VideoDecoder> {
+        let renderer = RendererChoice::Metal { hw_accel: false }.create(params).ok()?;
+        let pyrowave = super::pyrowave::PyroWaveDecoder::new(params.width, params.height)?;
+        let test_mode = if params.test_only { TestMode::TestFrameOnly } else { TestMode::NoTesting };
+        Self::complete_initialization(null(), AVPixelFormat::AV_PIX_FMT_NONE, null(), renderer, params, test_mode, Some(pyrowave))
+    }
+
     fn complete_initialization(
         codec: *const AVCodec,
         required_format: AVPixelFormat,
@@ -1081,8 +1144,18 @@ impl VideoDecoder {
         renderer: Arc<dyn Renderer>,
         params: &DecoderParams,
         test_mode: TestMode,
+        #[cfg(target_os = "macos")] pyrowave: Option<super::pyrowave::PyroWaveDecoder>,
     ) -> Option<VideoDecoder> {
-        let mut state = DecodeState::open(codec, required_format, hw_config, &renderer, params, test_mode)?;
+        let mut state = DecodeState::open(
+            codec,
+            required_format,
+            hw_config,
+            &renderer,
+            params,
+            test_mode,
+            #[cfg(target_os = "macos")]
+            pyrowave,
+        )?;
         let mut decoder = VideoDecoder {
             renderer,
             codec,
@@ -1148,7 +1221,9 @@ impl VideoDecoder {
         if suspended {
             self.stop_decoder_thread();
             if let Some(state) = &mut self.state {
-                unsafe { avcodec_flush_buffers(state.ctx) };
+                if !state.ctx.is_null() {
+                    unsafe { avcodec_flush_buffers(state.ctx) };
+                }
                 state.frames_in = 0;
                 state.frames_out = 0;
                 // The new connection numbers its frames from the start again
@@ -1165,7 +1240,7 @@ impl VideoDecoder {
     }
 
     fn is_hardware_accelerated(&self) -> bool {
-        !self.hw_config.is_null() || is_hardware_codec(self.codec)
+        self.codec.is_null() || !self.hw_config.is_null() || is_hardware_codec(self.codec)
     }
 
     fn get_decoder_capabilities(&self) -> c_int {
@@ -1175,7 +1250,7 @@ impl VideoDecoder {
                 capabilities
             }
             // Start with the renderer's capabilities
-            None if self.is_hardware_accelerated() && self.hw_config.is_null() => {
+            None if self.is_hardware_accelerated() && self.hw_config.is_null() && !self.codec.is_null() => {
                 // A non-hwaccel hardware decoder: the C++ client picks capabilities from
                 // a table of decoder names (none of which exist on macOS)
                 info!("Using capabilities table for decoder: {} -> 0", get_codec_name(self.codec));

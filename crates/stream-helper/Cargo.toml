@@ -10,6 +10,9 @@ publish = false
 name = "sloplight-stream"
 path = "src/main.rs"
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
 moonlight-common = { path = "../moonlight-common" }
 base64 = "0.22"
@@ -40,7 +43,9 @@ objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-image = "0.3"
 objc2-core-media = "0.3"
-objc2-core-video = "0.3"
+objc2-core-video = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-foundation = "0.3"
-objc2-metal = "0.3"
+objc2-io-surface = { version = "0.3", features = ["objc2-core-foundation"] }
+objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-quartz-core = "0.3"
+objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCNetworkConfiguration"] }
