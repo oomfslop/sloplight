@@ -5,3 +5,7 @@ pub fn show_status_update(text: Option<&str>) {
         None => info!("Status overlay hidden"),
     }
 }
+
+pub fn toggle_performance_overlay() {
+    info!("Performance overlay toggled (not drawn yet)");
+}

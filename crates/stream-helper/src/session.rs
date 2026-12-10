@@ -19,6 +19,9 @@ pub enum UserEvent {
     FrameReady,
     /// data1: a `Box<serde_json::Map>`
     AppWindowCommand,
+    /// data1: a `Box<input::InputEvent>`
+    Input,
+    ToggleFullscreen,
 }
 
 pub fn push_user_event(code: UserEvent, data: *mut c_void) -> bool {
@@ -77,6 +80,8 @@ static PORT_TEST_RESULT: AtomicI32 = AtomicI32::new(0);
 static UNEXPECTED_TERMINATION: AtomicBool = AtomicBool::new(true);
 static CONNECTION_WARNINGS: AtomicBool = AtomicBool::new(true);
 static STREAM_BITRATE: AtomicI32 = AtomicI32::new(0);
+/// The user asked to quit the host app along with the stream
+pub static QUIT_APP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 struct VideoFormats(Vec<c_int>);
 
@@ -511,6 +516,10 @@ impl Session {
             self.add_launch_warning("Failed to open audio device. Audio will be unavailable during this session.");
         }
 
+        if !gamepad::get_unmapped_gamepads().is_empty() {
+            self.add_launch_warning("An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this.");
+        }
+
         // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
         if self.formats.0.is_empty() {
             self.formats.0.push(VIDEO_FORMAT_H264);
@@ -551,9 +560,7 @@ impl Session {
     }
 
     fn start(mut self) {
-        if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
-            warn!("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: {}", get_sdl_error());
-        }
+        gamepad::init_subsystems(&self.config.settings);
         let gamepad_mask = gamepad::get_attached_gamepad_mask(self.config.settings.multi_controller);
         CONNECTION_WARNINGS.store(self.config.settings.connection_warnings, Ordering::Relaxed);
         STREAM_BITRATE.store(self.stream_config.bitrate, Ordering::Relaxed);
@@ -589,10 +596,11 @@ impl Session {
             unsafe { SDL_RemoveTimer(timer) };
         }
         decode::destroy_decoder();
-        unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD) };
+        unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK) };
 
         // Only quit the running app if our session terminated gracefully
-        let quit_app = !UNEXPECTED_TERMINATION.load(Ordering::Relaxed) && self.config.settings.quit_app_after;
+        let quit_app = !UNEXPECTED_TERMINATION.load(Ordering::Relaxed)
+            && (self.config.settings.quit_app_after || QUIT_APP_REQUESTED.load(Ordering::Relaxed));
         let port_test_result = PORT_TEST_RESULT.load(Ordering::Relaxed);
         if quit_app {
             emit(Event::QuitStarting);
@@ -722,7 +730,7 @@ impl Session {
         }
 
         let settings = &self.config.settings;
-        let mut input = Input::new(settings, window);
+        let mut input = Input::new(&self.config, self.stream_config.width, self.stream_config.height, window);
         if self.full_screen {
             if wants_buggy_fullscreen() {
                 // ponytail: exclusive (display mode) fullscreen not ported, borderless desktop fullscreen instead
@@ -799,6 +807,13 @@ impl Session {
                         let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
                         crate::app_window::handle_command(&cmd);
                     }
+                    c if c == UserEvent::ToggleFullscreen as i32 => unsafe {
+                        SDL_SetWindowFullscreen(window, SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN == 0);
+                        input.update_window_grabs();
+                    },
+                    c if c == UserEvent::Input as i32 => {
+                        input.handle_input_event(*unsafe { Box::from_raw(event.user.data1.cast()) });
+                    }
                     _ => {}
                 },
                 SDL_EVENT_WINDOW_CLOSE_REQUESTED if app_window => {
@@ -820,6 +835,7 @@ impl Session {
                     if settings.mute_on_focus_loss {
                         audio::MUTED.store(false, Ordering::Relaxed);
                     }
+                    input.notify_focus_gained();
                 }
                 _ => input.handle_event(&event),
             }
@@ -908,6 +924,12 @@ fn create_listener_callbacks() -> ConnectionListenerCallbacks {
     callbacks.connection_terminated = Some(on_connection_terminated);
     callbacks.log_message = Some(log_connection_message);
     callbacks.connection_status_update = Some(on_connection_status_update);
+    callbacks.rumble = Some(gamepad::on_rumble);
+    callbacks.rumble_triggers = Some(gamepad::on_rumble_triggers);
+    callbacks.set_motion_event_state = Some(gamepad::on_set_motion_event_state);
+    callbacks.set_controller_led = Some(gamepad::on_set_controller_led);
+    callbacks.set_adaptive_triggers = Some(gamepad::on_set_adaptive_triggers);
+    callbacks.host_cursor = Some(crate::input::on_host_cursor);
     callbacks
 }
 
@@ -988,7 +1010,8 @@ unsafe extern "C" fn log_connection_message(format: *const c_char, args: ...) {
 
 unsafe extern "C" fn on_connection_status_update(status: c_int) {
     info!("Connection status update: {status}");
-    if !CONNECTION_WARNINGS.load(Ordering::Relaxed) {
+    // Don't display the overlay if mouse emulation is already using it
+    if !CONNECTION_WARNINGS.load(Ordering::Relaxed) || gamepad::is_mouse_emulation_active() {
         return;
     }
     match status {
