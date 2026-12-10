@@ -1,2 +1,166 @@
 pub mod decode;
-pub mod present;
+#[cfg(target_os = "macos")]
+mod metal;
+mod pacer;
+// AVSampleBufferDisplayLayer.status/enqueueSampleBuffer and CVDisplayLink are deprecated
+// (macOS 15, 14) but still what this renderer is built on
+#[cfg(target_os = "macos")]
+#[allow(deprecated)]
+mod sample_layer;
+mod sps;
+#[cfg(target_os = "macos")]
+mod vt;
+
+use std::ffi::c_int;
+use std::ops::{Deref, DerefMut};
+
+use ffmpeg_sys_next::*;
+use moonlight_common::*;
+use sdl3_sys::everything::SDL_Window;
+
+pub const RS_PROBE_ONLY: i32 = -1;
+pub const RS_AVSBDL: i32 = 3;
+
+pub const WINDOW_STATE_CHANGE_SIZE: u32 = 0x01;
+pub const WINDOW_STATE_CHANGE_DISPLAY: u32 = 0x02;
+
+pub struct DecoderParams {
+    pub window: *mut SDL_Window,
+    pub vds: i32,
+    pub renderer: i32,
+    pub video_format: i32,
+    pub width: i32,
+    pub height: i32,
+    pub frame_rate: i32,
+    pub enable_vsync: bool,
+    pub enable_frame_pacing: bool,
+    pub test_only: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InitFailure {
+    Unknown,
+    // Only return this reason code if the software or driver does not support
+    // the specified decoding/rendering API. If the FFmpeg decoder code sees
+    // this value, it will assume trying the same renderer again for any other
+    // codec will be useless and skip it. This should never be set if the error
+    // could potentially be transient.
+    NoSoftwareSupport,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RendererType {
+    VtSampleLayer,
+    VtMetal,
+}
+
+impl RendererType {
+    pub fn get_name(self) -> &'static str {
+        match self {
+            RendererType::VtSampleLayer => "VideoToolbox (AVSampleBufferDisplayLayer)",
+            RendererType::VtMetal => "VideoToolbox (Metal)",
+        }
+    }
+}
+
+/// A video renderer. Its methods synchronize among themselves (the C++ render lock)
+pub trait Renderer: Send + Sync {
+    fn get_type(&self) -> RendererType;
+    fn prepare_decoder_context(&self, ctx: &mut AVCodecContext) -> bool;
+    /// The frame may be taken (left empty); the caller frees what remains
+    fn render_frame(&self, frame: &mut Frame);
+    /// Called on the render thread before latching the next frame
+    fn wait_to_render(&self) {}
+    /// NB: The test frame may differ in dimensions from the actual video stream
+    fn test_render_frame(&self, _frame: &AVFrame) -> bool {
+        true
+    }
+    fn get_decoder_capabilities(&self) -> c_int;
+    fn get_decoder_colorspace(&self) -> c_int {
+        COLORSPACE_REC_601
+    }
+    fn get_decoder_color_range(&self) -> c_int {
+        COLOR_RANGE_FULL
+    }
+    fn is_pixel_format_supported(&self, video_format: i32, format: AVPixelFormat) -> bool {
+        get_preferred_pixel_format(video_format) == format
+    }
+    fn set_hdr_mode(&self, enabled: bool);
+    /// Whether the renderer handles the change (WINDOW_STATE_CHANGE_*) without being recreated
+    fn notify_window_changed(&self, _flags: u32) -> bool {
+        false
+    }
+}
+
+pub fn get_preferred_pixel_format(video_format: i32) -> AVPixelFormat {
+    match (video_format & VIDEO_FORMAT_MASK_10BIT != 0, video_format & VIDEO_FORMAT_MASK_YUV444 != 0) {
+        (true, true) => AVPixelFormat::AV_PIX_FMT_YUV444P10LE,
+        (true, false) => AVPixelFormat::AV_PIX_FMT_P010LE,
+        (false, true) => AVPixelFormat::AV_PIX_FMT_YUV444P,
+        (false, false) => AVPixelFormat::AV_PIX_FMT_YUV420P,
+    }
+}
+
+pub fn get_frame_colorspace(frame: &AVFrame, decoder_colorspace: c_int) -> c_int {
+    match frame.colorspace {
+        AVColorSpace::AVCOL_SPC_SMPTE170M | AVColorSpace::AVCOL_SPC_BT470BG => COLORSPACE_REC_601,
+        AVColorSpace::AVCOL_SPC_BT709 => COLORSPACE_REC_709,
+        AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL => COLORSPACE_REC_2020,
+        _ => decoder_colorspace,
+    }
+}
+
+/// Qt's qEnvironmentVariableIntValue(): decimal, 0x hexadecimal or 0 octal
+pub fn get_env_override(name: &str) -> Option<i32> {
+    let value = std::env::var(name).ok()?;
+    let value = value.trim();
+    let (negative, digits) = match value.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, value.strip_prefix('+').unwrap_or(value)),
+    };
+    let parsed = if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+        i64::from_str_radix(hex, 16)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        i64::from_str_radix(&digits[1..], 8)
+    } else {
+        digits.parse()
+    };
+    let parsed = if negative { -parsed.ok()? } else { parsed.ok()? };
+    i32::try_from(parsed).ok()
+}
+
+pub struct Frame(*mut AVFrame);
+
+// SAFETY: an AVFrame is plain refcounted data with no thread affinity
+unsafe impl Send for Frame {}
+
+impl Frame {
+    pub fn alloc() -> Option<Frame> {
+        let frame = unsafe { av_frame_alloc() };
+        (!frame.is_null()).then_some(Frame(frame))
+    }
+
+    pub fn as_ptr(&self) -> *mut AVFrame {
+        self.0
+    }
+}
+
+impl Deref for Frame {
+    type Target = AVFrame;
+
+    fn deref(&self) -> &AVFrame {
+        unsafe { &*self.0 }
+    }
+}
+
+impl DerefMut for Frame {
+    fn deref_mut(&mut self) -> &mut AVFrame {
+        unsafe { &mut *self.0 }
+    }
+}
+
+impl Drop for Frame {
+    fn drop(&mut self) {
+        unsafe { av_frame_free(&mut self.0) };
+    }
+}

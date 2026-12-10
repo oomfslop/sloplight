@@ -11,14 +11,14 @@ use crate::config::*;
 use crate::contract::{self, Event, emit};
 use crate::input::{Input, gamepad};
 use crate::launch::{self, HttpError};
-use crate::video::decode::{self, Availability};
-use crate::video::present::Presenter;
+use crate::video::decode::{self, Availability, VideoStream};
 
 #[repr(i32)]
 pub enum UserEvent {
-    FrameReady,
     /// data1: a `Box<serde_json::Map>`
     AppWindowCommand,
+    /// Window events before it don't recreate the video decoder
+    WindowEventBarrier,
 }
 
 pub fn push_user_event(code: UserEvent, data: *mut c_void) -> bool {
@@ -171,7 +171,8 @@ impl Session {
     }
 
     fn get_availability(&self, video_format: c_int) -> Availability {
-        decode::get_availability(self.config.settings.video_decoder_selection, video_format)
+        let sc = &self.stream_config;
+        decode::get_availability(self.config.settings.video_decoder_selection, video_format, sc.width, sc.height, sc.fps)
     }
 
     fn initialize(&mut self) -> bool {
@@ -272,16 +273,15 @@ impl Session {
         // Video format is now locked in
         let format = self.formats.get_first();
         self.stream_config.supported_video_formats = format;
-        let selection = self.config.settings.video_decoder_selection;
-        let Some(capabilities) = decode::get_capabilities(selection, format) else {
+        let sc = &self.stream_config;
+        let Some(properties) = decode::get_decoder_properties(&self.config.settings, format, sc.width, sc.height, sc.fps) else {
             unsafe { SDL_QuitSubSystem(SDL_INIT_VIDEO) };
             return false;
         };
-        self.video_callbacks = decode::create_callbacks(selection, capabilities);
+        self.video_callbacks = decode::create_callbacks(properties.capabilities);
         self.audio_callbacks = audio::create_callbacks();
-        // Unmarked frames are presented as full range Rec. 601
-        self.stream_config.color_space = COLORSPACE_REC_601;
-        self.stream_config.color_range = COLOR_RANGE_FULL;
+        self.stream_config.color_space = properties.color_space;
+        self.stream_config.color_range = properties.color_range;
         true
     }
 
@@ -738,33 +738,18 @@ impl Session {
             unsafe { SDL_EnableScreenSaver() };
         }
 
-        // If the stream exceeds the display refresh rate (plus some slack),
-        // forcefully disable V-sync to allow the stream to render faster
-        // than the display.
-        let display_hz = unsafe { SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window)).as_ref() }.map_or(60.0, |m| m.refresh_rate);
-        let mut vsync = settings.enable_vsync;
-        if display_hz + 5.0 < self.stream_config.fps as f32 {
-            warn!("Disabling V-sync because refresh rate limit exceeded");
-            vsync = false;
+        // The decoder is created when the window shows
+        let mut video = VideoStream::new(window, settings, self.stream_config.fps);
+        // Avoid capturing the mouse initially for windowed relative mode.
+        // We still capture in windowed absolute mode because it doesn't
+        // constrain the motion of the cursor.
+        if self.full_screen || settings.absolute_mouse_mode {
+            input.set_capture_active(true);
         }
-        info!("V-sync {}", if vsync { "enabled" } else { "disabled" });
-
-        if let Some(mut presenter) = Presenter::new(window, vsync) {
-            // Avoid capturing the mouse initially for windowed relative mode.
-            // We still capture in windowed absolute mode because it doesn't
-            // constrain the motion of the cursor.
-            if self.full_screen || settings.absolute_mouse_mode {
-                input.set_capture_active(true);
-            }
-            // Now that we're about to stream, any quit is expected unless it
-            // comes from the connection termination callback
-            UNEXPECTED_TERMINATION.store(false, Ordering::Relaxed);
-            self.run_event_loop(window, &mut input, &mut presenter);
-        } else {
-            emit(Event::LaunchError {
-                text: "Unable to initialize video decoder. Please check your streaming settings and try again.".into(),
-            });
-        }
+        // Now that we're about to stream, any quit is expected unless it
+        // comes from the connection termination callback
+        UNEXPECTED_TERMINATION.store(false, Ordering::Relaxed);
+        self.run_event_loop(window, &mut input, &mut video);
 
         input.set_capture_active(false);
         unsafe { SDL_EnableScreenSaver() };
@@ -776,7 +761,7 @@ impl Session {
         unsafe { SDL_DestroyWindow(window) };
     }
 
-    fn run_event_loop(&mut self, window: *mut SDL_Window, input: &mut Input, presenter: &mut Presenter) {
+    fn run_event_loop(&mut self, window: *mut SDL_Window, input: &mut Input, video: &mut VideoStream) {
         let settings = &self.config.settings;
         let app_window = self.config.app_window.is_some();
         let mut event: SDL_Event = unsafe { std::mem::zeroed() };
@@ -784,17 +769,18 @@ impl Session {
             if !unsafe { SDL_WaitEventTimeout(&mut event, 1000) } {
                 continue;
             }
+            if !video.handle_event(&event) {
+                emit(Event::LaunchError {
+                    text: "Unable to initialize video decoder. Please check your streaming settings and try again.".into(),
+                });
+                return;
+            }
             match SDL_EventType(unsafe { event.r#type }) {
                 SDL_EVENT_QUIT => {
                     info!("Quit event received");
                     return;
                 }
                 SDL_EVENT_USER => match unsafe { event.user.code } {
-                    c if c == UserEvent::FrameReady as i32 => {
-                        if let Some(frame) = decode::take_frame() {
-                            presenter.render(frame);
-                        }
-                    }
                     c if c == UserEvent::AppWindowCommand as i32 => {
                         let cmd = unsafe { Box::from_raw(event.user.data1.cast::<serde_json::Map<String, serde_json::Value>>()) };
                         crate::app_window::handle_command(&cmd);
@@ -908,6 +894,7 @@ fn create_listener_callbacks() -> ConnectionListenerCallbacks {
     callbacks.connection_terminated = Some(on_connection_terminated);
     callbacks.log_message = Some(log_connection_message);
     callbacks.connection_status_update = Some(on_connection_status_update);
+    callbacks.set_hdr_mode = Some(decode::set_hdr_mode);
     callbacks
 }
 

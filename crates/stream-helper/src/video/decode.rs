@@ -1,16 +1,19 @@
-use std::collections::VecDeque;
-use std::ffi::{c_int, c_void};
-use std::ops::Deref;
+use std::collections::{HashSet, VecDeque};
+use std::ffi::{CStr, CString, c_int, c_uint, c_void};
 use std::ptr::{null, null_mut};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use ffmpeg_sys_next::*;
 use moonlight_common::*;
+use sdl3_sys::everything::*;
 
-use crate::config::{VDS_FORCE_HARDWARE, VDS_FORCE_SOFTWARE};
-use crate::contract::{Event, emit};
-use crate::session::{UserEvent, push_user_event, request_quit};
+use super::pacer::{PACER_MAX_OUTSTANDING_FRAMES, Pacer, get_display_refresh_rate};
+use super::*;
+use crate::config::{Settings, VDS_FORCE_HARDWARE, VDS_FORCE_SOFTWARE};
+use crate::session::{UserEvent, push_user_event};
 use crate::stats::VIDEO_STATS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -20,419 +23,1321 @@ pub enum Availability {
     Hardware,
 }
 
-pub struct Frame(*mut AVFrame);
+pub struct DecoderProperties {
+    pub capabilities: c_int,
+    pub color_space: c_int,
+    pub color_range: c_int,
+}
 
-// SAFETY: an AVFrame is plain refcounted data with no thread affinity
-unsafe impl Send for Frame {}
+const MAX_SLICES: c_int = 4;
 
-impl Deref for Frame {
-    type Target = AVFrame;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TestMode {
+    // No test frame and prepare for rendering
+    NoTesting,
+    // Submit only the test frame and do not prepare for rendering
+    TestFrameOnly,
+    // Submit the test frame and prepare for rendering
+    TestFrame,
+}
 
-    fn deref(&self) -> &AVFrame {
-        unsafe { &*self.0 }
+// The stream's decoder: created, replaced and destroyed on the main thread
+static DECODER: Mutex<Option<VideoDecoder>> = Mutex::new(None);
+// Format, width, height and frame rate from the connection's video setup
+static ACTIVE_VIDEO: Mutex<(i32, i32, i32, i32)> = Mutex::new((0, 0, 0, 0));
+
+pub fn get_availability(vds: i32, video_format: i32, width: i32, height: i32, frame_rate: i32) -> Availability {
+    let params = DecoderParams {
+        window: null_mut(),
+        vds,
+        renderer: RS_PROBE_ONLY,
+        video_format,
+        width,
+        height,
+        frame_rate,
+        enable_vsync: false,
+        enable_frame_pacing: false,
+        test_only: true,
+    };
+    match choose_decoder(&params) {
+        None => Availability::None,
+        Some(decoder) if decoder.is_hardware_accelerated() => Availability::Hardware,
+        Some(_) => Availability::Software,
     }
 }
 
-impl Drop for Frame {
-    fn drop(&mut self) {
-        unsafe { av_frame_free(&mut self.0) };
-    }
-}
-
-static DECODER: Mutex<Option<Decoder>> = Mutex::new(None);
-static NEXT_FRAME: Mutex<Option<Frame>> = Mutex::new(None);
-static DECODER_SELECTION: AtomicI32 = AtomicI32::new(0);
-
-/// The newest decoded frame not yet presented (sent with `UserEvent::FrameReady`)
-pub fn take_frame() -> Option<Frame> {
-    NEXT_FRAME.lock().unwrap().take()
-}
-
-/// Ends decoding (logging the stream's stats); later decode units are ignored
-pub fn destroy_decoder() {
-    DECODER.lock().unwrap().take();
-    NEXT_FRAME.lock().unwrap().take();
-}
-
-pub fn get_availability(decoder_selection: i32, video_format: i32) -> Availability {
-    if decoder_selection != VDS_FORCE_SOFTWARE && find_hardware_decoder(video_format).is_some() {
-        Availability::Hardware
-    } else if decoder_selection != VDS_FORCE_HARDWARE && find_software_decoder(video_format).is_some() {
-        Availability::Software
-    } else {
-        Availability::None
-    }
-}
-
-pub fn get_capabilities(decoder_selection: i32, video_format: i32) -> Option<c_int> {
-    match get_availability(decoder_selection, video_format) {
-        Availability::None => None,
-        Availability::Hardware => Some(CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1),
-        Availability::Software => {
-            // Slice up to 4 times for parallel CPU decoding, once slice per core
-            let slices = get_cpu_count().min(4);
-            info!("Encoder configured for {slices} slices per frame");
-            Some(
-                capability_slices_per_frame(slices as u8)
-                    | CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC
-                    | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1,
-            )
+pub fn get_decoder_properties(settings: &Settings, video_format: i32, width: i32, height: i32, frame_rate: i32) -> Option<DecoderProperties> {
+    // NB: We pass the real renderer selection rather than RS_PROBE_ONLY
+    // here because this is the renderer the stream will use.
+    let decoder = choose_decoder(&DecoderParams {
+        window: null_mut(),
+        vds: settings.video_decoder_selection,
+        renderer: settings.renderer_selection,
+        video_format,
+        width,
+        height,
+        frame_rate,
+        enable_vsync: false,
+        enable_frame_pacing: false,
+        test_only: true,
+    })?;
+    let color_space = match get_env_override("COLOR_SPACE_OVERRIDE") {
+        Some(value) => {
+            warn!("Using colorspace override: {value}");
+            value
         }
-    }
+        None => decoder.renderer.get_decoder_colorspace(),
+    };
+    let color_range = match get_env_override("COLOR_RANGE_OVERRIDE") {
+        Some(value) => {
+            warn!("Using color range override: {value}");
+            value
+        }
+        None => decoder.renderer.get_decoder_color_range(),
+    };
+    Some(DecoderProperties { capabilities: decoder.get_decoder_capabilities(), color_space, color_range })
 }
 
-pub fn create_callbacks(decoder_selection: i32, capabilities: c_int) -> DecoderRendererCallbacks {
-    DECODER_SELECTION.store(decoder_selection, Ordering::Relaxed);
+pub fn create_callbacks(capabilities: c_int) -> DecoderRendererCallbacks {
     let mut callbacks = unsafe { std::mem::zeroed::<DecoderRendererCallbacks>() };
     unsafe { LiInitializeVideoCallbacks(&mut callbacks) };
     callbacks.setup = Some(setup);
-    callbacks.cleanup = Some(destroy_decoder_callback);
-    callbacks.submit_decode_unit = Some(submit_decode_unit);
+    // We pull decode units from our own decoder thread
     callbacks.capabilities = capabilities;
     callbacks
 }
 
-fn get_cpu_count() -> c_int {
-    unsafe { sdl3_sys::everything::SDL_GetNumLogicalCPUCores() }
+unsafe extern "C" fn setup(video_format: c_int, width: c_int, height: c_int, frame_rate: c_int, _: *mut c_void, _: c_int) -> c_int {
+    *ACTIVE_VIDEO.lock().unwrap() = (video_format, width, height, frame_rate);
+    // Defer decoder setup until we've started streaming (the window shows)
+    info!("Video stream is {width}x{height}x{frame_rate} (format 0x{video_format:x})");
+    0
 }
 
-fn get_codec_id(video_format: i32) -> Option<AVCodecID> {
-    if video_format & VIDEO_FORMAT_MASK_H264 != 0 {
-        Some(AVCodecID::AV_CODEC_ID_H264)
-    } else if video_format & VIDEO_FORMAT_MASK_H265 != 0 {
-        Some(AVCodecID::AV_CODEC_ID_HEVC)
-    } else if video_format & VIDEO_FORMAT_MASK_AV1 != 0 {
-        Some(AVCodecID::AV_CODEC_ID_AV1)
-    } else {
+pub unsafe extern "C" fn set_hdr_mode(enabled: bool) {
+    // If we're in the process of recreating our decoder when we get
+    // this callback, we'll drop it. The main thread will make the
+    // callback when it finishes creating the new decoder.
+    if let Ok(decoder) = DECODER.try_lock()
+        && let Some(decoder) = decoder.as_ref()
+    {
+        decoder.renderer.set_hdr_mode(enabled);
+    }
+}
+
+pub fn destroy_decoder() {
+    let decoder = DECODER.lock().unwrap().take();
+    drop(decoder);
+}
+
+pub struct VideoStream {
+    window: *mut SDL_Window,
+    vds: i32,
+    renderer: i32,
+    enable_vsync: bool,
+    frame_pacing: bool,
+    stream_fps: i32,
+    display: SDL_DisplayID,
+    flushing_window_events: u32,
+}
+
+impl VideoStream {
+    pub fn new(window: *mut SDL_Window, settings: &Settings, stream_fps: i32) -> VideoStream {
+        VideoStream {
+            window,
+            vds: settings.video_decoder_selection,
+            renderer: settings.renderer_selection,
+            enable_vsync: settings.enable_vsync,
+            frame_pacing: settings.frame_pacing,
+            stream_fps,
+            display: unsafe { SDL_GetDisplayForWindow(window) },
+            flushing_window_events: 0,
+        }
+    }
+
+    /// False when the decoder can't be recreated and the stream can't go on
+    pub fn handle_event(&mut self, event: &SDL_Event) -> bool {
+        let event_type = unsafe { event.r#type };
+        if event_type == SDL_EVENT_USER.0 && unsafe { event.user.code } == UserEvent::WindowEventBarrier as i32 {
+            self.flushing_window_events -= 1;
+            return true;
+        }
+        match SDL_EventType(event_type) {
+            SDL_EVENT_RENDER_DEVICE_RESET => {
+                warn!("Recreating renderer by internal request: {event_type}");
+                self.recreate_decoder()
+            }
+            // We want to recreate the decoder for resizes (full-screen toggles) and the initial shown event
+            SDL_EVENT_WINDOW_SHOWN | SDL_EVENT_WINDOW_RESIZED | SDL_EVENT_WINDOW_DISPLAY_CHANGED => {
+                let has_decoder = DECODER.lock().unwrap().is_some();
+                if has_decoder && event_type == SDL_EVENT_WINDOW_SHOWN.0 {
+                    return true;
+                }
+                self.handle_window_event(event, has_decoder)
+            }
+            _ => true,
+        }
+    }
+
+    fn handle_window_event(&mut self, event: &SDL_Event, has_decoder: bool) -> bool {
+        let window = unsafe { event.window };
+        if self.flushing_window_events > 0 {
+            // Ignore window events for renderer reset if flushing
+            info!("Dropping window event during flush: {} ({} {})", window.r#type.0, window.data1, window.data2);
+            return true;
+        }
+
+        // Allow the renderer to handle the state change without being recreated
+        if has_decoder {
+            let mut flags = 0;
+            if window.r#type == SDL_EVENT_WINDOW_RESIZED {
+                flags |= WINDOW_STATE_CHANGE_SIZE;
+            }
+            let display = unsafe { SDL_GetDisplayForWindow(self.window) };
+            let mut force_recreation = false;
+            if display != self.display {
+                flags |= WINDOW_STATE_CHANGE_DISPLAY;
+                // If the refresh rates have changed, we will need to go through the full
+                // decoder recreation path to ensure Pacer is switched to the new display
+                // and that we apply any V-Sync disablement rules that may be needed for
+                // this display.
+                let old_mode = unsafe { SDL_GetCurrentDisplayMode(self.display).as_ref() };
+                let new_mode = unsafe { SDL_GetCurrentDisplayMode(display).as_ref() };
+                if !old_mode.zip(new_mode).is_some_and(|(old, new)| old.refresh_rate == new.refresh_rate) {
+                    info!("Forcing renderer recreation due to refresh rate change between displays");
+                    force_recreation = true;
+                }
+            }
+            let handled = !force_recreation
+                && DECODER.lock().unwrap().as_ref().is_some_and(|decoder| decoder.renderer.notify_window_changed(flags));
+            if handled {
+                self.display = display;
+                return true;
+            }
+        }
+
+        info!("Recreating renderer for window event: {} ({} {})", window.r#type.0, window.data1, window.data2);
+        self.recreate_decoder()
+    }
+
+    fn recreate_decoder(&mut self) -> bool {
+        let mut decoder = DECODER.lock().unwrap();
+
+        // Destroy the old decoder
+        decoder.take();
+
+        // Insert a barrier to discard any additional window events
+        // that could cause the renderer to be and recreated again.
+        // We don't use SDL_FlushEvent() here because it could cause
+        // important events to be lost.
+        unsafe { SDL_PumpEvents() };
+        self.flushing_window_events += 1;
+        push_user_event(UserEvent::WindowEventBarrier, null_mut());
+
+        self.display = unsafe { SDL_GetDisplayForWindow(self.window) };
+
+        // Now that the old decoder is dead, flush any events it may
+        // have queued to reset itself (if this reset was the result
+        // of device loss or an internal error).
+        unsafe {
+            SDL_PumpEvents();
+            SDL_FlushEvent(SDL_EVENT_RENDER_DEVICE_RESET.0);
+        }
+
+        // If the stream exceeds the display refresh rate (plus some slack),
+        // forcefully disable V-sync to allow the stream to render faster
+        // than the display.
+        let display_hz = get_display_refresh_rate(self.window);
+        let mut enable_vsync = self.enable_vsync;
+        if display_hz + 5 < self.stream_fps {
+            warn!("Disabling V-sync because refresh rate limit exceeded");
+            enable_vsync = false;
+        }
+
+        // Choose a new decoder (hopefully the same one, but possibly
+        // not if a GPU was removed or something).
+        let (video_format, width, height, frame_rate) = *ACTIVE_VIDEO.lock().unwrap();
+        *decoder = choose_decoder(&DecoderParams {
+            window: self.window,
+            vds: self.vds,
+            renderer: self.renderer,
+            video_format,
+            width,
+            height,
+            frame_rate,
+            enable_vsync,
+            enable_frame_pacing: enable_vsync && self.frame_pacing,
+            test_only: false,
+        });
+        let Some(decoder) = decoder.as_ref() else {
+            error!("Failed to recreate decoder after reset");
+            return false;
+        };
+
+        // Request an IDR frame to complete the reset
+        LiRequestIdrFrame();
+
+        // Set HDR mode. We may miss the callback if we're in the middle
+        // of recreating our decoder at the time the HDR transition happens.
+        decoder.renderer.set_hdr_mode(LiGetCurrentHostDisplayHdrMode());
+        true
+    }
+}
+
+impl Drop for VideoStream {
+    fn drop(&mut self) {
+        destroy_decoder();
+    }
+}
+
+fn choose_decoder(params: &DecoderParams) -> Option<VideoDecoder> {
+    info!("V-sync {}", if params.enable_vsync { "enabled" } else { "disabled" });
+    let decoder = VideoDecoder::initialize(params);
+    match decoder {
+        Some(_) => info!("FFmpeg-based video decoder chosen"),
+        None => error!("Unable to load FFmpeg decoder"),
+    }
+    decoder
+}
+
+#[derive(Clone, Copy)]
+enum RendererChoice {
+    Metal { hw_accel: bool },
+    SampleLayer,
+}
+
+impl RendererChoice {
+    fn get_type(self) -> RendererType {
+        match self {
+            RendererChoice::Metal { .. } => RendererType::VtMetal,
+            RendererChoice::SampleLayer => RendererType::VtSampleLayer,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn create(self, params: &DecoderParams) -> Result<Arc<dyn Renderer>, InitFailure> {
+        match self {
+            RendererChoice::Metal { hw_accel } => Ok(super::metal::MetalRenderer::new(hw_accel, params)?),
+            RendererChoice::SampleLayer => Ok(super::sample_layer::SampleLayerRenderer::new(params)?),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn create(self, _: &DecoderParams) -> Result<Arc<dyn Renderer>, InitFailure> {
+        Err(InitFailure::NoSoftwareSupport)
+    }
+}
+
+fn get_codec_name(codec: *const AVCodec) -> String {
+    unsafe { CStr::from_ptr((*codec).name) }.to_string_lossy().into_owned()
+}
+
+fn get_codec_capabilities(codec: *const AVCodec) -> c_int {
+    let caps = unsafe { (*codec).capabilities };
+    // There are a bunch of out-of-tree OMX decoder implementations
+    // from various SBC manufacturers that all seem to forget to set
+    // AV_CODEC_CAP_HARDWARE (probably because the upstream OMX code
+    // also doesn't set it). Avoid a false decoder warning on startup
+    // by setting it ourselves.
+    if get_codec_name(codec).to_lowercase().ends_with("_omx") { caps | AV_CODEC_CAP_HARDWARE as c_int } else { caps }
+}
+
+fn is_hardware_codec(codec: *const AVCodec) -> bool {
+    get_codec_capabilities(codec) & AV_CODEC_CAP_HARDWARE as c_int != 0
+}
+
+fn get_decoders() -> impl Iterator<Item = *const AVCodec> {
+    let mut opaque = null_mut();
+    std::iter::from_fn(move || {
+        let codec = unsafe { av_codec_iterate(&mut opaque) };
+        (!codec.is_null()).then_some(codec)
+    })
+    .filter(|&codec| unsafe { av_codec_is_decoder(codec) } != 0)
+}
+
+fn get_hw_configs(codec: *const AVCodec) -> impl Iterator<Item = *const AVCodecHWConfig> {
+    (0..).map_while(move |i| {
+        let config = unsafe { avcodec_get_hw_config(codec, i) };
+        (!config.is_null()).then_some(config)
+    })
+}
+
+fn get_pixel_formats(codec: *const AVCodec) -> Option<Vec<AVPixelFormat>> {
+    let mut formats: *const AVPixelFormat = null();
+    let err = unsafe {
+        avcodec_get_supported_config(
+            null(),
+            codec,
+            AVCodecConfig::AV_CODEC_CONFIG_PIX_FORMAT,
+            0,
+            (&raw mut formats).cast(),
+            null_mut(),
+        )
+    };
+    if err < 0 || formats.is_null() {
+        return None;
+    }
+    let mut list = Vec::new();
+    while unsafe { *formats.add(list.len()) } != AVPixelFormat::AV_PIX_FMT_NONE {
+        list.push(unsafe { *formats.add(list.len()) });
+    }
+    Some(list)
+}
+
+fn is_decoder_match_for_params(codec: *const AVCodec, video_format: i32) -> bool {
+    let id = unsafe { (*codec).id };
+    (video_format & VIDEO_FORMAT_MASK_H264 != 0 && id == AVCodecID::AV_CODEC_ID_H264)
+        || (video_format & VIDEO_FORMAT_MASK_H265 != 0 && id == AVCodecID::AV_CODEC_ID_HEVC)
+        || (video_format & VIDEO_FORMAT_MASK_AV1 != 0 && id == AVCodecID::AV_CODEC_ID_AV1)
+}
+
+fn is_zero_copy_format(format: AVPixelFormat) -> bool {
+    unsafe { av_pix_fmt_desc_get(format).as_ref() }.is_some_and(|desc| desc.flags & AV_PIX_FMT_FLAG_HWACCEL as u64 != 0)
+}
+
+fn is_separate_test_decoder_required(codec: *const AVCodec) -> bool {
+    // We can generally reuse the test decoder for real rendering as long as
+    // the decoder can handle a change in surface sizes while streaming.
+    // We know v4l2m2m can't handle this, so let's just opt-out all
+    // non-hwaccel decoders just to be safe.
+    if let Some(value) = get_env_override("SEPARATE_TEST_DECODER") {
+        return value != 0;
+    }
+    // The core AV1 hwaccel decoding code (as of FFmpeg 8.0.1) does
+    // not correctly reinitialize the codec context when the frame
+    // size changes, so always use a separate test decoder for AV1
+    // until this is fixed.
+    is_hardware_codec(codec) || get_codec_name(codec) == "av1"
+}
+
+fn create_hwaccel_renderer(config: &AVCodecHWConfig, params: &DecoderParams, pass: i32) -> Option<RendererChoice> {
+    if config.methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as c_int == 0 {
+        return None;
+    }
+    match (pass, config.device_type) {
+        // First pass using our top-tier hwaccel implementations
+        // (Metal explicitly selected and probe-only, since Metal is cheap to instantiate)
+        (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) if params.renderer == RS_AVSBDL => Some(RendererChoice::SampleLayer),
+        (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) => Some(RendererChoice::Metal { hw_accel: true }),
+        // Second pass: use the older AVSampleBufferDisplayLayer if Metal cannot be used
+        (1, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) => Some(RendererChoice::SampleLayer),
+        // ponytail: the third pass's generic hwaccel renderer (copy-back for device types without
+        // a renderer of their own) isn't ported; FFmpeg on macOS only has VideoToolbox
+        _ => None,
+    }
+}
+
+struct Initializer<'a> {
+    params: &'a DecoderParams,
+    failed_renderers: HashSet<RendererType>,
+}
+
+impl Initializer<'_> {
+    fn find_decoder(&mut self) -> Option<VideoDecoder> {
+        let video_format = self.params.video_format;
+
+        // First try decoders that the user has manually specified via environment variables.
+        for (var, mask, label) in [
+            ("H264_DECODER_HINT", VIDEO_FORMAT_MASK_H264, "H.264"),
+            ("HEVC_DECODER_HINT", VIDEO_FORMAT_MASK_H265, "HEVC"),
+            ("AV1_DECODER_HINT", VIDEO_FORMAT_MASK_AV1, "AV1"),
+        ] {
+            let Ok(hint) = std::env::var(var) else { continue };
+            if hint.is_empty() || video_format & mask == 0 {
+                continue;
+            }
+            let codec = CString::new(hint.clone()).map_or(null(), |name| unsafe { avcodec_find_decoder_by_name(name.as_ptr()) });
+            if let Some(decoder) = self.try_initialize_renderer_for_unknown_decoder(codec, true) {
+                warn!("Using custom {label} decoder ({var}): {hint}");
+                return Some(decoder);
+            }
+            error!("Custom {label} decoder ({var}) failed to load: {hint}");
+        }
+
+        // Look for a hardware decoder first unless software-only
+        if self.params.vds != VDS_FORCE_SOFTWARE {
+            // Try tier 1 hwaccel decoders first
+            if let Some(decoder) = self.try_initialize_hwaccel_decoder(0) {
+                return Some(decoder);
+            }
+
+            // Iterate through non-hwaccel and non-standard hwaccel hardware decoders that have AV_CODEC_CAP_HARDWARE set.
+            //
+            // We first try to find decoders with a hwaccel format that can be rendered without CPU copyback.
+            // Failing that, we will accept a decoder that only supports copyback (or one with unknown pixfmts).
+            for zero_copy in [true, false] {
+                if let Some(decoder) = self.try_initialize_non_hwaccel_decoder(zero_copy) {
+                    return Some(decoder);
+                }
+            }
+
+            // Try the remaining tiers of hwaccel decoders
+            for pass in 1..=2 {
+                if let Some(decoder) = self.try_initialize_hwaccel_decoder(pass) {
+                    return Some(decoder);
+                }
+            }
+        }
+
+        // Iterate through all software decoders if allowed
+        if self.params.vds != VDS_FORCE_HARDWARE {
+            // NB: We can't skip hwaccel decoders here because they can be both
+            // hardware and software depending on whether an hwaccel is supplied.
+            // Instead, we tell try_initialize_renderer_for_unknown_decoder() not to
+            // try hwaccel for this decoder.
+            for codec in get_decoders().filter(|&c| is_decoder_match_for_params(c, video_format) && !is_hardware_codec(c)) {
+                if let Some(decoder) = self.try_initialize_renderer_for_unknown_decoder(codec, false) {
+                    return Some(decoder);
+                }
+            }
+        }
+
+        error!("Unable to find working decoder for format: {video_format:x}");
         None
     }
-}
 
-fn find_software_decoder(video_format: i32) -> Option<*const AVCodec> {
-    let codec = match get_codec_id(video_format)? {
-        // FFmpeg's own AV1 decoder only works with a hwaccel
-        AVCodecID::AV_CODEC_ID_AV1 => unsafe { avcodec_find_decoder_by_name(c"libdav1d".as_ptr()) },
-        id => unsafe { avcodec_find_decoder(id) },
-    };
-    (!codec.is_null()).then_some(codec)
-}
-
-#[cfg(target_os = "macos")]
-fn find_hardware_decoder(video_format: i32) -> Option<*const AVCodec> {
-    #[link(name = "VideoToolbox", kind = "framework")]
-    unsafe extern "C" {
-        fn VTIsHardwareDecodeSupported(codec_type: u32) -> u8;
-    }
-    if video_format & VIDEO_FORMAT_MASK_YUV444 != 0 {
-        return None;
-    }
-    let codec_id = get_codec_id(video_format)?;
-    let codec_type = match codec_id {
-        AVCodecID::AV_CODEC_ID_H264 => u32::from_be_bytes(*b"avc1"),
-        AVCodecID::AV_CODEC_ID_HEVC => u32::from_be_bytes(*b"hvc1"),
-        _ => u32::from_be_bytes(*b"av01"),
-    };
-    if unsafe { VTIsHardwareDecodeSupported(codec_type) } == 0 {
-        return None;
-    }
-    let codec = unsafe { avcodec_find_decoder(codec_id) };
-    let codec = if codec_id == AVCodecID::AV_CODEC_ID_AV1 { unsafe { avcodec_find_decoder_by_name(c"av1".as_ptr()) } } else { codec };
-    (!codec.is_null() && has_hw_config(codec, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX)).then_some(codec)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn find_hardware_decoder(_: i32) -> Option<*const AVCodec> {
-    None
-}
-
-fn has_hw_config(codec: *const AVCodec, device_type: AVHWDeviceType) -> bool {
-    (0..)
-        .map_while(|i| unsafe { avcodec_get_hw_config(codec, i).as_ref() })
-        .any(|c| c.device_type == device_type && c.methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as c_int != 0)
-}
-
-unsafe extern "C" fn get_hw_format(ctx: *mut AVCodecContext, formats: *const AVPixelFormat) -> AVPixelFormat {
-    let mut f = formats;
-    while unsafe { *f } != AVPixelFormat::AV_PIX_FMT_NONE {
-        if unsafe { *f } == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX {
-            return unsafe { *f };
+    fn try_initialize_hwaccel_decoder(&mut self, pass: i32) -> Option<VideoDecoder> {
+        let video_format = self.params.video_format;
+        let codecs = get_decoders()
+            .filter(|&c| is_decoder_match_for_params(c, video_format) && !is_hardware_codec(c));
+        for codec in codecs.collect::<Vec<_>>() {
+            // Look for the first matching hwaccel hardware decoder
+            for config in get_hw_configs(codec) {
+                let choice = create_hwaccel_renderer(unsafe { &*config }, self.params, pass);
+                if let Ok(decoder) = self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
+                    return Some(decoder);
+                }
+            }
         }
-        f = unsafe { f.add(1) };
+        None
     }
-    unsafe { avcodec_default_get_format(ctx, formats) }
-}
 
-struct Decoder {
-    ctx: *mut AVCodecContext,
-    packet: *mut AVPacket,
-    video_format: i32,
-    buffer: Vec<u8>,
-    enqueue_times_us: VecDeque<u64>,
-    frames_in: u32,
-    last_frame_number: i32,
-    consecutive_failed_decodes: u32,
-}
+    fn try_initialize_non_hwaccel_decoder(&mut self, zero_copy: bool) -> Option<VideoDecoder> {
+        let video_format = self.params.video_format;
+        let codecs = get_decoders()
+            .filter(|&c| is_decoder_match_for_params(c, video_format) && is_hardware_codec(c))
+            .filter(|&c| !zero_copy || get_pixel_formats(c).unwrap_or_default().into_iter().any(is_zero_copy_format));
+        for codec in codecs.collect::<Vec<_>>() {
+            // Try to initialize this decoder both as hwaccel and non-hwaccel
+            if let Some(decoder) = self.try_initialize_renderer_for_unknown_decoder(codec, true) {
+                return Some(decoder);
+            }
+        }
+        None
+    }
 
-// SAFETY: the codec context is only used under the DECODER lock
-unsafe impl Send for Decoder {}
-
-impl Decoder {
-    fn new(video_format: i32, width: i32, height: i32) -> Option<Decoder> {
-        let selection = DECODER_SELECTION.load(Ordering::Relaxed);
-        let hardware = (selection != VDS_FORCE_SOFTWARE).then(|| find_hardware_decoder(video_format)).flatten();
-        let software = (selection != VDS_FORCE_HARDWARE).then(|| find_software_decoder(video_format)).flatten();
-        let ctx = hardware
-            .and_then(|codec| open_codec(codec, width, height, true))
-            .or_else(|| software.and_then(|codec| open_codec(codec, width, height, false)))?;
-        let packet = unsafe { av_packet_alloc() };
-        if packet.is_null() {
-            unsafe { avcodec_free_context(&mut { ctx }) };
+    fn try_initialize_renderer_for_unknown_decoder(&mut self, codec: *const AVCodec, try_hwaccel: bool) -> Option<VideoDecoder> {
+        if codec.is_null() {
             return None;
         }
-        Some(Decoder {
-            ctx,
-            packet,
-            video_format,
-            buffer: Vec::new(),
-            enqueue_times_us: VecDeque::new(),
-            frames_in: 0,
-            last_frame_number: 0,
-            consecutive_failed_decodes: 0,
-        })
+
+        // This might be a hwaccel decoder, so try any hw configs first
+        if try_hwaccel {
+            for pass in 0..=2 {
+                for config in get_hw_configs(codec) {
+                    let choice = create_hwaccel_renderer(unsafe { &*config }, self.params, pass);
+                    if let Ok(decoder) = self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
+                        return Some(decoder);
+                    }
+                }
+            }
+        }
+
+        if get_pixel_formats(codec).is_none() {
+            // Supported output pixel formats are unknown. We'll just try Metal and hope it can cope.
+            let choice = Some(RendererChoice::Metal { hw_accel: false });
+            return self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, null(), choice).ok();
+        }
+
+        // ponytail: decoders that list their output formats go to the SDL renderer in the C++
+        // client; it isn't ported (FFmpeg's H.264, HEVC, AV1 and dav1d decoders list none)
+        warn!("No renderer can handle output from decoder: {}", get_codec_name(codec));
+        None
     }
 
-    fn submit(&mut self, du: &DecodeUnit) -> c_int {
+    fn initialize_renderer_internal(&mut self, choice: RendererChoice, params: &DecoderParams) -> Result<Arc<dyn Renderer>, InitFailure> {
+        let renderer_type = choice.get_type();
+        if self.failed_renderers.contains(&renderer_type) {
+            info!("Skipping '{}' due to prior failure", renderer_type.get_name());
+            return Err(InitFailure::Unknown);
+        }
+        let renderer = choice.create(params);
+        if renderer.as_ref().err() == Some(&InitFailure::NoSoftwareSupport) {
+            self.failed_renderers.insert(renderer_type);
+            info!("'{}' failed to initialize. It will not be tried again.", renderer_type.get_name());
+        }
+        renderer
+    }
+
+    fn try_initialize_renderer(
+        &mut self,
+        codec: *const AVCodec,
+        required_format: AVPixelFormat,
+        hw_config: *const AVCodecHWConfig,
+        choice: Option<RendererChoice>,
+    ) -> Result<VideoDecoder, InitFailure> {
+        let separate_test_decoder = is_separate_test_decoder_required(codec);
+        // Setup the test decoder parameters using the dimensions for the test frame. These are
+        // used to populate the AVCodecContext fields of the same names.
+        let test_params = DecoderParams {
+            width: if separate_test_decoder { 1280 } else { self.params.width },
+            height: if separate_test_decoder { 720 } else { self.params.height },
+            ..*self.params
+        };
+        let choice = choice.ok_or(InitFailure::Unknown)?;
+        let renderer = self.initialize_renderer_internal(choice, &test_params)?;
+        let test_mode = if self.params.test_only || separate_test_decoder { TestMode::TestFrameOnly } else { TestMode::TestFrame };
+        let decoder = VideoDecoder::complete_initialization(codec, required_format, hw_config, renderer, &test_params, test_mode)
+            .ok_or(InitFailure::Unknown)?;
+        if self.params.test_only || !separate_test_decoder {
+            return Ok(decoder);
+        }
+
+        info!("Not reusing test decoder for {}", get_codec_name(codec));
+        // The test worked, so now let's initialize it for real
+        drop(decoder);
+        let decoder = self.initialize_renderer_internal(choice, self.params).and_then(|renderer| {
+            VideoDecoder::complete_initialization(codec, required_format, hw_config, renderer, self.params, TestMode::NoTesting)
+                .ok_or(InitFailure::Unknown)
+        });
+        if decoder.is_err() {
+            error!("Decoder failed to initialize after successful test");
+        }
+        decoder
+    }
+}
+
+struct FormatChoice {
+    hw_format: Option<AVPixelFormat>,
+    required_format: AVPixelFormat,
+    renderer: Arc<dyn Renderer>,
+    video_format: i32,
+}
+
+unsafe extern "C" fn get_format(ctx: *mut AVCodecContext, formats: *const AVPixelFormat) -> AVPixelFormat {
+    let choice = unsafe { &*(*ctx).opaque.cast::<FormatChoice>() };
+    let formats = (0..).map(|i| unsafe { *formats.add(i) }).take_while(|&f| f != AVPixelFormat::AV_PIX_FMT_NONE);
+    let desired = choice.hw_format.unwrap_or(if choice.required_format != AVPixelFormat::AV_PIX_FMT_NONE {
+        choice.required_format
+    } else {
+        get_preferred_pixel_format(choice.video_format)
+    });
+    // Only match our hardware decoding codec or preferred SW pixel
+    // format (if not using hardware decoding). It's crucial
+    // to override the default get_format() which will try
+    // to gracefully fall back to software decode and break us.
+    if let Some(format) = formats.clone().find(|&f| f == desired) {
+        return format;
+    }
+    // Failed to match the preferred pixel formats. Try non-preferred pixel format options
+    // for non-hwaccel decoders if we didn't have a required pixel format to use.
+    if choice.hw_format.is_none() && choice.required_format == AVPixelFormat::AV_PIX_FMT_NONE {
+        if let Some(format) = formats.clone().find(|&f| choice.renderer.is_pixel_format_supported(choice.video_format, f)) {
+            return format;
+        }
+    }
+    AVPixelFormat::AV_PIX_FMT_NONE
+}
+
+fn get_test_frame(video_format: i32) -> Option<&'static [u8]> {
+    Some(match video_format {
+        VIDEO_FORMAT_H264 => include_bytes!("test_frames/h264.bin"),
+        VIDEO_FORMAT_H265 => include_bytes!("test_frames/hevc_main.bin"),
+        VIDEO_FORMAT_H265_MAIN10 => include_bytes!("test_frames/hevc_main10.bin"),
+        VIDEO_FORMAT_AV1_MAIN8 => include_bytes!("test_frames/av1_main8.bin"),
+        VIDEO_FORMAT_AV1_MAIN10 => include_bytes!("test_frames/av1_main10.bin"),
+        VIDEO_FORMAT_H264_HIGH8_444 => include_bytes!("test_frames/h264_high_444.bin"),
+        VIDEO_FORMAT_H265_REXT8_444 => include_bytes!("test_frames/hevc_rext8_444.bin"),
+        VIDEO_FORMAT_H265_REXT10_444 => include_bytes!("test_frames/hevc_rext10_444.bin"),
+        VIDEO_FORMAT_AV1_HIGH8_444 => include_bytes!("test_frames/av1_high8_444.bin"),
+        VIDEO_FORMAT_AV1_HIGH10_444 => include_bytes!("test_frames/av1_high10_444.bin"),
+        _ => return None,
+    })
+}
+
+fn get_cpu_count() -> c_int {
+    unsafe { SDL_GetNumLogicalCPUCores() }
+}
+
+fn get_error_text(err: c_int) -> String {
+    let mut text = [0 as std::ffi::c_char; 512];
+    unsafe { av_strerror(err, text.as_mut_ptr(), text.len()) };
+    unsafe { CStr::from_ptr(text.as_ptr()) }.to_string_lossy().into_owned()
+}
+
+struct FrameInfo {
+    frame_number: c_int,
+    enqueue_time_us: u64,
+    rtp_timestamp: u32,
+}
+
+struct DecodeState {
+    ctx: *mut AVCodecContext,
+    pkt: *mut AVPacket,
+    format_choice: *mut FormatChoice,
+    buffer: Vec<u8>,
+    // Data buffers of the decode units are not valid here
+    frame_info: VecDeque<FrameInfo>,
+    frames_in: u32,
+    frames_out: u32,
+    last_frame_number: c_int,
+    consecutive_failed_decodes: u32,
+    needs_sps_fixup: bool,
+    logged_reorder_depth: bool,
+    original_width: c_int,
+    original_height: c_int,
+    decoder_colorspace: c_int,
+    decoder_color_range: c_int,
+}
+
+// SAFETY: FFmpeg contexts have no thread affinity; one thread uses them at a time
+unsafe impl Send for DecodeState {}
+
+impl Drop for DecodeState {
+    fn drop(&mut self) {
+        unsafe {
+            avcodec_free_context(&mut self.ctx);
+            av_packet_free(&mut self.pkt);
+            drop(Box::from_raw(self.format_choice));
+        }
+    }
+}
+
+impl DecodeState {
+    fn open(
+        codec: *const AVCodec,
+        required_format: AVPixelFormat,
+        hw_config: *const AVCodecHWConfig,
+        renderer: &Arc<dyn Renderer>,
+        params: &DecoderParams,
+        test_mode: TestMode,
+    ) -> Option<DecodeState> {
+        let ctx = unsafe { avcodec_alloc_context3(codec) };
+        if ctx.is_null() {
+            error!("Unable to allocate video decoder context");
+            return None;
+        }
+        let format_choice = Box::into_raw(Box::new(FormatChoice {
+            hw_format: unsafe { hw_config.as_ref() }.map(|c| c.pix_fmt),
+            required_format,
+            renderer: renderer.clone(),
+            video_format: params.video_format,
+        }));
+        let state = DecodeState {
+            ctx,
+            pkt: unsafe { av_packet_alloc() },
+            format_choice,
+            buffer: Vec::with_capacity(1024 * 1024),
+            frame_info: VecDeque::new(),
+            frames_in: 0,
+            frames_out: 0,
+            last_frame_number: 0,
+            consecutive_failed_decodes: 0,
+            needs_sps_fixup: false,
+            logged_reorder_depth: false,
+            original_width: params.width,
+            original_height: params.height,
+            decoder_colorspace: renderer.get_decoder_colorspace(),
+            decoder_color_range: renderer.get_decoder_color_range(),
+        };
+        if state.pkt.is_null() {
+            return None;
+        }
+        let c = unsafe { &mut *ctx };
+
+        // Always request low delay decoding
+        c.flags |= AV_CODEC_FLAG_LOW_DELAY as c_int;
+
+        // Allow display of corrupt frames and frames missing references
+        c.flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT as c_int;
+        c.flags2 |= AV_CODEC_FLAG2_SHOW_ALL as c_int;
+
+        // Report decoding errors to allow us to request a key frame
+        //
+        // With HEVC streams, FFmpeg can drop a frame (hwaccel->start_frame() fails)
+        // without telling us. Since we have an infinite GOP length, this causes artifacts
+        // on screen that persist for a long time. It's easy to cause this condition
+        // by using NVDEC and delaying 100 ms randomly in the render path so the decoder
+        // runs out of output buffers.
+        c.err_recognition = AV_EF_EXPLODE as c_int;
+
+        if hw_config.is_null() && !is_hardware_codec(codec) {
+            // Enable slice multi-threading for software decoding
+            c.thread_type = FF_THREAD_SLICE as c_int;
+            c.thread_count = MAX_SLICES.min(get_cpu_count());
+        } else {
+            // No threading for HW decode
+            c.thread_count = 1;
+        }
+
+        // Setup decoding parameters
+        c.width = params.width;
+        c.height = params.height;
+        c.get_format = Some(get_format);
+        c.pkt_timebase = AVRational { num: 1, den: 90000 };
+
+        // Allocate enough extra frames for Pacer to avoid stalling the decoder
+        c.extra_hw_frames = PACER_MAX_OUTSTANDING_FRAMES;
+
+        // For non-hwaccel decoders, set the pix_fmt to hint to the decoder which
+        // format should be used. We do not do this for hwaccel decoders because it
+        // causes the AV1 Vulkan video decoder in FFmpeg 7.0-8.0 to incorrectly
+        // believe ff_get_format() was called.
+        if hw_config.is_null() {
+            c.pix_fmt = if required_format != AVPixelFormat::AV_PIX_FMT_NONE {
+                required_format
+            } else {
+                get_preferred_pixel_format(params.video_format)
+            };
+        }
+
+        // Allow the renderer to attach data to this decoder
+        if !renderer.prepare_decoder_context(c) {
+            return None;
+        }
+
+        let mut options = null_mut();
+        let name = get_codec_name(codec);
+        if let Ok(value) = std::env::var(format!("{}_AVOPTIONS", name.to_uppercase())) {
+            info!("Applying FFmpeg option overrides for {name}: {value}");
+            let value = CString::new(value).unwrap_or_default();
+            unsafe { av_dict_parse_string(&mut options, value.as_ptr(), c"=".as_ptr(), c":".as_ptr(), 0) };
+        }
+
+        c.opaque = format_choice.cast();
+        let err = unsafe { avcodec_open2(ctx, codec, &mut options) };
+        unsafe { av_dict_free(&mut options) };
+        if err < 0 {
+            error!("Unable to open decoder for format: {:x}", params.video_format);
+            return None;
+        }
+
+        // FFMpeg doesn't completely initialize the codec until the codec
+        // config data comes in. This would be too late for us to change
+        // our minds on the selected video codec, so we'll do a trial run
+        // now to see if things will actually work when the video stream
+        // comes in.
+        if test_mode != TestMode::NoTesting {
+            let Some(test_frame) = get_test_frame(params.video_format) else {
+                error!("No test frame for format: {:x}", params.video_format);
+                return None;
+            };
+            let frame = Frame::alloc()?;
+            unsafe {
+                (*state.pkt).data = test_frame.as_ptr().cast_mut();
+                (*state.pkt).size = test_frame.len() as c_int;
+            }
+            let mut err = 0;
+            // Some decoders won't output on the first frame, so we'll submit
+            // a few test frames if we get an EAGAIN error.
+            for _ in 0..5 {
+                // Most FFmpeg decoders process input using a "push" model.
+                // We'll see those fail here if the format is not supported.
+                err = unsafe { avcodec_send_packet(ctx, state.pkt) };
+                if err < 0 {
+                    warn!("Test decode failed (avcodec_send_packet): {}", get_error_text(err));
+                    return None;
+                }
+                // A few FFmpeg decoders (h264_mmal) process here using a "pull" model.
+                // Those decoders will fail here if the format is not supported.
+                err = unsafe { avcodec_receive_frame_flags(ctx, frame.as_ptr(), AV_CODEC_RECEIVE_FRAME_FLAG_SYNCHRONOUS as u32) };
+                if err != AVERROR(EAGAIN) {
+                    break;
+                }
+                // Wait a little while to let the hardware work
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            unsafe {
+                (*state.pkt).data = null_mut();
+                (*state.pkt).size = 0;
+            }
+            if err < 0 {
+                warn!("Test decode failed (avcodec_receive_frame): {}", get_error_text(err));
+                return None;
+            }
+            // Allow the renderer to do any validation it wants on this frame
+            if !renderer.test_render_frame(&frame) {
+                warn!("Test decode failed (testRenderFrame)");
+                return None;
+            }
+            // Flush the codec to prepare for the real stream if we're
+            // going to use this decoder instance for streaming later
+            if test_mode == TestMode::TestFrame {
+                info!("Test decode successful");
+                unsafe { avcodec_flush_buffers(ctx) };
+            }
+        }
+        Some(state)
+    }
+
+    fn run(mut self, pacer: Arc<Pacer>, quit: Arc<AtomicBool>) -> DecodeState {
+        // Keep the decode thread on performance cores: the synchronous
+        // VideoToolbox decode and the queue wake latency are both sensitive to
+        // scheduling, and a default-QoS thread may be placed on efficiency cores.
+        if !unsafe { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL) } {
+            warn!("Unable to set decoder thread priority: {}", crate::session::get_sdl_error());
+        }
+
+        while !quit.load(Ordering::Relaxed) {
+            if self.frames_in == self.frames_out {
+                // Waiting for input. All output frames have been received.
+                // Block until we receive a new frame from the host.
+                let (mut handle, mut du) = (null_mut(), null_mut());
+                if !unsafe { LiWaitForNextVideoFrame(&mut handle, &mut du) } {
+                    // This might be a signal from the main thread to exit
+                    continue;
+                }
+                let status = self.submit_decode_unit(unsafe { &*du }, &quit);
+                unsafe { LiCompleteVideoFrame(handle, status) };
+            }
+            if self.frames_in != self.frames_out {
+                self.receive_frame(&pacer, &quit);
+            }
+        }
+        self
+    }
+
+    // We have output frames to receive. Let's poll until we get one,
+    // and submit new input data if/when we get it.
+    fn receive_frame(&mut self, pacer: &Pacer, quit: &AtomicBool) {
+        let Some(mut frame) = Frame::alloc() else {
+            // Failed to allocate a frame but we did submit,
+            // so we can return DR_OK
+            warn!("Failed to allocate frame");
+            return;
+        };
+        loop {
+            let err = unsafe { avcodec_receive_frame(self.ctx, frame.as_ptr()) };
+            if err == 0 {
+                self.frames_out += 1;
+                self.prepare_frame(&mut frame);
+                // Queue the frame for rendering
+                pacer.submit_frame(frame);
+                return;
+            }
+            if err == AVERROR(EAGAIN) {
+                // No output data, so let's try to submit more input data,
+                // while we're waiting for this to frame to come back.
+                let (mut handle, mut du) = (null_mut(), null_mut());
+                if unsafe { LiPollNextVideoFrame(&mut handle, &mut du) } {
+                    let status = self.submit_decode_unit(unsafe { &*du }, quit);
+                    unsafe { LiCompleteVideoFrame(handle, status) };
+                } else {
+                    // No output data or input data. Let's wait a little bit.
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                if quit.load(Ordering::Relaxed) {
+                    return;
+                }
+                continue;
+            }
+            warn!(
+                "avcodec_receive_frame() failed: {} (frame {})",
+                get_error_text(err),
+                self.frame_info.front().map_or(-1, |info| info.frame_number)
+            );
+            self.count_failed_decode(quit);
+            // Just in case the error resulted in the loss of the frame,
+            // request an IDR frame to reset our decoder state.
+            LiRequestIdrFrame();
+            return;
+        }
+    }
+
+    fn count_failed_decode(&mut self, quit: &AtomicBool) {
+        // If we've failed a bunch of decodes in a row, the decoder/renderer is
+        // clearly unhealthy, so let's generate a synthetic reset event to trigger
+        // the event loop to destroy and recreate the decoder.
+        self.consecutive_failed_decodes += 1;
+        if self.consecutive_failed_decodes == 20 {
+            error!("Resetting decoder due to consistent failure");
+            let mut event: SDL_Event = unsafe { std::mem::zeroed() };
+            event.r#type = SDL_EVENT_RENDER_DEVICE_RESET.0;
+            unsafe { SDL_PushEvent(&mut event) };
+            // Don't consume any additional data
+            quit.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn prepare_frame(&mut self, frame: &mut Frame) {
+        // Attach HDR metadata to the frame if it's not already present. We will defer to
+        // any metadata contained in the bitstream itself since that is guaranteed to be
+        // correctly synchronized to each frame, unlike our async HDR metadata message.
+        let mut hdr: SsHdrMetadata = unsafe { std::mem::zeroed() };
+        if unsafe { LiGetHdrMetadata(&mut hdr) } {
+            attach_hdr_metadata(frame, &hdr);
+        }
+
+        // Some encoders (like RDNA3's AV1 encoder) include excess padding and expect us
+        // to crop it off. If we find our received frame looks close to our requested
+        // size (where "close" is arbitrarily defined as "within 64 pixels") then just
+        // crop the video to our requested size instead.
+        let crop_width = frame.width - self.original_width;
+        let crop_height = frame.height - self.original_height;
+        if (crop_width != 0 || crop_height != 0) && (0..64).contains(&crop_width) && (0..64).contains(&crop_height) {
+            if self.frames_out == 1 {
+                warn!(
+                    "Cropping incoming frames from ({}, {}) to ({}, {})",
+                    frame.width, frame.height, self.original_width, self.original_height
+                );
+            }
+            // We assume that all padding is added to the right and bottom.
+            // This is true for the known affected encoders.
+            frame.crop_right = crop_width as usize;
+            frame.crop_bottom = crop_height as usize;
+            unsafe { av_frame_apply_cropping(frame.as_ptr(), 0) };
+        }
+
+        // Some decoders don't propagate color metadata from the bitstream,
+        // so we will try to guess it here if it was unset.
+        if frame.color_range == AVColorRange::AVCOL_RANGE_UNSPECIFIED {
+            frame.color_range = match self.decoder_color_range {
+                COLOR_RANGE_LIMITED => AVColorRange::AVCOL_RANGE_MPEG,
+                _ => AVColorRange::AVCOL_RANGE_JPEG,
+            };
+        }
+        let hdr_mode = LiGetCurrentHostDisplayHdrMode();
+        if frame.colorspace == AVColorSpace::AVCOL_SPC_UNSPECIFIED {
+            frame.colorspace = match self.decoder_colorspace {
+                // HDR forces BT.2020 regardless of decoder preference
+                _ if hdr_mode => AVColorSpace::AVCOL_SPC_BT2020_NCL,
+                COLORSPACE_REC_709 => AVColorSpace::AVCOL_SPC_BT709,
+                COLORSPACE_REC_2020 => AVColorSpace::AVCOL_SPC_BT2020_NCL,
+                _ => AVColorSpace::AVCOL_SPC_SMPTE170M,
+            };
+        }
+        if frame.color_primaries == AVColorPrimaries::AVCOL_PRI_UNSPECIFIED {
+            match frame.colorspace {
+                AVColorSpace::AVCOL_SPC_BT709 => frame.color_primaries = AVColorPrimaries::AVCOL_PRI_BT709,
+                AVColorSpace::AVCOL_SPC_SMPTE170M => frame.color_primaries = AVColorPrimaries::AVCOL_PRI_SMPTE170M,
+                AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL => {
+                    frame.color_primaries = AVColorPrimaries::AVCOL_PRI_BT2020
+                }
+                _ => {}
+            }
+        }
+        if frame.color_trc == AVColorTransferCharacteristic::AVCOL_TRC_UNSPECIFIED {
+            match frame.colorspace {
+                // HDR forces SMPTE 2084 PQ regardless of decoder preference
+                _ if hdr_mode => frame.color_trc = AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084,
+                AVColorSpace::AVCOL_SPC_BT709 => frame.color_trc = AVColorTransferCharacteristic::AVCOL_TRC_BT709,
+                AVColorSpace::AVCOL_SPC_SMPTE170M => frame.color_trc = AVColorTransferCharacteristic::AVCOL_TRC_SMPTE170M,
+                AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL => {
+                    frame.color_trc = AVColorTransferCharacteristic::AVCOL_TRC_BT2020_10
+                }
+                _ => {}
+            }
+        }
+
+        // Reset failed decodes count if we reached this far
+        self.consecutive_failed_decodes = 0;
+
+        // Restore default log level after a successful decode
+        unsafe { av_log_set_level(AV_LOG_INFO) };
+
+        // Capture a frame timestamp to measuring pacing delay
+        frame.pkt_dts = LiGetMicroseconds() as i64;
+
+        if !self.logged_reorder_depth {
+            self.logged_reorder_depth = true;
+            info!("Decoder reorder depth (has_b_frames): {}", unsafe { (*self.ctx).has_b_frames });
+        }
+
+        let mut stats = VIDEO_STATS.lock().unwrap();
+        if let Some(info) = self.frame_info.pop_front() {
+            // Count time in avcodec_send_packet() and avcodec_receive_frame()
+            // as time spent decoding. Also count time spent in the decode unit
+            // queue because that's directly caused by decoder latency.
+            stats.active.total_decode_time_us += LiGetMicroseconds() - info.enqueue_time_us;
+            // Store the presentation time (90 kHz timebase)
+            frame.pts = info.rtp_timestamp as i64;
+        }
+        stats.active.decoded_frames += 1;
+    }
+
+    fn submit_decode_unit(&mut self, du: &DecodeUnit, quit: &AtomicBool) -> c_int {
         // If this is the first frame, reject anything that's not an IDR frame
         if self.frames_in == 0 && du.frame_type != FRAME_TYPE_IDR {
             return DR_NEED_IDR;
         }
-        self.count_received_frame(du);
+
+        {
+            let mut stats = VIDEO_STATS.lock().unwrap();
+            if self.last_frame_number == 0 {
+                stats.active.measurement_start_us = LiGetMicroseconds();
+            } else {
+                // Any frame number greater than last + 1 represents a dropped frame
+                let dropped = du.frame_number.wrapping_sub(self.last_frame_number + 1) as u32;
+                stats.active.network_dropped_frames = stats.active.network_dropped_frames.wrapping_add(dropped);
+                stats.active.total_frames = stats.active.total_frames.wrapping_add(dropped);
+            }
+            self.last_frame_number = du.frame_number;
+
+            // Flip stats windows roughly every second
+            if LiGetMicroseconds() > stats.active.measurement_start_us + 1_000_000 {
+                // ponytail: the performance overlay (the last two windows as text) is
+                // updated here once the overlay is ported
+                // Accumulate these values into the global stats, move this window into
+                // the last window slot and clear it for next window
+                let active = stats.active;
+                active.add_to(&mut stats.global);
+                stats.last = active;
+                stats.active = Default::default();
+                stats.active.measurement_start_us = LiGetMicroseconds();
+            }
+
+            let active = &mut stats.active;
+            if du.frame_host_processing_latency != 0 {
+                active.min_host_processing_latency = match active.min_host_processing_latency {
+                    0 => du.frame_host_processing_latency,
+                    min => min.min(du.frame_host_processing_latency),
+                };
+                active.frames_with_host_processing_latency += 1;
+            }
+            active.max_host_processing_latency = active.max_host_processing_latency.max(du.frame_host_processing_latency);
+            active.total_host_processing_latency += du.frame_host_processing_latency as u32;
+            active.received_frames += 1;
+            active.total_frames += 1;
+            active.total_reassembly_time_us += du.enqueue_time_us - du.receive_time_us;
+        }
 
         self.buffer.clear();
         let mut entry = du.buffer_list;
         while let Some(e) = unsafe { entry.as_ref() } {
-            self.buffer.extend_from_slice(unsafe { std::slice::from_raw_parts(e.data.cast::<u8>(), e.length as usize) });
+            let data = unsafe { std::slice::from_raw_parts(e.data.cast::<u8>(), e.length as usize) };
+            match (self.needs_sps_fixup && e.buffer_type == BUFFER_TYPE_SPS).then(|| super::sps::fix_sps(data)).flatten() {
+                Some(fixed) => self.buffer.extend_from_slice(&fixed),
+                None => self.buffer.extend_from_slice(data),
+            }
             entry = e.next;
         }
         let size = self.buffer.len();
         self.buffer.resize(size + AV_INPUT_BUFFER_PADDING_SIZE as usize, 0);
         unsafe {
-            (*self.packet).data = self.buffer.as_mut_ptr();
-            (*self.packet).size = size as c_int;
-            (*self.packet).flags = if du.frame_type == FRAME_TYPE_IDR { AV_PKT_FLAG_KEY as c_int } else { 0 };
+            (*self.pkt).data = self.buffer.as_mut_ptr();
+            (*self.pkt).size = size as c_int;
+            (*self.pkt).flags = if du.frame_type == FRAME_TYPE_IDR { AV_PKT_FLAG_KEY as c_int } else { 0 };
         }
 
+        // ponytail: PyroWave decodes here (its own frame instead of avcodec_send_packet())
+        // once its Metal decoder is ported
         let submit_start_us = LiGetMicroseconds();
-        let err = unsafe { avcodec_send_packet(self.ctx, self.packet) };
+        let err = unsafe { avcodec_send_packet(self.ctx, self.pkt) };
         VIDEO_STATS.lock().unwrap().active.total_submit_time_us += LiGetMicroseconds() - submit_start_us;
         if err < 0 {
             warn!("avcodec_send_packet() failed: {} (frame {})", get_error_text(err), du.frame_number);
-            self.count_failed_decode();
+            self.count_failed_decode(quit);
             return DR_NEED_IDR;
         }
-        self.enqueue_times_us.push_back(du.enqueue_time_us);
+
+        self.frame_info.push_back(FrameInfo {
+            frame_number: du.frame_number,
+            enqueue_time_us: du.enqueue_time_us,
+            rtp_timestamp: du.rtp_timestamp,
+        });
         self.frames_in += 1;
-        self.receive_frames();
         DR_OK
     }
+}
 
-    fn count_received_frame(&mut self, du: &DecodeUnit) {
-        let mut stats = VIDEO_STATS.lock().unwrap();
-        let now = LiGetMicroseconds();
-        if self.last_frame_number == 0 {
-            stats.active.measurement_start_us = now;
-        } else {
-            // Any frame number greater than last + 1 represents a dropped frame
-            let dropped = (du.frame_number - (self.last_frame_number + 1)).max(0) as u32;
-            stats.active.network_dropped_frames += dropped;
-            stats.active.total_frames += dropped;
-        }
-        self.last_frame_number = du.frame_number;
+#[repr(C)]
+struct AVMasteringDisplayMetadata {
+    display_primaries: [[AVRational; 2]; 3],
+    white_point: [AVRational; 2],
+    min_luminance: AVRational,
+    max_luminance: AVRational,
+    has_primaries: c_int,
+    has_luminance: c_int,
+}
 
-        // Flip stats windows roughly every second
-        if now > stats.active.measurement_start_us + 1_000_000 {
-            let active = stats.active;
-            active.add_to(&mut stats.global);
-            stats.last = active;
-            stats.active = Default::default();
-            stats.active.measurement_start_us = now;
-        }
+#[repr(C)]
+struct AVContentLightMetadata {
+    max_cll: c_uint,
+    max_fall: c_uint,
+}
 
-        let active = &mut stats.active;
-        if du.frame_host_processing_latency != 0 {
-            active.min_host_processing_latency = match active.min_host_processing_latency {
-                0 => du.frame_host_processing_latency,
-                min => min.min(du.frame_host_processing_latency),
-            };
-            active.frames_with_host_processing_latency += 1;
+unsafe extern "C" {
+    fn av_mastering_display_metadata_create_side_data(frame: *mut AVFrame) -> *mut AVMasteringDisplayMetadata;
+    fn av_content_light_metadata_create_side_data(frame: *mut AVFrame) -> *mut AVContentLightMetadata;
+}
+
+fn attach_hdr_metadata(frame: &mut Frame, hdr: &SsHdrMetadata) {
+    let q = |num: u32, den: c_int| AVRational { num: num as c_int, den };
+    let has_side_data = |kind| unsafe { !av_frame_get_side_data(frame.as_ptr(), kind).is_null() };
+    if !has_side_data(AVFrameSideDataType::AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)
+        && let Some(mdm) = unsafe { av_mastering_display_metadata_create_side_data(frame.as_ptr()).as_mut() }
+    {
+        for (i, p) in hdr.display_primaries.iter().enumerate() {
+            mdm.display_primaries[i] = [q(p.x as u32, 50000), q(p.y as u32, 50000)];
         }
-        active.max_host_processing_latency = active.max_host_processing_latency.max(du.frame_host_processing_latency);
-        active.total_host_processing_latency += du.frame_host_processing_latency as u32;
-        active.received_frames += 1;
-        active.total_frames += 1;
-        active.total_reassembly_time_us += du.enqueue_time_us - du.receive_time_us;
+        mdm.white_point = [q(hdr.white_point.x as u32, 50000), q(hdr.white_point.y as u32, 50000)];
+        mdm.min_luminance = q(hdr.min_display_luminance as u32, 10000);
+        mdm.max_luminance = q(hdr.max_display_luminance as u32, 1);
+        mdm.has_luminance = (hdr.max_display_luminance != 0) as c_int;
+        mdm.has_primaries = (hdr.display_primaries[0].x != 0) as c_int;
     }
-
-    fn count_failed_decode(&mut self) {
-        self.consecutive_failed_decodes += 1;
-        if self.consecutive_failed_decodes == 20 {
-            error!("Resetting decoder due to consistent failure");
-            let codec = unsafe { (*self.ctx).codec };
-            let hardware = unsafe { !(*self.ctx).hw_device_ctx.is_null() };
-            let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
-            if let Some(ctx) = open_codec(codec, width, height, hardware) {
-                unsafe { avcodec_free_context(&mut self.ctx) };
-                self.ctx = ctx;
-                self.frames_in = 0;
-                self.enqueue_times_us.clear();
-            }
-            self.consecutive_failed_decodes = 0;
-        }
-    }
-
-    fn receive_frames(&mut self) {
-        loop {
-            let mut frame = Frame(unsafe { av_frame_alloc() });
-            if frame.0.is_null() {
-                return;
-            }
-            let err = unsafe { avcodec_receive_frame(self.ctx, frame.0) };
-            if err == AVERROR(EAGAIN) || err == AVERROR_EOF {
-                return;
-            }
-            if err < 0 {
-                warn!("avcodec_receive_frame() failed: {}", get_error_text(err));
-                self.count_failed_decode();
-                // Just in case the error resulted in the loss of the frame,
-                // request an IDR frame to reset our decoder state.
-                LiRequestIdrFrame();
-                return;
-            }
-            if frame.format == AVPixelFormat::AV_PIX_FMT_VIDEOTOOLBOX as c_int {
-                let Some(transferred) = transfer_hw_frame(&frame) else {
-                    self.count_failed_decode();
-                    LiRequestIdrFrame();
-                    return;
-                };
-                frame = transferred;
-            }
-            self.consecutive_failed_decodes = 0;
-
-            let now = LiGetMicroseconds();
-            unsafe { (*frame.0).pkt_dts = now as i64 };
-            let mut stats = VIDEO_STATS.lock().unwrap();
-            if let Some(enqueue_time_us) = self.enqueue_times_us.pop_front() {
-                // Time in the decoder and the decode unit queue is decoding time
-                stats.active.total_decode_time_us += now - enqueue_time_us;
-            }
-            stats.active.decoded_frames += 1;
-            if NEXT_FRAME.lock().unwrap().replace(frame).is_some() {
-                stats.active.pacer_dropped_frames += 1;
-            } else {
-                push_user_event(UserEvent::FrameReady, null_mut());
-            }
-        }
+    if (hdr.max_content_light_level != 0 || hdr.max_frame_average_light_level != 0)
+        && !has_side_data(AVFrameSideDataType::AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)
+        && let Some(clm) = unsafe { av_content_light_metadata_create_side_data(frame.as_ptr()).as_mut() }
+    {
+        clm.max_cll = hdr.max_content_light_level as c_uint;
+        clm.max_fall = hdr.max_frame_average_light_level as c_uint;
     }
 }
 
-impl Drop for Decoder {
-    fn drop(&mut self) {
-        let (width, height) = unsafe { ((*self.ctx).width, (*self.ctx).height) };
-        unsafe {
-            av_packet_free(&mut self.packet);
-            avcodec_free_context(&mut self.ctx);
-        }
-        let mut stats = VIDEO_STATS.lock().unwrap();
-        stats.global.log("Global video stats", self.video_format, width, height);
-        *stats = Default::default();
-    }
+pub struct VideoDecoder {
+    renderer: Arc<dyn Renderer>,
+    codec: *const AVCodec,
+    hw_config: *const AVCodecHWConfig,
+    video_format: i32,
+    width: i32,
+    height: i32,
+    test_mode: TestMode,
+    restores_log_level: bool,
+    state: Option<DecodeState>,
+    thread: Option<JoinHandle<DecodeState>>,
+    quit: Arc<AtomicBool>,
+    pacer: Option<Arc<Pacer>>,
 }
 
-fn open_codec(codec: *const AVCodec, width: i32, height: i32, hardware: bool) -> Option<*mut AVCodecContext> {
-    let mut ctx = unsafe { avcodec_alloc_context3(codec) };
-    let c = unsafe { ctx.as_mut() }?;
-    c.flags |= AV_CODEC_FLAG_LOW_DELAY as c_int;
-    // Allow display of corrupt frames and frames missing references
-    c.flags |= AV_CODEC_FLAG_OUTPUT_CORRUPT as c_int;
-    c.flags2 |= AV_CODEC_FLAG2_SHOW_ALL as c_int;
-    // Report decoding errors to allow us to request a key frame
-    c.err_recognition = AV_EF_EXPLODE as c_int;
-    c.width = width;
-    c.height = height;
-    c.pkt_timebase = AVRational { num: 1, den: 90000 };
-    if hardware {
-        c.thread_count = 1;
-        c.get_format = Some(get_hw_format);
-        let err = unsafe {
-            av_hwdevice_ctx_create(&mut c.hw_device_ctx, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX, null(), null_mut(), 0)
-        };
-        if err < 0 {
-            warn!("Failed to create VideoToolbox device: {}", get_error_text(err));
-            unsafe { avcodec_free_context(&mut ctx) };
+// SAFETY: the codec and its hardware config are static FFmpeg descriptions
+unsafe impl Send for VideoDecoder {}
+
+impl VideoDecoder {
+    fn initialize(params: &DecoderParams) -> Option<VideoDecoder> {
+        if params.video_format & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
+            // ponytail: the PyroWave Metal decoder (and its renderer path) isn't ported yet
+            error!("PyroWave decoding is not supported yet");
             return None;
         }
-    } else {
-        c.thread_type = FF_THREAD_SLICE as c_int;
-        c.thread_count = get_cpu_count().min(4);
+        // Increase log level until the first frame is decoded
+        unsafe { av_log_set_level(AV_LOG_DEBUG) };
+        let decoder = Initializer { params, failed_renderers: HashSet::new() }.find_decoder();
+        match decoder {
+            Some(mut decoder) => {
+                decoder.restores_log_level = true;
+                Some(decoder)
+            }
+            None => {
+                unsafe { av_log_set_level(AV_LOG_INFO) };
+                None
+            }
+        }
     }
-    let err = unsafe { avcodec_open2(ctx, codec, null_mut()) };
-    if err < 0 {
-        error!("Unable to open decoder {}: {}", get_codec_name(codec), get_error_text(err));
-        unsafe { avcodec_free_context(&mut ctx) };
-        return None;
+
+    fn complete_initialization(
+        codec: *const AVCodec,
+        required_format: AVPixelFormat,
+        hw_config: *const AVCodecHWConfig,
+        renderer: Arc<dyn Renderer>,
+        params: &DecoderParams,
+        test_mode: TestMode,
+    ) -> Option<VideoDecoder> {
+        let mut state = DecodeState::open(codec, required_format, hw_config, &renderer, params, test_mode)?;
+        let mut decoder = VideoDecoder {
+            renderer,
+            codec,
+            hw_config,
+            video_format: params.video_format,
+            width: params.width,
+            height: params.height,
+            test_mode,
+            restores_log_level: false,
+            state: None,
+            thread: None,
+            quit: Default::default(),
+            pacer: None,
+        };
+        if test_mode == TestMode::TestFrameOnly {
+            decoder.state = Some(state);
+            return Some(decoder);
+        }
+
+        if params.video_format & VIDEO_FORMAT_MASK_H264 != 0
+            && decoder.renderer.get_decoder_capabilities() & CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC == 0
+        {
+            info!("Using H.264 SPS fixup");
+            state.needs_sps_fixup = true;
+        }
+
+        let pacer = Arc::new(Pacer::new(decoder.renderer.clone(), params.window, params.frame_rate, params.enable_frame_pacing)?);
+        decoder.pacer = Some(pacer.clone());
+
+        // Only create the decoder thread when instantiating the decoder for real. It will use APIs from
+        // moonlight-common that can only be legally called with an established connection.
+        let quit = decoder.quit.clone();
+        match std::thread::Builder::new().name("FFDecoder".into()).spawn(move || state.run(pacer, quit)) {
+            Ok(thread) => decoder.thread = Some(thread),
+            Err(e) => {
+                error!("Failed to create decoder thread: {e}");
+                return None;
+            }
+        }
+        info!("Renderer '{}' chosen", decoder.renderer.get_type().get_name());
+        Some(decoder)
     }
-    info!("Using {} decoder {}", if hardware { "VideoToolbox" } else { "software" }, get_codec_name(codec));
-    Some(ctx)
-}
 
-fn transfer_hw_frame(frame: &Frame) -> Option<Frame> {
-    let out = Frame(unsafe { av_frame_alloc() });
-    if out.0.is_null() {
-        return None;
+    fn is_hardware_accelerated(&self) -> bool {
+        !self.hw_config.is_null() || is_hardware_codec(self.codec)
     }
-    let err = unsafe { av_hwframe_transfer_data(out.0, frame.0, 0) };
-    if err < 0 {
-        warn!("av_hwframe_transfer_data() failed: {}", get_error_text(err));
-        return None;
+
+    fn get_decoder_capabilities(&self) -> c_int {
+        let capabilities = match get_env_override("DECODER_CAPS") {
+            Some(capabilities) => {
+                warn!("Using decoder capability override: 0x{capabilities:x}");
+                capabilities
+            }
+            // Start with the renderer's capabilities
+            None if self.is_hardware_accelerated() && self.hw_config.is_null() => {
+                // A non-hwaccel hardware decoder: the C++ client picks capabilities from
+                // a table of decoder names (none of which exist on macOS)
+                info!("Using capabilities table for decoder: {} -> 0", get_codec_name(self.codec));
+                0
+            }
+            None if self.is_hardware_accelerated() => self.renderer.get_decoder_capabilities(),
+            None => {
+                // Slice up to 4 times for parallel CPU decoding, once slice per core
+                let slices = MAX_SLICES.min(get_cpu_count());
+                info!("Encoder configured for {slices} slices per frame");
+                // Enable HEVC RFI when using the FFmpeg software decoder and
+                // AV1 RFI when using the libdav1d software decoder
+                self.renderer.get_decoder_capabilities()
+                    | capability_slices_per_frame(slices as u8)
+                    | CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC
+                    | CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1
+            }
+        };
+        // We use our own decoder thread with the "pull" model. This cannot
+        // be overridden using the by the user because it is critical to
+        // our operation.
+        capabilities | CAPABILITY_PULL_RENDERER
     }
-    unsafe { av_frame_copy_props(out.0, frame.0) };
-    Some(out)
 }
 
-fn get_codec_name(codec: *const AVCodec) -> String {
-    unsafe { std::ffi::CStr::from_ptr((*codec).name) }.to_string_lossy().into_owned()
-}
+impl Drop for VideoDecoder {
+    fn drop(&mut self) {
+        // Terminate the decoder thread before doing anything else.
+        // It might be touching things we're about to free.
+        if let Some(thread) = self.thread.take() {
+            self.quit.store(true, Ordering::Relaxed);
+            LiWakeWaitForVideoFrame();
+            self.state = thread.join().ok();
+        }
+        // The pacer may be holding frames from the codec context
+        self.pacer.take();
+        self.state.take();
 
-fn get_error_text(err: c_int) -> String {
-    let mut text = [0 as std::ffi::c_char; 256];
-    unsafe { av_strerror(err, text.as_mut_ptr(), text.len()) };
-    unsafe { std::ffi::CStr::from_ptr(text.as_ptr()) }.to_string_lossy().into_owned()
-}
+        // Set log level back to default.
+        // NB: Only once the decoder is done (not between the test decoders of
+        // one initialization) to keep the debug level across them.
+        if self.restores_log_level {
+            unsafe { av_log_set_level(AV_LOG_INFO) };
+        }
 
-unsafe extern "C" fn setup(video_format: c_int, width: c_int, height: c_int, fps: c_int, _: *mut c_void, _: c_int) -> c_int {
-    info!("Video stream is {width}x{height}x{fps} (format 0x{video_format:x})");
-    let decoder = Decoder::new(video_format, width, height);
-    if decoder.is_none() {
-        error!("Failed to create the video decoder");
-        emit(Event::LaunchError {
-            text: "Unable to initialize video decoder. Please check your streaming settings and try again.".into(),
-        });
-        request_quit();
-    }
-    *DECODER.lock().unwrap() = decoder;
-    0
-}
-
-unsafe extern "C" fn destroy_decoder_callback() {
-    destroy_decoder();
-}
-
-unsafe extern "C" fn submit_decode_unit(du: *mut DecodeUnit) -> c_int {
-    // The decoder is going away when the lock is taken: ignore anything coming
-    // in until the IDR frame request of a new one
-    let Ok(mut decoder) = DECODER.try_lock() else { return DR_OK };
-    match decoder.as_mut() {
-        Some(decoder) => decoder.submit(unsafe { &*du }),
-        None => DR_OK,
+        if self.test_mode != TestMode::TestFrameOnly {
+            let mut stats = VIDEO_STATS.lock().unwrap();
+            stats.global.log("Global video stats", self.video_format, self.width, self.height);
+            *stats = Default::default();
+        }
     }
 }
