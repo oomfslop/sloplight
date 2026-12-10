@@ -280,8 +280,12 @@ impl Session {
             // We'll try to fall back to HEVC first if AV1 fails. We'd rather not fall back
             // straight to H.264 if the user asked for AV1 and the host doesn't support it.
             VCC_FORCE_AV1 => self.formats.remove_by_mask(!(VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_MASK_H265)),
-            // HEVC remains for hosts without PyroWave (which this helper can't decode yet)
-            VCC_FORCE_PYROWAVE => self.formats.remove_by_mask(!VIDEO_FORMAT_MASK_H265),
+            VCC_FORCE_PYROWAVE => {
+                // HEVC remains for hosts without PyroWave
+                self.formats.remove_by_mask(!VIDEO_FORMAT_MASK_H265);
+                #[cfg(target_os = "macos")]
+                self.formats.0.insert(0, VIDEO_FORMAT_PYROWAVE);
+            }
             _ => {}
         }
 
@@ -760,6 +764,12 @@ impl Session {
             sc.bitrate = get_default_bitrate(sc.width, sc.height, sc.fps, false);
         }
         STREAM_BITRATE.store(sc.bitrate, Ordering::Relaxed);
+
+        #[cfg(target_os = "macos")]
+        if sc.supported_video_formats & VIDEO_FORMAT_MASK_PYROWAVE != 0 {
+            sc.pyrowave_link_mbps = crate::video::pyrowave::get_routed_wired_link_mbps(&host.address);
+            sc.pyrowave_pace_mbps = sc.pyrowave_link_mbps * 95 / 100;
+        }
 
         network::record_network_path(&host.address, host.port);
 

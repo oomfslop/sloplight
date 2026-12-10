@@ -34,7 +34,7 @@ fn lock_path_state() -> MutexGuard<'static, PathState> {
 }
 
 // The source address the OS currently routes to the host from (a UDP connect sends nothing)
-fn get_local_address_to_host(host: &str, port: u16) -> Option<(IpAddr, SocketAddr)> {
+pub(crate) fn get_local_address_to_host(host: &str, port: u16) -> Option<(IpAddr, SocketAddr)> {
     let peer = (host, port).to_socket_addrs().ok()?.next()?;
     let unspecified: IpAddr = if peer.is_ipv4() { Ipv4Addr::UNSPECIFIED.into() } else { Ipv6Addr::UNSPECIFIED.into() };
     let socket = UdpSocket::bind((unspecified, 0)).ok()?;

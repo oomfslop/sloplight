@@ -16,8 +16,8 @@
       }));
       cargoSrc = nixpkgs.lib.fileset.toSource {
         root = ./.;
-        # (the helper embeds the gamepad mappings the C++ client ships)
-        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ./client/app/SDL_GameControllerDB/gamecontrollerdb.txt ];
+        # (the helper embeds the gamepad mappings the C++ client ships and builds its vendored PyroWave decoder)
+        fileset = nixpkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./crates ./moonlight-common-c ./client/app/SDL_GameControllerDB/gamecontrollerdb.txt ./client/pyrowave/pyrowave/metal ];
       };
       cargoLock = {
         lockFile = ./Cargo.lock;
