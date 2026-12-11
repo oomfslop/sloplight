@@ -15,7 +15,6 @@ if (!(Test-Path "$Ffmpeg\include")) { New-Item -ItemType Junction -Path "$Ffmpeg
 if (!(Test-Path "$Ffmpeg\lib")) { New-Item -ItemType Junction -Path "$Ffmpeg\lib" -Target "$Libs\lib\$Arch" | Out-Null }
 $env:FFMPEG_DIR = $Ffmpeg
 $env:LIB = "$Libs\lib\$Arch;$env:LIB"
-$env:INCLUDE = "$Libs\include\$Arch;$env:INCLUDE"
 
 cargo build --release --target $Target -p sloplight -p stream-helper --manifest-path "$Root\Cargo.toml"
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
