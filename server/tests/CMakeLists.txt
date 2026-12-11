@@ -358,12 +358,6 @@ find_package(Threads REQUIRED)
 # Compile the production crypto implementation with controlled failures at the
 # OpenSSL name and signing boundaries. No application or hardware is required.
 sunshine_add_test_target(
-    NAME test_component_crypto_compat
-    CATEGORY COMPONENT
-    TEST_SOURCES unit/test_crypto_compat.cpp
-    LINK_LIBRARIES OpenSSL::Crypto)
-
-sunshine_add_test_target(
     NAME test_fast_vhf_gamepad_recovery
     CATEGORY FAST
     TEST_SOURCES unit/platform/windows/test_vhf_gamepad_recovery.cpp

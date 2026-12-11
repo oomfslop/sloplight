@@ -11,8 +11,11 @@ name = "sloplight_server"
 crate-type = ["staticlib"]
 
 [dependencies]
+gamestream = { path = "../gamestream" }
 igd-next = { version = "0.18", features = ["ipv6"] }
 log = { version = "0.4.34", features = ["std"] }
+rand = "0.8"
+rsa = { version = "0.9.10", features = ["sha2"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }

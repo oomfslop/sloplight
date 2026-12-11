@@ -23,6 +23,7 @@
 // local includes
 #include "crypto.h"
 #include "nvhttp_server.h"
+#include "rust.h"
 #include "thread_safe.h"
 
 /**
@@ -79,14 +80,6 @@ namespace nvhttp {
 
 
 
-  enum class PAIR_PHASE {
-    NONE,  ///< Sunshine is not in a pairing phase
-    GETSERVERCERT,  ///< Sunshine is in the get server certificate phase
-    CLIENTCHALLENGE,  ///< Sunshine is in the client challenge phase
-    SERVERCHALLENGERESP,  ///< Sunshine is in the server challenge response phase
-    CLIENTPAIRINGSECRET  ///< Sunshine is in the client pairing secret phase
-  };
-
   struct pair_session_t {
     std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
 
@@ -96,11 +89,7 @@ namespace nvhttp {
       std::string name = {};
     } client;
 
-    std::unique_ptr<crypto::aes_t> cipher_key = {};
-    std::vector<uint8_t> clienthash = {};
-
-    std::string serversecret = {};
-    std::string serverchallenge = {};
+    std::unique_ptr<rust_pairing_t, rust_pairing_deleter_t> pairing;
 
     struct {
       util::Either<
@@ -109,11 +98,6 @@ namespace nvhttp {
         response;
       std::string salt = {};
     } async_insert_pin;
-
-    /**
-     * @brief used as a security measure to prevent out of order calls
-     */
-    PAIR_PHASE last_phase = PAIR_PHASE::NONE;
   };
 
   /**

@@ -22,26 +22,6 @@ namespace nvhttp::pairing_policy {
   inline constexpr std::size_t max_paired_certificate_length = 65536;
   inline constexpr std::size_t max_pairing_hex_field_length = 65536;
 
-  enum class phase_e {
-    none,
-    get_server_cert,
-    client_challenge,
-    server_challenge_response,
-    client_pairing_secret,
-  };
-
-  struct session_state_t {
-    phase_e phase = phase_e::none;
-    bool has_cipher_key = false;
-    bool has_server_secret = false;
-  };
-
-  struct decision_t {
-    bool accepted = false;
-    phase_e next_phase = phase_e::none;
-    std::string_view failure_message;
-  };
-
   struct paired_client_record_view_t {
     std::string_view uuid;
     std::string_view certificate_identity;
@@ -104,17 +84,6 @@ namespace nvhttp::pairing_policy {
     std::size_t pending_sessions,
     bool replacing_existing,
     bool same_identity
-  );
-
-  decision_t begin_get_server_certificate(session_state_t state, std::size_t salt_size);
-  decision_t begin_client_challenge(session_state_t state);
-  decision_t begin_server_challenge_response(session_state_t state);
-  decision_t begin_client_pairing_secret(session_state_t state, std::size_t payload_size);
-  decision_t decide_client_pairing_secret(
-    session_state_t state,
-    bool client_certificate_valid,
-    bool client_hash_matches,
-    bool client_secret_signature_valid
   );
 
 }  // namespace nvhttp::pairing_policy

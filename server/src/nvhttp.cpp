@@ -3451,22 +3451,12 @@ namespace nvhttp {
   }
 
   void getservercert(pair_session_t &sess, pt::ptree &tree, const std::string &pin) {
-    const auto decision = pairing_policy::begin_get_server_certificate(
-      {static_cast<pairing_policy::phase_e>(sess.last_phase), static_cast<bool>(sess.cipher_key), !sess.serversecret.empty()},
-      sess.async_insert_pin.salt.size()
-    );
-    sess.last_phase = static_cast<PAIR_PHASE>(decision.next_phase);
-    if (!decision.accepted) {
-      fail_pair(sess, tree, std::string {decision.failure_message});
+    if (sess.pairing) {
+      fail_pair(sess, tree, "Out of order call to getservercert");
       return;
     }
-
-    std::string_view salt_view {sess.async_insert_pin.salt.data(), 32};
-
-    auto salt = util::from_hex<std::array<uint8_t, 16>>(salt_view, true);
-
-    auto key = crypto::gen_aes_key(salt, pin);
-    sess.cipher_key = std::make_unique<crypto::aes_t>(key);
+    const auto salt = util::from_hex<std::array<std::uint8_t, 16>>(std::string_view {sess.async_insert_pin.salt}.substr(0, 32), true);
+    sess.pairing.reset(rust_pairing_new(salt.data(), pin.c_str()));
 
     tree.put("root.paired", 1);
     tree.put("root.plaincert", util::hex_vec(conf_intern.servercert, true));
@@ -3474,132 +3464,55 @@ namespace nvhttp {
   }
 
   void clientchallenge(pair_session_t &sess, pt::ptree &tree, const std::string &challenge) {
-    const auto decision = pairing_policy::begin_client_challenge(
-      {static_cast<pairing_policy::phase_e>(sess.last_phase), static_cast<bool>(sess.cipher_key), !sess.serversecret.empty()}
-    );
-    sess.last_phase = static_cast<PAIR_PHASE>(decision.next_phase);
-    if (!decision.accepted) {
-      fail_pair(sess, tree, std::string {decision.failure_message});
+    std::string response;
+    const char *error = sess.pairing ?
+                          rust_pairing_answer_client_challenge(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(challenge.data()), challenge.size(), conf_intern.servercert.c_str(), &response, rust_write_string) :
+                          "Out of order call to clientchallenge";
+    if (error) {
+      fail_pair(sess, tree, error);
       return;
     }
-    crypto::cipher::ecb_t cipher(*sess.cipher_key, false);
-
-    std::vector<uint8_t> decrypted;
-    cipher.decrypt(challenge, decrypted);
-
-    auto x509 = crypto::x509(conf_intern.servercert);
-    auto sign = crypto::signature(x509);
-    auto serversecret = crypto::rand(16);
-
-    decrypted.insert(std::end(decrypted), std::begin(sign), std::end(sign));
-    decrypted.insert(std::end(decrypted), std::begin(serversecret), std::end(serversecret));
-
-    auto hash = crypto::hash({(char *) decrypted.data(), decrypted.size()});
-    auto serverchallenge = crypto::rand(16);
-
-    std::string plaintext;
-    plaintext.reserve(hash.size() + serverchallenge.size());
-
-    plaintext.insert(std::end(plaintext), std::begin(hash), std::end(hash));
-    plaintext.insert(std::end(plaintext), std::begin(serverchallenge), std::end(serverchallenge));
-
-    std::vector<uint8_t> encrypted;
-    cipher.encrypt(plaintext, encrypted);
-
-    sess.serversecret = std::move(serversecret);
-    sess.serverchallenge = std::move(serverchallenge);
-
     tree.put("root.paired", 1);
-    tree.put("root.challengeresponse", util::hex_vec(encrypted, true));
+    tree.put("root.challengeresponse", util::hex_vec(response, true));
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
   void serverchallengeresp(pair_session_t &sess, pt::ptree &tree, const std::string &encrypted_response) {
-    const auto decision = pairing_policy::begin_server_challenge_response(
-      {static_cast<pairing_policy::phase_e>(sess.last_phase), static_cast<bool>(sess.cipher_key), !sess.serversecret.empty()}
-    );
-    sess.last_phase = static_cast<PAIR_PHASE>(decision.next_phase);
-    if (!decision.accepted) {
-      fail_pair(sess, tree, std::string {decision.failure_message});
+    std::string secret;
+    const char *error = sess.pairing ?
+                          rust_pairing_answer_server_challenge_response(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(encrypted_response.data()), encrypted_response.size(), conf_intern.pkey.c_str(), &secret, rust_write_string) :
+                          "Out of order call to serverchallengeresp";
+    if (error) {
+      fail_pair(sess, tree, error);
       return;
     }
-
-    std::vector<uint8_t> decrypted;
-    crypto::cipher::ecb_t cipher(*sess.cipher_key, false);
-
-    cipher.decrypt(encrypted_response, decrypted);
-
-    sess.clienthash = std::move(decrypted);
-
-    auto serversecret = sess.serversecret;
-    auto sign = crypto::sign256(crypto::pkey(conf_intern.pkey), serversecret);
-
-    serversecret.insert(std::end(serversecret), std::begin(sign), std::end(sign));
-
-    tree.put("root.pairingsecret", util::hex_vec(serversecret, true));
+    tree.put("root.pairingsecret", util::hex_vec(secret, true));
     tree.put("root.paired", 1);
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
   void clientpairingsecret(pair_session_t &sess, std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, pt::ptree &tree, const std::string &client_pairing_secret) {
     auto &client = sess.client;
-
-    const auto begin_decision = pairing_policy::begin_client_pairing_secret(
-      {static_cast<pairing_policy::phase_e>(sess.last_phase), static_cast<bool>(sess.cipher_key), !sess.serversecret.empty()},
-      client_pairing_secret.size()
-    );
-    sess.last_phase = static_cast<PAIR_PHASE>(begin_decision.next_phase);
-    if (!begin_decision.accepted) {
-      fail_pair(sess, tree, std::string {begin_decision.failure_message});
+    bool paired = false;
+    const char *error = sess.pairing ?
+                          rust_pairing_check_client_pairing_secret(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(client_pairing_secret.data()), client_pairing_secret.size(), client.cert.c_str(), &paired) :
+                          "Out of order call to clientpairingsecret";
+    if (error) {
+      fail_pair(sess, tree, error);
       return;
     }
-
-    std::string_view secret {client_pairing_secret.data(), 16};
-    std::string_view sign {client_pairing_secret.data() + secret.size(), client_pairing_secret.size() - secret.size()};
-
-    auto x509 = crypto::x509(client.cert);
-    std::string_view x509_sign;
-    crypto::sha256_t hash {};
-    bool same_hash = false;
-    bool verify = false;
-    if (x509 && client_pairing_secret.size() > 16) {
-      x509_sign = crypto::signature(x509);
-      std::string data;
-      data.reserve(sess.serverchallenge.size() + x509_sign.size() + secret.size());
-
-      data.insert(std::end(data), std::begin(sess.serverchallenge), std::end(sess.serverchallenge));
-      data.insert(std::end(data), std::begin(x509_sign), std::end(x509_sign));
-      data.insert(std::end(data), std::begin(secret), std::end(secret));
-
-      hash = crypto::hash(data);
-      same_hash = hash.size() == sess.clienthash.size() && std::equal(hash.begin(), hash.end(), sess.clienthash.begin());
-      verify = crypto::verify256(crypto::x509(client.cert), secret, sign);
-    }
-
-    const auto decision = pairing_policy::decide_client_pairing_secret(
-      {static_cast<pairing_policy::phase_e>(sess.last_phase), static_cast<bool>(sess.cipher_key), !sess.serversecret.empty()},
-      static_cast<bool>(x509),
-      same_hash,
-      verify
-    );
-    sess.last_phase = static_cast<PAIR_PHASE>(decision.next_phase);
-    if (decision.accepted) {
+    if (paired) {
       // The client is now successfully paired and will be authorized to connect
       // in every machine session. Reject a duplicate or over-limit record
       // before it can make the sole shared pairing database ambiguous.
+      auto x509 = crypto::x509(client.cert);
       if (!add_authorized_client(client.name, std::move(client.cert))) {
         fail_pair(sess, tree, "Pairing database cannot accept this client");
         return;
       }
       add_cert->raise(std::move(x509));
-      tree.put("root.paired", 1);
-    } else if (!decision.failure_message.empty()) {
-      fail_pair(sess, tree, std::string {decision.failure_message});
-      return;
-    } else {
-      tree.put("root.paired", 0);
     }
-
+    tree.put("root.paired", paired ? 1 : 0);
     tree.put("root.<xmlattr>.status_code", 200);
     // Success and cryptographic rejection both complete the sole immutable
     // request. A later PIN must never target this certificate implicitly.
@@ -3859,7 +3772,7 @@ namespace nvhttp {
       return false;
     }
 
-    if (map_id_sess.size() != 1 || map_id_sess.begin()->second.last_phase != PAIR_PHASE::NONE) {
+    if (map_id_sess.size() != 1 || map_id_sess.begin()->second.pairing) {
       BOOST_LOG(warning) << "PIN submitted but no active pending pairing session is ready";
       return false;
     }

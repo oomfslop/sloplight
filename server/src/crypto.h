@@ -44,23 +44,15 @@ namespace crypto {
    */
   sha256_t hash(const std::string_view &plaintext);
 
-  aes_t gen_aes_key(const std::array<uint8_t, 16> &salt, const std::string_view &pin);
   x509_t x509(const std::string_view &x);
   pkey_t pkey(const std::string_view &k);
   std::string pem(x509_t &x509);
   std::string pem(pkey_t &pkey);
   std::string subject_name(const X509 *x509);
 
-  std::vector<uint8_t> sign256(const pkey_t &pkey, const std::string_view &data);
-  bool verify256(const x509_t &x509, const std::string_view &data, const std::string_view &signature);
 
   creds_t gen_creds(const std::string_view &cn, std::uint32_t key_bits);
 
-  // The returned binary view borrows storage from the certificate.
-  std::string_view signature(const X509 *x);
-  std::string_view signature(const x509_t &x);
-
-  std::string rand(std::size_t bytes);
   std::string rand_alphabet(std::size_t bytes, const std::string_view &alphabet = std::string_view {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-"});
 
   class cert_chain_t {
@@ -93,18 +85,6 @@ namespace crypto {
       aes_t key;
 
       bool padding;
-    };
-
-    class ecb_t: public cipher_t {
-    public:
-      ecb_t() = default;
-      ecb_t(ecb_t &&) noexcept = default;
-      ecb_t &operator=(ecb_t &&) noexcept = default;
-
-      ecb_t(const aes_t &key, bool padding = true);
-
-      int encrypt(const std::string_view &plaintext, std::vector<std::uint8_t> &cipher);
-      int decrypt(const std::string_view &cipher, std::vector<std::uint8_t> &plaintext);
     };
 
     class gcm_t: public cipher_t {

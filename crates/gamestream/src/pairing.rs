@@ -47,7 +47,7 @@ impl Hash {
     }
 }
 
-fn aes_ecb(data: &[u8], key: &[u8], encrypt: bool) -> Vec<u8> {
+pub fn aes_ecb(data: &[u8], key: &[u8], encrypt: bool) -> Vec<u8> {
     let cipher = Aes128::new(GenericArray::from_slice(key));
     let mut out = data.to_vec();
     for chunk in out.as_chunks_mut::<16>().0 {
@@ -66,7 +66,7 @@ fn random_bytes(n: usize) -> Vec<u8> {
 }
 
 /// Verifies `signature` over `data` with the public key of a DER certificate.
-fn verify_signature(data: &[u8], signature: &[u8], cert_der: &[u8]) -> bool {
+pub fn verify_signature(data: &[u8], signature: &[u8], cert_der: &[u8]) -> bool {
     let Ok((_, cert)) = x509_parser::parse_x509_certificate(cert_der) else { return false };
     let spki = cert.public_key().raw;
     let Ok(pub_key) = RsaPublicKey::from_public_key_der(spki) else { return false };

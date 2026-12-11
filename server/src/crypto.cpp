@@ -238,63 +238,6 @@ namespace crypto {
       return encrypt(plaintext, tagged_cipher, tagged_cipher + tag_size, iv);
     }
 
-    int ecb_t::decrypt(const std::string_view &cipher, std::vector<std::uint8_t> &plaintext) {
-      auto fg = util::fail_guard([this]() {
-        EVP_CIPHER_CTX_reset(decrypt_ctx.get());
-      });
-
-      // Gen 7 servers use 128-bit AES ECB
-      if (EVP_DecryptInit_ex(decrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {
-        return -1;
-      }
-
-      EVP_CIPHER_CTX_set_padding(decrypt_ctx.get(), padding);
-      plaintext.resize(round_to_pkcs7_padded(cipher.size()));
-
-      int final_outlen;
-      int update_outlen;
-
-      if (EVP_DecryptUpdate(decrypt_ctx.get(), plaintext.data(), &update_outlen, (const std::uint8_t *) cipher.data(), (int) cipher.size()) != 1) {
-        return -1;
-      }
-
-      if (EVP_DecryptFinal_ex(decrypt_ctx.get(), plaintext.data() + update_outlen, &final_outlen) != 1) {
-        return -1;
-      }
-
-      plaintext.resize(update_outlen + final_outlen);
-      return 0;
-    }
-
-    int ecb_t::encrypt(const std::string_view &plaintext, std::vector<std::uint8_t> &cipher) {
-      auto fg = util::fail_guard([this]() {
-        EVP_CIPHER_CTX_reset(encrypt_ctx.get());
-      });
-
-      // Gen 7 servers use 128-bit AES ECB
-      if (EVP_EncryptInit_ex(encrypt_ctx.get(), EVP_aes_128_ecb(), nullptr, key.data(), nullptr) != 1) {
-        return -1;
-      }
-
-      EVP_CIPHER_CTX_set_padding(encrypt_ctx.get(), padding);
-      cipher.resize(round_to_pkcs7_padded(plaintext.size()));
-
-      int final_outlen;
-      int update_outlen;
-
-      // Encrypt into the caller's buffer
-      if (EVP_EncryptUpdate(encrypt_ctx.get(), cipher.data(), &update_outlen, (const std::uint8_t *) plaintext.data(), (int) plaintext.size()) != 1) {
-        return -1;
-      }
-
-      if (EVP_EncryptFinal_ex(encrypt_ctx.get(), cipher.data() + update_outlen, &final_outlen) != 1) {
-        return -1;
-      }
-
-      cipher.resize(update_outlen + final_outlen);
-      return 0;
-    }
-
     /**
      * This function encrypts the given plaintext using the AES key in CBC mode. The initialization vector (IV) is also provided.
      * The function handles the creation and initialization of the encryption context, and manages the encryption process.
@@ -326,10 +269,6 @@ namespace crypto {
       return update_outlen + final_outlen;
     }
 
-    ecb_t::ecb_t(const aes_t &key, bool padding):
-        cipher_t {EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_new(), key, padding} {
-    }
-
     cbc_t::cbc_t(const aes_t &key, bool padding):
         cipher_t {nullptr, nullptr, key, padding} {
     }
@@ -339,22 +278,6 @@ namespace crypto {
     }
 
   }  // namespace cipher
-
-  aes_t gen_aes_key(const std::array<uint8_t, 16> &salt, const std::string_view &pin) {
-    aes_t key(16);
-
-    std::string salt_pin;
-    salt_pin.reserve(salt.size() + pin.size());
-
-    salt_pin.insert(std::end(salt_pin), std::begin(salt), std::end(salt));
-    salt_pin.insert(std::end(salt_pin), std::begin(pin), std::end(pin));
-
-    auto hsh = hash(salt_pin);
-
-    std::copy(std::begin(hsh), std::begin(hsh) + key.size(), std::begin(key));
-
-    return key;
-  }
 
   sha256_t hash(const std::string_view &plaintext) {
     sha256_t hsh;
@@ -404,59 +327,6 @@ namespace crypto {
     return {mem_ptr->data, mem_ptr->length};
   }
 
-  std::string_view signature(const X509 *x) {
-    const ASN1_BIT_STRING *asn1 = nullptr;
-    X509_get0_signature(&asn1, nullptr, x);
-    if (!asn1) {
-      return {};
-    }
-
-    // The size_t accessor was introduced in 4.1, where the int accessor is deprecated.
-#if OPENSSL_VERSION_NUMBER >= 0x40100000L
-    const auto length = ASN1_STRING_get_length(asn1);
-#else
-    const auto length = ASN1_STRING_length(asn1);
-#endif
-    return {reinterpret_cast<const char *>(ASN1_STRING_get0_data(asn1)), static_cast<std::size_t>(length)};
-  }
-
-  std::string_view signature(const x509_t &x) {
-    return signature(x.get());
-  }
-
-  std::string rand(std::size_t bytes) {
-    std::string r;
-    r.resize(bytes);
-
-    RAND_bytes((uint8_t *) r.data(), (int) r.size());
-
-    return r;
-  }
-
-  std::vector<uint8_t> sign(const pkey_t &pkey, const std::string_view &data, const EVP_MD *md) {
-    md_ctx_t ctx {EVP_MD_CTX_create()};
-
-    if (EVP_DigestSignInit(ctx.get(), nullptr, md, nullptr, (EVP_PKEY *) pkey.get()) != 1) {
-      return {};
-    }
-
-    if (EVP_DigestSignUpdate(ctx.get(), data.data(), data.size()) != 1) {
-      return {};
-    }
-
-    std::size_t slen;
-    if (EVP_DigestSignFinal(ctx.get(), nullptr, &slen) != 1) {
-      return {};
-    }
-
-    std::vector<uint8_t> digest(slen);
-    if (EVP_DigestSignFinal(ctx.get(), digest.data(), &slen) != 1) {
-      return {};
-    }
-
-    return digest;
-  }
-
   creds_t gen_creds(const std::string_view &cn, std::uint32_t key_bits) {
     x509_t x509 {X509_new()};
     pkey_ctx_t ctx {EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr)};
@@ -503,40 +373,13 @@ namespace crypto {
     return {pem(x509), pem(pkey)};
   }
 
-  std::vector<uint8_t> sign256(const pkey_t &pkey, const std::string_view &data) {
-    return sign(pkey, data, EVP_sha256());
-  }
-
-  bool verify(const x509_t &x509, const std::string_view &data, const std::string_view &signature, const EVP_MD *md) {
-    auto pkey = X509_get0_pubkey(x509.get());
-
-    md_ctx_t ctx {EVP_MD_CTX_create()};
-
-    if (EVP_DigestVerifyInit(ctx.get(), nullptr, md, nullptr, pkey) != 1) {
-      return false;
-    }
-
-    if (EVP_DigestVerifyUpdate(ctx.get(), data.data(), data.size()) != 1) {
-      return false;
-    }
-
-    if (EVP_DigestVerifyFinal(ctx.get(), (const uint8_t *) signature.data(), signature.size()) != 1) {
-      return false;
-    }
-
-    return true;
-  }
-
-  bool verify256(const x509_t &x509, const std::string_view &data, const std::string_view &signature) {
-    return verify(x509, data, signature, EVP_sha256());
-  }
-
   void md_ctx_destroy(EVP_MD_CTX *ctx) {
     EVP_MD_CTX_destroy(ctx);
   }
 
   std::string rand_alphabet(std::size_t bytes, const std::string_view &alphabet) {
-    auto value = rand(bytes);
+    std::string value(bytes, '\0');
+    RAND_bytes(reinterpret_cast<std::uint8_t *>(value.data()), static_cast<int>(value.size()));
 
     for (std::size_t i = 0; i != value.size(); ++i) {
       value[i] = alphabet[value[i] % alphabet.length()];

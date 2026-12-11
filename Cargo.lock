@@ -5509,8 +5509,11 @@ dependencies = [
 name = "server"
 version = "0.1.0"
 dependencies = [
+ "gamestream",
  "igd-next",
  "log",
+ "rand 0.8.8",
+ "rsa",
  "windows 0.62.2",
  "zbus",
 ]

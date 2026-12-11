@@ -36,6 +36,7 @@
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
+#include "rust.h"
 #include "state_storage.h"
 #include "utility.h"
 #include "uuid.h"
@@ -371,9 +372,9 @@ namespace http {
     fs::path pkey_path = pkey;
     fs::path cert_path = cert;
 
-    auto creds = crypto::gen_creds("Sunshine Gamestream Host"sv, 2048);
-    if (creds.x509.empty() || creds.pkey.empty()) {
-      BOOST_LOG(error) << "Couldn't generate host credentials"sv;
+    std::string x509;
+    std::string private_key;
+    if (!rust_create_credentials("Sunshine Gamestream Host", &x509, &private_key, rust_write_string)) {
       return -1;
     }
 
@@ -404,12 +405,12 @@ namespace http {
       (void) statefile::secure_private_directory(cert_dir.string());
     }
 
-    if (file_handler::write_file(pkey.c_str(), creds.pkey)) {
+    if (file_handler::write_file(pkey.c_str(), private_key)) {
       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.pkey << ']';
       return -1;
     }
 
-    if (file_handler::write_file(cert.c_str(), creds.x509)) {
+    if (file_handler::write_file(cert.c_str(), x509)) {
       BOOST_LOG(error) << "Couldn't open ["sv << config::nvhttp.cert << ']';
       return -1;
     }

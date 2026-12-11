@@ -59,28 +59,9 @@ impl Identity {
     }
 
     fn generate() -> Result<StoredIdentity> {
-        let mut rng = rand::thread_rng();
-        let key = RsaPrivateKey::new(&mut rng, 2048).context("RSA key generation failed")?;
-        let key_pem = key.to_pkcs8_pem(LineEnding::LF)?.to_string();
-
-        let key_pair = rcgen::KeyPair::from_pem(&key_pem).context("rcgen rejected RSA key")?;
-        let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
-        params.distinguished_name = rcgen::DistinguishedName::new();
-        params
-            .distinguished_name
-            .push(rcgen::DnType::CommonName, "NVIDIA GameStream Client");
-        let now = time::OffsetDateTime::now_utc();
-        params.not_before = now;
-        params.not_after = now + time::Duration::days(365 * 20);
-        params.serial_number = Some(rcgen::SerialNumber::from(vec![0u8]));
-        let cert = params.self_signed(&key_pair)?;
-
+        let (certificate_pem, private_key_pem) = create_self_signed_certificate("NVIDIA GameStream Client")?;
         let unique_id: u64 = rand::random();
-        Ok(StoredIdentity {
-            unique_id: format!("{unique_id:x}"),
-            certificate_pem: cert.pem(),
-            private_key_pem: key_pem,
-        })
+        Ok(StoredIdentity { unique_id: format!("{unique_id:x}"), certificate_pem, private_key_pem })
     }
 
 
@@ -127,6 +108,21 @@ impl Identity {
     pub fn sign(&self, message: &[u8]) -> Vec<u8> {
         self.signing_key.sign(message).to_vec()
     }
+}
+
+/// Creates a self-signed RSA 2048 certificate valid for 20 years, returning the certificate and key PEM.
+pub fn create_self_signed_certificate(common_name: &str) -> Result<(String, String)> {
+    let key = RsaPrivateKey::new(&mut rand::thread_rng(), 2048).context("RSA key generation failed")?;
+    let key_pem = key.to_pkcs8_pem(LineEnding::LF)?.to_string();
+
+    let key_pair = rcgen::KeyPair::from_pem(&key_pem).context("rcgen rejected RSA key")?;
+    let mut params = rcgen::CertificateParams::new(Vec::<String>::new())?;
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params.distinguished_name.push(rcgen::DnType::CommonName, common_name);
+    let now = time::OffsetDateTime::now_utc();
+    params.not_before = now;
+    params.not_after = now + time::Duration::days(365 * 20);
+    Ok((params.self_signed(&key_pair)?.pem(), key_pem))
 }
 
 /// Extracts the signatureValue bit string from a DER certificate.
