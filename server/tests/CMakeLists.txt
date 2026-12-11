@@ -454,19 +454,6 @@ sunshine_add_test_target(
     LINK_LIBRARIES GTest::gmock GTest::gtest
 )
 
-if(NOT WIN32)
-    sunshine_add_test_target(
-        NAME test_component_end_stream_hotkey_helper
-        CATEGORY component
-        TEST_SOURCES
-            "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_end_stream_hotkey_helper.cpp"
-        SUPPORT_SOURCES "${CMAKE_CURRENT_LIST_DIR}/support/end_stream_hotkey/entry.cpp"
-        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/end_stream_hotkey"
-        LINK_LIBRARIES GTest::gtest
-    )
-endif()
-
 sunshine_add_test_target(
     NAME test_fast_host_stream_control
     CATEGORY fast

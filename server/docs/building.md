@@ -213,6 +213,11 @@ fi
 pacman -S "${dependencies[@]}"
 ```
 
+Install [Rust](https://rustup.rs) and the target the host links with, `aarch64-pc-windows-gnullvm` on ARM64:
+```bash
+rustup target add x86_64-pc-windows-gnu
+```
+
 Creating a WiX installer requires the [.NET SDK](https://dotnet.microsoft.com/download).
 
 ### Clone
