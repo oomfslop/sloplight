@@ -1855,7 +1855,6 @@ endif()
 
 sunshine_register_component(NAME test_component_controller_speaker_pcm TEST_SOURCE unit/test_controller_speaker_pcm.cpp)
 
-sunshine_register_component(NAME test_component_dualsense_audio_pcm TEST_SOURCE unit/test_dualsense_audio_pcm.cpp)
 set(_dualsense_protocol_test_adapter "")
 if(NOT WIN32)
     # Only the public GUID/IOCTL declarations are needed for the portable Sony

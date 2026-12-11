@@ -1,48 +1,4 @@
 # windows specific target definitions
-add_executable(vibeshine_dualsense_haptics "${CMAKE_SOURCE_DIR}/tools/dualsense_haptics/launcher.cpp")
-add_library(vibeshine_dualsense_audio SHARED "${CMAKE_SOURCE_DIR}/tools/dualsense_haptics/audio_hook.cpp")
-foreach(_haptics_target IN ITEMS vibeshine_dualsense_haptics vibeshine_dualsense_audio)
-    target_compile_features(${_haptics_target} PRIVATE cxx_std_20)
-    target_compile_definitions(${_haptics_target} PRIVATE UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00 NOMINMAX)
-    set_target_properties(${_haptics_target} PROPERTIES PREFIX "" RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
-    target_link_options(${_haptics_target} PRIVATE -static)
-endforeach()
-target_link_options(vibeshine_dualsense_haptics PRIVATE -municode)
-target_link_libraries(vibeshine_dualsense_haptics PRIVATE setupapi)
-target_link_libraries(vibeshine_dualsense_audio PRIVATE minhook::minhook ole32 propsys uuid)
-if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
-    # Recent MinGW CRTs define FE_DFL_ENV in libmingw32's CRT_fp10 object,
-    # before libmingwex introduces its reference through fesetenv. Unlike an
-    # executable, DLL startup does not pull in _fpreset. Seed the reference so
-    # the normal archive order selects the CRT's own default environment;
-    # do not replace the environment or reset the injecting process's FPU.
-    target_link_options(vibeshine_dualsense_audio PRIVATE "LINKER:--undefined=__mingw_fe_dfl_env")
-endif()
-add_dependencies(sunshine vibeshine_dualsense_haptics vibeshine_dualsense_audio)
-if(DEFINED _MINHOOK_DLL)
-    add_custom_command(TARGET vibeshine_dualsense_audio POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_MINHOOK_DLL}" "$<TARGET_FILE_DIR:vibeshine_dualsense_audio>")
-endif()
-if(BUILD_TESTS AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
-    add_executable(test_windows_dualsense_launcher "${CMAKE_SOURCE_DIR}/tools/dualsense_haptics/launcher_probe.cpp")
-    target_compile_features(test_windows_dualsense_launcher PRIVATE cxx_std_20)
-    target_compile_definitions(test_windows_dualsense_launcher PRIVATE UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00 NOMINMAX)
-    target_link_options(test_windows_dualsense_launcher PRIVATE -municode -static)
-    target_link_libraries(test_windows_dualsense_launcher PRIVATE ole32 uuid)
-    set_target_properties(test_windows_dualsense_launcher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
-    add_dependencies(test_windows_dualsense_launcher vibeshine_dualsense_audio)
-    add_test(NAME windows_dualsense_launcher COMMAND test_windows_dualsense_launcher)
-    set_tests_properties(windows_dualsense_launcher PROPERTIES TIMEOUT 60)
-    add_executable(test_windows_dualsense_audio "${CMAKE_SOURCE_DIR}/tools/dualsense_haptics/probe.cpp")
-    target_compile_features(test_windows_dualsense_audio PRIVATE cxx_std_20)
-    target_compile_definitions(test_windows_dualsense_audio PRIVATE UNICODE _UNICODE WINVER=0x0A00 _WIN32_WINNT=0x0A00 NOMINMAX)
-    target_link_options(test_windows_dualsense_audio PRIVATE -municode -static)
-    target_link_libraries(test_windows_dualsense_audio PRIVATE ole32 uuid)
-    set_target_properties(test_windows_dualsense_audio PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
-    add_dependencies(test_windows_dualsense_audio vibeshine_dualsense_audio)
-    add_test(NAME windows_dualsense_audio COMMAND test_windows_dualsense_audio)
-    set_tests_properties(windows_dualsense_audio PROPERTIES TIMEOUT 60)
-endif()
 set_target_properties(sunshine PROPERTIES LINK_SEARCH_START_STATIC 1)
 set(CMAKE_FIND_LIBRARY_SUFFIXES ".dll")
 find_library(ZLIB ZLIB1)
@@ -91,7 +47,6 @@ add_custom_command(
 add_custom_target(build_uninstall_ui ALL DEPENDS "${SUNSHINE_UNINSTALL_UI_EXE}")
 
 set(SUNSHINE_WINDOWS_PACKAGED_TARGETS sunshine rust_tools)
-list(APPEND SUNSHINE_WINDOWS_PACKAGED_TARGETS vibeshine_dualsense_haptics vibeshine_dualsense_audio)
 foreach(_packaged_target IN ITEMS
         sunshine_wgc_capture
         sunshine_display_helper)

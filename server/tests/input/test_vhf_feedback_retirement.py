@@ -50,7 +50,6 @@ using DWORD = unsigned;
 constexpr DWORD ERROR_SUCCESS = 0;
 constexpr int MAX_GAMEPADS = 16;
 namespace util { struct hex { DWORD n; std::string to_string_view() const { return std::to_string(n); } }; }
-namespace dualsense_audio { void set_slot(int, bool) {} }
 @TYPES@
 using queue_t = safe::queue_t<gamepad_feedback_msg_t>;
 struct slot_t {

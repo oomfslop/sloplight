@@ -83,11 +83,6 @@ install(PROGRAMS "${CMAKE_BINARY_DIR}/tools/audio-info.exe" DESTINATION "tools" 
 # Helpers and tools
 # - WGC capture helper used by the WGC display backend
 # - Display helper used for applying/reverting display settings
-install(TARGETS vibeshine_dualsense_haptics vibeshine_dualsense_audio
-        RUNTIME DESTINATION "tools" LIBRARY DESTINATION "tools" COMPONENT application)
-if(DEFINED _MINHOOK_DLL)
-    install(FILES "${_MINHOOK_DLL}" DESTINATION "tools" COMPONENT application)
-endif()
 
 if (TARGET sunshine_wgc_capture)
     install(TARGETS sunshine_wgc_capture RUNTIME DESTINATION "tools" COMPONENT application)

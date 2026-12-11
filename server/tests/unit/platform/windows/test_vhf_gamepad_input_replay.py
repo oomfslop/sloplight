@@ -79,7 +79,6 @@ struct gamepad_state_t {
 };
 struct gamepad_battery_t { unsigned percentage{}, state{}; };
 bool has_motion(lvg::profile profile) { return profile == lvg::profile::dualsense; }
-namespace dualsense_audio { void set_slot(int, bool) {} }
 namespace vhf_gamepad {
   struct normalized_state_t {
     unsigned button_flags{}, left_trigger{}, right_trigger{};

@@ -102,16 +102,6 @@ They contain controller indices and protocol state, not audio samples. If ENet
 accepts frames but the controller remains silent, client reception and rendering
 still require investigation; do not treat host queue acceptance as a hardware fix.
 
-## Earlier process-local audio implementation
-
-The source tree retains the earlier `tools/vibeshine_dualsense_haptics.exe` and
-`tools/vibeshine_dualsense_audio.dll` implementation for development and its
-hardware-free integration probes. That implementation creates process-local WASAPI
-endpoints through injected COM hooks and pairs them with a VHF DualSense. Its launch
-and interception restrictions do not apply to the installed composite controller.
-Automatic DualSense selection uses the USB/audio route when installed and does
-not fall back to these hooks when the optional driver is missing.
-
 ## Validation
 
 Portable tests cover descriptor and feature replies, controller identity, USB/IP

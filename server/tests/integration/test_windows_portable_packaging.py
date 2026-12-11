@@ -74,9 +74,8 @@ int main(void) { return zlib1_fixture() + zero_filled_fixture[0]; }
         shutil.copyfile(payload / "sunshine.exe", payload / "uninstall.exe")
         tools = payload / "tools"
         tools.mkdir()
-        for tool in ("dxgi-info", "audio-info", "sunshine_wgc_capture", "sunshine_display_helper", "vibeshine_dualsense_haptics"):
+        for tool in ("dxgi-info", "audio-info", "sunshine_wgc_capture", "sunshine_display_helper"):
             shutil.copyfile(payload / "sunshine.exe", tools / f"{tool}.exe")
-        shutil.copyfile(payload / "zlib1.dll", tools / "vibeshine_dualsense_audio.dll")
         assets = {
             "assets/apps.json": '{"apps": [{"name": "Desktop"}]}',
             "assets/desktop.png": "fixture image",
@@ -108,7 +107,7 @@ set(CPACK_PACKAGE_DIRECTORY "${{CMAKE_BINARY_DIR}}/packages")
 set(CPACK_PROJECT_CONFIG_FILE "{cmake_path(repository)}/packaging/windows/wix/generate_sortable_product_guid.cmake")
 set(ZLIB "{cmake_path(payload)}/zlib1.dll")
 set(SUNSHINE_TRUEHDR_RUNTIME_FILES "{cmake_path(payload)}/vibeshine_truehdr.dll;{cmake_path(payload)}/nvngx_truehdr.dll")
-foreach(tool IN ITEMS sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
+foreach(tool IN ITEMS sunshine_wgc_capture sunshine_display_helper)
     add_custom_target(${{tool}})
 endforeach()
 install(DIRECTORY "{cmake_path(payload)}/" DESTINATION .)
@@ -128,8 +127,7 @@ include(CPack)
                 for required in ("sunshine.exe", "zlib1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
                                  "vibeshine_truehdr.dll", "nvngx_truehdr.dll",
                                  "tools/sunshine_display_helper.exe", "tools/sunshine_wgc_capture.exe",
-                                 "tools/vibeshine_dualsense_haptics.exe",
-                                 "tools/vibeshine_dualsense_audio.dll", *assets,
+                                 *assets,
                                  "start-portable.cmd", "README-portable.txt", "config/sunshine.conf"):
                     assert required in contents, required
                 assert "uninstall.exe" not in contents, "MSI uninstaller must not ship in a portable ZIP"
@@ -223,7 +221,6 @@ include(CPack)
             (payload / "sunshine.exe", wrong_exe),
             (payload / "tools/sunshine_wgc_capture.exe", wrong_exe),
             (payload / "zlib1.dll", wrong_dll),
-            (payload / "tools/vibeshine_dualsense_audio.dll", wrong_dll),
             (redist / "vcruntime140_1.dll", wrong_dll),
         ):
             backup = image.read_bytes()
@@ -232,7 +229,7 @@ include(CPack)
                 run(package, success=False, contains="Portable PE architecture mismatch")
             finally:
                 image.write_bytes(backup)
-        print("PASS: wrong-machine host, helper, dlopened DLL, audio DLL and transitive redist CRT reject production CPack")
+        print("PASS: wrong-machine host, helper, dlopened DLL and transitive redist CRT reject production CPack")
         image = payload / "sunshine.exe"
         original = image.read_bytes()
         pe = int.from_bytes(original[0x3c:0x40], "little")
@@ -352,7 +349,6 @@ include(CPack)
 
         missing("zlib1.dll", "Required portable runtime file missing: zlib1.dll")
         missing("tools/sunshine_wgc_capture.exe", "Required portable runtime file missing: tools/sunshine_wgc_capture.exe")
-        missing("tools/vibeshine_dualsense_audio.dll", "Required portable runtime file missing: tools/vibeshine_dualsense_audio.dll")
         crt = redist / "vcruntime140_1.dll"
         crt_backup = crt.read_bytes()
         crt.unlink()
