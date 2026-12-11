@@ -95,7 +95,6 @@ jobs:
           cache: npm
           cache-dependency-path: |
             server/src_assets/common/assets/web/package-lock.json
-            server/src_assets/common/assets/web-legacy/package-lock.json
 
       - name: Install WiX Toolset
         shell: pwsh
