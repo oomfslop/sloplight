@@ -46,6 +46,8 @@ off to use newer CUDA toolkits with a reduced set of GPU targets.
 
 ### Dependencies
 
+Install [Rust](https://rustup.rs) and the packages for your platform.
+
 #### FreeBSD
 > [!CAUTION]
 > Sunshine support for FreeBSD is experimental and may be incomplete or not work as expected
@@ -67,7 +69,6 @@ pkg install -y \
   graphics/libdrm \
   graphics/wayland \
   multimedia/libva \
-  net/miniupnpc \
   ports-mgmt/pkg \
   security/openssl \
   shells/bash \
@@ -124,7 +125,6 @@ dependencies=(
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
   "icu4c"  # Optional, if boost is not installed
-  "miniupnpc"
   "ninja"
   "openssl@3"
   "opus"
@@ -153,7 +153,6 @@ dependencies=(
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
   "libopus"
-  "miniupnpc"
   "ninja"
   "pkgconfig"
 )
@@ -198,7 +197,6 @@ dependencies=(
   "mingw-w64-${TOOLCHAIN}-libjpeg-turbo"
   "mingw-w64-${TOOLCHAIN}-libpng"
   "mingw-w64-${TOOLCHAIN}-libwebp"
-  "mingw-w64-${TOOLCHAIN}-miniupnpc"
   "mingw-w64-${TOOLCHAIN}-onevpl"
   "mingw-w64-${TOOLCHAIN}-openssl"
   "mingw-w64-${TOOLCHAIN}-opus"
@@ -213,7 +211,7 @@ fi
 pacman -S "${dependencies[@]}"
 ```
 
-Install [Rust](https://rustup.rs) and the target the host links with, `aarch64-pc-windows-gnullvm` on ARM64:
+Add the Rust target the host links with, `aarch64-pc-windows-gnullvm` on ARM64:
 ```bash
 rustup target add x86_64-pc-windows-gnu
 ```

@@ -21,6 +21,7 @@
 
 // local includes
 #include "confighttp.h"
+#include "discovery.h"
 #include "entry_handler.h"
 #include "globals.h"
 #include "host_stats.h"
@@ -34,7 +35,6 @@
 #include "pyrowave_host.h"
 #include "rtsp.h"
 #include "system_tray.h"
-#include "upnp.h"
 #include "version_compare.h"
 #include "video.h"
 #include "session_history.h"
@@ -366,6 +366,10 @@ int main(int argc, char *argv[]) {
   if (!log_deinit_guard) {
     BOOST_LOG(error) << "Logging failed to initialize"sv;
   }
+  rust_set_logger([](int severity, const char *message, std::size_t length) {
+    static constexpr std::array loggers {&verbose, &debug, &info, &warning, &error};
+    BOOST_LOG(*loggers[severity]) << std::string_view {message, length};
+  });
 
 #ifdef WIN32
   // Own cleanup even for maintenance commands and early startup returns.
@@ -997,14 +1001,14 @@ int main(int argc, char *argv[]) {
     return lifetime::desired_exit_code;
   }
 
-  std::unique_ptr<platf::deinit_t> mDNS;
+  rust_service_t mDNS;
   auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
-    mDNS = platf::publish::start();
+    mDNS = discovery::publish_service();
   });
 
-  std::unique_ptr<platf::deinit_t> upnp_unmap;
+  rust_service_t upnp_unmap;
   auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
-    upnp_unmap = upnp::start();
+    upnp_unmap = discovery::map_ports();
   });
 
   // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced

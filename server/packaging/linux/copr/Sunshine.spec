@@ -35,6 +35,7 @@ BuildRequires: git
 BuildRequires: libcap-devel
 BuildRequires: libcurl-devel
 BuildRequires: libdrm-devel
+BuildRequires: cargo
 BuildRequires: libevdev-devel
 BuildRequires: libnotify-devel
 BuildRequires: libva-devel
@@ -64,7 +65,6 @@ BuildRequires: libayatana-appindicator3-devel
 BuildRequires: libgudev
 BuildRequires: mesa-libGL-devel
 BuildRequires: mesa-libgbm-devel
-BuildRequires: miniupnpc-devel
 BuildRequires: numactl-devel
 BuildRequires: opus-devel
 BuildRequires: pulseaudio-libs-devel
@@ -82,7 +82,6 @@ BuildRequires: libappindicator3-devel
 BuildRequires: libgudev-1_0-devel
 BuildRequires: Mesa-libGL-devel
 BuildRequires: libgbm-devel
-BuildRequires: libminiupnpc-devel
 BuildRequires: libnuma-devel
 BuildRequires: libopus-devel
 BuildRequires: libpulse-devel
@@ -142,7 +141,6 @@ BuildRequires: gcc14-c++
 %global cuda_dir %{_builddir}/cuda
 
 # Common runtime requirements
-Requires: miniupnpc >= 2.2.4
 Requires: kmod
 Requires: iproute
 Requires: jq

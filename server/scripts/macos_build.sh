@@ -31,9 +31,9 @@ required_formulas=(
   "graphviz"
   "pkgconf"
   "icu4c@78"
-  "miniupnpc"
   "openssl@3"
   "opus"
+  "rust"
   "llvm"
 )
 

@@ -286,7 +286,6 @@ function add_arch_deps() {
     'libxfixes'
     'libxrandr'
     'libxtst'
-    'miniupnpc'
     'ninja'
     'numactl'
     'openssl'
@@ -331,7 +330,6 @@ function add_debian_based_deps() {
     "libdrm-dev"  # KMS
     "libevdev-dev"
     "libgbm-dev"
-    "libminiupnpc-dev"
     "libnotify-dev"
     "libnuma-dev"
     "libopus-dev"
@@ -435,7 +433,6 @@ function add_fedora_deps() {
     "libXtst-devel"  # X11
     "mesa-libGL-devel"
     "mesa-libgbm-devel"
-    "miniupnpc-devel"
     "ninja-build"
     "numactl-devel"
     "openssl-devel"
@@ -601,6 +598,10 @@ function run_step_deps() {
     ${sudo_cmd} sh "${build_dir}/cmake.sh" --skip-license --prefix=/usr/local
     echo "cmake installed, version:"
     cmake --version
+  fi
+
+  if ! command -v cargo > /dev/null && [[ ! -x "${HOME}/.cargo/bin/cargo" ]]; then
+    wget https://sh.rustup.rs -qO- | sh -s -- -y --profile minimal
   fi
 
   # compile doxygen if version is too low

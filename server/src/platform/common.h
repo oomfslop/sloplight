@@ -1244,11 +1244,6 @@ namespace platf {
   platform_caps::caps_t get_capabilities();
 
   inline constexpr std::string_view SERVICE_NAME = "Sunshine";
-  inline constexpr std::string_view SERVICE_TYPE = "_nvstream._tcp";
-
-  namespace publish {
-    [[nodiscard]] std::unique_ptr<deinit_t> start();
-  }
 
   [[nodiscard]] std::unique_ptr<deinit_t> init();
 

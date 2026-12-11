@@ -48,10 +48,10 @@ class Sunshine < Formula
   depends_on "doxygen" => :build if build.with? "docs"
   depends_on "graphviz" => :build if build.with? "docs"
   depends_on "pkgconf" => :build
+  depends_on "rust" => :build
   depends_on "boost"
   depends_on "curl"
   depends_on "icu4c@78"
-  depends_on "miniupnpc"
   depends_on "openssl@3"
   depends_on "opus"
 

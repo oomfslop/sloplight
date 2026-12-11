@@ -24,9 +24,6 @@ add_definitions(-DCURL_STATICLIB)
 include_directories(SYSTEM ${CURL_STATIC_INCLUDE_DIRS})
 link_directories(${CURL_STATIC_LIBRARY_DIRS})
 
-# miniupnpc
-add_definitions(-DMINIUPNP_STATICLIB)
-
 # extra tools/binaries for audio/display devices
 add_subdirectory(tools)  # todo - this is temporary, only tools for Windows are needed, for now
 
@@ -163,12 +160,6 @@ unset(_sunshine_versioned_tool)
 
 # The small tools are written in Rust (crates/windows-tools)
 set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_end_stream_hotkey sunshinesvc)
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64")
-    set(SUNSHINE_RUST_TARGET x86_64-pc-windows-gnu)
-else()
-    set(SUNSHINE_RUST_TARGET aarch64-pc-windows-gnullvm)
-endif()
-find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
 set(_rust_tool_files "")
 foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
     set(_versioninfo_file_description "${_rust_tool}")
@@ -177,12 +168,11 @@ foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
     set(_versioninfo_product_name "${_rust_tool}")
     configure_file("${CMAKE_SOURCE_DIR}/src/platform/windows/tool_version.rc.in"
             "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/${_rust_tool}_versioninfo.rc" @ONLY)
-    list(APPEND _rust_tool_files "${CMAKE_BINARY_DIR}/cargo/${SUNSHINE_RUST_TARGET}/release/${_rust_tool}.exe")
+    list(APPEND _rust_tool_files "${SUNSHINE_CARGO_OUTPUT_DIR}/${_rust_tool}.exe")
 endforeach()
 add_custom_target(rust_tools ALL
     COMMAND ${CMAKE_COMMAND} -E env "SUNSHINE_VERSIONINFO_DIR=${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-            "${CARGO_EXECUTABLE}" build --release --locked -p windows-tools
-            --target ${SUNSHINE_RUST_TARGET} --target-dir "${CMAKE_BINARY_DIR}/cargo"
+            "${CARGO_EXECUTABLE}" build -p windows-tools ${SUNSHINE_CARGO_ARGUMENTS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/tools/sunshinesvc.exe" "${CMAKE_BINARY_DIR}/wix_payload/tools"
@@ -205,7 +195,6 @@ list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_NV_TRUEHDR=1)
 list(APPEND PLATFORM_LIBRARIES windowsapp)
 
 set(PLATFORM_TARGET_FILES
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/publish.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/desk_atlas.cpp"

@@ -62,8 +62,9 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/RtspParser.c"
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Video.h"
         "${CMAKE_SOURCE_DIR}/third-party/tray/src/tray.h"
-        "${CMAKE_SOURCE_DIR}/src/upnp.cpp"
-        "${CMAKE_SOURCE_DIR}/src/upnp.h"
+        "${CMAKE_SOURCE_DIR}/src/discovery.cpp"
+        "${CMAKE_SOURCE_DIR}/src/discovery.h"
+        "${CMAKE_SOURCE_DIR}/src/rust.h"
         "${CMAKE_SOURCE_DIR}/src/cbs.cpp"
         "${CMAKE_SOURCE_DIR}/src/utility.h"
         "${CMAKE_SOURCE_DIR}/src/uuid.h"
@@ -332,7 +333,7 @@ include_directories(
 include_directories(BEFORE SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nv-codec-headers/include")
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
-        ${MINIUPNP_LIBRARIES}
+        rust_server
         ${CMAKE_THREAD_LIBS_INIT}
         ${SQLITE3_LIBRARIES}
         enet

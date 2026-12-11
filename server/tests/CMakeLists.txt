@@ -2059,26 +2059,9 @@ if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
     set_tests_properties(test_component_homebrew_formula PROPERTIES LABELS "component;packaging" TIMEOUT 60)
 endif()
 
-if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-    add_test(NAME test_component_upnp_igd_status
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_upnp_igd_status.py"
-            --compiler "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_component_upnp_igd_status
-        PROPERTIES LABELS "component" TIMEOUT 60)
-endif()
-
 sunshine_register_component(NAME test_component_utility_hex TEST_SOURCE unit/test_utility_hex.cpp)
 
 sunshine_register_component(NAME test_component_round_robin TEST_SOURCE unit/test_round_robin.cpp)
 sunshine_register_component(NAME test_component_stat_tracker_bounds TEST_SOURCE unit/test_stat_tracker_bounds.cpp
     LINK_LIBRARIES Boost::format)
 
-if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
-    add_test(NAME test_component_avahi_lifetime
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_avahi_lifetime.py"
-            --repo "${SUNSHINE_TEST_REPOSITORY_ROOT}" --compiler "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_component_avahi_lifetime
-        PROPERTIES LABELS "component" TIMEOUT 60)
-endif()

@@ -1,0 +1,21 @@
+[package]
+name = "server"
+version = "0.1.0"
+edition = "2024"
+description = "The parts of the streaming server written in Rust, linked into it as a static library"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "sloplight_server"
+crate-type = ["staticlib"]
+
+[dependencies]
+igd-next = { version = "0.18", features = ["ipv6"] }
+log = { version = "0.4.34", features = ["std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+zbus = "5.19"

@@ -51,7 +51,6 @@ depends=(
   'libxrandr'
   'libxtst'
   'make'
-  'miniupnpc'
   'mokutil>=0.7.2'
   'numactl'
   'openssl'
@@ -71,6 +70,7 @@ depends=(
 makedepends=(
   'appstream'
   'appstream-glib'
+  'cargo'
   'cmake'
   'desktop-file-utils'
   "gcc${_gcc_dep_suffix}"
