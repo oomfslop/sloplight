@@ -2,12 +2,10 @@
 
 /**
  * @file tools/display_helper_paths.h
- * @brief Shared path/singleton helpers for the display helper engines.
+ * @brief Path/singleton helpers for the display helper.
  *
- * Both the legacy engine and the v2 engine must agree on snapshot file locations,
- * the search order for state files, and the single-instance mutex so that either
- * engine can pick up the other's persisted state (drop-in engine switching).
- * Bodies are ported verbatim from tools/display_settings_helper.cpp.
+ * Snapshot file locations, the search order for state files, and the
+ * single-instance mutex must stay compatible with state saved by older releases.
  */
 
 #ifdef _WIN32

@@ -64,7 +64,7 @@ namespace display_helper::v2 {
     std::unordered_map<std::string, std::optional<display_device::Resolution>>
     get_repositionable_display_resolutions(const std::set<std::string> &device_ids) override;
 
-    /// Apply a snapshot including layout rotations (legacy restore semantics).
+    /// Apply a snapshot including layout rotations.
     bool apply_snapshot_with_layouts(const Snapshot &snapshot, const codec::layout_rotation_map_t *layout_rotations);
 
   private:

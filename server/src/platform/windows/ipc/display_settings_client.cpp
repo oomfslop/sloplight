@@ -37,10 +37,9 @@ namespace platf::display_helper_client {
     constexpr int kConnectTimeoutMs = 2000;
     constexpr int kSendTimeoutMs = 5000;
     constexpr int kShutdownIpcTimeoutMs = 500;
-    constexpr int kV2ApplyResultTimeoutMs = static_cast<int>(
+    constexpr int kApplyResultTimeoutMs = static_cast<int>(
       std::chrono::duration_cast<std::chrono::milliseconds>(
         display_helper::v2::timing::kApplyStartupBudget).count());
-    constexpr int kLegacyApplyResultTimeoutMs = 5000;
     // A refresh-only mode set on a virtual display serializes against the OS display
     // stack. While an alt-tab is already changing modes, the helper has been measured
     // at ~6s for a single apply, so a 5s budget declared a healthy helper dead and
@@ -132,11 +131,11 @@ namespace platf::display_helper_client {
     Revert = 2,  ///< Revert display settings to the previous state.
     Reset = 3,  ///< Reset helper persistence/state (if supported).
     ExportGolden = 4,  ///< Export current OS settings as golden snapshot
-    LogLevel = 5,  ///< Update helper log level (payload: [u8 min_log_level]); v2 engine only.
-    ApplyResult = 6,  ///< Helper acknowledgement for APPLY (payload: [u8 success][optional message...]).
+    LogLevel = 5,  ///< Update helper log level (payload: [u8 min_log_level]).
+    ApplyResult = 6,  ///< Helper acknowledgement for APPLY (payload: [u8 success][u64 request id][optional message...]).
     Disarm = 7,  ///< Cancel any pending restore/watchdog actions on the helper.
     SnapshotCurrent = 8,  ///< Save current session snapshot (rotate current->previous) without applying config.
-    VerificationResult = 9,  ///< Helper acknowledgement for verification completion (payload: [u8 success]); v2 engine only.
+    VerificationResult = 9,  ///< Helper acknowledgement for verification completion (payload: [u8 success][u64 request id]).
     RefreshRate = 10,  ///< Change only one display's refresh rate.
     RefreshRateResult = 11,  ///< Helper acknowledgement for RefreshRate (payload: [u8 success]).
     RecoveryStatus = 15,
@@ -151,20 +150,9 @@ namespace platf::display_helper_client {
   };
 
   namespace {
-    enum class ApplyResponseProtocol {
-      Unknown,
-      Legacy,
-      V2,
-    };
-
-    struct ApplyResult {
-      bool success = false;
-      ApplyResponseProtocol protocol = ApplyResponseProtocol::Unknown;
-    };
-
     using PipePtr = std::shared_ptr<platf::dxgi::INamedPipe>;
 
-    // The transport, its detected capability, and its buffered replies are a
+    // The transport, its acknowledged APPLY, and its buffered replies are a
     // single ownership unit. A retired connection may still have a reader
     // finishing a short receive slice, but it can never clear or reclassify
     // the reply state of the connection that replaced it.
@@ -176,12 +164,7 @@ namespace platf::display_helper_client {
       const std::uint64_t generation;
       const std::uint64_t endpoint_generation;
       std::atomic<std::uint64_t> configured_apply_id {0};
-      std::atomic<ApplyResponseProtocol> protocol {ApplyResponseProtocol::Unknown};
-      // An untagged response on an unknown or legacy helper cannot safely
-      // cross a superseding command. The control path retires this session
-      // before it sends the successor, then discovers v1/v2 on the fresh
-      // connection.
-      std::atomic<bool> untagged_response_pending {false};
+      std::atomic<bool> apply_acknowledged {false};
       std::timed_mutex response_mutex;
       std::mutex response_inbox_mutex;
       std::deque<std::vector<uint8_t>> response_inbox;
@@ -190,32 +173,6 @@ namespace platf::display_helper_client {
     using SessionPtr = std::shared_ptr<ConnectionSession>;
 
     constexpr std::size_t kMaxBufferedResponses = 32;
-    constexpr std::size_t kMaxIssuedApplyRequestIds = 64;
-
-    std::mutex &issued_apply_request_ids_mutex() {
-      static std::mutex m;
-      return m;
-    }
-
-    std::deque<std::uint64_t> &issued_apply_request_ids() {
-      static std::deque<std::uint64_t> ids;
-      return ids;
-    }
-
-    void remember_issued_apply_request_id(std::uint64_t request_id) {
-      std::lock_guard<std::mutex> lock(issued_apply_request_ids_mutex());
-      auto &ids = issued_apply_request_ids();
-      if (ids.size() == kMaxIssuedApplyRequestIds) {
-        ids.pop_front();
-      }
-      ids.push_back(request_id);
-    }
-
-    bool was_issued_apply_request_id(std::uint64_t request_id) {
-      std::lock_guard<std::mutex> lock(issued_apply_request_ids_mutex());
-      const auto &ids = issued_apply_request_ids();
-      return std::find(ids.begin(), ids.end(), request_id) != ids.end();
-    }
 
     bool is_bufferable_response(uint8_t type) {
       return type == static_cast<uint8_t>(MsgType::ApplyResult) ||
@@ -237,22 +194,6 @@ namespace platf::display_helper_client {
         inbox.pop_front();
       }
       inbox.emplace_back(bytes.begin(), bytes.end());
-    }
-
-    ApplyResponseProtocol current_apply_response_protocol(const SessionPtr &session) {
-      return session ? session->protocol.load(std::memory_order_acquire) : ApplyResponseProtocol::Unknown;
-    }
-
-    void remember_apply_response_protocol(const SessionPtr &session, ApplyResponseProtocol protocol) {
-      if (!session || protocol == ApplyResponseProtocol::Unknown) {
-        return;
-      }
-      auto expected = ApplyResponseProtocol::Unknown;
-      (void) session->protocol.compare_exchange_strong(
-        expected,
-        protocol,
-        std::memory_order_acq_rel,
-        std::memory_order_acquire);
     }
 
     std::optional<std::vector<uint8_t>> take_buffered_response(
@@ -288,56 +229,14 @@ namespace platf::display_helper_client {
       return request_id;
     }
 
-    std::optional<ApplyResult> decode_apply_response(
-      std::span<const uint8_t> bytes,
-      std::uint64_t expected_request_id,
-      ApplyResponseProtocol protocol) {
-      if (bytes.size() < 2) {
-        return std::nullopt;
-      }
-      if (protocol == ApplyResponseProtocol::Legacy) {
-        return ApplyResult {.success = bytes[1] != 0, .protocol = ApplyResponseProtocol::Legacy};
-      }
-      const auto request_id = response_request_id(bytes);
-      if (protocol == ApplyResponseProtocol::V2) {
-        if (!request_id || *request_id != expected_request_id) {
-          return std::nullopt;
-        }
-        return ApplyResult {.success = bytes[1] != 0, .protocol = ApplyResponseProtocol::V2};
-      }
-
-      if (!request_id) {
-        return ApplyResult {.success = bytes[1] != 0, .protocol = ApplyResponseProtocol::Legacy};
-      }
-      if (*request_id == expected_request_id) {
-        return ApplyResult {.success = bytes[1] != 0, .protocol = ApplyResponseProtocol::V2};
-      }
-      // A tagged response for an earlier request proves that this is v2
-      // traffic, even when that older request was cancelled. Do not mistake a
-      // stale failed v2 reply for a legacy failure just because its token is
-      // followed by an error string.
-      if (was_issued_apply_request_id(*request_id)) {
-        return std::nullopt;
-      }
-      // A legacy failure may carry a long human-readable error string, which
-      // has no token but can be at least eight bytes long. There is no earlier
-      // v2 request on an unknown transport, so treat that first failure as the
-      // legacy reply rather than waiting for a token that will never arrive.
-      if (bytes[1] == 0) {
-        return ApplyResult {.success = false, .protocol = ApplyResponseProtocol::Legacy};
-      }
-      return std::nullopt;
-    }
-
-    bool matches_verification_response(std::span<const uint8_t> bytes, std::uint64_t expected_request_id) {
+    bool matches_response(std::span<const uint8_t> bytes, std::uint64_t expected_request_id) {
       const auto request_id = response_request_id(bytes);
       return request_id && *request_id == expected_request_id;
     }
 
-    std::optional<ApplyResult> wait_for_apply_result_locked(
+    std::optional<bool> wait_for_apply_result_locked(
       const SessionPtr &session,
       std::uint64_t expected_request_id,
-      ApplyResponseProtocol protocol,
       int timeout_ms,
       const std::function<bool()> &cancellation_predicate
     ) {
@@ -346,6 +245,17 @@ namespace platf::display_helper_client {
       if (!session || !session->pipe) {
         return std::nullopt;
       }
+
+      const auto accept_result = [&session](std::span<const uint8_t> frame) {
+        session->apply_acknowledged.store(true, std::memory_order_release);
+        const bool success = frame[1] != 0;
+        if (!success && frame.size() > 10) {
+          const auto message = frame.subspan(10);
+          BOOST_LOG(error) << "Display helper reported APPLY failure: "
+                           << std::string(message.begin(), message.end());
+        }
+        return success;
+      };
 
       const auto deadline = steady_clock::now() + milliseconds(timeout_ms);
       std::array<uint8_t, 65536> buffer {};
@@ -359,26 +269,10 @@ namespace platf::display_helper_client {
         if (auto buffered = take_buffered_response(
               session,
               MsgType::ApplyResult,
-              [expected_request_id, protocol](std::span<const uint8_t> bytes) {
-                return decode_apply_response(bytes, expected_request_id, protocol).has_value();
+              [expected_request_id](std::span<const uint8_t> bytes) {
+                return matches_response(bytes, expected_request_id);
               })) {
-          const auto result = decode_apply_response(
-            std::span<const uint8_t>(buffered->data(), buffered->size()),
-            expected_request_id,
-            protocol);
-          if (!result) {
-            continue;
-          }
-          remember_apply_response_protocol(session, result->protocol);
-          session->untagged_response_pending.store(false, std::memory_order_release);
-          const std::size_t message_offset = result->protocol == ApplyResponseProtocol::V2 ? 10 : 2;
-          if (!result->success && buffered->size() > message_offset) {
-            std::string helper_msg(
-              reinterpret_cast<const char *>(buffered->data() + message_offset),
-              reinterpret_cast<const char *>(buffered->data() + buffered->size()));
-            BOOST_LOG(error) << "Display helper reported APPLY failure: " << helper_msg;
-          }
-          return result;
+          return accept_result(*buffered);
         }
 
         const auto now = steady_clock::now();
@@ -408,24 +302,12 @@ namespace platf::display_helper_client {
         const uint8_t msg_type = buffer[0];
         if (msg_type == static_cast<uint8_t>(MsgType::ApplyResult)) {
           const std::span<const uint8_t> frame(buffer.data(), bytes_read);
-          const auto decoded = decode_apply_response(frame, expected_request_id, protocol);
-          if (!decoded) {
-            const auto response_id = response_request_id(frame);
-            BOOST_LOG(debug) << "Display helper IPC: preserving APPLY result for request="
-                             << (response_id ? std::to_string(*response_id) : std::string {"legacy"});
+          if (!matches_response(frame, expected_request_id)) {
+            BOOST_LOG(debug) << "Display helper IPC: preserving APPLY result for another request.";
             buffer_response(session, frame);
             continue;
           }
-          remember_apply_response_protocol(session, decoded->protocol);
-          session->untagged_response_pending.store(false, std::memory_order_release);
-          const std::size_t message_offset = decoded->protocol == ApplyResponseProtocol::V2 ? 10 : 2;
-          if (!decoded->success && bytes_read > message_offset) {
-            std::string helper_msg(
-              reinterpret_cast<const char *>(buffer.data() + message_offset),
-              reinterpret_cast<const char *>(buffer.data() + bytes_read));
-            BOOST_LOG(error) << "Display helper reported APPLY failure: " << helper_msg;
-          }
-          return decoded;
+          return accept_result(frame);
         }
 
         if (msg_type == static_cast<uint8_t>(MsgType::Ping)) {
@@ -472,7 +354,7 @@ namespace platf::display_helper_client {
               session,
               MsgType::VerificationResult,
               [expected_request_id](std::span<const uint8_t> bytes) {
-                return matches_verification_response(bytes, expected_request_id);
+                return matches_response(bytes, expected_request_id);
               })) {
           if (cancellation_predicate && cancellation_predicate()) {
             return std::nullopt;
@@ -513,7 +395,7 @@ namespace platf::display_helper_client {
             BOOST_LOG(warning) << "Display helper IPC: ignoring uncorrelated verification result from an older helper protocol.";
             continue;
           }
-          if (!matches_verification_response(frame, expected_request_id)) {
+          if (!matches_response(frame, expected_request_id)) {
             const auto response_id = response_request_id(frame);
             BOOST_LOG(debug) << "Display helper IPC: preserving verification result for request="
                              << (response_id ? std::to_string(*response_id) : std::string {"unknown"});
@@ -544,7 +426,7 @@ namespace platf::display_helper_client {
 
     std::optional<bool> wait_for_refresh_rate_result_locked(
       const SessionPtr &session,
-      std::optional<std::uint64_t> expected_request_id,
+      std::uint64_t expected_request_id,
       const std::function<bool()> &cancellation_predicate
     ) {
       using namespace std::chrono;
@@ -562,11 +444,7 @@ namespace platf::display_helper_client {
               session,
               MsgType::RefreshRateResult,
               [expected_request_id](std::span<const uint8_t> bytes) {
-                if (bytes.size() < 2) {
-                  return false;
-                }
-                const auto response_id = response_request_id(bytes);
-                return expected_request_id ? response_id && *response_id == *expected_request_id : !response_id;
+                return matches_response(bytes, expected_request_id);
               })) {
           if (cancellation_predicate && cancellation_predicate()) {
             return std::nullopt;
@@ -594,15 +472,13 @@ namespace platf::display_helper_client {
         if (msg_type == static_cast<uint8_t>(MsgType::RefreshRateResult)) {
           const std::span<const uint8_t> frame(buffer.data(), bytes_read);
           const auto response_id = response_request_id(frame);
-          const bool matches = bytes_read >= 2 &&
-                               (expected_request_id ? response_id && *response_id == *expected_request_id : !response_id);
-          if (matches) {
+          if (response_id && *response_id == expected_request_id) {
             return buffer[1] != 0;
           }
           if (response_id) {
             buffer_response(session, frame);
           } else {
-            BOOST_LOG(debug) << "Display helper IPC: ignoring uncorrelated legacy refresh-rate result.";
+            BOOST_LOG(debug) << "Display helper IPC: ignoring uncorrelated refresh-rate result.";
           }
           continue;
         }
@@ -682,7 +558,7 @@ namespace platf::display_helper_client {
           if (response_id) {
             buffer_response(session, frame);
           } else {
-            BOOST_LOG(debug) << "Display helper IPC: ignoring uncorrelated legacy SNAPSHOT_CURRENT result.";
+            BOOST_LOG(debug) << "Display helper IPC: ignoring uncorrelated SNAPSHOT_CURRENT result.";
           }
           continue;
         }
@@ -757,7 +633,7 @@ namespace platf::display_helper_client {
     return session;
   }
 
-  // The active session's unique generation is part of every v2 APPLY ticket.
+  // The active session's unique generation is part of every APPLY ticket.
   // Zero denotes no active session. A separate allocator prevents ABA when a
   // transport is retired and recreated rapidly.
   static std::atomic<std::uint64_t> &connection_generation() {
@@ -787,22 +663,6 @@ namespace platf::display_helper_client {
       connection_generation().store(0, std::memory_order_release);
     }
     return retired;
-  }
-
-  // Called under write_mutex then connection_mutex. An unknown or legacy
-  // helper can have exactly one untagged reply in flight. A superseding
-  // control operation must use a new pipe; otherwise that reply can either be
-  // mistaken for the successor's legacy acknowledgement or keep its response
-  // lane blocked until the old operation times out.
-  static SessionPtr retire_untagged_response_session_if_needed_locked() {
-    const auto &session = session_singleton();
-    if (!session ||
-        session->protocol.load(std::memory_order_acquire) == ApplyResponseProtocol::V2 ||
-        !session->untagged_response_pending.exchange(false, std::memory_order_acq_rel)) {
-      return {};
-    }
-    BOOST_LOG(debug) << "Display helper IPC: retiring connection before superseding an untagged response.";
-    return retire_session_locked();
   }
 
   static std::optional<int> &last_log_level_sent() {
@@ -874,38 +734,18 @@ namespace platf::display_helper_client {
   static int remaining_timeout_ms(const std::chrono::steady_clock::time_point &deadline);
 
   // A cancellation/control generation is ordered with the short command
-  // write lease. If the active helper has not yet identified its protocol,
-  // retire it in the same critical section so an untagged legacy reply cannot
-  // cross this control boundary.
+  // write lease.
   static std::optional<std::uint64_t> cancel_or_begin_apply_wait_cancellable(const std::function<bool()> &cancelled) {
-    SessionPtr retired;
-    std::uint64_t generation = 0;
-    {
-      std::unique_lock<std::timed_mutex> write_lock(write_mutex(), std::defer_lock);
-      while (!write_lock.try_lock_for(std::chrono::milliseconds(100))) {
-        if (cancelled && cancelled()) {
-          return std::nullopt;
-        }
-      }
+    std::unique_lock<std::timed_mutex> write_lock(write_mutex(), std::defer_lock);
+    while (!write_lock.try_lock_for(std::chrono::milliseconds(100))) {
       if (cancelled && cancelled()) {
         return std::nullopt;
       }
-      std::unique_lock<std::timed_mutex> connection_lock(connection_mutex(), std::defer_lock);
-      while (!connection_lock.try_lock_for(std::chrono::milliseconds(100))) {
-        if (cancelled && cancelled()) {
-          return std::nullopt;
-        }
-      }
-      if (cancelled && cancelled()) {
-        return std::nullopt;
-      }
-      retired = retire_untagged_response_session_if_needed_locked();
-      generation = apply_wait_generation().fetch_add(1, std::memory_order_acq_rel) + 1;
     }
-    if (retired) {
-      reset_log_level_cache();
+    if (cancelled && cancelled()) {
+      return std::nullopt;
     }
-    return generation;
+    return apply_wait_generation().fetch_add(1, std::memory_order_acq_rel) + 1;
   }
 
   static std::uint64_t cancel_or_begin_apply_wait() {
@@ -1117,32 +957,10 @@ namespace platf::display_helper_client {
       }
     }
 
-    SessionPtr retired;
-    // session_singleton() is owned by connection_mutex(). Acquire the normal
-    // write -> connection order even when no retirement is needed; otherwise
-    // a fast DISARM can race reconnect/reset while inspecting the shared_ptr.
-    std::unique_lock<std::timed_mutex> connection_lock(connection_mutex(), std::defer_lock);
-    while (true) {
-      if (cancelled && cancelled()) {
-        return std::nullopt;
-      }
-      const int remaining = remaining_timeout_ms(deadline);
-      if (remaining <= 0) {
-        return std::nullopt;
-      }
-      if (connection_lock.try_lock_for(std::chrono::milliseconds(std::min(remaining, 100)))) {
-        break;
-      }
-    }
     if ((cancelled && cancelled()) || remaining_timeout_ms(deadline) <= 0) {
       return std::nullopt;
     }
-    retired = retire_untagged_response_session_if_needed_locked();
-    const auto generation = apply_wait_generation().fetch_add(1, std::memory_order_acq_rel) + 1;
-    if (retired) {
-      reset_log_level_cache();
-    }
-    return generation;
+    return apply_wait_generation().fetch_add(1, std::memory_order_acq_rel) + 1;
   }
 
   static bool send_serialized(
@@ -1152,7 +970,6 @@ namespace platf::display_helper_client {
     std::optional<int> send_timeout_override_ms = std::nullopt,
     std::optional<std::uint64_t> expected_apply_generation = std::nullopt,
     std::uint64_t *connection_generation_out = nullptr,
-    bool begins_untagged_response = false,
     const std::function<bool()> &cancelled = {}
   ) {
     if (!session || !session->pipe) {
@@ -1186,17 +1003,7 @@ namespace platf::display_helper_client {
       return false;
     }
 
-    const bool reserve_untagged = begins_untagged_response &&
-                                   session->protocol.load(std::memory_order_acquire) == ApplyResponseProtocol::Unknown;
-    if (reserve_untagged) {
-      // Set this before the write while the control/send ordering lease is
-      // held; a successor cannot slip between the frame and this marker.
-      session->untagged_response_pending.store(true, std::memory_order_release);
-    }
     const bool sent = send_message(*session->pipe, type, payload, send_timeout_override_ms);
-    if (!sent && reserve_untagged) {
-      session->untagged_response_pending.store(false, std::memory_order_release);
-    }
     if (sent && connection_generation_out) {
       *connection_generation_out = session->generation;
     }
@@ -1211,7 +1018,6 @@ namespace platf::display_helper_client {
     std::optional<std::uint64_t> expected_apply_generation = std::nullopt,
     std::optional<int> send_timeout_cap_ms = std::nullopt,
     std::uint64_t *connection_generation_out = nullptr,
-    bool begins_untagged_response = false,
     const std::function<bool()> &cancelled = {},
     bool *write_attempted_out = nullptr
   ) {
@@ -1257,11 +1063,6 @@ namespace platf::display_helper_client {
       return false;
     }
 
-    const bool reserve_untagged = begins_untagged_response &&
-                                  session->protocol.load(std::memory_order_acquire) == ApplyResponseProtocol::Unknown;
-    if (reserve_untagged) {
-      session->untagged_response_pending.store(true, std::memory_order_release);
-    }
     int send_timeout_ms = remaining_timeout_ms(deadline);
     if (send_timeout_cap_ms) {
       send_timeout_ms = std::min(send_timeout_ms, *send_timeout_cap_ms);
@@ -1270,9 +1071,6 @@ namespace platf::display_helper_client {
     const bool sent =
       send_timeout_ms > 0 &&
       send_message(*session->pipe, type, payload, send_timeout_ms);
-    if (!sent && reserve_untagged) {
-      session->untagged_response_pending.store(false, std::memory_order_release);
-    }
     if (sent && connection_generation_out) {
       *connection_generation_out = session->generation;
     }
@@ -1465,12 +1263,13 @@ namespace platf::display_helper_client {
     return false;
   }
 
-  bool uses_v2_response_protocol() {
-    return current_apply_response_protocol(current_session()) == ApplyResponseProtocol::V2;
+  bool has_acknowledged_apply() {
+    const auto session = current_session();
+    return session && session->apply_acknowledged.load(std::memory_order_acquire);
   }
 
   bool send_owned_reactivation(const std::string &device_id, std::function<bool()> cancelled, int timeout_ms) {
-    if (device_id.empty() || !uses_v2_response_protocol()) {
+    if (device_id.empty() || !has_acknowledged_apply()) {
       return false;
     }
     const auto owner = current_session();
@@ -1561,11 +1360,8 @@ namespace platf::display_helper_client {
 
     std::vector<uint8_t> payload;
     try {
-      // The token is deliberately backward-compatible: v2 echoes it in the
-      // ApplyResult and supplies a later verification acknowledgement, while
-      // the legacy helper removes/ignores this metadata and returns its normal
-      // untagged synchronous acknowledgement.  The response, not today's
-      // configured helper preference, selects the live wire protocol.
+      // The helper echoes the token in the ApplyResult and in the later
+      // verification acknowledgement.
       auto apply_json = nlohmann::json::parse(json, nullptr, false);
       if (!apply_json.is_object()) {
         BOOST_LOG(error) << "Display helper IPC: APPLY payload is not a JSON object.";
@@ -1585,8 +1381,7 @@ namespace platf::display_helper_client {
     }
 
     // Hold this session's response reader before sending APPLY. A superseded
-    // v2 verification wait releases it in short slices; a known legacy helper
-    // deliberately keeps its untagged lane serial until the old reply arrives.
+    // verification wait releases it in short slices.
     // Every APPLY now arrives with a synthesized deadline predicate, so the
     // predicate can no longer stand in for "this caller is shutting down": only
     // an explicit shutdown-class caller may collapse to the short IPC caps.
@@ -1607,22 +1402,18 @@ namespace platf::display_helper_client {
       BOOST_LOG(warning) << "Display helper IPC: APPLY aborted - no connection";
       return false;
     }
-    const auto protocol = current_apply_response_protocol(session);
     const auto parsed_request = nlohmann::json::parse(json, nullptr, false);
     const bool reactivation = parsed_request.is_object() && parsed_request.contains("sunshine_reactivate_of");
     if (reactivation) {
       const auto owner = parsed_request.find("sunshine_reactivate_of");
-      if (protocol != ApplyResponseProtocol::V2 || owner == parsed_request.end() || !owner->is_number_unsigned() ||
+      if (!session->apply_acknowledged.load(std::memory_order_acquire) || owner == parsed_request.end() || !owner->is_number_unsigned() ||
           session->configured_apply_id.load(std::memory_order_acquire) != owner->get<std::uint64_t>()) {
         return false;
       }
     }
-    const int protocol_timeout_ms = protocol == ApplyResponseProtocol::Legacy ?
-                                      kLegacyApplyResultTimeoutMs :
-                                      kV2ApplyResultTimeoutMs;
-    const auto protocol_deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(protocol_timeout_ms);
-    const auto reader_deadline = std::min(operation_deadline, protocol_deadline);
+    const auto result_deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(kApplyResultTimeoutMs);
+    const auto reader_deadline = std::min(operation_deadline, result_deadline);
     const auto response_cancelled = [&operation_cancelled, reader_deadline] {
       return operation_cancelled() || std::chrono::steady_clock::now() >= reader_deadline;
     };
@@ -1654,11 +1445,9 @@ namespace platf::display_helper_client {
           *wait_generation,
           send_cap,
           &sent_connection_generation,
-          true,
           response_cancelled)) {
       return false;
     }
-    remember_issued_apply_request_id(request_id);
     if (wait_generation_out) {
       *wait_generation_out = *wait_generation;
     }
@@ -1671,27 +1460,24 @@ namespace platf::display_helper_client {
       if (auto result = wait_for_apply_result_locked(
             session,
             request_id,
-            protocol,
             remaining_response_timeout_ms,
-            [session, wait_generation = *wait_generation, protocol, response_cancelled] {
+            [session, wait_generation = *wait_generation, response_cancelled] {
               return response_cancelled() ||
                      !session_is_current(session) ||
-                     (protocol != ApplyResponseProtocol::Legacy &&
-                      apply_wait_generation().load(std::memory_order_acquire) != wait_generation);
+                     apply_wait_generation().load(std::memory_order_acquire) != wait_generation;
             }
           )) {
-        if (result->success && request_id_out && result->protocol == ApplyResponseProtocol::V2) {
+        if (*result && request_id_out) {
           *request_id_out = request_id;
         }
-        if (result->success && result->protocol == ApplyResponseProtocol::V2 && !reactivation) {
+        if (*result && !reactivation) {
           session->configured_apply_id.store(request_id, std::memory_order_release);
         }
-        return result->success;
+        return *result;
       }
     }
 
-    if (protocol != ApplyResponseProtocol::Legacy &&
-        apply_wait_generation().load(std::memory_order_acquire) != *wait_generation) {
+    if (apply_wait_generation().load(std::memory_order_acquire) != *wait_generation) {
       BOOST_LOG(debug) << "Display helper IPC: APPLY result wait superseded by a newer control command.";
       return false;
     }
@@ -1721,15 +1507,11 @@ namespace platf::display_helper_client {
       BOOST_LOG(warning) << "Display helper IPC: refresh-rate request aborted - no connection";
       return false;
     }
-    const auto protocol = current_apply_response_protocol(session);
-    const bool v2 = protocol == ApplyResponseProtocol::V2;
-    const std::optional<std::uint64_t> request_id = v2 ?
-      std::optional<std::uint64_t> {next_auxiliary_request_id().fetch_add(1, std::memory_order_relaxed)} :
-      std::nullopt;
+    const auto request_id = next_auxiliary_request_id().fetch_add(1, std::memory_order_relaxed);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kRefreshRateResultTimeoutMs);
-    const auto cancelled = [session, wait_generation, v2] {
+    const auto cancelled = [session, wait_generation] {
       return !session_is_current(session) ||
-             (v2 && apply_wait_generation().load(std::memory_order_acquire) != wait_generation);
+             apply_wait_generation().load(std::memory_order_acquire) != wait_generation;
     };
     std::unique_lock<std::timed_mutex> response_lock;
     if (!lock_response_reader_until(session, response_lock, deadline, cancelled)) {
@@ -1737,15 +1519,11 @@ namespace platf::display_helper_client {
     }
 
     std::vector<uint8_t> payload;
-    payload.reserve((v2 ? 20 : 8) + device_id.size());
-    if (v2) {
-      append_u32_le(payload, kV2RefreshRateMagic);
-    }
+    payload.reserve(20 + device_id.size());
+    append_u32_le(payload, kV2RefreshRateMagic);
     append_u32_le(payload, numerator);
     append_u32_le(payload, denominator);
-    if (request_id) {
-      append_u64_le(payload, *request_id);
-    }
+    append_u64_le(payload, request_id);
     payload.insert(payload.end(), device_id.begin(), device_id.end());
 
     if (!send_serialized(
@@ -1753,9 +1531,7 @@ namespace platf::display_helper_client {
           MsgType::RefreshRate,
           payload,
           std::nullopt,
-          wait_generation,
-          nullptr,
-          !v2)) {
+          wait_generation)) {
       return false;
     }
     if (auto result = wait_for_refresh_rate_result_locked(
@@ -1763,7 +1539,6 @@ namespace platf::display_helper_client {
           request_id,
           cancelled
         )) {
-      session->untagged_response_pending.store(false, std::memory_order_release);
       return *result;
     }
 
@@ -1833,7 +1608,6 @@ namespace platf::display_helper_client {
       *wait_generation,
       kSendTimeoutMs,
       nullptr,
-      false,
       operation_cancelled
     );
   }
@@ -1871,7 +1645,6 @@ namespace platf::display_helper_client {
           std::nullopt,
           remaining_timeout_ms(deadline),
           nullptr,
-          false,
           cancelled)) {
         return std::nullopt;
       }
@@ -2028,8 +1801,8 @@ namespace platf::display_helper_client {
     }
     const auto wait_generation = apply_wait_generation().load(std::memory_order_acquire);
     const auto session = connected_session();
-    if (!session || current_apply_response_protocol(session) != ApplyResponseProtocol::V2) {
-      BOOST_LOG(warning) << "Display helper IPC: SNAPSHOT_CURRENT completion wait requires a confirmed v2 helper.";
+    if (!session || !session->apply_acknowledged.load(std::memory_order_acquire)) {
+      BOOST_LOG(warning) << "Display helper IPC: SNAPSHOT_CURRENT completion wait requires an acknowledged APPLY.";
       return false;
     }
     const auto request_id = next_auxiliary_request_id().fetch_add(1, std::memory_order_relaxed);
@@ -2048,7 +1821,7 @@ namespace platf::display_helper_client {
       auto snapshot_json = nlohmann::json::parse(json_payload.empty() ? "{}" : json_payload, nullptr, false);
       if (snapshot_json.is_array()) {
         // The long-standing snapshot API accepts a bare exclusion array. Keep
-        // that wire shape at the public boundary while adding the v2 token in
+        // that wire shape at the public boundary while adding the request token in
         // an object the helper can distinguish from metadata-only requests.
         snapshot_json = nlohmann::json {
           {"exclude_devices", std::move(snapshot_json)},
@@ -2116,7 +1889,6 @@ namespace platf::display_helper_client {
       BOOST_LOG(warning) << "Display helper IPC: bounded SNAPSHOT_CURRENT aborted - no connection";
       return false;
     }
-    const auto protocol = current_apply_response_protocol(session);
     const auto cancelled = [session, wait_generation, operation_cancelled] {
       return operation_cancelled() ||
              !session_is_current(session) ||
@@ -2125,7 +1897,7 @@ namespace platf::display_helper_client {
 
     std::vector<uint8_t> payload;
     std::optional<std::uint64_t> request_id;
-    if (protocol == ApplyResponseProtocol::V2) {
+    if (session->apply_acknowledged.load(std::memory_order_acquire)) {
       request_id = next_auxiliary_request_id().fetch_add(1, std::memory_order_relaxed);
       try {
         auto snapshot_json = nlohmann::json::parse(
@@ -2170,7 +1942,6 @@ namespace platf::display_helper_client {
           wait_generation,
           kSendTimeoutMs,
           nullptr,
-          false,
           cancelled)) {
       return false;
     }
@@ -2216,14 +1987,10 @@ namespace platf::display_helper_client {
     return send_serialized(session, MsgType::Stop, payload);
   }
 
-  bool send_ping(std::optional<bool> stream_owner_active) {
+  bool send_ping() {
     // No logging for ping path to reduce log spam
     const auto session = connected_session();
-    std::vector<uint8_t> payload;
-    if (stream_owner_active.has_value()) {
-      payload.push_back(*stream_owner_active ? 1u : 0u);
-    }
-    return send_serialized(session, MsgType::Ping, payload);
+    return send_serialized(session, MsgType::Ping, {});
   }
 
   bool send_ping_cancellable(
@@ -2251,7 +2018,6 @@ namespace platf::display_helper_client {
       std::nullopt,
       timeout_ms,
       nullptr,
-      false,
       cancellation_predicate);
   }
 
@@ -2282,7 +2048,7 @@ namespace platf::display_helper_client {
       std::unique_lock<std::timed_mutex> reader;
       if (!lock_response_reader_until(session, reader, deadline, stopped)) return std::nullopt;
       if (!send_serialized_within(session, command, payload, deadline, std::nullopt,
-            remaining_timeout_ms(deadline), nullptr, false, stopped, write_attempted_out)) return std::nullopt;
+            remaining_timeout_ms(deadline), nullptr, stopped, write_attempted_out)) return std::nullopt;
       const auto decode = [&](std::span<const std::uint8_t> bytes)
           -> std::optional<display_helper::borrow::result_t> {
         if (bytes.empty() || bytes.front() != static_cast<std::uint8_t>(result_type)) return std::nullopt;

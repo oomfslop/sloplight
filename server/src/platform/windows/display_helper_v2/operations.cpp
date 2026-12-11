@@ -350,7 +350,7 @@ namespace display_helper::v2 {
     }
 
     if (request.settings_only_repair) {
-      // Match v1's best_effort_apply_last_cfg(): the full transaction already
+      // The full transaction already
       // established topology, recovery ownership, and target scope. A repair
       // repeats only SettingsManager; it must not re-enumerate, validate/set
       // topology, or replay position and physical-refresh adjuncts.
@@ -380,7 +380,7 @@ namespace display_helper::v2 {
       return outcome;
     }
 
-    // Match the legacy helper's ordinary APPLY lane: one cheap preflight
+    // Ordinary APPLY does one cheap preflight
     // against the supplied staging topology and no global display-stack
     // recovery. Recovery belongs to REVERT, where a broad topology jog is
     // intentional; doing it here destabilizes DWM immediately before capture.
@@ -683,11 +683,11 @@ namespace display_helper::v2 {
     const auto &topology_contract = exclusive_contract ? exclusive_contract : expected_topology;
 
     // Observe immediately, then confirm the same target 250 ms later. This is
-    // the legacy helper's capture-readiness boundary; sleeping before the first
+    // the capture-readiness boundary; sleeping before the first
     // sample only serialized another quarter second onto every stable start.
     // Verification re-evaluates an explicit exact topology contract, plus the
     // resolved target and requested settings. Ordinary APPLY treats
-    // `sunshine_topology` as a staging/base topology, matching v1, so unrelated
+    // `sunshine_topology` as a staging/base topology, so unrelated
     // paths may be adjusted while a sleeping monitor comes online. Exclusive
     // APPLY supplies its requested singleton as an exact contract.
     const auto matches_requested_state = [&]() {
@@ -1079,8 +1079,7 @@ namespace display_helper::v2 {
     }
 
     // A filtered load can fail because a required monitor is temporarily
-    // absent. Keep the restore pending in that case, matching the legacy
-    // helper's raw golden-file pending check. Explicit exclusions remain an
+    // absent. Keep the restore pending in that case. Explicit exclusions remain an
     // intentional exception and must not keep recovery armed forever.
     const auto available = known_present_devices();
     const auto snapshot_devices = codec::snapshot_device_set(loaded->snapshot);

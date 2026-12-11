@@ -1,8 +1,7 @@
 /**
  * @file tests/unit/test_display_helper_v2_restore_engine.cpp
  * @brief Invariant tests for the display helper v2 restore engine internals
- *        (snapshot codec, filtering rules, golden health) ported from the
- *        battle-tested legacy helper.
+ *        (snapshot codec, filtering rules, golden health).
  */
 #if defined(_WIN32) || defined(SUNSHINE_TEST_PORTABLE_WINDOWS_TYPES)
 
@@ -411,7 +410,7 @@ TEST(DisplayHelperV2GoldenHealth, WarnsOnlyAfterThresholdAndWindow) {
   EXPECT_FALSE(status_storage.exists(status_key));
 }
 
-// --- recovery engine semantics (legacy try_restore_once_if_valid) ---
+// --- recovery engine semantics ---
 
 namespace {
   class EngineClock final : public display_helper::v2::IClock {

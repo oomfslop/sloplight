@@ -10,10 +10,8 @@
 
 /**
  * @file snapshot_codec.h
- * @brief Pure snapshot serialization/parsing/filtering logic shared with the legacy
- *        display helper. The on-disk JSON format and all filtering rules are ported
- *        verbatim from tools/display_settings_helper.cpp so snapshots written by either
- *        engine round-trip through the other.
+ * @brief Pure snapshot serialization/parsing/filtering logic. The on-disk
+ *        JSON format must stay readable for snapshots already saved by older releases.
  */
 namespace display_helper::v2::codec {
   using layout_rotation_map_t = std::map<std::string, int>;
@@ -50,7 +48,7 @@ namespace display_helper::v2::codec {
   bool equal_snapshots_strict(const Snapshot &a, const Snapshot &b);
 
   // Recovery confirms only requested fields: unknown HDR, an omitted primary,
-  // and legacy missing origins are not settings to restore. Modes and topology
+  // and missing origins are not settings to restore. Modes and topology
   // remain exact; an empty saved mode map cannot confirm a recovery.
   bool recovery_snapshot_matches(const Snapshot &current, const Snapshot &requested);
 
@@ -61,7 +59,7 @@ namespace display_helper::v2::codec {
   bool is_virtual_display_device(const display_device::EnumeratedDevice &device);
   bool is_active_display_device(const display_device::EnumeratedDevice &device);
 
-  // --- serialization (legacy on-disk JSON format) ---
+  // --- serialization (on-disk JSON format) ---
   std::string serialize_snapshot(const Snapshot &snap, const layout_rotation_map_t &layout_rotations);
   ParsedSnapshot parse_snapshot_text(const std::string &data);
   bool snapshot_text_has_restore_payload(const std::string &data);

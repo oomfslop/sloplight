@@ -146,7 +146,7 @@ namespace platf::display_helper_client {
   bool send_serialized_within(
     const SessionPtr &, MsgType, const std::vector<std::uint8_t> &payload,
     std::chrono::steady_clock::time_point, std::optional<std::uint64_t>, int,
-    void *, bool, const std::function<bool()> &) {
+    void *, const std::function<bool()> &) {
     ++fake::sends;
     fake::sent_payload = payload;
     return true;

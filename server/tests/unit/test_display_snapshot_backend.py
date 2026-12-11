@@ -26,13 +26,11 @@ def function(source, signature):
 
 def program(root):
     v2 = (root / "src/platform/windows/display_helper_v2/win_display_settings.cpp").read_text()
-    legacy = (root / "tools/display_settings_helper.cpp").read_text()
     adapters = "\n".join(function(v2, signature) for signature in [
         "bool WinDisplaySettings::apply_snapshot_settings(const Snapshot &snapshot)",
         "bool WinDisplaySettings::apply_snapshot_hdr_states(const Snapshot &snapshot)",
         "bool WinDisplaySettings::apply_snapshot_with_layouts(const Snapshot &snapshot, const codec::layout_rotation_map_t *layout_rotations)",
     ])
-    legacy_adapter = function(legacy, "bool apply_snapshot(const display_device::DisplaySettingsSnapshot &snap, const layout_rotation_map_t *layout_rotations = nullptr)")
     return r'''
 #include <algorithm>
 #include <atomic>
@@ -129,69 +127,56 @@ struct WinDisplaySettings {
   bool apply_snapshot_with_layouts(const Snapshot &, const layout_rotation_map_t *);
 };
 ADAPTERS
-struct Legacy {
-  std::shared_ptr<Device> m_dd = std::make_shared<Device>();
-  bool initialized = true;
-  bool ensure_initialized() { return initialized; }
-  bool apply_layout_rotations(const layout_rotation_map_t &) { return m_dd->rotate(); }
-LEGACY
-};
 int main() {
   int cases = 0;
   const layout_rotation_map_t rotations {{"A", 90}};
-  for (const bool legacy : {false, true}) {
-    auto apply = [&](Device &device, const Snapshot &snapshot, bool rotate = true, bool initialized = true) {
-      auto shared = std::shared_ptr<Device>(&device, [](Device *) {});
-      if (legacy) {
-        Legacy adapter {shared, initialized};
-        return adapter.apply_snapshot(snapshot, rotate ? &rotations : nullptr);
-      }
-      WinDisplaySettings adapter {shared, initialized};
-      return adapter.apply_snapshot_with_layouts(snapshot, rotate ? &rotations : nullptr);
-    };
-    for (const bool rotate : {false, true}) {
-      Device device;
-      Snapshot snapshot;
-      assert(apply(device, snapshot, rotate));
-      auto expected = std::vector<std::string> {"topology", "modes", "primary", "origin:A", "origin:B"};
-      if (rotate) expected.push_back("rotation");
-      expected.insert(expected.end(), {"hdr", "hdr-readback"});
-      assert(device.calls == expected);
-      assert(device.hdr == snapshot.m_hdr_states);
-      ++cases;
-    }
-    for (const auto &failure : {"topology", "modes", "primary", "origin:A", "origin:B", "rotation", "hdr", "hdr-readback"}) {
-      Device device;
-      device.failed = failure;
-      assert(!apply(device, Snapshot {}));
-      assert(device.calls.back() == failure);
-      ++cases;
-    }
-    for (const auto &thrown : {"topology", "modes", "primary", "origin:A", "rotation", "hdr", "hdr-readback"}) {
-      Device device;
-      device.thrown = thrown;
-      assert(!apply(device, Snapshot {}));
-      assert(device.calls.back() == thrown);
-      ++cases;
-    }
-    Device ineffective;
-    ineffective.ignore_hdr = true;
-    assert(!apply(ineffective, Snapshot {}));
-    ++cases;
-    Device uninitialized;
-    assert(!apply(uninitialized, Snapshot {}, true, false));
-    assert(uninitialized.calls.empty());
-    ++cases;
-    Snapshot unknown;
-    unknown.m_hdr_states = {{"A", std::nullopt}};
-    Device no_color;
-    assert(apply(no_color, unknown));
-    assert(no_color.calls.back() == "rotation");
+  auto apply = [&](Device &device, const Snapshot &snapshot, bool rotate = true, bool initialized = true) {
+    auto shared = std::shared_ptr<Device>(&device, [](Device *) {});
+    WinDisplaySettings adapter {shared, initialized};
+    return adapter.apply_snapshot_with_layouts(snapshot, rotate ? &rotations : nullptr);
+  };
+  for (const bool rotate : {false, true}) {
+    Device device;
+    Snapshot snapshot;
+    assert(apply(device, snapshot, rotate));
+    auto expected = std::vector<std::string> {"topology", "modes", "primary", "origin:A", "origin:B"};
+    if (rotate) expected.push_back("rotation");
+    expected.insert(expected.end(), {"hdr", "hdr-readback"});
+    assert(device.calls == expected);
+    assert(device.hdr == snapshot.m_hdr_states);
     ++cases;
   }
+  for (const auto &failure : {"topology", "modes", "primary", "origin:A", "origin:B", "rotation", "hdr", "hdr-readback"}) {
+    Device device;
+    device.failed = failure;
+    assert(!apply(device, Snapshot {}));
+    assert(device.calls.back() == failure);
+    ++cases;
+  }
+  for (const auto &thrown : {"topology", "modes", "primary", "origin:A", "rotation", "hdr", "hdr-readback"}) {
+    Device device;
+    device.thrown = thrown;
+    assert(!apply(device, Snapshot {}));
+    assert(device.calls.back() == thrown);
+    ++cases;
+  }
+  Device ineffective;
+  ineffective.ignore_hdr = true;
+  assert(!apply(ineffective, Snapshot {}));
+  ++cases;
+  Device uninitialized;
+  assert(!apply(uninitialized, Snapshot {}, true, false));
+  assert(uninitialized.calls.empty());
+  ++cases;
+  Snapshot unknown;
+  unknown.m_hdr_states = {{"A", std::nullopt}};
+  Device no_color;
+  assert(apply(no_color, unknown));
+  assert(no_color.calls.back() == "rotation");
+  ++cases;
   std::cout << cases << " recording-controller adapter cases passed\n";
 }
-'''.replace("ADAPTERS", adapters).replace("LEGACY", legacy_adapter)
+'''.replace("ADAPTERS", adapters)
 
 
 def main():

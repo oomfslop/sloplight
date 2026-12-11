@@ -1,6 +1,6 @@
 /**
  * @file src/platform/windows/display_restore_policy.h
- * @brief Load host restore policy for either standalone display helper engine.
+ * @brief Load host restore policy for the standalone display helper.
  */
 #pragma once
 

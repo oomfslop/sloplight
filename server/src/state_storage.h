@@ -129,13 +129,6 @@ namespace statefile {
    */
   std::vector<std::string> load_virtual_display_devices();
 
-  /**
-   * @brief Persist the selected display helper engine ("legacy" or "v2") to
-   *        vibeshine_state.json so the boot --restore scheduled task runs the
-   *        same engine that armed it.
-   */
-  void save_display_helper_engine(const std::string &engine);
-
   /** Persist the resolved golden restore preference for standalone boot recovery. */
   void save_display_restore_preference(bool always_restore_from_golden);
 

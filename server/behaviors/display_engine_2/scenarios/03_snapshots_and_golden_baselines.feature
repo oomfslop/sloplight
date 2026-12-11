@@ -75,14 +75,7 @@ Feature: Display engine v2 snapshots and golden baselines
       But an empty object-wrapped exclusion list or an empty managed-virtual list alone does not stop discovery
       And the selected document's two parsed lists are merged, empty identities are omitted, repeated identities coalesce for filtering, and later roots are not merged
 
-  Rule: Shared persisted state retains helper-engine selection, exclusions, and recent managed virtual identities exactly
-
-    Scenario: Persisting the selected display-helper engine writes only a changed non-empty value
-      Given shared state is safe to update
-      When a non-empty helper-engine value differs from root.display_helper_engine
-      Then a successful replacement stores that value while retaining other readable compatible state
-      But an empty value or unchanged value does not rewrite the document
-      And an unsafe prior-state read or failed replacement provides no persistence success guarantee
+  Rule: Shared persisted state retains exclusions and recent managed virtual identities exactly
 
     Scenario: Saving snapshot exclusions replaces the persisted list with non-empty supplied entries
       Given the supplied exclusion list contains non-empty identities, empty identities, or repeated identities

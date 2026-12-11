@@ -499,7 +499,7 @@ TEST(DisplayHelperV2Heartbeat, TriggersTimeoutWhenArmed) {
 
   monitor.arm();
   clock.advance(std::chrono::seconds(31));
-  // v1 waits through an optional start window, a missed-ping window, and a
+  // The monitor waits through an optional start window, a missed-ping window, and a
   // reconnection grace window before it restores a display.
   EXPECT_FALSE(monitor.check_timeout());
   clock.advance(std::chrono::seconds(119));
@@ -704,7 +704,7 @@ TEST(DisplayHelperV2StateMachine, RecentApplyWithRestoreDisabledUsesNormalDiscon
     harness.cancellation.current_generation(),
   });
 
-  // v1 only keeps a broken recent APPLY alive for settling when the session
+  // Only keep a broken recent APPLY alive for settling when the session
   // opted into restore-on-disconnect.  Policy=false must not issue the extra
   // 250/750ms modesets after its pipe disappears.
   EXPECT_FALSE(harness.state_machine.should_defer_disconnect_recovery());
@@ -744,7 +744,7 @@ TEST(DisplayHelperV2StateMachine, RecentDisconnectVerifiesBeforeEachBoundedSettl
   EXPECT_EQ(harness.dispatcher.verification_dispatch_count, 1);
   EXPECT_EQ(harness.dispatcher.verification_delay, std::chrono::milliseconds(250));
 
-  // v1 checks the live topology first. Only a failed check repairs it, and
+  // Settlement checks the live topology first. Only a failed check repairs it, and
   // that repair is immediate rather than another delayed blind modeset.
   harness.dispatcher.verification_completion(false);
   harness.drain_messages();
@@ -1169,7 +1169,6 @@ TEST(DisplayHelperV2StateMachine, VirtualHdrStateFailureFallsBackOnceToSdrAndVer
   request.hdr_blank = true;
   request.prefer_golden_first = true;
   request.restore_on_disconnect = false;
-  request.omit_final_initial_hdr_reapply = true;
   request.virtual_layout = "extended";
   request.snapshot_exclusions = std::vector<std::string> {"virtual"};
   request.request_id = 42;
@@ -1206,7 +1205,6 @@ TEST(DisplayHelperV2StateMachine, VirtualHdrStateFailureFallsBackOnceToSdrAndVer
   EXPECT_EQ(harness.dispatcher.apply_request.hdr_blank, original_request.hdr_blank);
   EXPECT_EQ(harness.dispatcher.apply_request.prefer_golden_first, original_request.prefer_golden_first);
   EXPECT_EQ(harness.dispatcher.apply_request.restore_on_disconnect, original_request.restore_on_disconnect);
-  EXPECT_EQ(harness.dispatcher.apply_request.omit_final_initial_hdr_reapply, original_request.omit_final_initial_hdr_reapply);
   EXPECT_EQ(harness.dispatcher.apply_request.virtual_layout, original_request.virtual_layout);
   EXPECT_EQ(harness.dispatcher.apply_request.snapshot_exclusions, original_request.snapshot_exclusions);
   EXPECT_EQ(harness.dispatcher.apply_request.request_id, original_request.request_id);

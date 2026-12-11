@@ -277,7 +277,7 @@ Feature: Display engine v2 applies and verifies display topology and configurati
       When the engine verifies the completed display change
       Then its targeted mode and HDR queries must find the required observations in that scope
       And it verifies every requested resolution, refresh, and HDR property there
-      But it does not add a separate primary-display query beyond SettingsManager, matching the v1 capture gate
+      But it does not add a separate primary-display query beyond SettingsManager
 
     Scenario: A repeated configuration mismatch fails verification
       Given an Apply request requires a resolution, refresh rate, or HDR state

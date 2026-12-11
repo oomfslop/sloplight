@@ -12,7 +12,7 @@ namespace display_helper::v2 {
     std::filesystem::path golden;
   };
 
-  /// Runtime filesystem adapter retaining the legacy public storage shape.
+  /// Runtime filesystem adapter.
   class FileSnapshotStorage final : public ISnapshotStorage {
   public:
     explicit FileSnapshotStorage(SnapshotPaths paths);

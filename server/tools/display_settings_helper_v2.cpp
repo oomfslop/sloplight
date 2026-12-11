@@ -1,7 +1,6 @@
 /**
  * @file tools/display_settings_helper_v2.cpp
- * @brief Display helper v2 engine: modern FSM-based engine with the legacy
- *        helper's battle-tested restore semantics.
+ * @brief Entry point and IPC loop of sunshine_display_helper.exe.
  */
 #ifdef _WIN32
 
@@ -366,12 +365,6 @@ namespace {
           out_request.request_id = j["sunshine_apply_id"].get<std::uint64_t>();
           j.erase("sunshine_apply_id");
         }
-        if (j.contains("sunshine_omit_final_initial_hdr_reapply")) {
-          out_request.omit_final_initial_hdr_reapply =
-            j["sunshine_omit_final_initial_hdr_reapply"].is_boolean() &&
-            j["sunshine_omit_final_initial_hdr_reapply"].get<bool>();
-          j.erase("sunshine_omit_final_initial_hdr_reapply");
-        }
         if (j.contains("sunshine_reactivate_of")) {
           out_request.reactivation_of = j.at("sunshine_reactivate_of").get<std::uint64_t>();
           j.erase("sunshine_reactivate_of");
@@ -569,7 +562,7 @@ namespace {
   };
 
   /// Validate a snapshot file found in a search root; remove it when it has no
-  /// usable restore payload (legacy validate_session_snapshot).
+  /// usable restore payload.
   bool validate_snapshot_file(const std::filesystem::path &path, const char *label) {
     display_helper::v2::AtomicFileTextStorage files;
     const auto text = files.read(path.string());
@@ -625,7 +618,7 @@ namespace {
   }
 }  // namespace
 
-int run_v2_helper(int argc, char *argv[]) {
+int main(int argc, char *argv[]) {
   display_helper::borrow::helper_process().store(true, std::memory_order_release);
   bool restore_mode = false;
   std::optional<int> log_level_override;
@@ -743,7 +736,7 @@ int run_v2_helper(int argc, char *argv[]) {
 
   std::atomic<bool> running {true};
 
-  // Adopt snapshots written by other contexts (SYSTEM vs user) or the legacy engine.
+  // Adopt snapshots written by other contexts (SYSTEM vs user) or older releases.
   adopt_snapshots_from_search_roots(search_roots, paths.current, paths.previous);
 
   // A payload-less golden file (e.g. a crash-truncated overwrite) makes the
@@ -922,8 +915,7 @@ int run_v2_helper(int argc, char *argv[]) {
       // APPLY/REVERT/DISARM or refresh command arriving from the pipe. Give a
       // contiguous replacement-intent prefix priority so the state machine can
       // coalesce it behind the active mutation fence before that completion
-      // decides what to run next. This is v2 mailbox ownership, not v1's
-      // background-worker mutex choreography.
+      // decides what to run next.
       std::deque<display_helper::v2::Message> controls;
       // Do not cross a normal IPC ingress frame such as SNAPSHOT_CURRENT: its
       // pipe order is a baseline-capture contract. Only a contiguous control
@@ -1022,7 +1014,7 @@ int run_v2_helper(int argc, char *argv[]) {
     const auto epoch = connection_epoch.fetch_add(1, std::memory_order_acq_rel) + 1;
     heartbeat_disconnect_epoch.store(0, std::memory_order_release);
     client_connected.store(true, std::memory_order_release);
-    // Match v1's per-connection watchdog lifecycle. This only resets
+    // The watchdog lifecycle is per-connection. This only resets
     // liveness timing; recovery remains owned by the state machine's lease.
     heartbeat.arm();
     response_pipe.bind(async_pipe, epoch);
@@ -1156,7 +1148,7 @@ int run_v2_helper(int argc, char *argv[]) {
           break;
         case MsgType::Ping:
           // Heartbeat liveness is time-sensitive rather than an ordered display
-          // mutation. Record it at the pipe boundary (as v1 did) so a busy
+          // mutation. Record it at the pipe boundary so a busy
           // FSM queue cannot turn an already received ping into a false
           // recovery. HeartbeatMonitor serializes this with the timer loop.
           heartbeat.record_ping();
@@ -1246,7 +1238,7 @@ int run_v2_helper(int argc, char *argv[]) {
         }
         // Sunshine disconnected or crashed. Arm the autonomous restore now (the
         // FSM applies a 5s grace and the restore-on-disconnect policy; a fast
-        // reconnect supersedes it via DISARM/APPLY like the legacy engine), but
+        // reconnect supersedes it via DISARM/APPLY), but
         // only when this helper actually changed something or a restore is
         // already being worked on.
         if (state_machine.begin_transient_disconnect_settlement()) {

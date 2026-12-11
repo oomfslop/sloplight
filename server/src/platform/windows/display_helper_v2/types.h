@@ -132,10 +132,7 @@ namespace display_helper::v2 {
     /// When false, a broken Sunshine connection must not autonomously restore
     /// (stream is intentionally pause-retained).
     bool restore_on_disconnect = true;
-    /// Legacy wire field retained while mixed v1/v2 clients are supported.
-    /// The bounded v2 Apply transaction has no final delayed HDR reapply.
-    bool omit_final_initial_hdr_reapply = false;
-    /// Internal v1-style repair lane. The state machine sets this only on a
+    /// Internal repair lane. The state machine sets this only on a
     /// copy after a completed full Apply; wire parsing never enables it.
     bool settings_only_repair = false;
     /// Wire requests name the verified APPLY they intend to reactivate. Only

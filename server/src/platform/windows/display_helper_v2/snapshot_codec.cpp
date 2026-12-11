@@ -27,7 +27,6 @@ namespace display_helper::v2::codec {
       return out;
     }
 
-    // Parsing helpers ported verbatim from the legacy helper.
     std::string find_str_section(const std::string &data, const std::string &key) {
       auto p = data.find("\"" + key + "\"");
       if (p == std::string::npos) {

@@ -35,10 +35,6 @@ Feature: Display engine v2 configuration and mode policy
         | HDR request override    | force_on                    | force on                     |
         | HDR request override    | force_off                   | force off                    |
         | HDR request override    | an unrecognized value       | automatic                    |
-        | helper engine           | v2                          | v2                           |
-        | helper engine           | legacy                      | legacy                       |
-        | helper engine           | auto                        | automatic                    |
-        | helper engine           | an unrecognized value       | automatic                    |
         | virtual-display mode    | disabled                    | disabled                     |
         | virtual-display mode    | per_client                  | per client                   |
         | virtual-display mode    | shared                      | shared                       |
@@ -68,7 +64,6 @@ Feature: Display engine v2 configuration and mode policy
         | revert delay                             | 3 seconds                  |
         | revert on disconnect                     | disabled                   |
         | always restore from golden               | enabled                    |
-        | helper engine                            | automatic                  |
         | restore hotkey                           | disabled                   |
         | restore hotkey modifiers on Windows      | Control plus Alt plus Shift |
         | selected virtual-display backend         | Sunshine driver            |
@@ -168,7 +163,6 @@ Feature: Display engine v2 configuration and mode policy
         | dd_config_revert_on_disconnect           |
         | dd_paused_virtual_display_timeout_secs   |
         | dd_always_restore_from_golden            |
-        | dd_display_helper_engine                 |
         | dd_snapshot_exclude_devices              |
         | dd_snapshot_restore_hotkey               |
         | dd_snapshot_restore_hotkey_modifiers     |

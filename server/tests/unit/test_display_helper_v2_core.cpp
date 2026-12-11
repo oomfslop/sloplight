@@ -723,7 +723,7 @@ TEST(DisplayHelperV2ApplyOperation, ResolvesImplicitPrimaryFromPreflightPlan) {
   display_helper::v2::ApplyRequest request;
   display_device::SingleDisplayConfiguration config;
   config.m_device_prep = display_device::SingleDisplayConfiguration::DevicePreparation::EnsureActive;
-  request.configuration = config;  // v1 resolves the original primary for this form.
+  request.configuration = config;  // resolves the original primary for this form.
   request.topology = display_device::ActiveTopology {{"PRIMARY_B"}};
 
   display_helper::v2::CancellationSource source;

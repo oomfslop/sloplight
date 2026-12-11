@@ -25,12 +25,6 @@ Feature: Display engine v2 clean-room public contract and defaults
         | cancelled     |
         | gave-up       |
 
-    Scenario: Compatibility selection is learned from the live reply, not presumed
-      Given a helper's response compatibility is unknown at the start of a live session
-      When the session receives an attributable apply response
-      Then Sunshine uses the observed compatible response form for later compatible requests
-      And it never lets an untagged legacy reply satisfy successor work
-
   Rule: Default timing profiles may be tuned only with equivalent safety
 
     Scenario Outline: A tunable default retains its externally visible safety invariant
@@ -45,7 +39,6 @@ Feature: Display engine v2 clean-room public contract and defaults
         | ordinary control connection: 2 seconds      | connected or unavailable by the caller deadline      | unavailable work does not claim current-session ownership      |
         | ordinary control send: 5 seconds            | dispatched or unavailable by the caller deadline     | a cancelled send cannot later publish success                  |
         | shutdown control connection or send: 500 milliseconds | dispatched or unavailable promptly          | teardown cannot wait indefinitely or extend old ownership      |
-        | legacy Apply result: 5 seconds              | Apply result or unsuccessful result                  | an untagged late reply never satisfies successor work          |
         | Refresh Rate connection and result: 600 milliseconds and 12 seconds | result or unsuccessful result | result remains attributable to the requested display and current request |
         | Snapshot Current stage: 3 seconds           | result, dispatch-only compatibility, or failure      | snapshot work cannot consume all later Apply budget            |
         | stale-result retirement: 250 milliseconds   | prior authority is retired promptly                  | a late result cannot satisfy later work                        |
@@ -108,7 +101,6 @@ Feature: Display engine v2 clean-room public contract and defaults
         | one ordinary reinitialization or synchronous capture-open invocation | two attempts | that invocation opens or returns failure to its enclosing cycle |
         | one recent-Apply reinitialization or synchronous capture-open invocation | five attempts | that invocation returns to its enclosing cycle without a sixth attempt |
         | recognized result-frame retention        | 32 frames per live connection      | oldest retained frame is evicted even when a newer recognized frame is malformed or unattributable |
-        | process-global successfully sent Apply identity history | 64 identifiers            | oldest identity loses unknown-protocol stale classification evidence |
 
     Scenario Outline: A fixed policy constant preserves its observable meaning
       Given a clean-room implementation represents <policy>

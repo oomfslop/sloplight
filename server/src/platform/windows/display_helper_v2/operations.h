@@ -75,7 +75,7 @@ namespace display_helper::v2 {
     bool durable_recovery_armed = false;
     /// The worker already attempted the durable boundary. A failed attempt is
     /// not retried synchronously by the state machine or a settings-only
-    /// repair, matching v1's single best-effort task registration.
+    /// repair.
     bool durable_recovery_attempted = false;
     /// True once SettingsManager may have retained transaction state. Recovery
     /// or an explicit RESET must discard it before an unrelated later session.
@@ -101,7 +101,7 @@ namespace display_helper::v2 {
 
   /**
    * @brief Shared restore-engine state set by command handlers and consumed by the
-   *        recovery operation (mirrors the legacy ServiceState flags).
+   *        recovery operation.
    */
   class RestoreState {
   public:
@@ -202,8 +202,7 @@ namespace display_helper::v2 {
   };
 
   /**
-   * @brief One restore attempt over the snapshot chain, ported from the legacy
-   *        helper's try_restore_once_if_valid: golden-first strategy with usable
+   * @brief One restore attempt over the snapshot chain: golden-first strategy with usable
    *        session fallbacks, prefer-golden-when-current-missing, stable-read +
    *        quiet-period confirmation, and current->previous promotion on success.
    *        Returns success only when the restore was CONFIRMED on screen.

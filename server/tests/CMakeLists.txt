@@ -702,7 +702,6 @@ if(EXISTS "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/control_client.cpp")
 endif()
 
 sunshine_register_component(NAME test_component_color_profile_policy TEST_SOURCE unit/test_color_profile_policy.cpp)
-sunshine_register_component(NAME test_component_legacy_restore_event_policy TEST_SOURCE unit/test_legacy_restore_event_policy.cpp)
 sunshine_register_component(NAME test_component_recovery_status_policy TEST_SOURCE unit/test_recovery_status_policy.cpp)
 sunshine_register_component(NAME test_component_wake_recovery_cleanup_policy
     TEST_SOURCE unit/platform/windows/test_wake_recovery_cleanup_policy.cpp)
@@ -958,7 +957,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             DEPENDS unit/test_display_restore_policy.py
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/state_storage.cpp"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/tools/display_helper_paths.h"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}/tools/display_settings_helper.cpp"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/tools/display_settings_helper_v2.cpp"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config.cpp"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_integration.cpp"
@@ -978,11 +976,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_display_restore_policy.py"
                 --binary "$<TARGET_FILE:test_component_display_restore_policy>")
         set_tests_properties(test_component_display_restore_policy PROPERTIES LABELS "component")
-        add_test(NAME test_component_legacy_boot_primary_restore
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_legacy_boot_primary_restore.py"
-                --repo "${SUNSHINE_TEST_REPOSITORY_ROOT}" --compiler "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_legacy_boot_primary_restore PROPERTIES LABELS "component")
         add_test(NAME test_component_display_snapshot_backend
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_display_snapshot_backend.py"
@@ -1004,17 +997,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_recovery_status_integration.py"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
         set_tests_properties(test_component_recovery_status_integration PROPERTIES LABELS "component")
-        add_test(NAME test_component_recovery_status_legacy_protocol
+        add_test(NAME test_component_recovery_status_protocol
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_recovery_status_legacy_protocol.py"
+                "${CMAKE_CURRENT_LIST_DIR}/unit/test_recovery_status_protocol.py"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}"
                 --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>")
-        set_tests_properties(test_component_recovery_status_legacy_protocol PROPERTIES LABELS "component")
-        add_test(NAME test_component_recovery_status_legacy_lifecycle
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_recovery_status_legacy_lifecycle.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_recovery_status_legacy_lifecycle PROPERTIES LABELS "component")
+        set_tests_properties(test_component_recovery_status_protocol PROPERTIES LABELS "component")
         add_test(NAME test_component_recovery_status_liveness
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_recovery_status_liveness.py"

@@ -9,7 +9,7 @@
 
 /**
  * @file golden_health.h
- * @brief Golden-restore health tracking ported verbatim from the legacy display helper.
+ * @brief Golden-restore health tracking for the saved golden snapshot.
  *
  * Tracks unresolved golden restore requests in display_golden_restore_status.json and
  * only warns that the saved snapshot may be out of date after repeated failures persist

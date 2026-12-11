@@ -223,14 +223,7 @@ namespace config {
       bool remove_virtual_display_after_restore;  ///< Remove captured virtual displays after confirmed final restore (Windows only).
       bool config_revert_on_disconnect;  ///< Specify whether to revert display configuration on client disconnect.
       int paused_virtual_display_timeout_secs;  ///< Optional delay before virtual display cleanup while stream is paused (0 keeps alive).
-      enum class helper_engine_e : int {
-        automatic,  ///< v2 engine on pre-release builds, legacy engine on stable releases.
-        v2,  ///< Always use the v2 state-machine engine.
-        legacy  ///< Always use the legacy engine.
-      };
-
       bool always_restore_from_golden;  ///< When true, prefer golden snapshot over session snapshots during restore (reduces stuck virtual screens).
-      helper_engine_e display_helper_engine;  ///< Which display helper engine to run.
       int snapshot_restore_hotkey;  ///< Virtual-key code for restore hotkey (0 disables).
       std::uint32_t snapshot_restore_hotkey_modifiers;  ///< Modifier flags for the restore hotkey.
       int end_stream_hotkey;  ///< Optional host end-all-streams virtual key (0 disables).

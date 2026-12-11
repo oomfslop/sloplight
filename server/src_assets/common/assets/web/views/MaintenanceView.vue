@@ -50,7 +50,6 @@ interface GoldenStatus {
   session_current_exists?: boolean;
   session_previous_exists?: boolean;
   restore_task_state?: 'enabled' | 'disabled' | 'missing' | 'unavailable';
-  helper_engine?: 'legacy' | 'v2';
   exists?: boolean;
   snapshot_version?: number | null;
   latest_snapshot_version?: number;
@@ -135,7 +134,6 @@ const sessionRecoveryDetail = computed(() => {
         : 'troubleshooting.dd_recovery_absent',
     ),
     task: t(`troubleshooting.dd_restore_task_${status.restore_task_state}`),
-    engine: status.helper_engine === 'legacy' ? 'v1' : 'v2',
   });
 });
 const browserSessions = ref<BrowserSession[]>([]);

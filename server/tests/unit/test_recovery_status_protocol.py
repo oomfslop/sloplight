@@ -1,4 +1,4 @@
-"""Execute recovery-status protocol fragments directly from both helpers.
+"""Execute recovery-status protocol fragments directly from the helper.
 
 This harness extracts production enums, JSON parsers, IPC branches, and the
 v2 result callback. It uses deterministic pipe/queue/thread collaborators at
@@ -18,7 +18,6 @@ parser.add_argument("compiler")
 parser.add_argument("--json-include", type=pathlib.Path, default=os.environ.get("NLOHMANN_JSON_INCLUDE_DIR"))
 args = parser.parse_args()
 root = args.repository_root.resolve()
-legacy = (root / "tools/display_settings_helper.cpp").read_text()
 v2 = (root / "tools/display_settings_helper_v2.cpp").read_text()
 
 
@@ -63,18 +62,11 @@ def declaration(source, marker):
     return source[start:end]
 
 
-legacy_enum = declaration(legacy, "enum class MsgType")
 v2_enum = declaration(v2, "enum class MsgType")
-legacy_read = function(legacy, "std::optional<std::uint64_t> read_u64_le(")
-legacy_append = function(legacy, "void append_u64_le(")
-legacy_send = function(legacy, "inline void send_framed_content(")
-legacy_json_type = declaration(legacy, "struct RevertOptions")
-legacy_json_parser = function(legacy, "RevertOptions parse_revert_payload(")
 v2_read = function(v2, "std::optional<std::uint64_t> read_u64_le(")
 v2_append = function(v2, "void append_u64_le(")
 v2_json_parser = function(v2, "void parse_revert_payload(")
 v2_status_case = block_after(v2, "case MsgType::RecoveryStatus:")
-legacy_status_branch = block_after(legacy, "if (type == MsgType::RecoveryStatus)")
 v2_result_callback = block_after(v2, "[&response_pipe](std::uint64_t ticket, display_helper::v2::RecoveryStatus status,")
 
 
@@ -94,47 +86,6 @@ program = r'''
 #include <nlohmann/json.hpp>
 #include "src/platform/windows/recovery_status.h"
 #include "src/platform/windows/display_helper_borrow_protocol.h"
-
-namespace platf::dxgi {
-  struct AsyncNamedPipe {
-    std::vector<std::uint8_t> frame;
-    bool *require_joined_before_send = nullptr;
-    void send(const std::vector<std::uint8_t> &bytes) {
-      if (require_joined_before_send) assert(*require_joined_before_send);
-      frame = bytes;
-    }
-  };
-}
-
-namespace legacy {
-  using std::uint8_t;
-''' + legacy_enum + ";\n" + legacy_read + "\n" + legacy_append + "\n" + legacy_send + "\n" + legacy_json_type + ";\n" + legacy_json_parser + r'''
-  using display_helper::recovery_status::status;
-  struct Joiner {
-    bool can_join = true;
-    unsigned joins = 0;
-    std::function<void()> on_join;
-    bool joinable() const { return can_join; }
-    void join() { ++joins; can_join = false; if (on_join) on_join(); }
-  };
-  struct ServiceState {
-    display_helper::recovery_status::policy recovery_status;
-    std::mutex recovery_status_mutex;
-    std::atomic<std::uint64_t> restore_cancel_generation {9};
-    std::atomic<bool> restore_poll_active {false}, restore_stage_running {false};
-    std::mutex command_queue_mutex;
-    std::deque<int> command_queue;
-    Joiner restore_poll_thread;
-    std::uint64_t epoch = 3;
-    unsigned liveness_pings = 0;
-    std::uint64_t current_connection_epoch() const { return epoch; }
-    void record_recovery_status_liveness_ping() { ++liveness_pings; }
-  };
-  void run_status_request(ServiceState &state, platf::dxgi::AsyncNamedPipe &async_pipe,
-                          MsgType type, std::span<const std::uint8_t> payload, std::uint64_t worker_epoch) {
-''' + legacy_status_branch + r'''
-  }
-}
 
 namespace display_helper::v2 {
 ''' + v2_enum + ";\n" + v2_read + "\n" + v2_append + r'''
@@ -185,8 +136,6 @@ static std::vector<std::uint8_t> ticket_bytes(std::uint64_t ticket, std::uint8_t
 }
 
 static void test_wire_enums_are_the_production_values() {
-  static_assert(static_cast<std::uint8_t>(legacy::MsgType::RecoveryStatus) == 15);
-  static_assert(static_cast<std::uint8_t>(legacy::MsgType::RecoveryStatusResult) == 16);
   static_assert(static_cast<std::uint8_t>(v2::MsgType::RecoveryStatus) == 15);
   static_assert(static_cast<std::uint8_t>(v2::MsgType::RecoveryStatusResult) == 16);
 }
@@ -194,15 +143,12 @@ static void test_wire_enums_are_the_production_values() {
 static void test_ticket_parsers_accept_unsigned_ticket_and_reject_signed_ticket() {
   const std::string valid = R"({"sunshine_restore_ticket":77})";
   const auto bytes = std::span(reinterpret_cast<const std::uint8_t *>(valid.data()), valid.size());
-  const auto legacy_options = legacy::parse_revert_payload(bytes);
-  assert(legacy_options.restore_ticket == 77);
   v2::RevertCommand command;
   v2::parse_revert_payload(bytes, command);
   assert(command.restore_ticket == 77);
 
   const std::string signed_value = R"({"sunshine_restore_ticket":-1})";
   const auto signed_bytes = std::span(reinterpret_cast<const std::uint8_t *>(signed_value.data()), signed_value.size());
-  assert(legacy::parse_revert_payload(signed_bytes).restore_ticket == 0);
   v2::RevertCommand signed_command;
   v2::parse_revert_payload(signed_bytes, signed_command);
   assert(signed_command.restore_ticket == 0);
@@ -224,43 +170,6 @@ static void test_v2_status_request_decoder_emits_real_command_values() {
   assert(queue.commands.back().ticket == 0 && !queue.commands.back().park);
 }
 
-static void test_legacy_status_branch_queries_joins_and_serializes() {
-  using namespace display_helper::recovery_status;
-  legacy::ServiceState state;
-  state.recovery_status.begin(77, 9, 3);
-  assert(state.recovery_status.observe_event() == 1);
-  assert(state.recovery_status.publish(status::failed, 77, 9, 3));
-  bool joined_before_send = false;
-  state.restore_poll_thread.on_join = [&] { joined_before_send = true; };
-  platf::dxgi::AsyncNamedPipe pipe;
-  pipe.require_joined_before_send = &joined_before_send;
-  const auto request = ticket_bytes(77, 1);
-  legacy::run_status_request(state, pipe, legacy::MsgType::RecoveryStatus, request, 3);
-  assert(state.restore_poll_thread.joins == 1 && joined_before_send);
-  assert(state.liveness_pings == 1 && state.recovery_status.parked());
-  assert(pipe.frame.size() == 19);
-  assert(pipe.frame.front() == 16);
-  assert(pipe.frame[1] == 77 && pipe.frame[9] == static_cast<std::uint8_t>(status::failed));
-  assert(pipe.frame[10] == 1 && pipe.frame[18] == 1);
-
-  legacy::ServiceState busy;
-  busy.recovery_status.begin(77, 9, 3);
-  busy.recovery_status.publish(status::failed, 77, 9, 3);
-  busy.restore_poll_active.store(true);
-  platf::dxgi::AsyncNamedPipe busy_pipe;
-  legacy::run_status_request(busy, busy_pipe, legacy::MsgType::RecoveryStatus, request, 3);
-  assert(busy.restore_poll_thread.joins == 0 && !busy.recovery_status.parked());
-  assert(busy_pipe.frame[9] == static_cast<std::uint8_t>(status::active) && busy_pipe.frame[18] == 0);
-
-  legacy::ServiceState malformed;
-  platf::dxgi::AsyncNamedPipe malformed_pipe;
-  legacy::run_status_request(malformed, malformed_pipe, legacy::MsgType::RecoveryStatus,
-                             ticket_bytes(77, 2), 3);
-  assert(malformed.liveness_pings == 0);
-  assert(malformed_pipe.frame[9] == static_cast<std::uint8_t>(status::unknown));
-  assert(malformed_pipe.frame[18] == 0);
-}
-
 static void test_v2_result_callback_serializes_status_and_parked_bit() {
   v2::ResponsePipe pipe;
   v2::send_status_result(pipe, 91, v2::RecoveryStatus::Failed, 0x1234, true, 12);
@@ -276,7 +185,6 @@ int main() {
   test_wire_enums_are_the_production_values();
   test_ticket_parsers_accept_unsigned_ticket_and_reject_signed_ticket();
   test_v2_status_request_decoder_emits_real_command_values();
-  test_legacy_status_branch_queries_joins_and_serializes();
   test_v2_result_callback_serializes_status_and_parked_bit();
 }
 '''

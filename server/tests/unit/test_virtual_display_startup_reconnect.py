@@ -433,12 +433,9 @@ def transport():
     pipes = (args.pipes_source or root / 'src/platform/windows/ipc/pipes.cpp').read_text()
     client = (args.client_source or root / 'src/platform/windows/ipc/display_settings_client.cpp').read_text()
     integration = (root / 'src/platform/windows/display_helper_integration.cpp').read_text()
-    helpers = '\n'.join((root / path).read_text() for path in (
-        'tools/display_settings_helper.cpp', 'tools/display_settings_helper_v2.cpp'))
     assert 'FILE_FLAG_FIRST_PIPE_INSTANCE' in pipes
     assert 'GetNamedPipeServerProcessId' in pipes
     assert 'set_expected_helper_process_id(pid)' in integration
-    assert helpers.count('set_first_pipe_instance_only()') >= 4
     methods = '\n'.join(function(pipes, signature) for signature in [
         'int client_wait_ms(',
         'std::wstring validated_data_pipe_name(',
@@ -668,11 +665,10 @@ def private_pipe_transport():
     assert 'std::lock_guard<std::timed_mutex> write_lock(write_mutex())' in client
     assert 'pipe_security::client_access_sddl(sid_text)' in pipes
     assert '_client_data_access_only ? pipe_security::client_data_access' in pipes
-    for name in ('tools/display_settings_helper.cpp', 'tools/display_settings_helper_v2.cpp'):
-        helper = (root / name).read_text()
-        assert 'factory.set_expected_server_process_id(ipc_endpoint->parent_pid)' in helper
-        assert 'factory.set_client_data_access_only()' in helper
-        assert 'duplicate_server_pipe' not in helper
+    helper = (root / 'tools/display_settings_helper_v2.cpp').read_text()
+    assert 'factory.set_expected_server_process_id(ipc_endpoint->parent_pid)' in helper
+    assert 'factory.set_client_data_access_only()' in helper
+    assert 'duplicate_server_pipe' not in helper
     header = (root / 'tools/display_helper_ipc.h').as_posix()
     return common + f'\n#include "{header}"\n' + r'''
 int main() {

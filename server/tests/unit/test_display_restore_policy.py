@@ -1,7 +1,7 @@
 """Exercise the production boot restore policy and host persistence with real JSON.
 
 The host writer is compiled with filesystem collaborators in place of the host
-runtime. Both boot startup assignments are compiled from the helper source.
+runtime. The boot startup assignment is compiled from the helper source.
 """
 import argparse
 from pathlib import Path
@@ -67,17 +67,12 @@ assert "ensure_private_system_directory" not in paths
 assert "return {};" in function(paths, "  inline std::filesystem::path compute_snapshot_dir()")
 command_line_reader = function(paths, "  inline std::optional<std::filesystem::path> restore_state_file_from_command_line()")
 task_arguments = function(paths, "  inline std::wstring restore_task_arguments()")
-legacy = (root / "tools/display_settings_helper.cpp").read_text()
 v2 = (root / "tools/display_settings_helper_v2.cpp").read_text()
-assert "refusing SYSTEM startup" in legacy
 assert "refusing SYSTEM startup" in v2
-v2_run = function(v2, "int run_v2_helper(")
+v2_run = function(v2, "int main(")
 assert v2_run.index("ensure_single_instance(singleton)") < v2_run.index("compute_snapshot_dir()")
-legacy_boot = legacy[legacy.index('Display helper started in restore mode'):]
 v2_boot = v2[v2.index('Display helper v2 running in restore mode.'):]
-legacy_assignment = re.search(r"state\.always_restore_from_golden\.store\([\s\S]+?;", legacy_boot).group()
 v2_assignment = re.search(r"revert\.always_restore_from_golden = [\s\S]+?;", v2_boot).group()
-assert legacy_boot.index(legacy_assignment) < legacy_boot.index("state.ensure_restore_polling(")
 assert v2_boot.index(v2_assignment) < v2_boot.index("queue.push(revert)")
 # Both initial load and hot reload must save the resolved configuration value.
 config = (root / "src/config.cpp").read_text()
@@ -86,8 +81,8 @@ assert config.count("statefile::save_display_restore_preference(video.dd.always_
 integration = (root / "src/platform/windows/display_helper_integration.cpp").read_text()
 assert "restore_state_file_argument(" in integration
 assert "platf::from_utf8(config::nvhttp.vibeshine_file_state)" in integration
-for task_source in [legacy, (root / "src/platform/windows/display_helper_v2/win_scheduled_task_manager.cpp").read_text()]:
-    assert "put_Arguments(_bstr_t(display_helper_paths::restore_task_arguments().c_str()))" in task_source
+task_source = (root / "src/platform/windows/display_helper_v2/win_scheduled_task_manager.cpp").read_text()
+assert "put_Arguments(_bstr_t(display_helper_paths::restore_task_arguments().c_str()))" in task_source
 
 fixture = r'''#include <cassert>
 #include <atomic>
@@ -151,11 +146,6 @@ namespace display_helper_paths {
 std::vector<fs::path> executable_config_search_roots() { return config_roots; }
 ''' + command_line_reader + task_arguments + r'''
 }
-bool legacy_policy() {
-  struct { std::atomic<bool> always_restore_from_golden {false}; } state;
-''' + legacy_assignment + r'''
-  return state.always_restore_from_golden.load();
-}
 bool v2_policy() {
   struct { std::optional<bool> always_restore_from_golden; } revert;
 ''' + v2_assignment + r'''
@@ -163,7 +153,6 @@ bool v2_policy() {
   return *revert.always_restore_from_golden;
 }
 void expect_policy(bool expected) {
-  assert(legacy_policy() == expected);
   assert(v2_policy() == expected);
 }
 void put(const fs::path &directory, const std::string &content) {
@@ -177,12 +166,11 @@ int main(int argc, char **argv) {
   config_roots = {primary}; search_roots = {stale, primary};
   state_path = (primary / "vibeshine_state.json").string();
   expect_policy(true); // Older install/no state matches host default.
-  put(primary, R"({"root":{"display_helper_engine":"legacy","other":"keep"}})");
+  put(primary, R"({"root":{"other":"keep"}})");
   save_display_restore_preference(false);
   expect_policy(false); // Actual property_tree writer/boot-reader round trip.
   pt::ptree tree; pt::read_json(state_path, tree);
   assert(tree.get<std::string>("root.other") == "keep");
-  assert(tree.get<std::string>("root.display_helper_engine") == "legacy");
   const int first_writes = writes;
   save_display_restore_preference(false); assert(writes == first_writes);
   save_display_restore_preference(true); expect_policy(true);

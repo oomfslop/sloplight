@@ -329,23 +329,7 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then a nonisolated layout includes physical target rates while an isolated layout includes none
       And it excludes the resolved virtual target case-insensitively from any retained rates
 
-  Rule: Engine selection and helper availability are safe and default-deadline limited
-
-    Scenario Outline: The selected engine follows the user's setting and release channel
-      Given the display-helper setting is <selection>
-      And Sunshine is running a <release channel> build
-      When Sunshine starts a helper for a display request
-      Then it uses the <selected engine> helper for that control session
-      And it records that concrete engine choice for a later restore launch
-
-      Examples:
-        | selection | release channel | selected engine |
-        | v2        | stable          | v2              |
-        | legacy    | prerelease      | legacy          |
-        | automatic | prerelease      | v2              |
-        | automatic | stable          | legacy          |
-        | invalid   | prerelease      | v2              |
-        | invalid   | stable          | legacy          |
+  Rule: Helper availability is safe and default-deadline limited
 
     Scenario: A valid explicit apply requests helper availability
       Given a valid display apply request was built for a session
@@ -414,10 +398,10 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then Sunshine prefers the helper path appropriate for that context
       And if that path is unavailable it does not use an unsafe direct display fallback
 
-    Scenario: V2-only helper settings are synchronized only with a selected v2 helper
-      Given a helper selected to run the v2 engine has become ready
+    Scenario: Helper settings are synchronized with a ready helper
+      Given a helper has become ready
       When Sunshine synchronizes helper verbosity
-      Then it sends the v2-only setting only to that v2 helper
+      Then it sends the setting to that helper
       And reconnecting allows the new helper session to receive its applicable setting
 
   Rule: Client communication keeps replies attributable to the live request
@@ -428,20 +412,8 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then Sunshine records a verification ticket for that exact apply and live helper session
       And later verification must match that ticket before it can affect capture
 
-    Scenario: A legacy apply acknowledgement remains compatible but is not verification proof
-      Given Sunshine dispatches an apply to a legacy-compatible helper
-      When the helper returns its untagged acknowledgement
-      Then Sunshine preserves the compatible synchronous result behavior
-      And it does not claim that a separately correlated v2 verification is available
-
-    Scenario: The live apply reply determines response compatibility
-      Given helper configuration has changed or a helper was reused
-      When Sunshine receives the first apply acknowledgement for the live connection
-      Then it determines v2 or legacy response compatibility from that reply
-      And it does not infer the live response format only from the configured engine preference
-
     Scenario: A reply with current attribution evidence remains request-specific
-      Given a current request is awaiting a correlated result on a known v2 connection
+      Given a current request is awaiting a correlated result on a live connection
       When a response for a different request becomes available
       Then Sunshine preserves that response only for its matching operation
       And it continues waiting for the current request's own result or deadline
@@ -458,40 +430,6 @@ Feature: Display engine v2 client integration and stream lifecycle
       When Sunshine retires that connection
       Then all of that connection's retained results lose authority together
       And a replacement connection cannot consume them
-
-    Scenario Outline: Unknown apply compatibility is learned from bounded evidence
-      Given the live connection's Apply response compatibility is unknown
-      When the first applicable Apply result is <reply form>
-      Then Sunshine classifies it as <classification>
-      And the result follows <current-request effect>
-
-      Examples:
-        | reply form                                                        | classification | current-request effect                              |
-        | an untagged result                                                 | legacy         | its synchronous success or failure is consumed      |
-        | a tagged result matching the current request                       | v2             | its matching success or failure is consumed         |
-        | a tagged result among the 64 most recently issued other Apply ids   | v2 traffic     | it is preserved or ignored as stale, not consumed   |
-        | a long failure carrying an unknown id not in that recent history    | legacy         | the compatible failure is consumed                  |
-
-    Scenario: Unknown-protocol stale classification has a bounded limitation
-      Given more than 64 later Apply identifiers have aged an old issued identifier out of recent history
-      And response compatibility is still unknown
-      When a long failed tagged response for that old identifier arrives
-      Then it may be classified as a legacy-compatible failure
-      And only a connection already known as v2 guarantees exact identifier matching without that limitation
-
-    Scenario: Recently issued Apply identity history is process-global and send-qualified
-      Given an Apply has a nonzero identifier
-      When its frame is sent successfully
-      Then the identifier enters a process-global newest-64 history used only while Apply response compatibility is unknown
-      And connection retirement does not clear that history
-      But a failed send does not add the identifier, and the sixty-fifth newer successful send evicts the oldest identity
-
-    Scenario: A superseding control request cannot inherit an outstanding untagged reply
-      Given a helper has not established v2 response correlation
-      And an earlier control request may still have an untagged reply outstanding
-      When Sunshine sends a superseding control request
-      Then it isolates the successor request from the earlier untagged reply
-      And the earlier reply cannot be mistaken for the successor's result
 
     Scenario: A cancelled or expired apply returns without publishing stale success
       Given an apply has a cancellation condition or caller deadline
@@ -575,14 +513,14 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then the snapshot request returns unavailable
       And it does not capture a baseline from the potentially unrestored desktop
 
-    Scenario: A known v2 Snapshot Current waits for its matching result
-      Given the live helper is known to support v2 responses
+    Scenario: Snapshot Current after an acknowledged apply waits for its matching result
+      Given the live connection has acknowledged an apply
       When Sunshine requests Snapshot Current without a caller deadline
       Then it waits for the matching snapshot outcome
       And it returns failure if that matching outcome does not arrive
 
-    Scenario: A legacy or unknown Snapshot Current remains dispatch-only
-      Given the live helper has legacy or unknown response compatibility
+    Scenario: Snapshot Current before any acknowledged apply remains dispatch-only
+      Given the live connection has not acknowledged an apply
       When Sunshine requests Snapshot Current without a caller deadline
       Then it returns the dispatch outcome without inventing a correlated completion
       And a later apply retains its own baseline-capture safety path
@@ -599,17 +537,11 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then Sunshine returns failure
       And it retires the stale connection unless the operation was superseded
 
-    Scenario: Refresh-rate control is validated and correlated when supported
+    Scenario: Refresh-rate control is validated and correlated
       Given a caller requests a nonzero refresh rate for a named display
-      When the live helper supports correlated refresh results
-      Then Sunshine waits for that refresh request's matching result
+      When Sunshine sends the request
+      Then it waits for that refresh request's matching result
       And another display-control request can supersede the wait without receiving its result
-
-    Scenario: Legacy refresh-rate control cannot borrow a v2 result
-      Given the live helper uses legacy refresh-rate behavior
-      When Sunshine requests a valid refresh-rate change
-      Then it uses the compatible untagged result path
-      And it does not accept a correlated result intended for another operation
 
     Scenario: Caller maintenance commands report helper availability without fabricating success
       Given Sunshine requests golden export, persistence reset, or disarm
@@ -720,7 +652,7 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then capture-gate status changes only if the result matches the ticket's request and live session
       And an unmatched or superseded result is not treated as verification
 
-    Scenario: A legacy, unavailable, or timed-out verification result is explicit unknown
+    Scenario: An unavailable or timed-out verification result is explicit unknown
       Given an apply has no attributable v2 verification result
       When Sunshine evaluates its verification ticket
       Then it reports the verification status as unknown rather than verified
@@ -748,7 +680,7 @@ Feature: Display engine v2 client integration and stream lifecycle
 
       Examples:
         | unknown condition                                      |
-        | a legacy or otherwise unusable ticket that returns immediately |
+        | an unusable ticket that returns immediately                     |
         | a superseded request whose ownership check returns early        |
         | an unavailable result that may return before its deadline        |
         | a result still absent when the remaining deadline expires        |
@@ -919,7 +851,7 @@ Feature: Display engine v2 client integration and stream lifecycle
     Scenario: A new helper receives one concrete launch policy
       Given Sunshine is permitted to start display control for the current user context
       When it launches a new helper
-      Then it supplies the selected concrete engine and a log level clamped from zero through six and persists that engine choice for restore startup
+      Then it supplies a log level clamped from zero through six
       And system-context launch fallback is enabled only when no interactive user session is available
 
     Scenario: Hard-restart launch overlap has five extra attempts

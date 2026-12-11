@@ -839,8 +839,8 @@ namespace display_helper::v2 {
       // Once an APPLY, REVERT, or DISARM is waiting behind that fence, a later
       // one expresses the newer desired session state and must supersede it.
       // Keeping the old FIFO intent could restore the desktop immediately
-      // before a replacement APPLY, which is both slower and observably unlike
-      // v1's synchronous cancel/join behavior.
+      // before a replacement APPLY, which is slower and
+      // visible.
       const auto old_end = deferred_mutation_commands_.end();
       const auto new_end = std::remove_if(
         deferred_mutation_commands_.begin(),
@@ -1061,7 +1061,7 @@ namespace display_helper::v2 {
 
   bool StateMachine::should_defer_disconnect_recovery() const {
     static constexpr auto kApplyDisconnectGrace = std::chrono::seconds(5);
-    // The grace is only v1's post-APPLY startup churn accommodation.  An
+    // The grace only accommodates post-APPLY startup churn.  An
     // explicit restore has its own durable intent, and a session that opted
     // out of restore-on-disconnect must disarm normally instead of issuing
     // additional display mutations after its control connection disappears.
@@ -1239,7 +1239,7 @@ namespace display_helper::v2 {
     system_.cancel_operations();
     scheduler_.disarm();
     restore_state_.reset_request_progress();
-    // A new transaction starts with a fresh v1-compatible heartbeat window
+    // A new transaction starts with a fresh heartbeat window
     // rather than inheriting one already expiring from a prior session.
     system_.arm_heartbeat();
 
@@ -1281,13 +1281,12 @@ namespace display_helper::v2 {
 
     last_apply_started_ = system_.now();
 
-    // v1 installs the recovery preferences with the request, before its
-    // synchronous apply/restore join.  v2 queues a competing REVERT behind
+    // A competing REVERT is queued behind
     // the mutation worker, so publish the new policy before that queue can
     // run rather than waiting for successful verification.
     apply_recovery_policy_from_current_request();
 
-    // Preserve one v1-style synchronous mismatch repair inside the capture
+    // Preserve one synchronous mismatch repair inside the capture
     // gate. Do not open an unconditional 750/2500/5500 post-start staircase:
     // those checks reacted to Windows' own display notifications and could
     // modeset the desktop again after WGC had started.
@@ -1412,8 +1411,8 @@ namespace display_helper::v2 {
       return;
     }
 
-    // If there is nothing to restore from, exit rather than spinning (legacy
-    // restore_poll_proc early-exit; keeps --restore boot tasks from hanging).
+    // If there is nothing to restore from, exit rather than spinning
+    // (keeps --restore boot tasks from hanging).
     if (!snapshots_.tier_exists(SnapshotTier::Current) &&
         !snapshots_.tier_exists(SnapshotTier::Previous) &&
         !snapshots_.tier_exists(SnapshotTier::Golden)) {
@@ -1594,7 +1593,7 @@ namespace display_helper::v2 {
       enqueue_deferred_mutation_command(command, "RESET");
       return;
     }
-    // Match v1 RESET semantics: it resets SettingsManager persistence only.
+    // RESET resets SettingsManager persistence only.
     // It must serialize behind a display mutation, but must not cancel that
     // mutation or tear down the live session's recovery lease/task.
     if (mutation_worker_active()) {
@@ -1840,7 +1839,7 @@ namespace display_helper::v2 {
 
     if (completed.status == ApplyStatus::Ok) {
       if (transient_disconnect_repair_in_flight_) {
-        // v1's disconnected settle worker applies immediately after a failed
+        // The disconnected settlement applies immediately after a failed
         // check, then waits for the next 250/750ms slot before checking again.
         transient_disconnect_repair_in_flight_ = false;
         drain_deferred_mutation_commands();
@@ -1860,7 +1859,7 @@ namespace display_helper::v2 {
           return;
         }
 
-        // The final v1 repair has no following probe. Keep the recovered
+        // The final repair has no following probe. Keep the recovered
         // session/virtual monitor alive rather than treating an absent control
         // response lane as a new apply failure.
         session_was_verified_ = true;
@@ -1883,8 +1882,7 @@ namespace display_helper::v2 {
         std::chrono::milliseconds(0),
         baseline_topology_repair ? VerificationPurpose::BaselineTopologyRepair : VerificationPurpose::Initial
       );
-      // RESET is intentionally non-cancelling, mirroring v1's synchronous
-      // reset-persistence request. It can run now that SettingsManager has
+      // RESET is intentionally non-cancelling. It can run now that SettingsManager has
       // finished mutating, while verification remains read-only.
       drain_deferred_mutation_commands();
       return;
@@ -2358,8 +2356,7 @@ namespace display_helper::v2 {
         return;
       }
       if (exit_after_staged_state_reset_) {
-        // RESET is asynchronous in v2, unlike v1's in-thread persistence
-        // reset. Keep the helper alive until its ordered completion arrives.
+        // RESET is asynchronous. Keep the helper alive until its ordered completion arrives.
         return;
       }
       // The exit callback retires the mutation generation. Publish the exact

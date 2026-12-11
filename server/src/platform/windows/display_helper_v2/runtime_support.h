@@ -307,7 +307,7 @@ namespace display_helper::v2 {
   };
 
   /**
-   * @brief Schedules restore attempts the way the legacy helper's polling loop did:
+   * @brief Schedules restore attempts:
    *        a 2-minute primary window after a REVERT, 30-second event windows after
    *        display events, a progressive backoff profile between failed attempts,
    *        and "window exhausted" detection that pauses attempts until the next event.
@@ -421,7 +421,7 @@ namespace display_helper::v2 {
         return;
       }
       last_ping_ = clock_.now();
-      // A reconnect during the v1 recovery grace window is healthy again; do
+      // A reconnect during the recovery grace window is healthy again; do
       // not allow an old missed-ping deadline to restore a live session.
       recovery_deadline_.reset();
     }

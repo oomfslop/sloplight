@@ -68,7 +68,6 @@ namespace display_helper_integration {
   enum class ApplyRetryPolicy { Full, StreamStart };
   enum class ApplyVerificationStatus { Verified, Unknown, Failed };
   struct ApplyVerificationTicket {
-    bool uses_v2_helper = false;
     std::chrono::steady_clock::time_point startup_deadline {};
   };
   struct Session {
@@ -82,13 +81,13 @@ namespace display_helper_integration {
   constexpr auto kStreamStartApplyVerificationTimeout = 100ms;
   constexpr auto kApplyVerificationTimeout = 100ms;
   namespace fake {
-    bool applied = true, v2 = true, hdr = false, cancelled = false, has_request = true;
+    bool applied = true, hdr = false, cancelled = false, has_request = true;
     bool cancel_on_verify = false;
     ApplyVerificationStatus verification = ApplyVerificationStatus::Verified;
     std::chrono::milliseconds blank_delay {0};
     std::vector<std::string> events;
     void reset() {
-      applied = v2 = true;
+      applied = true;
       has_request = true;
       hdr = cancelled = cancel_on_verify = false;
       verification = ApplyVerificationStatus::Verified;
@@ -115,7 +114,7 @@ namespace display_helper_integration {
     std::this_thread::sleep_for(fake::blank_delay);
     fake::hdr = true;
     fake::events.emplace_back("hdr-restored");
-    if (ticket) { ticket->uses_v2_helper = fake::v2; ticket->startup_deadline = deadline; }
+    if (ticket) { ticket->startup_deadline = deadline; }
     return fake::applied;
   }
   ApplyVerificationStatus wait_for_apply_verification(const ApplyVerificationTicket &ticket,
@@ -179,12 +178,8 @@ int main() {
   fake::reset(); fake::applied = false;
   assert(!start_stream());
   assert(fake::events.size() == 2);
-  // The synchronous legacy result already covers HDR blanking and verification.
-  fake::reset(); fake::v2 = false; fake::blank_delay = 20ms;
-  assert(start_stream());
-  assert((fake::events == std::vector<std::string>{"apply", "hdr-restored", "probe", "capture"}));
   // Completion outside the caller's budget is not a successful startup.
-  fake::reset(); fake::v2 = false; fake::blank_delay = 10ms;
+  fake::reset(); fake::blank_delay = 10ms;
   assert(!start_stream(std::chrono::steady_clock::now() + 1ms));
   fake::reset(); fake::cancelled = true;
   assert(!start_stream()); assert(fake::events.empty());
@@ -200,7 +195,6 @@ int main() {
   // Existing callers requesting a ticket receive the successful capture proof.
   fake::reset(); ApplyVerificationTicket ticket;
   assert(apply(request, &ticket, {}, ApplyRetryPolicy::StreamStart, {}, false));
-  assert(ticket.uses_v2_helper);
   // Reboot/login-screen failures, verification failures/timeouts, and missing
   // requests all reach capture through every real startup decision block.
   for (int scenario = 0; scenario < 6; ++scenario) {

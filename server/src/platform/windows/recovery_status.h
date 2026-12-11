@@ -31,7 +31,7 @@ namespace display_helper::recovery_status {
     restored = 3,
   };
 
-  /// Shared, portable ticket policy used by both Windows helper engines.
+  /// Shared, portable ticket policy used by the Windows display helper.
   /// Callers serialize access and supply their live worker/queue state.
   class policy {
   public:

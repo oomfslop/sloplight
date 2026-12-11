@@ -11,7 +11,6 @@ interface GoldenStatus {
   session_current_exists?: boolean;
   session_previous_exists?: boolean;
   restore_task_state?: 'enabled' | 'disabled' | 'missing' | 'unavailable';
-  helper_engine?: 'legacy' | 'v2';
   exists?: boolean;
   needs_layout_upgrade?: boolean;
   out_of_date?: boolean;

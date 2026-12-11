@@ -22,14 +22,13 @@ namespace display_helper_integration {
     StreamStart
   };
 
-  /// Per-APPLY identity for the v2 capture gate. It is intentionally owned by
+  /// Per-APPLY identity for the capture gate. It is intentionally owned by
   /// the launching session rather than looked up through mutable global state.
   struct ApplyVerificationTicket {
     std::uint64_t generation {0};
     std::uint64_t helper_request_id {0};
     std::uint64_t client_wait_generation {0};
     std::uint64_t connection_generation {0};
-    bool uses_v2_helper {false};
     std::chrono::steady_clock::time_point startup_deadline {};
   };
 
@@ -152,7 +151,6 @@ namespace display_helper_integration {
 
   // Report the same effective gate as helper startup without starting it.
   bool maintenance_available();
-  bool legacy_helper_engine_selected();
 
   // Request the helper to reset its persistence/state.
   bool reset_persistence();
@@ -203,8 +201,8 @@ namespace display_helper_integration {
   // before the client's first-video timeout, even when APPLY itself is slow.
   inline constexpr auto kStreamStartApplyVerificationTimeout =
     display_helper::v2::timing::kStreamStartApplyBudget;
-  // Wait for helper verification to finish after APPLY (v2 engine only).
-  // Returns Unknown on timeout, legacy engine, or when verification is unavailable.
+  // Wait for helper verification to finish after APPLY.
+  // Returns Unknown on timeout or when verification is unavailable.
   ApplyVerificationStatus wait_for_apply_verification(
     const ApplyVerificationTicket &ticket,
     std::chrono::milliseconds timeout);

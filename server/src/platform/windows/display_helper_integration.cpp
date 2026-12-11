@@ -87,12 +87,6 @@ namespace {
     helper_proc().terminate();
   }
 
-  // The legacy and v2 engines intentionally share one executable and one IPC
-  // pipe. Keep the engine selected for the process owned by this Sunshine
-  // instance so a configuration change cannot reuse the other engine merely
-  // because it answers the common ping frame.
-  static std::optional<bool> g_running_helper_legacy;
-
   struct PendingSessionSnapshot {
     std::uint32_t id = 0;
     std::string unique_id;
@@ -893,26 +887,6 @@ namespace {
   // Used to avoid spamming DISARM frames and to enable a kill-switch if IPC is wedged.
   static std::atomic<bool> g_restore_expected {false};
 
-  // Resolve the effective display helper engine. In automatic mode the v2 engine
-  // only rides pre-release builds; stable releases keep the legacy engine until
-  // v2 has soaked, and users opt in explicitly via dd_display_helper_engine.
-  static bool use_legacy_helper_engine() {
-    using engine_e = config::video_t::dd_t::helper_engine_e;
-    switch (config::video.dd.display_helper_engine) {
-      case engine_e::legacy:
-        return true;
-      case engine_e::v2:
-        return false;
-      case engine_e::automatic:
-      default:
-        break;
-    }
-#ifdef PROJECT_VERSION_PRERELEASE
-    return std::string_view(PROJECT_VERSION_PRERELEASE).empty();
-#else
-    return true;
-#endif
-  }
   static std::atomic<std::uint64_t> g_restore_generation {0};
   static std::atomic<std::uint64_t> g_final_restore_cleanup_generation {0};
   static std::atomic<std::uint64_t> g_disarm_generation_sent {0};
@@ -1600,7 +1574,6 @@ namespace {
         operation_deadline_expired(operation_deadline)) {
       return false;
     }
-    const bool legacy_engine = use_legacy_helper_engine();
     // Already started? Verify liveness to avoid stale or wedged state
     if (HANDLE h = helper_proc().get_process_handle(); h != nullptr) {
       BOOST_LOG(debug) << "Display helper: checking existing process handle...";
@@ -1609,52 +1582,7 @@ namespace {
         DWORD pid = GetProcessId(h);
         platf::display_helper_client::set_expected_helper_process_id(pid);
         BOOST_LOG(debug) << "Display helper already running (pid=" << pid << ")";
-        const bool engine_matches = g_running_helper_legacy.has_value() &&
-                                     *g_running_helper_legacy == legacy_engine;
-        if (!engine_matches) {
-          BOOST_LOG(info) << "Display helper engine mismatch: running="
-                          << (g_running_helper_legacy.has_value() ?
-                                (*g_running_helper_legacy ? "legacy" : "v2") : "unknown")
-                          << ", selected=" << (legacy_engine ? "legacy" : "v2")
-                          << "; terminating and relaunching.";
-          if (!platf::display_helper_client::reset_connection_cancellable(
-                cancellation_predicate,
-                operation_deadline)) {
-            return false;
-          }
-          terminate_helper_process();
-
-          DWORD wait_result = WAIT_TIMEOUT;
-          if (!wait_for_process_with_cancellation(
-                h,
-                kHelperForceKillWaitMs,
-                cancellation_predicate,
-                wait_result,
-                operation_deadline)) {
-            return false;
-          }
-          if (wait_result == WAIT_OBJECT_0) {
-            DWORD exit_code = 0;
-            GetExitCodeProcess(h, &exit_code);
-            BOOST_LOG(info) << "Display helper exited after engine-switch termination (code="
-                            << exit_code << ").";
-          } else if (wait_result == WAIT_TIMEOUT) {
-            BOOST_LOG(warning) << "Display helper: process did not exit within "
-                               << kHelperForceKillWaitMs
-                               << " ms after engine-switch termination; continuing with cleanup.";
-          } else {
-            DWORD wait_err = GetLastError();
-            BOOST_LOG(warning) << "Display helper: wait after engine-switch termination failed (winerr="
-                               << wait_err << "); continuing with cleanup.";
-          }
-          g_running_helper_legacy.reset();
-          if (!sleep_with_cancellation(
-                std::chrono::milliseconds(100),
-                cancellation_predicate,
-                operation_deadline)) {
-            return false;
-          }
-        } else if (!force_restart) {
+        if (!force_restart) {
           // Check IPC liveness with a lightweight ping; if responsive, reuse existing helper
           bool ping_ok = false;
           for (int i = 0; i < 2 && !ping_ok; ++i) {
@@ -1747,7 +1675,6 @@ namespace {
         DWORD exit_code = 0;
         GetExitCodeProcess(h, &exit_code);
         BOOST_LOG(debug) << "Display helper process detected as exited (code=" << exit_code << "); preparing restart.";
-        g_running_helper_legacy.reset();
       }
     }
     if (shutting_down ||
@@ -1804,15 +1731,11 @@ namespace {
     platf::display_helper_client::set_private_control_pipe_name(private_pipe_name, endpoint_master.get());
 
     const bool allow_system_fallback = platf::is_running_as_system() && !user_session_ready();
-    // Select the helper engine (legacy fallback vs v2) and propagate the log level.
-    std::wstring helper_args = legacy_engine ? L"--engine=legacy" : L"--engine=v2";
-    helper_args += L" --log-level=";
-    helper_args += std::to_wstring(std::clamp(config::sunshine.min_log_level, 0, 6));
+    std::wstring helper_args = L"--log-level=" + std::to_wstring(std::clamp(config::sunshine.min_log_level, 0, 6));
     helper_args += L" " + display_helper::restore_state_file_argument(
       std::filesystem::path(platf::from_utf8(config::nvhttp.vibeshine_file_state)));
     helper_args += L" --ipc-pipe=" + platf::from_utf8(private_pipe_name);
     helper_args += L" --ipc-parent=" + std::to_wstring(GetCurrentProcessId());
-    statefile::save_display_helper_engine(legacy_engine ? "legacy" : "v2");
     BOOST_LOG(debug) << "Starting display helper: " << platf::to_utf8(helper.wstring())
                      << " " << platf::to_utf8(helper_args);
     if (cancellation_requested(cancellation_predicate) ||
@@ -1850,7 +1773,6 @@ namespace {
       note_helper_start_failure("missing process handle");
       return false;
     }
-    g_running_helper_legacy = legacy_engine;
 
     DWORD pid = GetProcessId(h);
     if (!platf::dxgi::authorize_server_pipe_client(endpoint_master.get(), h)) {
@@ -1953,9 +1875,7 @@ namespace {
     } else {
       note_helper_start_failure("IPC readiness timeout");
     }
-    if (ipc_ready && !legacy_engine && !cancellation_predicate) {
-      // Keep the v2 helper's log verbosity in sync with Sunshine (legacy would
-      // log "Unknown message type" for this frame).
+    if (ipc_ready && !cancellation_predicate) {
       (void) platf::display_helper_client::send_log_level(std::clamp(config::sunshine.min_log_level, 0, 6));
     }
     return ipc_ready;
@@ -2155,8 +2075,7 @@ namespace {
   }
 
   std::optional<std::string> build_helper_apply_payload(
-    const display_helper_integration::DisplayApplyRequest &request,
-    display_helper_integration::ApplyRetryPolicy retry_policy) {
+    const display_helper_integration::DisplayApplyRequest &request) {
     if (!request.configuration) {
       BOOST_LOG(error) << "Display helper: no configuration provided for APPLY payload.";
       return std::nullopt;
@@ -2219,9 +2138,6 @@ namespace {
       j["sunshine_always_restore_from_golden"] = true;
     }
     j["sunshine_restore_on_disconnect"] = config::video.dd.config_revert_on_disconnect;
-    if (retry_policy == display_helper_integration::ApplyRetryPolicy::StreamStart) {
-      j["sunshine_omit_final_initial_hdr_reapply"] = true;
-    }
 
     // Always carry the exclusion list: a hard-restarted helper has no SNAPSHOT_CURRENT
     // context and would otherwise capture virtual displays into its pre-apply baseline.
@@ -2262,13 +2178,6 @@ namespace {
       } catch (...) {
       }
     };
-    auto ping_with_stream_owner = []() {
-      // Helper IPC liveness alone must not retain an orphaned display
-      // mutation. Count transports, rather than an app left paused for resume.
-      return platf::display_helper_client::send_ping(
-        stream_is_active_or_pending() || rtsp_stream::has_pending_launch_or_startup()
-      );
-    };
 
     while (!st.stop_requested()) {
       try {
@@ -2287,7 +2196,7 @@ namespace {
             sleep_interruptible(kActiveInterval);
             continue;
           }
-          (void) ping_with_stream_owner();
+          (void) platf::display_helper_client::send_ping();
         }
 
         // This worker only needs a snapshot to select its polling interval.
@@ -2302,7 +2211,7 @@ namespace {
           break;
         }
 
-        if (!ping_with_stream_owner()) {
+        if (!platf::display_helper_client::send_ping()) {
           // Avoid logging ping failures to reduce log spam; proceed to reconnect
           platf::display_helper_client::reset_connection();
           helper_ready = ensure_helper_started();
@@ -2310,7 +2219,7 @@ namespace {
             continue;
           }
           // Do not re-apply automatically on reconnect; just confirm IPC is reachable.
-          helper_ready = ping_with_stream_owner();
+          helper_ready = platf::display_helper_client::send_ping();
         }
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Display helper watchdog failed: " << e.what();
@@ -2468,7 +2377,7 @@ namespace display_helper_integration {
       }
 
       if (helper_ready) {
-        auto payload = build_helper_apply_payload(request, retry_policy);
+        auto payload = build_helper_apply_payload(request);
         if (!payload) {
           BOOST_LOG(error) << "Display helper: failed to build APPLY payload for helper dispatch.";
           return false;
@@ -2497,12 +2406,7 @@ namespace display_helper_integration {
           BOOST_LOG(debug) << "Display helper: APPLY completion was cancelled before its session state was published.";
           return false;
         }
-        // The client identifies the live helper protocol from its ApplyResult.
-        // A non-zero id means this specific connection confirmed v2's
-        // token/verification protocol; an untagged legacy acknowledgement
-        // intentionally preserves v1's synchronous completion behavior.
-        if (verification_ticket && ok && helper_apply_request_id != 0) {
-          verification_ticket->uses_v2_helper = true;
+        if (verification_ticket && ok) {
           verification_ticket->helper_request_id = helper_apply_request_id;
           verification_ticket->client_wait_generation = client_wait_generation;
           verification_ticket->connection_generation = connection_generation;
@@ -2595,9 +2499,7 @@ namespace display_helper_integration {
   ApplyVerificationStatus wait_for_apply_verification(
     const ApplyVerificationTicket &ticket,
     std::chrono::milliseconds timeout) {
-    // Legacy success is acknowledged only after its synchronous verification,
-    // but it does not emit a separately attributable VerificationResult frame.
-    if (!ticket.uses_v2_helper || ticket.generation == 0 || ticket.helper_request_id == 0 ||
+    if (ticket.generation == 0 || ticket.helper_request_id == 0 ||
         ticket.client_wait_generation == 0 || ticket.connection_generation == 0) {
       return ApplyVerificationStatus::Unknown;
     }
@@ -2720,11 +2622,9 @@ namespace display_helper_integration {
     );
     if (!applied) return false;
     if (retry_policy == ApplyRetryPolicy::StreamStart) {
-      // Legacy APPLY success already includes verification. V2 also returns a
-      // correlated verification result; wait before returning setup success.
+      // Wait for the correlated verification result before returning setup success.
       // Startup callers may still stream with existing settings on failure.
-      if (ticket->uses_v2_helper &&
-          wait_for_apply_verification(*ticket, verification_timeout) != ApplyVerificationStatus::Verified) {
+      if (wait_for_apply_verification(*ticket, verification_timeout) != ApplyVerificationStatus::Verified) {
         BOOST_LOG(warning) << "Display helper: display setup was not verified before stream startup.";
         return false;
       }
@@ -2936,10 +2836,6 @@ namespace display_helper_integration {
     return dd_feature_enabled();
   }
 
-  bool legacy_helper_engine_selected() {
-    return use_legacy_helper_engine();
-  }
-
   bool export_golden_restore() {
     std::unique_lock<std::mutex> execution_lock(pending_apply_execution_mutex());
     if (!ensure_helper_started()) {
@@ -2993,15 +2889,14 @@ namespace display_helper_integration {
     }
     BOOST_LOG(info) << "Display helper: sending SNAPSHOT_CURRENT request.";
     const auto payload = build_snapshot_exclude_payload();
-    // Wire behavior is selected from the helper that actually answered APPLY,
-    // not from a configuration value that may have changed while a helper was
-    // being reused. An unknown connection dispatches in pipe order; APPLY has
-    // its own pre-apply baseline fallback if that snapshot is not yet saved.
+    // Until the helper has answered an APPLY on this connection, the snapshot
+    // dispatches in pipe order; APPLY has its own pre-apply baseline fallback
+    // if that snapshot is not yet saved.
     const bool bounded =
       operation_deadline != std::chrono::steady_clock::time_point::max();
-    const bool v2_helper =
+    const bool wait_for_completion =
       !bounded &&
-      platf::display_helper_client::uses_v2_response_protocol();
+      platf::display_helper_client::has_acknowledged_apply();
     const bool ok =
       bounded ?
         platf::display_helper_client::send_snapshot_current_within(
@@ -3009,11 +2904,11 @@ namespace display_helper_integration {
           operation_deadline,
           cancellation_predicate
         ) :
-        (v2_helper ?
+        (wait_for_completion ?
            platf::display_helper_client::send_snapshot_current_and_wait(payload) :
            platf::display_helper_client::send_snapshot_current(payload));
     BOOST_LOG(info) << "Display helper: SNAPSHOT_CURRENT "
-                    << (bounded ? "bounded operation" : (v2_helper ? "completion" : "dispatch"))
+                    << (bounded ? "bounded operation" : (wait_for_completion ? "completion" : "dispatch"))
                     << " result=" << (ok ? "true" : "false");
     return ok;
   }

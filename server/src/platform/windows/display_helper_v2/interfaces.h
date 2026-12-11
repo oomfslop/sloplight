@@ -37,7 +37,7 @@ namespace display_helper::v2 {
     /// Return nullopt when an enumeration observation could not be obtained.
     /// A successful empty list remains distinguishable from an unavailable
     /// observation. The default adapts existing implementations that expose
-    /// only the legacy list-returning API.
+    /// only the list-returning API.
     virtual std::optional<EnumeratedDeviceList> try_enumerate(
       display_device::DeviceEnumerationDetail detail) {
       return enumerate(detail);
@@ -100,7 +100,7 @@ namespace display_helper::v2 {
     }
 
     /// Preflight an ordinary APPLY against its supplied staging topology. This
-    /// mirrors the legacy helper's cheap SDC_VALIDATE check and must not mutate
+    /// is a cheap SDC_VALIDATE check and must not mutate
     /// or recover the global display stack.
     virtual ApplyPreflightOutcome preflight_apply(
       const SingleDisplayConfiguration &config,
@@ -131,7 +131,7 @@ namespace display_helper::v2 {
       return {};
     }
 
-    /// Apply per-device rotations (batched, mirrors legacy CDS_NORESET commit).
+    /// Apply per-device rotations (batched CDS_NORESET commit).
     virtual bool apply_layout_rotations(const codec::layout_rotation_map_t &) {
       return true;
     }
@@ -229,7 +229,7 @@ namespace display_helper::v2 {
     }
 
     /// Move (not copy) the current session snapshot into the previous slot so the
-    /// restore chain keeps one level of history (legacy promote_current_snapshot_to_previous).
+    /// restore chain keeps one level of history.
     virtual bool promote_current_to_previous() {
       auto current = load_with_metadata(SnapshotTier::Current);
       if (!current) {

@@ -140,7 +140,6 @@ test('Linux keeps common virtual-display policy and hides Windows display intern
     'dd_use_sunshine_virtual_display_driver',
     'dd_activate_virtual_display',
     'dd_virtual_display_permanent_count',
-    'dd_display_helper_engine',
     'vulkan_hdr_layer',
     'dd_wa_dummy_plug_hdr10',
     'dd_always_restore_from_golden',

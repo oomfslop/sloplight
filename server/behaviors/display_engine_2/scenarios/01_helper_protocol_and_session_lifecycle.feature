@@ -3,64 +3,7 @@ Feature: Display engine v2 helper protocol and session lifecycle
   The display engine v2 helper accepts one current control session and reports
   command outcomes only to the request and session that own them.
 
-  Rule: Helper entry preserves engine choice and best-effort single ownership
-
-    Scenario: An explicit startup engine overrides compatible saved state
-      Given compatible saved state names one display-helper engine
-      And startup supplies a nonempty explicit engine selection
-      When the common helper entry chooses an engine
-      Then it uses the explicit selection instead of the saved selection
-      And the exact value "legacy" selects the legacy engine while every other value selects v2
-
-    Scenario: Restore startup uses the first compatible saved engine
-      Given startup does not supply a nonempty explicit engine selection
-      And ordered compatible state locations contain empty, unusable, and nonempty engine values
-      When the common helper entry chooses an engine
-      Then it uses the first nonempty engine value from the ordered compatible locations
-      And the exact value "legacy" selects the legacy engine while every other value selects v2
-
-    Scenario: Helper entry defaults to v2 without a usable engine choice
-      Given startup has no nonempty explicit engine selection
-      And no compatible state location provides a nonempty engine value
-      When the common helper entry chooses an engine
-      Then it selects v2
-      And corrupt or unreadable saved state does not prevent startup
-
-    Scenario Outline: Saving the selected helper engine avoids unnecessary state changes
-      Given compatible state currently retains <saved state>
-      When Sunshine asks to save <requested value> as the selected helper engine
-      Then <persistence result>
-      And the save operation publishes no success result to its caller
-
-      Examples:
-        | saved state     | requested value                    | persistence result                                      |
-        | any prior value | an empty value                      | the save is ignored and the prior state remains         |
-        | legacy          | the exact value legacy              | the state file is not rewritten                         |
-        | legacy          | a value differing only by casing    | the new exact spelling is written                       |
-        | legacy          | v2                                  | the persisted selection is changed to v2                |
-
-    Scenario Outline: An unusable helper-engine state source has its defined save outcome
-      Given a compatible state location is selected for the helper-engine value
-      When saving a different nonempty selection encounters <state condition>
-      Then <save outcome>
-      And the save operation does not claim success or failure to its caller
-
-      Examples:
-        | state condition                               | save outcome                                                   |
-        | no usable state path                          | the save stops without replacing prior state                   |
-        | an unsafe read or inspection failure          | the save stops without replacing prior state                   |
-        | missing, blank, or readable but corrupt state | compatible state is recreated and the requested value is attempted |
-
-    Scenario Outline: Helper-engine replacement failures preserve their real guarantee boundary
-      Given saving a changed helper-engine selection has reached durable replacement
-      When <failure point>
-      Then <persistence guarantee>
-      And later startup chooses whatever usable persisted value actually remains
-
-      Examples:
-        | failure point                                      | persistence guarantee                                      |
-        | a replacement attempt fails before the target is replaced | the prior target remains available                  |
-        | post-write verification fails after replacement      | no rollback to the prior target is guaranteed            |
+  Rule: Helper entry preserves best-effort single ownership
 
     Scenario: Machine-wide singleton ownership is preferred
       Given no helper currently owns the control service
@@ -373,7 +316,6 @@ Feature: Display engine v2 helper protocol and session lifecycle
       Examples:
         | member                                      | meaning |
         | sunshine_apply_id                           | unsigned JSON-integer Apply correlation identity |
-        | sunshine_omit_final_initial_hdr_reapply     | legacy Boolean accepted and retained without changing bounded v2 Apply behavior |
         | wa_hdr_toggle                               | Boolean post-verification HDR blanking request |
         | sunshine_virtual_layout                     | named virtual-display arrangement string |
         | sunshine_monitor_positions                  | object keyed by device identity whose values contain integer x and y |
@@ -507,17 +449,6 @@ Feature: Display engine v2 helper protocol and session lifecycle
       Given an Apply request explicitly disables restoration after disconnect
       When the helper accepts the request
       Then the request retains that paused-session policy
-
-    Scenario: The legacy stream-start HDR option is inert compatibility data
-      Given an Apply request contains the legacy final-initial-HDR-correction option
-      When the helper accepts the request
-      Then it retains that field for request compatibility
-      And it does not add, remove, or delay an Apply transaction because of the field
-
-    Scenario: Omitting the legacy HDR option uses the same bounded handling
-      Given an Apply request omits the stream-start HDR option
-      When the helper accepts the request
-      Then it uses the same one-transaction and one-repair boundary as a request that contains the field
 
     Scenario Outline: A valid Apply policy option preserves unrelated display intent
       Given an Apply request contains a valid display configuration and topology

@@ -4270,7 +4270,6 @@ namespace confighttp {
     } catch (...) {
     }
     out["maintenance_available"] = display_helper_integration::maintenance_available();
-    out["helper_engine"] = display_helper_integration::legacy_helper_engine_selected() ? "legacy" : "v2";
     bool session_current_exists = false;
     bool session_previous_exists = false;
     for (const auto &snapshot : golden_snapshot_candidates()) {

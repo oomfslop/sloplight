@@ -1,10 +1,10 @@
 """Exercise the production v2 recovery-status park handler.
 
-Neighboring tests execute the production notification methods, legacy query
-transport, shared status policy, and heartbeat monitor. This harness adds the
+Neighboring tests execute the production notification methods,
+shared status policy, and heartbeat monitor. This harness adds the
 production v2 StateMachine command handler, where status, liveness, and park
-acknowledgement interact. Companion protocol and lifecycle harnesses execute
-the production wire parsers, serializers, and legacy event-pump paths.
+acknowledgement interact. A companion protocol harness executes the production
+wire parsers and serializers.
 """
 import pathlib
 import re

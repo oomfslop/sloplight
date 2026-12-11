@@ -47,9 +47,7 @@ namespace platf::display_helper_client {
     bool parked {false};
   };
   // Send APPLY with JSON payload (SingleDisplayConfiguration). Every request
-  // carries a backward-compatible token: v2 echoes it for a later verification
-  // acknowledgement, while legacy helpers reply in their original untagged
-  // format and are detected from that response.
+  // carries a token that the helper echoes in its replies.
   bool send_apply_json(
     const std::string &json,
     std::uint64_t *request_id_out = nullptr,
@@ -62,7 +60,7 @@ namespace platf::display_helper_client {
     // carry a cancellation predicate now, so it cannot imply this by itself.
     bool shutdown_class_caller = false);
 
-  // Wait for helper verification result after APPLY (v2 engine only).
+  // Wait for helper verification result after APPLY.
   // Returns nullopt on timeout/unavailable.
   // The optional cancellation predicate is checked between short receive waits so a
   // superseded capture gate does not keep the response reader occupied until the
@@ -75,12 +73,12 @@ namespace platf::display_helper_client {
     std::uint64_t expected_connection_generation = 0
   );
 
-  // True only after this live pipe has acknowledged a tagged v2 APPLY. An
-  // unknown/legacy connection must use dispatch-only snapshot semantics.
-  bool uses_v2_response_protocol();
+  // True only after this live pipe has acknowledged an APPLY. Before that,
+  // snapshots are dispatch-only.
+  bool has_acknowledged_apply();
 
   // Reactivate the currently verified session's exact target without sending
-  // its full topology or reset state. Requires an acknowledged v2 session.
+  // its full topology or reset state. Requires an acknowledged session.
   bool send_owned_reactivation(
     const std::string &device_id,
     std::function<bool()> cancelled,
@@ -114,7 +112,7 @@ namespace platf::display_helper_client {
     std::chrono::milliseconds timeout,
     bool receive_only = false);
 
-  // Update helper log level to match Sunshine's minimum log level (v2 engine only).
+  // Update helper log level to match Sunshine's minimum log level.
   bool send_log_level(int min_log_level);
 
   // Export current OS display settings as a golden restore snapshot
@@ -135,13 +133,12 @@ namespace platf::display_helper_client {
   // Save the current OS display state to session_current (rotate current->previous) without applying config.
   bool send_snapshot_current(const std::string &json_payload = {});
 
-  // Save the current OS display state and wait for the v2 helper's result.
-  // Legacy helpers do not implement this acknowledgement.
+  // Save the current OS display state and wait for the helper's result.
   bool send_snapshot_current_and_wait(const std::string &json_payload = {}, int timeout_ms = 3000);
 
-  // Bounded stream-start snapshot. Connection, write, and any v2 completion
-  // wait all share operation_deadline; legacy/unknown helpers remain
-  // dispatch-only.
+  // Bounded stream-start snapshot. Connection, write, and any completion
+  // wait all share operation_deadline; before the first acknowledged APPLY it
+  // is dispatch-only.
   bool send_snapshot_current_within(
     const std::string &json_payload,
     std::chrono::steady_clock::time_point operation_deadline,
@@ -155,9 +152,7 @@ namespace platf::display_helper_client {
 
   // Lightweight liveness probe; returns true if a Ping frame was sent.
   // This does not wait for a reply; it only validates a healthy send path.
-  // The watchdog may also attest a live stream owner. An ordinary liveness
-  // probe carries no ownership assertion and cannot cancel pending recovery.
-  bool send_ping(std::optional<bool> stream_owner_active = std::nullopt);
+  bool send_ping();
 
   // Cancellation-aware liveness probe. Both connection and send work are
   // bounded by timeout_ms and the predicate is observed between lock waits.

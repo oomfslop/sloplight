@@ -47,7 +47,7 @@ namespace display_helper::v2 {
       // Keep the workaround serialized and helper-owned, but never join the
       // prior one on the state-machine thread before publishing ApplyResult.
       // Multiple requests while the worker is busy coalesce to the latest
-      // requested delay, matching v1's post-Apply execution boundary.
+      // requested delay.
       hdr_blank_delay_ = delay;
       hdr_blank_pending_ = true;
     }
@@ -147,7 +147,7 @@ namespace display_helper::v2 {
       auto borrow_mutation = display_helper::borrow::native_mutation_scope_t::enter(true, [&] { return stop_token.stop_requested(); });
       if (!borrow_mutation) { lock.lock(); break; }
       // SendMessageTimeout(HWND_BROADCAST, ...) waits up to its timeout for
-      // every top-level window. Keep the legacy notifications, but a slow or
+      // every top-level window. A slow or
       // hung window must never delay the verification result that opens WGC.
       broadcast_shell_change(WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(kShellState));
       broadcast_shell_change(WM_SETTINGCHANGE, 0, reinterpret_cast<LPARAM>(kIconMetrics));

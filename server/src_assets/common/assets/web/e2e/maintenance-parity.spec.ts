@@ -359,13 +359,12 @@ test('disabled display maintenance exposes session recovery without activating t
       session_current_exists: true,
       session_previous_exists: false,
       restore_task_state: 'disabled',
-      helper_engine: 'legacy',
     },
   });
   await page.goto('/maintenance');
   await expect(
     page.getByText(
-      'Session recovery: current snapshot present, previous snapshot absent. Restore task: disabled by the user. Helper engine: v1.',
+      'Session recovery: current snapshot present, previous snapshot absent. Restore task: disabled by the user.',
     ),
   ).toBeVisible();
   await expect(
@@ -389,13 +388,12 @@ test('existing snapshot maintenance stays visible and disabled when automation i
       exists: true,
       maintenance_available: false,
       restore_task_state: 'enabled',
-      helper_engine: 'v2',
     },
   });
   await page.goto('/maintenance');
   await expect(page.getByRole('button', { name: 'Replace snapshot', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Delete snapshot', exact: true })).toBeDisabled();
-  await expect(page.getByText(/Restore task: enabled. Helper engine: v2./)).toBeVisible();
+  await expect(page.getByText(/Restore task: enabled./)).toBeVisible();
   expect(calls.goldenExports).toBe(0);
   expect(calls.goldenDeletes).toBe(0);
 });
@@ -404,7 +402,7 @@ test('available display maintenance preserves confirmation and normal capture', 
   page,
 }) => {
   const calls = await setupHost(page, {
-    golden: { maintenance_available: true, restore_task_state: 'enabled', helper_engine: 'v2' },
+    golden: { maintenance_available: true, restore_task_state: 'enabled' },
   });
   await page.goto('/maintenance');
   await page.getByRole('button', { name: 'Capture snapshot', exact: true }).click();
@@ -493,7 +491,7 @@ test('failed maintenance refresh clears previously available recovery actions', 
   page,
 }) => {
   const calls = await setupHost(page, {
-    golden: { maintenance_available: true, restore_task_state: 'enabled', helper_engine: 'v2' },
+    golden: { maintenance_available: true, restore_task_state: 'enabled' },
   });
   await page.goto('/maintenance');
   await expect(page.getByRole('button', { name: 'Capture snapshot', exact: true })).toBeEnabled();

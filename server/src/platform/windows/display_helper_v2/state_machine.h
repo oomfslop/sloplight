@@ -299,14 +299,14 @@ namespace display_helper::v2 {
     );
 
     /**
-     * @brief Legacy capture pipeline: capture, gate on topology validity, filter
+     * @brief Capture pipeline: capture, gate on topology validity, filter
      *        virtual displays and exclusions, reject incomplete physical paths,
      *        attach layout rotations, then save with retries.
      */
     bool capture_filtered_and_save(SnapshotTier tier, const std::vector<std::string> &exclusions, const char *reason);
 
     /**
-     * @brief Legacy refresh_current_snapshot_preserving_previous: capture/filter
+     * @brief Capture/filter
      *        first; only rotate current->previous once the new capture is known
      *        good, so a failed capture never destroys the existing baseline.
      */
@@ -357,7 +357,7 @@ namespace display_helper::v2 {
 
     void handle_message(const Message &message);
 
-    /// Periodic driver for restore window/backoff scheduling (legacy restore_poll_proc).
+    /// Periodic driver for restore window/backoff scheduling.
     /// Call from the helper main loop every ~100ms.
     void handle_tick();
 
@@ -366,11 +366,11 @@ namespace display_helper::v2 {
     /// True when a disconnect must retain/enter recovery because this helper
     /// may have changed the desktop or is actively applying/restoring it.
     bool requires_disconnect_recovery() const;
-    /// v1 treats a pipe break immediately after APPLY as startup churn: retain
+    /// A pipe break immediately after APPLY is startup churn: retain
     /// the session and run its bounded disconnect checks instead of restoring
     /// the desktop just as Windows is activating it.
     bool should_defer_disconnect_recovery() const;
-    /// Starts/arms the bounded v1-compatible verify-before-repair work for a
+    /// Starts/arms the bounded verify-before-repair work for a
     /// recent APPLY disconnect. Returns true only when restore recovery should
     /// be deferred.
     bool begin_transient_disconnect_settlement();
@@ -508,8 +508,8 @@ namespace display_helper::v2 {
     // Capture remains closed for one immediate mismatch repair. There is no
     // proactive post-Apply retry staircase once a session has been verified.
     bool verification_reapply_available_ = false;
-    // v1 also performs a short 250/750ms verify-before-reapply settlement
-    // sequence if the control pipe disappears right after APPLY. This is
+    // A short 250/750ms verify-before-reapply settlement sequence runs
+    // if the control pipe disappears right after APPLY. This is
     // distinct from the initial capture gate because it can begin after an
     // interrupted transaction with no client response lane.
     bool transient_disconnect_settlement_requested_ = false;
