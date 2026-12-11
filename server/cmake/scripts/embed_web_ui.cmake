@@ -2,6 +2,8 @@
 # Input:  WEB_DIR  - directory Vite built the interface into
 # Output: OUT_FILE - C++ source defining web_ui::files, sorted by path
 
+cmake_minimum_required(VERSION 3.20)
+
 file(GLOB_RECURSE paths LIST_DIRECTORIES FALSE RELATIVE "${WEB_DIR}" "${WEB_DIR}/*")
 list(SORT paths)
 if(NOT "index.html" IN_LIST paths)

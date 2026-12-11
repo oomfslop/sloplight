@@ -70,7 +70,7 @@ if(SUNSHINE_BUILD_STEAMOS)
             "Build the Vibeshine KWin GPU-association bridge" FORCE)
 else()
     set(BUILD_VIBESHINE_KWIN_GPU_BRIDGE ON CACHE BOOL
-        "Build the Vibeshine KWin GPU-association bridge" FORCE)
+        "Build the Vibeshine KWin GPU-association bridge")
 endif()
 
 # configure special package files, such as sunshine.desktop, Flatpak manifest, Portfile , etc.
