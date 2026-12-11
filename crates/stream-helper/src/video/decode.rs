@@ -142,29 +142,40 @@ pub(super) fn choose_decoder(params: &DecoderParams) -> Option<VideoDecoder> {
 
 #[derive(Clone, Copy)]
 enum RendererChoice {
+    #[cfg(target_os = "macos")]
     Metal { hw_accel: bool },
+    #[cfg(target_os = "macos")]
     SampleLayer,
+    #[cfg(windows)]
+    D3d11(super::d3d11::FrameSource),
 }
 
 impl RendererChoice {
+    #[cfg(target_os = "macos")]
+    const SOFTWARE: RendererChoice = RendererChoice::Metal { hw_accel: false };
+    #[cfg(windows)]
+    const SOFTWARE: RendererChoice = RendererChoice::D3d11(super::d3d11::FrameSource::Software);
+
     fn get_type(self) -> RendererType {
         match self {
+            #[cfg(target_os = "macos")]
             RendererChoice::Metal { .. } => RendererType::VtMetal,
+            #[cfg(target_os = "macos")]
             RendererChoice::SampleLayer => RendererType::VtSampleLayer,
+            #[cfg(windows)]
+            RendererChoice::D3d11(source) => source.get_renderer_type(),
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn create(self, params: &DecoderParams) -> Result<Arc<dyn Renderer>, InitFailure> {
         match self {
+            #[cfg(target_os = "macos")]
             RendererChoice::Metal { hw_accel } => Ok(super::metal::MetalRenderer::new(hw_accel, params)?),
+            #[cfg(target_os = "macos")]
             RendererChoice::SampleLayer => Ok(super::sample_layer::SampleLayerRenderer::new(params)?),
+            #[cfg(windows)]
+            RendererChoice::D3d11(source) => Ok(super::d3d11::D3d11Renderer::new(source, params)?),
         }
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn create(self, _: &DecoderParams) -> Result<Arc<dyn Renderer>, InitFailure> {
-        Err(InitFailure::NoSoftwareSupport)
     }
 }
 
@@ -254,15 +265,23 @@ fn create_hwaccel_renderer(config: &AVCodecHWConfig, params: &DecoderParams, pas
     if config.methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as c_int == 0 {
         return None;
     }
+    #[cfg(windows)]
+    let _ = params;
     match (pass, config.device_type) {
         // First pass using our top-tier hwaccel implementations
         // (Metal explicitly selected and probe-only, since Metal is cheap to instantiate)
+        #[cfg(target_os = "macos")]
         (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) if params.renderer == RS_AVSBDL => Some(RendererChoice::SampleLayer),
+        #[cfg(target_os = "macos")]
         (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) => Some(RendererChoice::Metal { hw_accel: true }),
         // Second pass: use the older AVSampleBufferDisplayLayer if Metal cannot be used
+        #[cfg(target_os = "macos")]
         (1, AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX) => Some(RendererChoice::SampleLayer),
-        // ponytail: the third pass's generic hwaccel renderer (copy-back for device types without
-        // a renderer of their own) isn't ported; FFmpeg on macOS only has VideoToolbox
+        #[cfg(windows)]
+        (0, AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA) => Some(RendererChoice::D3d11(super::d3d11::FrameSource::D3d11va)),
+        // Some old drivers decode with DXVA2 but not with D3D11VA
+        #[cfg(windows)]
+        (1, AVHWDeviceType::AV_HWDEVICE_TYPE_DXVA2) => Some(RendererChoice::D3d11(super::d3d11::FrameSource::Dxva2)),
         _ => None,
     }
 }
@@ -270,6 +289,8 @@ fn create_hwaccel_renderer(config: &AVCodecHWConfig, params: &DecoderParams, pas
 struct Initializer<'a> {
     params: &'a DecoderParams,
     failed_renderers: HashSet<RendererType>,
+    /// No GPU here decodes these, so other hwaccels aren't worth trying
+    unsupported_codecs: HashSet<*const AVCodec>,
 }
 
 impl Initializer<'_> {
@@ -312,10 +333,8 @@ impl Initializer<'_> {
             }
 
             // Try the remaining tiers of hwaccel decoders
-            for pass in 1..=2 {
-                if let Some(decoder) = self.try_initialize_hwaccel_decoder(pass) {
-                    return Some(decoder);
-                }
+            if let Some(decoder) = self.try_initialize_hwaccel_decoder(1) {
+                return Some(decoder);
             }
         }
 
@@ -341,11 +360,20 @@ impl Initializer<'_> {
         let codecs = get_decoders()
             .filter(|&c| is_decoder_match_for_params(c, video_format) && !is_hardware_codec(c));
         for codec in codecs.collect::<Vec<_>>() {
+            if self.unsupported_codecs.contains(&codec) {
+                continue;
+            }
             // Look for the first matching hwaccel hardware decoder
             for config in get_hw_configs(codec) {
                 let choice = create_hwaccel_renderer(unsafe { &*config }, self.params, pass);
-                if let Ok(decoder) = self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
-                    return Some(decoder);
+                match self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
+                    Ok(decoder) => return Some(decoder),
+                    Err(InitFailure::NoHardwareSupport) => {
+                        info!("Skipping remaining hwaccels due lack of hardware support for specified codec");
+                        self.unsupported_codecs.insert(codec);
+                        break;
+                    }
+                    Err(_) => {}
                 }
             }
         }
@@ -373,24 +401,33 @@ impl Initializer<'_> {
 
         // This might be a hwaccel decoder, so try any hw configs first
         if try_hwaccel {
-            for pass in 0..=2 {
+            for pass in 0..=1 {
                 for config in get_hw_configs(codec) {
                     let choice = create_hwaccel_renderer(unsafe { &*config }, self.params, pass);
-                    if let Ok(decoder) = self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
-                        return Some(decoder);
+                    match self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, config, choice) {
+                        Ok(decoder) => return Some(decoder),
+                        Err(InitFailure::NoHardwareSupport) => {
+                            info!("Skipping remaining hwaccels due lack of hardware support for specified codec");
+                            return None;
+                        }
+                        Err(_) => {}
                     }
                 }
             }
         }
 
-        if get_pixel_formats(codec).is_none() {
-            // Supported output pixel formats are unknown. We'll just try Metal and hope it can cope.
-            let choice = Some(RendererChoice::Metal { hw_accel: false });
-            return self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, null(), choice).ok();
+        let Some(mut formats) = get_pixel_formats(codec) else {
+            // Supported output pixel formats are unknown. We'll just try the renderer and hope it can cope.
+            return self.try_initialize_renderer(codec, AVPixelFormat::AV_PIX_FMT_NONE, null(), Some(RendererChoice::SOFTWARE)).ok();
+        };
+        let video_format = self.params.video_format;
+        formats.retain(|&f| is_software_format_supported(video_format, f));
+        formats.sort_by_key(|&f| f != get_preferred_pixel_format(video_format));
+        for format in formats {
+            if let Ok(decoder) = self.try_initialize_renderer(codec, format, null(), Some(RendererChoice::SOFTWARE)) {
+                return Some(decoder);
+            }
         }
-
-        // ponytail: decoders that list their output formats go to the SDL renderer in the C++
-        // client; it isn't ported (FFmpeg's H.264, HEVC, AV1 and dav1d decoders list none)
         warn!("No renderer can handle output from decoder: {}", get_codec_name(codec));
         None
     }
@@ -480,18 +517,25 @@ unsafe extern "C" fn get_format(ctx: *mut AVCodecContext, formats: *const AVPixe
     } else {
         get_preferred_pixel_format(choice.video_format)
     });
+    let prepare_format = |format| {
+        if choice.renderer.prepare_decoder_context_in_get_format(unsafe { &mut *ctx }, format) {
+            format
+        } else {
+            AVPixelFormat::AV_PIX_FMT_NONE
+        }
+    };
     // Only match our hardware decoding codec or preferred SW pixel
     // format (if not using hardware decoding). It's crucial
     // to override the default get_format() which will try
     // to gracefully fall back to software decode and break us.
     if let Some(format) = formats.clone().find(|&f| f == desired) {
-        return format;
+        return prepare_format(format);
     }
     // Failed to match the preferred pixel formats. Try non-preferred pixel format options
     // for non-hwaccel decoders if we didn't have a required pixel format to use.
     if choice.hw_format.is_none() && choice.required_format == AVPixelFormat::AV_PIX_FMT_NONE {
         if let Some(format) = formats.clone().find(|&f| choice.renderer.is_pixel_format_supported(choice.video_format, f)) {
-            return format;
+            return prepare_format(format);
         }
     }
     AVPixelFormat::AV_PIX_FMT_NONE
@@ -1135,7 +1179,7 @@ impl VideoDecoder {
         }
         // Increase log level until the first frame is decoded
         unsafe { av_log_set_level(AV_LOG_DEBUG) };
-        let decoder = Initializer { params, failed_renderers: HashSet::new() }.find_decoder();
+        let decoder = Initializer { params, failed_renderers: HashSet::new(), unsupported_codecs: HashSet::new() }.find_decoder();
         match decoder {
             Some(mut decoder) => {
                 decoder.restores_log_level = true;
@@ -1150,7 +1194,7 @@ impl VideoDecoder {
 
     #[cfg(target_os = "macos")]
     fn initialize_pyrowave(params: &DecoderParams) -> Option<VideoDecoder> {
-        let renderer = RendererChoice::Metal { hw_accel: false }.create(params).ok()?;
+        let renderer = RendererChoice::SOFTWARE.create(params).ok()?;
         let pyrowave = super::pyrowave::PyroWaveDecoder::new(params.width, params.height)?;
         let test_mode = if params.test_only { TestMode::TestFrameOnly } else { TestMode::NoTesting };
         Self::complete_initialization(null(), AVPixelFormat::AV_PIX_FMT_NONE, null(), renderer, params, test_mode, Some(pyrowave))
@@ -1201,8 +1245,8 @@ impl VideoDecoder {
             state.needs_sps_fixup = true;
         }
 
-        decoder.pacer =
-            Some(Arc::new(Pacer::new(decoder.renderer.clone(), params.window, params.frame_rate, params.enable_frame_pacing)?));
+        let enable_pacing = params.enable_frame_pacing || (params.enable_vsync && decoder.renderer.is_pacing_required());
+        decoder.pacer = Some(Arc::new(Pacer::new(decoder.renderer.clone(), params.window, params.frame_rate, enable_pacing)?));
 
         // Only create the decoder thread when instantiating the decoder for real. It will use APIs from
         // moonlight-common that can only be legally called with an established connection.
@@ -1258,6 +1302,10 @@ impl VideoDecoder {
         self.renderer.set_hdr_mode(enabled);
     }
 
+    pub(super) fn notify_window_changed(&self, size: Option<(i32, i32)>, display: Option<SDL_DisplayID>) -> bool {
+        self.renderer.notify_window_changed(size, display)
+    }
+
     fn is_hardware_accelerated(&self) -> bool {
         self.codec.is_null() || !self.hw_config.is_null() || is_hardware_codec(self.codec)
     }
@@ -1271,7 +1319,7 @@ impl VideoDecoder {
             // Start with the renderer's capabilities
             None if self.is_hardware_accelerated() && self.hw_config.is_null() && !self.codec.is_null() => {
                 // A non-hwaccel hardware decoder: the C++ client picks capabilities from
-                // a table of decoder names (none of which exist on macOS)
+                // a table of decoder names (none of which exist on macOS or Windows)
                 info!("Using capabilities table for decoder: {} -> 0", get_codec_name(self.codec));
                 0
             }

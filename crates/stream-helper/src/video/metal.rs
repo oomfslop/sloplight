@@ -1362,17 +1362,13 @@ impl Renderer for MetalRenderer {
             // VideoToolbox frames are always supported
             return true;
         }
-        if self.hw_accel {
-            return false;
-        }
         // Otherwise it's supported if we can map it
-        let Some(desc) = (unsafe { av_pix_fmt_desc_get(format).as_ref() }) else { return false };
-        let planes = unsafe { av_pix_fmt_count_planes(format) };
-        let chroma_shift = if video_format & VIDEO_FORMAT_MASK_YUV444 != 0 { 0 } else { 1 };
-        (planes == 2 || planes == 3)
-            && desc.comp[0].depth == if video_format & VIDEO_FORMAT_MASK_10BIT != 0 { 10 } else { 8 }
-            && desc.log2_chroma_w == chroma_shift
-            && desc.log2_chroma_h == chroma_shift
+        !self.hw_accel && is_software_format_supported(video_format, format)
+    }
+
+    fn notify_window_changed(&self, _: Option<(i32, i32)>, _: Option<SDL_DisplayID>) -> bool {
+        // We can always handle size and monitor changes
+        true
     }
 
     fn set_hdr_mode(&self, enabled: bool) {

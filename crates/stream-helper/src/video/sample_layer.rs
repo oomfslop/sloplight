@@ -119,7 +119,6 @@ impl SampleLayerRenderer {
         let bounds = content_view.bounds();
         let view: Retained<VtView> = unsafe { msg_send![super(VtView::alloc(mtm).set_ivars(())), initWithFrame: bounds] };
         let view = Retained::into_super(view);
-        // The window's size and display changes don't recreate the renderer
         view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
 
         let layer = unsafe { AVSampleBufferDisplayLayer::new() };
@@ -357,6 +356,11 @@ impl Renderer for SampleLayerRenderer {
 
     fn set_hdr_mode(&self, enabled: bool) {
         self.state.lock().unwrap().hdr = HdrMetadata::get(enabled);
+    }
+
+    fn notify_window_changed(&self, _: Option<(i32, i32)>, display: Option<SDL_DisplayID>) -> bool {
+        // The view resizes with the window, but the display link and rasterization scale are the display's
+        display.is_none()
     }
 
     fn notify_overlay_updated(&self, kind: OverlayType) {

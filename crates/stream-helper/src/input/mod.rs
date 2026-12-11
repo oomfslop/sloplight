@@ -2,6 +2,7 @@ mod clipboard;
 pub mod gamepad;
 mod keyboard;
 mod keyboard_language;
+mod mappings;
 mod mouse;
 mod quick_menu;
 mod touch;
@@ -59,7 +60,7 @@ fn get_env_int(name: &str) -> Option<i64> {
     std::env::var(name).ok()?.trim().parse().ok()
 }
 
-fn is_running_desktop_environment() -> bool {
+pub fn is_running_desktop_environment() -> bool {
     get_env_int("HAS_DESKTOP_ENVIRONMENT").is_none_or(|v| v != 0)
 }
 
@@ -226,6 +227,7 @@ impl Input {
                 SDL_EVENT_GAMEPAD_ADDED => self.handle_gamepad_added(event.gdevice.which),
                 SDL_EVENT_GAMEPAD_REMOVED => self.handle_gamepad_removed(event.gdevice.which),
                 SDL_EVENT_JOYSTICK_ADDED => gamepad::handle_joystick_arrival(event.jdevice.which),
+                SDL_EVENT_DISPLAY_ADDED | SDL_EVENT_DISPLAY_REMOVED => self.update_pointer_region_lock(),
                 SDL_EVENT_FINGER_DOWN | SDL_EVENT_FINGER_MOTION | SDL_EVENT_FINGER_UP => self.handle_touch_finger_event(&event.tfinger),
                 SDL_EVENT_WINDOW_RESIZED | SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED | SDL_EVENT_WINDOW_DISPLAY_CHANGED => {
                     self.update_host_cursor();

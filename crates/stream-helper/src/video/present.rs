@@ -1,5 +1,5 @@
 use moonlight_common::*;
-use sdl3_sys::everything::SDL_Window;
+use sdl3_sys::everything::{SDL_DisplayID, SDL_Window};
 
 use super::DecoderParams;
 use super::decode::{ACTIVE_VIDEO, DECODER, choose_decoder};
@@ -33,6 +33,11 @@ impl Presenter {
         // of recreating our decoder at the time the HDR transition happens.
         decoder.as_ref()?.set_hdr_mode(LiGetCurrentHostDisplayHdrMode());
         Some(Presenter { active_video })
+    }
+
+    /// Whether the renderer followed the window's new pixel size or display; if not, it needs recreation
+    pub fn notify_window_changed(&self, size: Option<(i32, i32)>, display: Option<SDL_DisplayID>) -> bool {
+        DECODER.lock().unwrap().as_ref().is_some_and(|decoder| decoder.notify_window_changed(size, display))
     }
 
     /// A suspended presenter pulls no frames, so the connection can restart under it.

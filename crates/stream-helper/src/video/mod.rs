@@ -4,6 +4,8 @@ pub mod present;
 mod metal;
 #[cfg(target_os = "macos")]
 pub use metal::{dump_next_desk_frame, redraw_desk_window};
+#[cfg(windows)]
+mod d3d11;
 mod pacer;
 #[cfg(target_os = "macos")]
 pub mod pyrowave;
@@ -24,6 +26,7 @@ use moonlight_common::*;
 use sdl3_sys::everything::*;
 
 pub const RS_PROBE_ONLY: i32 = -1;
+#[cfg(target_os = "macos")]
 pub const RS_AVSBDL: i32 = 3;
 
 pub struct DecoderParams {
@@ -42,6 +45,11 @@ pub struct DecoderParams {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum InitFailure {
     Unknown,
+    // Only return this reason code if the hardware physically lacks support for
+    // the specified codec. If the FFmpeg decoder code sees this value, it will
+    // assume trying additional hwaccel renderers will useless and give up.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    NoHardwareSupport,
     // Only return this reason code if the software or driver does not support
     // the specified decoding/rendering API. If the FFmpeg decoder code sees
     // this value, it will assume trying the same renderer again for any other
@@ -52,15 +60,31 @@ pub enum InitFailure {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RendererType {
+    #[cfg(target_os = "macos")]
     VtSampleLayer,
+    #[cfg(target_os = "macos")]
     VtMetal,
+    #[cfg(windows)]
+    D3d11va,
+    #[cfg(windows)]
+    Dxva2,
+    #[cfg(windows)]
+    D3d11,
 }
 
 impl RendererType {
     pub fn get_name(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
             RendererType::VtSampleLayer => "VideoToolbox (AVSampleBufferDisplayLayer)",
+            #[cfg(target_os = "macos")]
             RendererType::VtMetal => "VideoToolbox (Metal)",
+            #[cfg(windows)]
+            RendererType::D3d11va => "D3D11VA",
+            #[cfg(windows)]
+            RendererType::Dxva2 => "DXVA2 (D3D11)",
+            #[cfg(windows)]
+            RendererType::D3d11 => "D3D11",
         }
     }
 }
@@ -69,6 +93,13 @@ impl RendererType {
 pub trait Renderer: Send + Sync {
     fn get_type(&self) -> RendererType;
     fn prepare_decoder_context(&self, ctx: &mut AVCodecContext) -> bool;
+    fn prepare_decoder_context_in_get_format(&self, _ctx: &mut AVCodecContext, _format: AVPixelFormat) -> bool {
+        true
+    }
+    /// The renderer needs frame pacing to synchronize with VBlank
+    fn is_pacing_required(&self) -> bool {
+        false
+    }
     /// The frame may be taken (left empty); the caller frees what remains
     fn render_frame(&self, frame: &mut Frame);
     /// Called on the render thread before latching the next frame
@@ -88,6 +119,8 @@ pub trait Renderer: Send + Sync {
         get_preferred_pixel_format(video_format) == format
     }
     fn set_hdr_mode(&self, enabled: bool);
+    /// Whether the renderer follows the window's new pixel size or display without being recreated
+    fn notify_window_changed(&self, size: Option<(i32, i32)>, display: Option<SDL_DisplayID>) -> bool;
     /// Called on any thread when an overlay's text or state changes
     fn notify_overlay_updated(&self, _kind: crate::overlay::OverlayType) {}
 }
@@ -99,6 +132,18 @@ pub fn get_preferred_pixel_format(video_format: i32) -> AVPixelFormat {
         (false, true) => AVPixelFormat::AV_PIX_FMT_YUV444P,
         (false, false) => AVPixelFormat::AV_PIX_FMT_YUV420P,
     }
+}
+
+/// Whether a software frame of this format matches the stream's bit depth and chroma subsampling
+pub fn is_software_format_supported(video_format: i32, format: AVPixelFormat) -> bool {
+    let Some(desc) = (unsafe { av_pix_fmt_desc_get(format).as_ref() }) else { return false };
+    let planes = unsafe { av_pix_fmt_count_planes(format) };
+    let chroma_shift = if video_format & VIDEO_FORMAT_MASK_YUV444 != 0 { 0 } else { 1 };
+    desc.flags & AV_PIX_FMT_FLAG_HWACCEL as u64 == 0
+        && (planes == 2 || planes == 3)
+        && desc.comp[0].depth == if video_format & VIDEO_FORMAT_MASK_10BIT != 0 { 10 } else { 8 }
+        && desc.log2_chroma_w == chroma_shift
+        && desc.log2_chroma_h == chroma_shift
 }
 
 pub fn get_frame_colorspace(frame: &AVFrame, decoder_colorspace: c_int) -> c_int {

@@ -12,7 +12,7 @@ use crate::audio;
 use crate::config::*;
 use crate::contract::{self, Event, emit};
 use crate::display;
-use crate::input::{Input, gamepad};
+use crate::input::{Input, gamepad, is_running_desktop_environment};
 use crate::network::{self, Reachability, WATCH_NETWORK_PATH};
 use crate::video::decode::{self, Availability};
 use crate::video::present::Presenter;
@@ -147,14 +147,18 @@ struct Session {
 }
 
 pub fn run(config: HelperConfig, http: NvHttp) {
+    let window_mode = config.settings.window_mode;
     let mut session = Session {
-        full_screen: config.settings.window_mode != WM_WINDOWED,
-        exclusive_full_screen: match config.settings.window_mode {
+        full_screen: window_mode != WM_WINDOWED,
+        // Real fullscreen on a slow GPU lets the display assist with the video scaling work
+        exclusive_full_screen: if window_mode == WM_WINDOWED && display::is_gpu_slow() {
+            true
+        } else if window_mode != WM_FULLSCREEN && is_running_desktop_environment() {
+            false
+        } else {
             // Modesetting on modern macOS leads to hangs and deadlocks (moonlight-qt
             // issues 973, 999, 1211, 1218), so only I_WANT_BUGGY_FULLSCREEN asks for it
-            WM_FULLSCREEN => !cfg!(target_os = "macos") || wants_buggy_fullscreen(),
-            // Real fullscreen on a slow GPU lets the display assist with the video scaling work
-            _ => display::is_gpu_slow(),
+            !cfg!(target_os = "macos") || wants_buggy_fullscreen()
         },
         config,
         http,
@@ -1093,38 +1097,39 @@ impl Session {
                         _ => input.handle_event(&event),
                     }
 
-                    // The renderer follows size and display changes itself; a new refresh rate needs a new one
-                    let recreate = match kind {
+                    let (data1, data2) = unsafe { (event.window.data1, event.window.data2) };
+                    let affects_renderer = match kind {
                         SDL_EVENT_WINDOW_SHOWN => presenter.is_none(),
-                        SDL_EVENT_WINDOW_DISPLAY_CHANGED => {
-                            let new_display = unsafe { SDL_GetDisplayForWindow(window) };
-                            let get_rate = |display| unsafe { SDL_GetCurrentDisplayMode(display).as_ref() }.map(|m| m.refresh_rate.round() as i32);
-                            if presenter.is_none() {
-                                true
-                            } else if new_display == current_display {
-                                false
-                            } else if get_rate(current_display).is_none() || get_rate(current_display) != get_rate(new_display) {
-                                info!("Forcing renderer recreation due to refresh rate change between displays");
-                                true
-                            } else {
-                                // NB: Avoid a useless modeset by only doing this if it changed.
-                                current_display = new_display;
-                                self.update_optimal_window_display_mode(window);
-                                false
-                            }
-                        }
+                        SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED | SDL_EVENT_WINDOW_DISPLAY_CHANGED => true,
                         _ => false,
                     };
-                    let (data1, data2) = unsafe { (event.window.data1, event.window.data2) };
-                    if recreate && flushing_window_events > 0 {
+                    // Minimizing on Windows resizes the window and moves it to -32000, -32000. A renderer
+                    // recreated then can draw on the screen while the window is minimized.
+                    let minimized = cfg!(windows) && unsafe { SDL_GetWindowFlags(window) } & SDL_WINDOW_MINIMIZED != 0;
+                    if !affects_renderer || minimized {
+                        false
+                    } else if flushing_window_events > 0 {
                         // Ignore window events for renderer reset if flushing
                         info!("Dropping window event during flush: {} ({data1} {data2})", kind.0);
                         false
                     } else {
-                        if recreate {
+                        let new_display = unsafe { SDL_GetDisplayForWindow(window) };
+                        let display_changed = new_display != current_display;
+                        let get_rate = |display| unsafe { SDL_GetCurrentDisplayMode(display).as_ref() }.map(|m| m.refresh_rate.round() as i32);
+                        let rate_changed =
+                            display_changed && (get_rate(current_display).is_none() || get_rate(current_display) != get_rate(new_display));
+                        let size = (kind == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED).then_some((data1, data2));
+                        // Allow the renderer to handle the change without being recreated
+                        let handled = !rate_changed
+                            && presenter.as_ref().is_some_and(|p| p.notify_window_changed(size, display_changed.then_some(new_display)));
+                        if !handled {
                             info!("Recreating renderer for window event: {} ({data1} {data2})", kind.0);
+                        } else if display_changed {
+                            // NB: Avoid a useless modeset by only doing this if it changed.
+                            current_display = new_display;
+                            self.update_optimal_window_display_mode(window);
                         }
-                        recreate
+                        !handled
                     }
                 }
                 _ => {

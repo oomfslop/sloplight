@@ -150,16 +150,6 @@ fn get_joysticks() -> Vec<SDL_JoystickID> {
     list
 }
 
-fn apply_mappings() {
-    let db = include_bytes!("../../../../client/app/SDL_GameControllerDB/gamecontrollerdb.txt");
-    let new_mappings = unsafe { SDL_AddGamepadMappingsFromIO(SDL_IOFromConstMem(db.as_ptr().cast(), db.len()), true) };
-    match new_mappings {
-        n if n > 0 => info!("Loaded {n} new gamepad mappings"),
-        0 => warn!("0 new mappings found in gamecontrollerdb.txt. Is it corrupt?"),
-        _ => error!("Error loading gamepad mappings: {}", get_sdl_error()),
-    }
-}
-
 /// Before the stream starts: the gamepads attached now are on the host from
 /// the start (see `get_attached_gamepad_mask`)
 pub fn init_subsystems(settings: &Settings) {
@@ -200,7 +190,7 @@ pub fn init_subsystems(settings: &Settings) {
     if !unsafe { SDL_InitSubSystem(SDL_INIT_JOYSTICK) } {
         error!("SDL_InitSubSystem(SDL_INIT_JOYSTICK) failed: {}", get_sdl_error());
     }
-    apply_mappings();
+    super::mappings::apply();
     // Flush gamepad arrival and departure events which may be queued before
     // starting the gamecontroller subsystem again. This prevents us from
     // receiving duplicate arrival and departure events for the same gamepad.
@@ -229,7 +219,7 @@ pub fn get_unmapped_gamepads() -> String {
     if !unsafe { SDL_InitSubSystem(SDL_INIT_GAMEPAD) } {
         error!("SDL_InitSubSystem(SDL_INIT_GAMEPAD) failed: {}", get_sdl_error());
     }
-    apply_mappings();
+    super::mappings::apply();
 
     let mut names = Vec::new();
     for id in get_joysticks() {

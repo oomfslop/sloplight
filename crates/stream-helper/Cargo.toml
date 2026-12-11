@@ -16,6 +16,7 @@ cc = "1"
 [dependencies]
 moonlight-common = { path = "../moonlight-common" }
 base64 = "0.22"
+dirs = "7.0.0"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 gamestream = { path = "../gamestream" }
 getrandom = "0.2"
@@ -24,10 +25,12 @@ if-addrs = "0.15.0"
 libc = "0.2"
 log = "0.4.34"
 opusic-sys = { version = "0.7", default-features = false }
+rustls = { version = "0.23.46", default-features = false, features = ["ring"] }
 sdl3-sys = "0.7"
 sdl3-ttf-sys = "0.7"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
@@ -49,3 +52,6 @@ objc2-io-surface = { version = "0.3", features = ["objc2-core-foundation"] }
 objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-quartz-core = "0.3"
 objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCNetworkConfiguration"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
