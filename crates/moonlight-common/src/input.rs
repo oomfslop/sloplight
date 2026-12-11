@@ -227,7 +227,7 @@ pub struct SsControllerBatteryPacket {
     pub zero: [u8; 1],
 }
 
-pub const SS_TRACKPAD_MAGIC: u32 = 0x55000008;
+pub const SS_TRACKPAD_MAGIC: u32 = 0x56000001;
 pub const SS_TRACKPAD_MAX_CONTACTS: usize = 5;
 
 #[repr(C, packed)]

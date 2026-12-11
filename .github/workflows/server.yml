@@ -29,7 +29,7 @@ env:
   NODE_VERSION: "22"
   # Version used for untagged builds (the build refuses 0.0.0). Bump when
   # rebasing on a newer upstream release; tags server-v<version> override it.
-  BASE_VERSION: "2.0.1"
+  BASE_VERSION: "2.0.6"
 
 jobs:
   windows:

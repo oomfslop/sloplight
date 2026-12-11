@@ -473,5 +473,5 @@ pub struct SsHdrMetadata {
 
 pub const LI_FF_PEN_TOUCH_EVENTS: u32 = 0x01;
 pub const LI_FF_CONTROLLER_TOUCH_EVENTS: u32 = 0x02;
-pub const LI_FF_TRACKPAD_EVENTS: u32 = 0x04;
+pub const LI_FF_TRACKPAD_EVENTS: u32 = 0x10;
 pub const LI_FF_CLIENT_KEY_REPEAT: u32 = 0x08;

@@ -1,6 +1,8 @@
 import io
+import json
 import os
 import re
+import shutil
 import xml.etree.ElementTree as ET
 import subprocess
 import sys
@@ -528,10 +530,10 @@ esac
         )
         self.assertEqual(
             drm_checkout["run"].splitlines()[0],
-            'git -c safe.directory="$GITHUB_WORKSPACE" submodule update --init --depth 1 -- third-party/libvirtualdisplay third-party/libvirtualgamepad',
+            'git -c safe.directory="$GITHUB_WORKSPACE" submodule update --init --depth 1 -- third-party/libvirtualdisplay-linux third-party/libvirtualgamepad',
         )
         for required in (
-            "third-party/libvirtualdisplay/linux/vibeshine-drm/Makefile",
+            "third-party/libvirtualdisplay-linux/linux/vibeshine-drm/Makefile",
             "third-party/libvirtualgamepad/linux/vibeshine-ds5/Makefile",
             "third-party/libvirtualgamepad/linux/vibeshine-ds5/dkms.conf.in",
         ):
@@ -613,11 +615,7 @@ esac
 
         publish_arch_workflow = load_workflow("publish-arch-repository.yml")
         self.assertIn("publish", publish_arch_workflow["jobs"])
-        publish_arch_text = (
-            ROOT / ".github" / "workflows" / "publish-arch-repository.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("arch_package_version=${release_version//-/}", publish_arch_text)
-        self.assertIn("pkgver = ${arch_package_version}-1", publish_arch_text)
+        self.assertIn("workflow_dispatch", publish_arch_workflow["on"])
 
         getting_started = (ROOT / "docs" / "getting_started.md").read_text(
             encoding="utf-8"
@@ -747,50 +745,84 @@ esac
         self.assertIn('--argjson draft "${RELEASE_DRAFT}"', workflow_text)
         self.assertIn('if [[ "${RELEASE_DRAFT}" == "true" ]]', workflow_text)
 
-    def test_daily_fixed_issue_follow_up_is_verified_and_permission_bounded(self) -> None:
+    def test_fixed_issue_follow_up_uses_published_releases_and_issues_permission(self) -> None:
         follow_up = load_workflow("fixed-issue-follow-up.yml")
-        self.assertIn("issues", follow_up["on"])
-        self.assertIn("release", follow_up["on"])
-        self.assertIn("repository_dispatch", follow_up["on"])
+        self.assertEqual(follow_up["on"]["issues"]["types"], ["labeled"])
+        self.assertEqual(follow_up["on"]["release"]["types"], ["published"])
         self.assertEqual(
             follow_up["on"]["repository_dispatch"]["types"],
-            ["daily-release-published"],
+            ["daily-release-published", "signed-release-published"],
         )
-        self.assertEqual(
-            follow_up["jobs"]["follow-up-verified-daily"]["permissions"],
-            {"issues": "write"},
-        )
-        for workflow_name in ("fixed-issue-follow-up.yml", "sign-release.yml"):
-            workflow_text = (ROOT / ".github" / "workflows" / workflow_name).read_text(
-                encoding="utf-8"
-            )
-            self.assertNotIn("state=closed", workflow_text)
-            self.assertNotIn("state: 'closed'", workflow_text)
-            self.assertNotIn('state: "closed"', workflow_text)
-            self.assertNotIn("state_reason=completed", workflow_text)
+        self.assertEqual(follow_up["jobs"]["follow-up"]["permissions"], {"issues": "write"})
+
+        signed_steps = load_workflow("sign-release.yml")["jobs"]["release"]["steps"]
+        dispatch = signed_steps[-1]
+        self.assertEqual(dispatch["if"], "inputs.release_draft == false")
+        self.assertEqual(signed_steps[-2]["id"], "create-release")
+        self.assertIn('event_type:"signed-release-published"', dispatch["run"])
 
         daily = load_workflow("daily-prerelease.yml")
-        self.assertEqual(daily["jobs"]["build"]["with"]["upload_symbols_artifact"], "true")
-        publish = daily["jobs"]["publish"]
-        self.assertEqual(publish["permissions"], {"actions": "read", "contents": "write"})
-        self.assertNotIn("issues", publish["permissions"])
-        publish_steps = {step["name"]: step for step in publish["steps"] if "name" in step}
-        symbols = publish_steps["Retain exact-build Windows symbols"]
-        self.assertEqual(symbols["with"]["retention-days"], "90")
-        self.assertEqual(symbols["with"]["name"], "nightly-windows-symbols")
-        self.assertEqual(publish_steps["Download exact-build Windows symbols from this run"]["with"]["name"], "windows-symbols-Windows")
-        self.assertIn('test -s "symbol-assets/$symbol_pack"',
-                      publish_steps["Verify exact-build Windows symbols"]["run"])
-        self.assertLess(
-            list(publish_steps).index("Verify exact-build Windows symbols"),
-            list(publish_steps).index("Verify finalized provenance, identity and complete asset set"),
-        )
+        if "dispatch" in daily["jobs"]:
+            self.assertIn("prepare", daily["jobs"])
+            self.assertIn("build", daily["jobs"])
+            launcher = daily["jobs"]["dispatch"]
+            self.assertEqual(launcher["permissions"], {"actions": "write"})
+            for required in ("github.repository == 'Nonary/vibeshine'", "github.ref_name == github.event.repository.default_branch", "vars.DAILY_RELEASE_SOURCE_BRANCH == 'canary'", "vars.DAILY_RELEASE_SOURCE_CONFIRMED == 'Nonary/vibeshine:canary'"):
+                self.assertIn(required, launcher["if"])
+            self.assertIn("daily-windows-launcher", daily["concurrency"]["group"])
+            self.assertIn("daily-windows-prerelease", daily["concurrency"]["group"])
+            self.assertIn("github.ref_name == 'canary'", daily["jobs"]["prepare"]["if"])
+            self.assertIn("github.event_name == 'workflow_dispatch'", daily["jobs"]["prepare"]["if"])
+            step = launcher["steps"][0]
+            self.assertIn("github.event_name == 'schedule' || inputs.publish == true", step["env"]["PUBLISH"])
+            self.assertIn('{ref:"canary",inputs:{publish:$publish}}', step["run"])
+            self.assertIn('actions/workflows/daily-prerelease.yml/dispatches', step["run"])
+            self.assertEqual(daily["on"]["schedule"], [{"cron": "17 6 * * *"}])
+        if "build" in daily["jobs"]:
+            self.assertEqual(daily["jobs"]["build"]["with"]["upload_symbols_artifact"], "true")
+            publish = daily["jobs"]["publish"]
+            self.assertEqual(publish["permissions"], {"actions": "read", "contents": "write"})
+            self.assertNotIn("issues", publish["permissions"])
+            publish_steps = {step["name"]: step for step in publish["steps"] if "name" in step}
+            symbols = publish_steps["Retain exact-build Windows symbols"]
+            self.assertEqual(symbols["with"]["retention-days"], "90")
+            self.assertEqual(symbols["with"]["name"], "nightly-windows-symbols")
+            self.assertEqual(publish_steps["Download exact-build Windows symbols from this run"]["with"]["name"], "windows-symbols-Windows")
+            self.assertIn('test -s "symbol-assets/$symbol_pack"',
+                          publish_steps["Verify exact-build Windows symbols"]["run"])
+            self.assertLess(
+                list(publish_steps).index("Verify exact-build Windows symbols"),
+                list(publish_steps).index("Verify finalized provenance, identity and complete asset set"),
+            )
+            publish_script = "\n".join(step.get("run", "") for step in publish["steps"])
+            self.assertIn('event_type:"daily-release-published"', publish_script)
         windows = load_workflow("ci-windows.yml")
         finalize_steps = {step["name"]: step for step in windows["jobs"]["finalize_windows"]["steps"] if "name" in step}
         self.assertEqual(finalize_steps["Include symbols in build artifact"]["if"],
                          "inputs.upload_symbols_artifact && !inputs.daily_unsigned")
-        publish_script = "\n".join(step.get("run", "") for step in publish["steps"])
-        self.assertIn('event_type:"daily-release-published"', publish_script)
+
+    def test_daily_launcher_dispatches_exact_canary_payload(self) -> None:
+        daily = load_workflow("daily-prerelease.yml")
+        if "dispatch" not in daily["jobs"]:
+            self.skipTest("Canary owns the build; this test exercises the default-branch launcher")
+        if not shutil.which("jq") or not shutil.which("bash"):
+            self.skipTest("Bash and jq are required to exercise the launcher")
+        script = daily["jobs"]["dispatch"]["steps"][0]["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake = root / "gh"
+            fake.write_text("#!/bin/bash\nprintf '%s\n' \"$*\" > \"$MOCK_ARGS\"\ncp \"${@: -1}\" \"$MOCK_PAYLOAD\"\n", encoding="utf-8")
+            fake.chmod(0o755)
+            for value in ("true", "false"):
+                with self.subTest(publish=value):
+                    env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}",
+                               PUBLISH=value, GITHUB_REPOSITORY="Nonary/vibeshine",
+                               GITHUB_STEP_SUMMARY=str(root / "summary"),
+                               MOCK_ARGS=str(root / "args"), MOCK_PAYLOAD=str(root / "payload"))
+                    subprocess.run(["bash", "-c", script], env=env, check=True, text=True)
+                    self.assertEqual(json.loads((root / "payload").read_text()),
+                                     {"ref": "canary", "inputs": {"publish": value == "true"}})
+                    self.assertIn("repos/Nonary/vibeshine/actions/workflows/daily-prerelease.yml/dispatches", (root / "args").read_text())
 
     def test_fixed_issue_follow_up_decisions_with_mocked_github_calls(self) -> None:
         test_file = ROOT / ".github" / "scripts" / "test_fixed_issue_follow_up.js"

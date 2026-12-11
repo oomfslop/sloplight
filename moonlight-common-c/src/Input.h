@@ -196,7 +196,7 @@ typedef struct _SS_CONTROLLER_BATTERY_PACKET {
     uint8_t zero[1]; // Alignment/reserved
 } SS_CONTROLLER_BATTERY_PACKET, *PSS_CONTROLLER_BATTERY_PACKET;
 
-#define SS_TRACKPAD_MAGIC 0x55000008
+#define SS_TRACKPAD_MAGIC 0x56000001
 #define SS_TRACKPAD_MAX_CONTACTS 5
 typedef struct _SS_TRACKPAD_CONTACT {
     uint32_t contactId;

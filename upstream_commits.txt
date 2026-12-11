@@ -7,6 +7,7 @@
 # Hard forks
 crates                        https://github.com/moonlight-stream/moonlight-qt      141ac1a289c8d42d009eac23a48ae877c3d3ed34
 server                        https://github.com/Nonary/Vibeshine                   9a05afeb90d1b4b6dfde15d996fbdb84aa870180
+# merged in full up to that commit for the last time: the server is being rewritten in Rust, later fixes are ported by hand
 moonlight-common-c            https://github.com/moonlight-stream/moonlight-common-c f007641bd148a0d2f3b611178f4f606facb9156b
 # the server's fork (master); its haptic PCM and PyroWave partial-frame
 # delivery commits are cherry-picked; capture timing, speaker PCM, Steam

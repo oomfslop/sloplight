@@ -8,8 +8,8 @@
 	branch = master
 [submodule "server/third-party/build-deps"]
 	path = server/third-party/build-deps
-	url = https://github.com/LizardByte/build-deps.git
-	branch = master
+	url = https://github.com/Nonary/build-deps.git
+	branch = maintainer/native-dolby
 [submodule "server/third-party/doxyconfig"]
 	path = server/third-party/doxyconfig
 	url = https://github.com/LizardByte/doxyconfig.git
@@ -88,3 +88,7 @@
 	path = server/third-party/libvirtualgamepad
 	url = https://github.com/Nonary/libvirtualgamepad.git
 	branch = main
+[submodule "server/third-party/libvirtualdisplay-linux"]
+	path = server/third-party/libvirtualdisplay-linux
+	url = https://github.com/Nonary/libvirtualdisplay.git
+	branch = staging/kwin-gpu-baseline-20261118

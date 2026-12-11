@@ -122,7 +122,7 @@ pub struct TrackpadContact {
 
 /// Does the host take touchpad contacts (LI_FF_TRACKPAD_EVENTS)?
 pub fn trackpad_supported() -> bool {
-    unsafe { LiGetHostFeatureFlags() & 0x04 != 0 }
+    unsafe { LiGetHostFeatureFlags() & 0x10 != 0 }
 }
 
 /// The fingers on the trackpad (none: all lifted); width and height in mm;

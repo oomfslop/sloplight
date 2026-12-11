@@ -293,6 +293,7 @@ function add_arch_deps() {
     'opus'
     'python-jinja'  # glad OpenGL/EGL loader generator
     'python-setuptools'  # glad OpenGL/EGL loader generated, v2.0.0
+    'sqlite'
     'shaderc'
     'udev'
     'vulkan-icd-loader'
@@ -336,6 +337,7 @@ function add_debian_based_deps() {
     "libopus-dev"
     "libpipewire-0.3-dev"
     "libpulse-dev"
+    "libsqlite3-dev"
     "libssl-dev"
     "libsystemd-dev"
     "libudev-dev"
@@ -442,6 +444,7 @@ function add_fedora_deps() {
     "pulseaudio-libs-devel"
     "python3-jinja2"  # glad OpenGL/EGL loader generator
     "python3-setuptools"  # glad OpenGL/EGL loader generated, v2.0.0
+    "sqlite-devel"
     "rpm-build"  # if you want to build an RPM binary package
     "vulkan-loader-devel"
     "glslc"

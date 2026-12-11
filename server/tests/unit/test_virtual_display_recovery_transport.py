@@ -2,8 +2,8 @@
 
 The Windows API and driver boundary is replaced by a tiny in-memory transport.
 The recovery orchestration, transport-health helper, transport replacement,
-ping-thread startup, provenance comparison, and reclaimed-display policy are
-compiled from their production definitions.
+ping-thread startup, catalog preflight, provenance comparison, and reclaimed-display
+policy are compiled from their production definitions.
 """
 
 import pathlib
@@ -65,6 +65,15 @@ production_provenance_match = extract_function(
 production_ping_start = extract_function(
     SOURCE,
     "static bool start_ping_thread_impl(\n    std::function<void()> failCb,",
+)
+production_catalog_preflight = "\n".join(
+    extract_function(SOURCE, signature)
+    for signature in (
+        "std::shared_ptr<sunshine_driver::WindowsControlTransport> catalog_inspection_transport() {",
+        "bool allowsSharedCatalogCapture() {",
+        "bool supportsRequestedResolutionCatalog() {",
+        "std::optional<bool> virtualDisplayCatalogMatches(const GUID &guid, uint32_t width, uint32_t height, bool requested_only) {",
+    )
 )
 
 
@@ -142,9 +151,12 @@ namespace sunshine_driver {
     std::unique_ptr<WindowsControlTransport> transport;
     int status = 0;
     unsigned long native_error = 0;
+    std::wstring device_path = L"producer";
     bool ok() const { return static_cast<bool>(transport); }
   };
   const char *to_string(int) { return "fake"; }
+  struct device_info { std::wstring device_path; bool openable; };
+  std::vector<device_info> enumerate_control_devices(std::uint32_t *error);
   open_result open_first_control_device();
   struct feed_result { bool ok() const { return true; } int status = 0; unsigned long native_error = 0; };
   struct LeaseRequest { std::uint64_t lease_id = 0; std::uint32_t requested_timeout_ms = 0; };
@@ -214,6 +226,30 @@ namespace VDISPLAY_SUNSHINE {
   int retained_release_count = 0;
   int create_count = 0;
   bool last_requested_resolution_only = false;
+  int catalog_queries = 0;
+  int adapter_recoveries = 0;
+  bool shared_catalog_allowed = true;
+  int device_count = 1;
+  bool lease_owned = false;
+
+  namespace VDISPLAY::catalog_policy {
+    enum class inspection { unknown, absent, matches, replace_owned };
+    inspection retained_catalog = inspection::matches;
+    bool supported(sunshine_driver::ControlClient &client) {
+      ++catalog_queries;
+      ++requested_resolution_catalog_checks;
+      return client.transport.is_responsive && requested_resolution_catalog_supported;
+    }
+    bool allows_shared_capture(sunshine_driver::ControlClient &client) {
+      ++catalog_queries;
+      return client.transport.is_responsive && shared_catalog_allowed;
+    }
+    inspection inspect(sunshine_driver::ControlClient &client, std::uint64_t, std::uint32_t, std::uint32_t, bool) {
+      ++catalog_queries;
+      return client.transport.is_responsive ? retained_catalog : inspection::unknown;
+    }
+  }
+  std::uint64_t client_uuid_to_virtual_display_id(const GUID &guid) { return guid; }
 
   struct LuidProvenance {
     std::weak_ptr<Transport> transport;
@@ -259,10 +295,11 @@ namespace VDISPLAY_SUNSHINE {
   void dispatch_watchdog_fail_cb(std::shared_ptr<const std::function<void()>>) {}
 
   struct Lease { std::uint64_t lease_id = 1; };
-  struct LeaseTracker { std::vector<Lease> all() const { return {}; } };
+  struct LeaseTracker { std::vector<Lease> all() const { return lease_owned ? std::vector<Lease>{{}} : std::vector<Lease>{}; } };
   LeaseTracker &driver_lease_tracker() { static LeaseTracker tracker; return tracker; }
 
-  DRIVER_STATUS open_vdisplay_device_with_status(std::stop_token, OpenRecoveryBehavior) {
+  DRIVER_STATUS open_vdisplay_device_with_status(std::stop_token, OpenRecoveryBehavior behavior) {
+    if (behavior == OpenRecoveryBehavior::recover_driver) ++adapter_recoveries;
     if (!open_succeeds) {
       proc::setVDisplayDriverStatus(DRIVER_STATUS::FAILED, DRIVER_SELECTION::VIBESHINE);
       return DRIVER_STATUS::FAILED;
@@ -295,10 +332,7 @@ namespace VDISPLAY_SUNSHINE {
     std::string describe_target() const { return "test target"; }
     void update_identifiers(const std::optional<std::wstring> &, const std::optional<std::string> &, const std::optional<std::wstring> &) { ++identifier_updates; }
   };
-  bool supportsRequestedResolutionCatalog() {
-    ++requested_resolution_catalog_checks;
-    return requested_resolution_catalog_supported;
-  }
+  bool supportsRequestedResolutionCatalog();
   bool release_retained_ensure_display_for_stream(GUID, const char *, std::stop_token token) {
     ++retained_release_count;
     return !token.stop_requested();
@@ -343,7 +377,7 @@ namespace VDISPLAY_SUNSHINE {
   }
 ''' + production_ensure_declaration + r'''
   static bool start_ping_thread_impl(std::function<void()>, std::stop_token, OpenRecoveryBehavior);
-''' + production_attempt + production_ensure + production_luid_equal + production_provenance_match + production_ping_start + r'''
+''' + production_attempt + production_ensure + production_catalog_preflight + production_luid_equal + production_provenance_match + production_ping_start + r'''
 
   void reset_fixture() {
     stop_watchdog_thread();
@@ -366,6 +400,12 @@ namespace VDISPLAY_SUNSHINE {
     retained_release_count = 0;
     create_count = 0;
     last_requested_resolution_only = false;
+    catalog_queries = 0;
+    adapter_recoveries = 0;
+    shared_catalog_allowed = true;
+    device_count = 1;
+    lease_owned = false;
+    VDISPLAY::catalog_policy::retained_catalog = VDISPLAY::catalog_policy::inspection::matches;
     provenance_matches = false;
     display_recreated = false;
     proc::setVDisplayDriverStatus(DRIVER_STATUS::UNKNOWN, DRIVER_SELECTION::UNKNOWN);
@@ -513,6 +553,68 @@ namespace VDISPLAY_SUNSHINE {
     check(last_requested_resolution_only, "requested-resolution-only policy reaches production create boundary");
   }
 
+  void test_catalog_preflight_opens_transport_on_first_launch() {
+    // Startup probing can use a physical display and never open the VDD.
+    // Exercise all three production entry points with that initial state.
+    for (int query = 0; query < 3; ++query) {
+      reset_fixture();
+      if (query == 0) check(allowsSharedCatalogCapture(), "cold shared-capture preflight queries the producer");
+      if (query == 1) check(supportsRequestedResolutionCatalog(), "cold capability preflight queries the producer");
+      if (query == 2) check(virtualDisplayCatalogMatches(17, 1920, 1080, false) == true,
+                            "cold retained-catalog preflight queries the producer");
+      check(device_open_count == 1, "catalog preflight opens a missing transport once");
+      check(catalog_queries == 1, "catalog preflight reaches producer policy after opening");
+      check(adapter_recoveries == 0, "catalog inspection never requests adapter recovery");
+      check(create_count == 0 && retained_release_count == 0, "catalog inspection preserves existing displays");
+    }
+  }
+
+  void test_catalog_preflight_preserves_healthy_transport_and_denials() {
+    reset_fixture();
+    auto original = replace_control_transport(std::make_unique<Transport>(Transport {1, true, true, 0}));
+    lease_owned = true;
+    seed_provenance(uuid_util::uuid_t {"17"}, original, LUID {7, 0});
+    shared_catalog_allowed = false;
+    requested_resolution_catalog_supported = false;
+    VDISPLAY::catalog_policy::retained_catalog = VDISPLAY::catalog_policy::inspection::unknown;
+    check(!allowsSharedCatalogCapture(), "private catalog still rejects a shared join");
+    check(!supportsRequestedResolutionCatalog(), "unsupported producer still rejects private catalog requests");
+    check(!virtualDisplayCatalogMatches(17, 1920, 1080, false).has_value(), "unknown producer catalog still rejects reuse");
+    check(control_transport_snapshot() == original && device_open_count == 0,
+          "catalog preflight retains the healthy transport");
+    check(render_adapter_request_provenance_matches(uuid_util::uuid_t {"17"}, "catalog fixture"),
+          "catalog preflight retains adapter provenance");
+    VDISPLAY::catalog_policy::retained_catalog = VDISPLAY::catalog_policy::inspection::absent;
+    check(virtualDisplayCatalogMatches(17, 1920, 1080, false) == false,
+          "absent display permits creation instead of becoming an unknown catalog");
+  }
+
+  void test_catalog_preflight_preserves_stale_transport_and_fails_closed() {
+    for (int query = 0; query < 3; ++query) {
+      reset_fixture();
+      auto stale = replace_control_transport(std::make_unique<Transport>(Transport {1, true, false, 0}));
+      lease_owned = true;
+      if (query == 0) check(!allowsSharedCatalogCapture(), "stale producer rejects shared capture");
+      if (query == 1) check(!supportsRequestedResolutionCatalog(), "stale producer rejects capability query");
+      if (query == 2) check(!virtualDisplayCatalogMatches(17, 1920, 1080, false), "stale producer rejects catalog query");
+      check(control_transport_snapshot() == stale && stale->cancelled == 0 && device_open_count == 0,
+            "inspection preserves the shared producer");
+    }
+    reset_fixture();
+    auto stale_unowned = replace_control_transport(std::make_unique<Transport>(Transport {1, true, false, 0}));
+    check(supportsRequestedResolutionCatalog(), "stale unowned handle permits an independent inspection");
+    check(control_transport_snapshot() == stale_unowned && stale_unowned->cancelled == 0, "independent inspection preserves stale shared handle");
+    reset_fixture();
+    device_count = 2;
+    check(!supportsRequestedResolutionCatalog() && device_open_count == 0, "ambiguous producers fail closed");
+    reset_fixture();
+    lease_owned = true;
+    check(!allowsSharedCatalogCapture() && device_open_count == 0, "unbound retained lease fails closed");
+    reset_fixture();
+    open_succeeds = false;
+    check(!supportsRequestedResolutionCatalog(), "failed inspection open fails closed");
+  }
+
   int run() {
     [[maybe_unused]] auto cleanup_fixture = util::fail_guard([] {
       stop_watchdog_thread();
@@ -529,12 +631,19 @@ namespace VDISPLAY_SUNSHINE {
     test_cancelled_recovery_does_not_open_transport();
     test_requested_resolution_only_recovery_fails_before_retained_probe_without_catalog();
     test_requested_resolution_only_recovery_propagates_catalog_policy();
+    test_catalog_preflight_opens_transport_on_first_launch();
+    test_catalog_preflight_preserves_healthy_transport_and_denials();
+    test_catalog_preflight_preserves_stale_transport_and_fails_closed();
     std::cout << "Recovery transport fixture failures=" << failures << '\n';
     return failures == 0 ? 0 : 1;
   }
 }
 
 namespace sunshine_driver {
+  std::vector<device_info> enumerate_control_devices(std::uint32_t *error) {
+    *error = 0;
+    return std::vector<device_info>(VDISPLAY_SUNSHINE::device_count, {L"producer", true});
+  }
   open_result open_first_control_device() {
     using namespace VDISPLAY_SUNSHINE;
     ++device_open_count;

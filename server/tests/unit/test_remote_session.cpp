@@ -85,24 +85,58 @@ TEST(RemoteSession, CatalogueProjectionMatchesCallerOwnershipMatrix) {
   EXPECT_EQ(monitor.catalogue[1].id, remote_session::disconnect_monitor_id);
 
   const auto input = remote_session::project(caller("input"), {}, {.role = remote_session::role_e::input}, configured, true);
-  ASSERT_EQ(input.catalogue.size(), 3);
+  ASSERT_EQ(input.catalogue.size(), 4);
   EXPECT_EQ(input.catalogue[0].id, 1);
   EXPECT_EQ(input.catalogue[1].id, 2);
-  EXPECT_EQ(input.catalogue[2].id, remote_session::monitor_id);
+  EXPECT_EQ(input.catalogue[2].id, remote_session::input_id);
+  EXPECT_EQ(input.catalogue[3].id, remote_session::monitor_id);
 
   const auto input_during_game = remote_session::project(caller("input"), game(), {.role = remote_session::role_e::input}, configured, true);
-  ASSERT_EQ(input_during_game.catalogue.size(), 6);
+  ASSERT_EQ(input_during_game.catalogue.size(), 7);
   EXPECT_EQ(input_during_game.catalogue[0].id, remote_session::synthetic_running_game_id(42));
   EXPECT_EQ(input_during_game.catalogue[1].id, remote_session::secondary_resume_id);
   EXPECT_EQ(input_during_game.catalogue[2].id, remote_session::secondary_terminate_id);
   EXPECT_EQ(input_during_game.catalogue[3].title, "One");
   EXPECT_EQ(input_during_game.catalogue[4].title, "Two");
-  EXPECT_EQ(input_during_game.catalogue[5].id, remote_session::secondary_monitor_id);
+  EXPECT_EQ(input_during_game.catalogue[5].id, remote_session::secondary_input_id);
+  EXPECT_EQ(input_during_game.catalogue[6].id, remote_session::secondary_monitor_id);
 
   const auto game_owner_monitor = remote_session::project(caller("owner"), game(), {.role = remote_session::role_e::monitor, .retained = true}, configured, true);
   ASSERT_EQ(game_owner_monitor.catalogue.size(), 2);
   EXPECT_EQ(game_owner_monitor.catalogue[0].id, remote_session::resume_id);
   EXPECT_EQ(game_owner_monitor.catalogue[1].id, remote_session::disconnect_monitor_id);
+}
+
+TEST(RemoteSession, InputTileSurvivesTeardownForBothGameOwnersAndSecondaryClients) {
+  for (const auto &uuid : {"owner", "secondary"}) {
+    for (const bool game_running : {false, true}) {
+      const auto active_game = game_running ? game() : remote_session::game_t {};
+      const auto before_cleanup = remote_session::project(caller(uuid), active_game, {.role = remote_session::role_e::input}, {}, true);
+      const auto after_cleanup = remote_session::project(caller(uuid), active_game, {}, {}, false);
+      const auto input_tile = [](const auto &catalogue) {
+        return std::find_if(catalogue.begin(), catalogue.end(), [](const auto &app) {
+          return remote_session::identify(app.id, app.uuid) == remote_session::control_e::input;
+        });
+      };
+      const auto before = input_tile(before_cleanup.catalogue);
+      const auto after = input_tile(after_cleanup.catalogue);
+      ASSERT_NE(before, before_cleanup.catalogue.end());
+      ASSERT_NE(after, after_cleanup.catalogue.end());
+      EXPECT_EQ(before->id, after->id);
+      EXPECT_EQ(before->uuid, after->uuid);
+    }
+  }
+}
+
+TEST(RemoteSession, InputRelaunchKeepsLaunchPermissionAndRoleIsolation) {
+  const remote_session::owner_t input_owner {.role = remote_session::role_e::input};
+  const auto retry = remote_session::dispatch(caller("input"), {}, input_owner, remote_session::control_e::input);
+  EXPECT_TRUE(retry.allowed);
+  EXPECT_EQ(retry.permission, remote_session::permission_e::launch);
+  EXPECT_FALSE(retry.resume);
+  EXPECT_FALSE(remote_session::dispatch(caller("input", true, false), {}, input_owner, remote_session::control_e::input).allowed);
+  EXPECT_FALSE(remote_session::dispatch(caller("monitor"), {}, {.role = remote_session::role_e::monitor}, remote_session::control_e::input).allowed);
+  EXPECT_FALSE(remote_session::dispatch(caller("input"), {}, input_owner, remote_session::control_e::monitor).allowed);
 }
 
 TEST(RemoteSession, ConfiguredRemoteMarkersCannotShadowSyntheticControls) {
@@ -270,6 +304,81 @@ TEST(RemoteSession, PrioritizedIdentitiesPreserveActionsAndArtwork) {
     EXPECT_EQ(remote_session::synthetic_artwork_filename(control), remote_session::synthetic_artwork_filename(remote_session::identify(canonical.id)));
     EXPECT_NE(remote_session::synthetic_running_game_id(app.id ^ 0x40000000), app.id);
   }
+}
+
+TEST(RemoteSession, CachedRunningGameTileSurvivesIdleCatalogueAndArtworkChanges) {
+  remote_session::cached_game_tiles_t cached;
+  auto active = game();
+  std::vector<remote_session::app_t> configured {active.app, {77, "other-game", "Other game", false}};
+  const auto secondary = remote_session::project(caller("other"), active, {}, configured, false);
+  const auto tile = secondary.catalogue.front();
+  cached.remember("other", tile.id, active.app);
+
+  const auto idle = remote_session::project(caller("other"), {}, {}, configured, false);
+  EXPECT_EQ(std::count_if(idle.catalogue.begin(), idle.catalogue.end(), [&](const auto &app) { return app.id == tile.id; }), 0);
+  for (const auto &uuid : {std::string {}, tile.uuid}) {
+    const auto result = cached.resolve("other", tile.id, uuid, configured);
+    ASSERT_EQ(result.status, remote_session::cached_game_status_e::resolved);
+    ASSERT_TRUE(result.app);
+    EXPECT_EQ(result.app->id, active.app.id);
+    EXPECT_EQ(result.app->uuid, active.app.uuid);
+  }
+  const auto uuid_only = cached.resolve("other", 0, tile.uuid, configured);
+  ASSERT_TRUE(uuid_only.app);
+  EXPECT_EQ(uuid_only.app->uuid, active.app.uuid);
+
+  // Artwork refresh can change the numeric ID while keeping the app UUID.
+  configured[0].id = 84;
+  configured[0].id_aliases.push_back("42");
+  const auto refreshed = cached.resolve("other", tile.id, {}, configured);
+  ASSERT_EQ(refreshed.status, remote_session::cached_game_status_e::resolved);
+  ASSERT_TRUE(refreshed.app);
+  EXPECT_EQ(refreshed.app->id, 84);
+  EXPECT_EQ(refreshed.app->uuid, active.app.uuid);
+  EXPECT_EQ(cached.resolve("another-client", tile.id, {}, configured).status, remote_session::cached_game_status_e::unknown);
+}
+
+TEST(RemoteSession, CachedRunningGameTileDoesNotShadowControlsOrConfiguredApps) {
+  remote_session::cached_game_tiles_t cached;
+  const auto active = game();
+  const auto tile = remote_session::synthetic_running_game(active.app);
+  cached.remember("other", tile.id, active.app);
+  const std::vector<remote_session::app_t> configured {active.app, {tile.id, "new-app", "New app", false}};
+
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, configured).status, remote_session::cached_game_status_e::unknown);
+  EXPECT_EQ(cached.resolve("other", tile.id, tile.uuid, configured).status, remote_session::cached_game_status_e::unavailable);
+  EXPECT_EQ(cached.resolve("other", tile.id, "new-app", configured).status, remote_session::cached_game_status_e::unknown);
+  EXPECT_EQ(cached.resolve("other", remote_session::secondary_monitor_id, {}, configured).status, remote_session::cached_game_status_e::unknown);
+  EXPECT_EQ(remote_session::identify(remote_session::secondary_monitor_id), remote_session::control_e::monitor);
+  EXPECT_TRUE(remote_session::dispatch(caller("other"), {}, {}, remote_session::identify(remote_session::secondary_monitor_id)).allowed);
+  EXPECT_TRUE(remote_session::dispatch(caller("other"), {}, {}, remote_session::identify(remote_session::secondary_input_id)).allowed);
+
+  auto alias_conflict = configured;
+  alias_conflict[1].id = 77;
+  alias_conflict[1].id_aliases.push_back(std::to_string(tile.id));
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, alias_conflict).status, remote_session::cached_game_status_e::unknown);
+  EXPECT_EQ(cached.resolve("other", tile.id, tile.uuid, alias_conflict).status, remote_session::cached_game_status_e::unavailable);
+}
+
+TEST(RemoteSession, CachedRunningGameTileRejectsDeletedOrAmbiguousTargets) {
+  remote_session::cached_game_tiles_t cached;
+  const auto active = game();
+  const auto tile = remote_session::synthetic_running_game(active.app);
+  cached.remember("other", tile.id, active.app);
+
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, {}).status, remote_session::cached_game_status_e::unavailable);
+  const remote_session::app_t same_uuid {77, active.app.uuid, "Duplicate", false};
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, {active.app, same_uuid}).status, remote_session::cached_game_status_e::unavailable);
+  auto converted_to_profile = active.app;
+  converted_to_profile.monitor_profile = true;
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, {converted_to_profile}).status, remote_session::cached_game_status_e::unavailable);
+
+  const remote_session::app_t later {43, "later-game", "Later game", false};
+  cached.remember("other", tile.id, later);
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, {active.app, later}).status, remote_session::cached_game_status_e::unavailable);
+  EXPECT_EQ(cached.resolve("other", 0, tile.uuid, {active.app, later}).status, remote_session::cached_game_status_e::unavailable);
+  const remote_session::app_t occupying_app {tile.id, "occupying-app", "Occupying app", false};
+  EXPECT_EQ(cached.resolve("other", tile.id, {}, {active.app, later, occupying_app}).status, remote_session::cached_game_status_e::unknown);
 }
 
 TEST(RemoteSession, DispatchEnforcesCallerPermissionsAndRetention) {

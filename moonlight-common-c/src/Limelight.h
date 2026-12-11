@@ -1151,7 +1151,7 @@ void LiRequestIdrFrame(void);
 // This function returns any extended feature flags supported by the host.
 #define LI_FF_PEN_TOUCH_EVENTS        0x01 // LiSendTouchEvent()/LiSendPenEvent() supported
 #define LI_FF_CONTROLLER_TOUCH_EVENTS 0x02 // LiSendControllerTouchEvent() supported
-#define LI_FF_TRACKPAD_EVENTS         0x04 // LiSendTrackpadEvent() supported (Sloplight server)
+#define LI_FF_TRACKPAD_EVENTS         0x10 // LiSendTrackpadEvent() supported (Sloplight server)
 #define LI_FF_CLIENT_KEY_REPEAT       0x08 // SS_KBE_FLAG_REPEAT/SS_KBE_FLAG_CLIENT_REPEATS supported (Sloplight server)
 uint32_t LiGetHostFeatureFlags(void);
 
