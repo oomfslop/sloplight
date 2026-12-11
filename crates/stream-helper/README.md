@@ -1,27 +1,20 @@
 # stream-helper
 
-The Rust replacement for the C++ streaming helper (`moonlight stream-helper`):
-one stream in an SDL window, driven by the launcher over the same stdin/stdout
-JSON contract. The executable is `sloplight-stream`; run it as
-`sloplight-stream stream-helper`. The C++ helper stays the default until this
-one reaches parity.
+One stream in an SDL window, driven by the launcher: a JSON config on stdin, JSON events on stdout. The executable is `sloplight-stream`; run it as `sloplight-stream stream-helper`.
 
-## Build
+| | Decoding | Rendering |
+| --- | --- | --- |
+| macOS | VideoToolbox | Metal |
+| Windows | D3D11VA, DXVA2, Vulkan Video | Direct3D 11, Vulkan |
+| Linux | VA-API, Vulkan Video | Vulkan |
 
-```sh
-nix build .#stream-helper          # result/bin/sloplight-stream
-nix develop --command cargo build --release -p stream-helper   # target/release/sloplight-stream
-```
+FFmpeg's software decoders are the fallback everywhere.
 
-Plain `cargo build` needs the dev shell: it provides the patched SDL3, FFmpeg 8
-(with the Metal patch), libopus, pkg-config and libclang (for the FFmpeg bindings).
-
-## Using it from the launcher
-
-Point the launcher at the binary, either with the environment variable
+## Building
 
 ```sh
-SLOPLIGHT_HELPER=$PWD/target/release/sloplight-stream sloplight
+nix build .#stream-helper                                     # result/bin/sloplight-stream
+nix develop -c cargo build --release -p stream-helper         # target/release/sloplight-stream
 ```
 
-or with the helper path in the launcher's settings (`helper_path`).
+A launcher in the same folder uses it, and so does any other with `SLOPLIGHT_HELPER` or Settings → Advanced pointing at it.

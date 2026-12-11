@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use ffmpeg_sys_next::{av_log_format_line, av_log_get_level, av_log_set_callback, va_list};
+#[cfg(not(all(unix, target_arch = "x86_64")))]
+use ffmpeg_sys_next::va_list as VaList;
+use ffmpeg_sys_next::{av_log_format_line, av_log_get_level, av_log_set_callback};
 use sdl3_sys::everything::*;
 
 macro_rules! info {
@@ -49,7 +51,6 @@ pub fn init() {
 struct LogBridge;
 
 impl ::log::Log for LogBridge {
-    // gamestream logs its requests at debug, where the C++ helper logs them at info
     fn enabled(&self, metadata: &::log::Metadata) -> bool {
         metadata.level() <= ::log::Level::Info || (metadata.level() == ::log::Level::Debug && metadata.target().starts_with("gamestream"))
     }
@@ -176,7 +177,11 @@ unsafe extern "C" fn write_sdl_message(_: *mut c_void, category: c_int, priority
     write_line(&format!("{} - SDL {priority} ({category}): {message}\n", get_timestamp()));
 }
 
-unsafe extern "C" fn write_ffmpeg_message(ptr: *mut c_void, level: c_int, fmt: *const c_char, args: va_list) {
+/// va_list is an array in this ABI, which C passes as a pointer
+#[cfg(all(unix, target_arch = "x86_64"))]
+type VaList = *mut ffmpeg_sys_next::__va_list_tag;
+
+unsafe extern "C" fn write_ffmpeg_message(ptr: *mut c_void, level: c_int, fmt: *const c_char, args: VaList) {
     thread_local!(static PRINT_PREFIX: Cell<c_int> = const { Cell::new(1) });
     if level & 0xFF > unsafe { av_log_get_level() } {
         return;

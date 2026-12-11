@@ -11,15 +11,25 @@ use dispatch2::{DispatchQueue, DispatchTime};
 #[derive(Copy, Clone)]
 pub struct Callbacks {
     pub ctx: *mut c_void,
+    /// A window op for the host: "adopt" (x, y), "resize" (w, h), "minimize",
+    /// "restore", "activate", "close", "dismiss", "maximize". Called on the
+    /// main thread; must not block.
     pub window_op: Option<extern "C" fn(*mut c_void, u64, *const c_char, i32, i32, i32, i32)>,
+    /// Stack the desk's windows like this, top-most first; focus: activate the first
     pub order: Option<extern "C" fn(*mut c_void, *const u64, usize, bool)>,
+    /// What is under (x, y) of the window (window-relative host px)? Answer with
+    /// deskwm_hittest_result(token, hit) from any thread.
     pub hittest: Option<extern "C" fn(*mut c_void, u64, i32, i32, u64)>,
+    /// Something for the launcher (a JSON object), e.g. a window closed
     pub event: Option<extern "C" fn(*mut c_void, *const c_char)>,
+    /// Level: 0 info, 1 warning, 2 error
     pub log: Option<extern "C" fn(*mut c_void, i32, *const c_char)>,
+    /// Draw the window again from the latest frame, now, presented with the
+    /// current Core Animation transaction (main thread, live resizes)
     pub redraw: Option<extern "C" fn(*mut c_void, u64)>,
 }
 
-// The helper's callbacks are thread-safe by contract (see deskwm.h)
+// The helper's callbacks are thread-safe by contract
 unsafe impl Send for Callbacks {}
 
 static CALLBACKS: Mutex<Option<Callbacks>> = Mutex::new(None);

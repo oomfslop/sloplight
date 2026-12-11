@@ -383,3 +383,93 @@ mod pasteboard {
         }
     }
 }
+
+#[cfg(target_os = "linux")]
+mod pasteboard {
+    use std::ffi::{CStr, CString, c_char, c_void};
+    use std::ptr::{null, null_mut};
+    use std::sync::Once;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+
+    use sdl3_sys::everything::*;
+
+    static CHANGE_COUNT: AtomicIsize = AtomicIsize::new(0);
+
+    /// Our types and what the same is called here
+    const TYPES: [(&str, &[&CStr]); 5] = [
+        ("text/plain", &[c"text/plain;charset=utf-8", c"text/plain", c"UTF8_STRING", c"TEXT", c"STRING"]),
+        ("text/html", &[c"text/html"]),
+        ("image/png", &[c"image/png"]),
+        ("text/rtf", &[c"text/rtf", c"application/rtf"]),
+        ("application/x-chromium-web-custom-data", &[c"chromium/x-web-custom-data"]),
+    ];
+
+    unsafe extern "C" fn count_change(_: *mut c_void, event: *mut SDL_Event) -> bool {
+        let event = unsafe { &*event };
+        if event.event_type() == SDL_EVENT_CLIPBOARD_UPDATE && !unsafe { event.clipboard.owner } {
+            CHANGE_COUNT.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Changes whenever the clipboard does, including through write()
+    pub fn get_change_count() -> isize {
+        static WATCH: Once = Once::new();
+        WATCH.call_once(|| {
+            unsafe { SDL_AddEventWatch(Some(count_change), null_mut()) };
+        });
+        CHANGE_COUNT.load(Ordering::Relaxed)
+    }
+
+    /// At most `max_bytes` of types and data in total
+    pub fn read(max_bytes: usize) -> Vec<(String, Vec<u8>)> {
+        let mut formats = Vec::new();
+        let mut total = 0;
+        for (kind, names) in TYPES {
+            let Some(name) = names.iter().find(|name| unsafe { SDL_HasClipboardData(name.as_ptr()) }) else { continue };
+            let mut size = 0;
+            let data = unsafe { SDL_GetClipboardData(name.as_ptr(), &mut size) };
+            if data.is_null() {
+                continue;
+            }
+            if size != 0 && total + kind.len() + size <= max_bytes {
+                total += kind.len() + size;
+                formats.push((kind.to_string(), unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec()));
+            }
+            unsafe { SDL_free(data) };
+        }
+        formats
+    }
+
+    type Offer = Vec<(CString, Vec<u8>)>;
+
+    unsafe extern "C" fn get_offered(offer: *mut c_void, name: *const c_char, size: *mut usize) -> *const c_void {
+        let offer = unsafe { &*offer.cast::<Offer>() };
+        let data = if name.is_null() { None } else { offer.iter().find(|(n, _)| &**n == unsafe { CStr::from_ptr(name) }) };
+        unsafe { *size = data.map_or(0, |(_, data)| data.len()) };
+        data.map_or(null(), |(_, data)| data.as_ptr().cast())
+    }
+
+    unsafe extern "C" fn free_offer(offer: *mut c_void) {
+        drop(unsafe { Box::from_raw(offer.cast::<Offer>()) });
+    }
+
+    pub fn write(formats: &[(String, Vec<u8>)]) {
+        let offer: Box<Offer> = Box::new(
+            formats
+                .iter()
+                .filter_map(|(kind, data)| Some((TYPES.iter().find(|(k, _)| k == kind)?.1, data)))
+                .flat_map(|(names, data)| names.iter().map(|name| (CString::from(*name), data.clone())))
+                .collect(),
+        );
+        if offer.is_empty() {
+            return;
+        }
+        let mut names: Vec<_> = offer.iter().map(|(name, _)| name.as_ptr()).collect();
+        let offer = Box::into_raw(offer).cast();
+        if !unsafe { SDL_SetClipboardData(Some(get_offered), Some(free_offer), offer, names.as_mut_ptr(), names.len()) } {
+            warn!("SDL_SetClipboardData() failed: {}", crate::session::get_sdl_error());
+        }
+        CHANGE_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
+}

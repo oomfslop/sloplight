@@ -1,6 +1,10 @@
 //! deskwm: host windows of a Sloplight server desk as native macOS windows.
-//! See deskwm.h for the C interface and desk.rs for how the two sides are
-//! kept in step.
+//! It owns one NSWindow per host window (with a CAMetalLayer the renderer draws
+//! into), the mouse (sent straight to the host), drags, resizes, minimizing,
+//! stacking and focus. The helper keeps the network (layout poller, window ops,
+//! hit tests), the keyboard and the stream; the renderer cuts each window's
+//! picture out of the frame with deskwm_for_each_layer. See desk.rs for how the
+//! two sides are kept in step.
 
 mod classes;
 mod desk;
@@ -17,7 +21,6 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSWindow;
 
 use ffi::{guard, LAYERS};
-/// The callback, layer and geometry types of the C interface (deskwm.h), for Rust users
 pub use ffi::{CLayer, Callbacks, Geo, Piece, TrackpadContact, GEO_MAX, PIECE_MAX};
 
 static PPP_BITS: AtomicU64 = AtomicU64::new(0);
@@ -48,6 +51,10 @@ pub(crate) fn set_front_window(hwnd: u64) {
     FRONT.store(hwnd, Ordering::Relaxed);
 }
 
+/// `key_window`: the helper's NSWindow (kept hidden; it carries the keyboard).
+/// `screen_*`: the mirrored Mac screen in global points, top-left origin (SDL's).
+/// `desk_w`/`desk_h`: the desk in host px (the stream's size).
+///
 /// # Safety
 /// `key_window` is a live NSWindow; call on the main thread.
 #[no_mangle]
@@ -97,6 +104,8 @@ pub extern "C" fn deskwm_end() {
     }
 }
 
+/// A /actions/desk-layout reply (any thread)
+///
 /// # Safety
 /// `json` points to `len` readable bytes.
 #[no_mangle]
@@ -192,6 +201,8 @@ pub extern "C" fn deskwm_points_per_px() -> f64 {
     f64::from_bits(PPP_BITS.load(Ordering::Relaxed))
 }
 
+/// Every layer, under the lock that keeps them alive (any thread)
+///
 /// # Safety
 /// `f` is callable with `ctx`; it must not call back into deskwm.
 #[no_mangle]
@@ -223,6 +234,7 @@ pub unsafe extern "C" fn deskwm_for_each_layer(f: Option<extern "C" fn(*mut c_vo
     }
 }
 
+/// The renderer drew a picture of this size for the window
 #[no_mangle]
 pub extern "C" fn deskwm_shown(hwnd: u64, w: i32, h: i32) {
     let changed = ffi::with_layer(hwnd, |l| {
@@ -238,6 +250,10 @@ pub extern "C" fn deskwm_shown(hwnd: u64, w: i32, h: i32) {
     }
 }
 
+/// Outside desk mode: two fingers on the trackpad over `window` go to the host as
+/// touchpad contacts while `active(ctx)`, and the scrolls they make stop there.
+/// Returns a handle for deskwm_trackpad_unwatch (null: not watching).
+///
 /// # Safety
 /// `window` is an NSWindow; `active` is callable with `ctx` on the main thread
 /// until deskwm_trackpad_unwatch.

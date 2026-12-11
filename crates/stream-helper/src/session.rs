@@ -223,6 +223,11 @@ impl Session {
             SDL_SetHint(SDL_HINT_TIMER_RESOLUTION, c"0".as_ptr());
             // SDL uses it for the screensaver inhibitor
             SDL_SetHint(SDL_HINT_APP_NAME, c"Moonlight".as_ptr());
+            // The launcher's, so that desktops show its name and icon
+            SDL_SetHint(SDL_HINT_APP_ID, c"com.sloplight.moonlight".as_ptr());
+            // SDL locks a hidden cursor for apps that warp it, which breaks seamless mouse mode
+            SDL_SetHint(SDL_HINT_MOUSE_EMULATE_WARP_WITH_RELATIVE, c"0".as_ptr());
+            SDL_SetHint(SDL_HINT_VIDEO_WAYLAND_MODE_SCALING, c"aspect".as_ptr());
         }
 
         if !unsafe { SDL_InitSubSystem(SDL_INIT_VIDEO) } {
@@ -831,7 +836,7 @@ impl Session {
             SDL_DestroyProperties(props);
             window
         };
-        let platform_flags = if cfg!(target_os = "macos") { SDL_WINDOW_METAL } else { SDL_WindowFlags(0) };
+        let platform_flags = if cfg!(target_os = "macos") { SDL_WINDOW_METAL } else { SDL_WINDOW_VULKAN };
         let mut window = create(flags | platform_flags);
         if window.is_null() {
             warn!("SDL_CreateWindow() failed with platform flags: {}", get_sdl_error());
@@ -913,7 +918,7 @@ impl Session {
         if self.full_screen {
             let spaces = unsafe { SDL_GetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES).as_ref() }
                 .map_or("(null)".into(), |h| unsafe { CStr::from_ptr(h) }.to_string_lossy());
-            // The SDL 2 fullscreen flags the C++ helper logs: SDL_WINDOW_FULLSCREEN and SDL_WINDOW_FULLSCREEN_DESKTOP
+            // The SDL 2 fullscreen flags: SDL_WINDOW_FULLSCREEN and SDL_WINDOW_FULLSCREEN_DESKTOP
             let flag = if self.exclusive_full_screen { 0x1 } else { 0x1001 };
             let mode = if settings.window_mode == WM_FULLSCREEN { "fullscreen" } else { "borderless" };
             info!("Window mode: {mode} (SDL flag 0x{flag:x}, macOS Spaces {spaces})");

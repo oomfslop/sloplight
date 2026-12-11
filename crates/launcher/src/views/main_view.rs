@@ -8,6 +8,7 @@ use crate::assets::icon;
 use gamestream::{App as NvApp, Host, HostState, PairState};
 use crate::theme::{HEADER_H, LARGE_TILE_W, Layout, ROW_H, SIDEBAR_W, Theme, layout, panel_top_pad, type_scale};
 use crate::ui::*;
+use crate::views::titlebar;
 
 /// Status dot color and whether it is drawn as a ring (unknown state).
 pub fn host_state_color(theme: &Theme, host: &Host, streaming_from: bool, waking: bool) -> (gpui::Hsla, bool) {
@@ -97,7 +98,7 @@ impl Root {
                     .min_w(px(0.))
                     .h_full()
                     .bg(theme.bg)
-                    .child(self.render_content_header(&theme, settings, content_w, Self::body_height(window), cx))
+                    .child(self.render_content_header(&theme, settings, content_w, window, cx))
                     .child(if settings {
                         crate::views::settings::render_content(self, &theme, content_w, window, cx).into_any_element()
                     } else {
@@ -117,7 +118,6 @@ impl Root {
             .flex_none()
             .when(cfg!(target_os = "macos"), |d| d.pl(px(78.)))
             .pr(px(8.))
-            .window_control_area(gpui::WindowControlArea::Drag)
             .when(!settings, |d| d.child(icon_button("add-host", icon::PLUS).tooltip("Add host", Some("⌘N")).on_click(cx.listener(|this, _, window, cx| this.open_add_host(window, cx)))))
             .child(
                 icon_button("settings", icon::SETTINGS)
@@ -125,6 +125,7 @@ impl Root {
                     .tooltip("Settings", Some("⌘,"))
                     .on_click(cx.listener(|this, _, w, cx| this.action_settings(&crate::app::OpenSettings, w, cx))),
             );
+        let strip = titlebar::make_draggable(strip, window, cx);
 
         let list: AnyElement = if settings {
             crate::views::settings::render_sections(self, theme, cx).into_any_element()
@@ -230,13 +231,13 @@ impl Root {
         list
     }
 
-    fn render_content_header(&mut self, theme: &Theme, settings: bool, content_w: f32, body_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_content_header(&mut self, theme: &Theme, settings: bool, content_w: f32, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let filter_w = if content_w < 576. { 140. } else { 180. };
-        let l: Layout = layout(content_w, body_h);
+        let l: Layout = layout(content_w, Self::body_height(window));
         // The filter keeps the same right inset in both views so it doesn't jump
         // when settings open; only the "Settings" title follows the centered column.
         let left_inset = if settings { 16. + l.settings_offset } else { l.pad };
-        let right_inset = if cfg!(windows) { l.pad.max(CAPTION_BUTTON_W * 3. + 8.) } else { l.pad };
+        let right_inset = if titlebar::has_caption_buttons(window) { l.pad.max(titlebar::CAPTION_BUTTON_W * 3. + 8.) } else { l.pad };
         let (filter, filter_text) = if settings {
             (self.settings_view.filter.clone(), self.settings_view.filter_text.clone())
         } else {
@@ -327,7 +328,7 @@ impl Root {
                 .into_any_element()
         };
         let show_filter = settings || self.host_browsable();
-        div()
+        let header = div()
             .flex()
             .items_center()
             .justify_between()
@@ -335,17 +336,18 @@ impl Root {
             .flex_none()
             .pl(px(left_inset))
             .pr(px(right_inset))
-            .window_control_area(gpui::WindowControlArea::Drag)
             .child(left)
             .when(show_filter, |d| {
                 d.child(
                     div()
                         .w(px(filter_w))
                         .relative()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(filter)
                         .when(filter_text.is_empty(), |d| d.child(div().absolute().right(px(6.)).top(px(4.)).child(kbd(theme, "⌘F")))),
                 )
-            })
+            });
+        titlebar::make_draggable(header, window, cx)
     }
 
     fn render_main_body(&mut self, theme: &Theme, content_w: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -725,35 +727,4 @@ pub fn state_view(theme: &Theme, body_h: f32, icon: Option<AnyElement>, title: i
                 .when_some(body, |d, b| d.child(text_sm(theme, b).text_center().text_size(type_scale::BASE).line_height(type_scale::LH_BASE)))
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().justify_center().gap(px(8.)).mt(px(8.)).children(actions))),
         )
-}
-
-pub const CAPTION_BUTTON_W: f32 = 36.;
-
-/// GPUI draws no window buttons over a transparent title bar on Windows
-#[cfg(windows)]
-pub fn render_caption_buttons(theme: &Theme, window: &Window) -> impl IntoElement + use<> {
-    use gpui::WindowControlArea;
-
-    let (hover, close_hover) = (theme.element_hover, gpui::rgb(0xe81120));
-    div().absolute().top_0().right_0().flex().h(px(HEADER_H)).font_family("Segoe MDL2 Assets").text_size(px(10.)).text_color(theme.text).children(
-        [
-            ("minimize", "\u{e921}", WindowControlArea::Min),
-            ("maximize", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max),
-            ("close", "\u{e8bb}", WindowControlArea::Close),
-        ]
-        .map(|(id, glyph, area)| {
-            let is_close = area == WindowControlArea::Close;
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .w(px(CAPTION_BUTTON_W))
-                .h_full()
-                .occlude()
-                .hover(move |s| if is_close { s.bg(close_hover).text_color(gpui::white()) } else { s.bg(hover) })
-                .window_control_area(area)
-                .child(glyph)
-        }),
-    )
 }

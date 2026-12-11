@@ -217,25 +217,20 @@ impl Theme {
         theme
     }
 
-    /// Picks fonts that actually exist on this machine.
+    /// Picks fonts that actually exist on this machine: GPUI panics over others
     pub fn resolve_fonts(&mut self, cx: &App) {
-        let names: Vec<String> = cx.text_system().all_font_names().into_iter().map(|n| n.to_lowercase()).collect();
-        let exists = |family: &str| family == ".SystemUIFont" || names.iter().any(|n| n == &family.to_lowercase());
-        if !exists(&self.mono_font) {
-            for candidate in ["Iosevka Plxn", "Iosevka", "JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "monospace"] {
-                if exists(candidate) {
-                    self.mono_font = candidate.into();
-                    break;
-                }
+        let names = cx.text_system().all_font_names();
+        // Linux has no such font
+        let exists = |family: &str| (family == ".SystemUIFont" && !cfg!(target_os = "linux")) || names.iter().any(|n| n.eq_ignore_ascii_case(family));
+        if !exists(&self.ui_font) {
+            let candidates = [".SystemUIFont", "SF Pro Text", "Helvetica Neue", "Inter", "Adwaita Sans", "Cantarell", "Ubuntu", "Noto Sans", "DejaVu Sans", "Liberation Sans", "Nimbus Sans"];
+            if let Some(family) = candidates.into_iter().find(|c| exists(c)).or(names.first().map(String::as_str)) {
+                self.ui_font = family.to_string().into();
             }
         }
-        if !exists(&self.ui_font) {
-            for candidate in [".SystemUIFont", "SF Pro Text", "Helvetica Neue", "Inter", "sans-serif"] {
-                if exists(candidate) {
-                    self.ui_font = candidate.into();
-                    break;
-                }
-            }
+        if !exists(&self.mono_font) {
+            let candidates = ["Iosevka Plxn", "Iosevka", "JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono"];
+            self.mono_font = candidates.into_iter().find(|c| exists(c)).map_or(self.ui_font.clone(), Into::into);
         }
         log::info!("Fonts: ui={} mono={} theme={}", self.ui_font, self.mono_font, self.theme_name);
     }

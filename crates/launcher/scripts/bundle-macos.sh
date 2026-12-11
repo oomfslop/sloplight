@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Builds sloplight in release mode and assembles Sloplight.app.
+# Builds the launcher and the streaming helper in release mode and assembles Sloplight.app.
 # The bundle declares the Local Network / Bonjour usage macOS requires for
-# LAN connections and mDNS discovery, and embeds the streaming helper
-# (the Moonlight.app from `nix build '.?submodules=1'`) when it exists.
+# LAN connections and mDNS discovery.
+# The helper's libraries come from libs/macos if setup-deps.sh downloaded them, or else
+# from the Nix dev shell.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release
 TARGET=../../target
+LIBS=$(cd ../.. && pwd)/libs/macos
+if [ -d "$LIBS" ]; then
+  export FFMPEG_DIR="$LIBS" LIBRARY_PATH="$LIBS/lib"
+fi
+cargo build --release -p sloplight -p stream-helper
 APP=${APP:-$TARGET/Sloplight.app}
 [ -e "$APP" ] && chmod -R u+w "$APP"
 rm -rf "$APP"
@@ -33,22 +38,23 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-HELPER_SRC=${HELPER_SRC:-../../result/Applications/Moonlight.app}
-if [ -d "$HELPER_SRC" ]; then
-  # Dereference the Nix store symlinks so the bundle is self-contained
-  cp -RL "$HELPER_SRC" "$APP/Contents/Helpers/Moonlight.app"
-  chmod -R u+w "$APP/Contents/Helpers/Moonlight.app"  # copies from the Nix store are read-only
-  # Give the helper its own identity so Launch Services doesn't apply the installed
-  # Moonlight.app's per-app settings (notably the notch "safe area" compatibility mode).
-  HELPER_PLIST="$APP/Contents/Helpers/Moonlight.app/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.sloplight.helper" "$HELPER_PLIST"
-  /usr/libexec/PlistBuddy -c "Delete :NSPrefersDisplaySafeAreaCompatibilityMode" "$HELPER_PLIST" 2>/dev/null || true
-  # false = full-screen Space sits below the camera housing unscaled (true only makes macOS
-  # scale the whole output down to fit below it).
-  /usr/libexec/PlistBuddy -c "Add :NSPrefersDisplaySafeAreaCompatibilityMode bool false" "$HELPER_PLIST"
-  echo "Embedded streaming helper from $HELPER_SRC"
+# An app of its own: a bare executable gets the launcher's settings from macOS, like its
+# treatment of the notch
+HELPER="$APP/Contents/Helpers/SloplightStream.app"
+mkdir -p "$HELPER/Contents/MacOS" "$HELPER/Contents/Resources"
+cp $TARGET/release/sloplight-stream "$HELPER/Contents/MacOS/"
+cp ../stream-helper/assets/moonlight.icns "$HELPER/Contents/Resources/"
+cp ../stream-helper/assets/Info.plist "$HELPER/Contents/"
+if [ -d "$LIBS" ]; then
+  mkdir "$HELPER/Contents/Frameworks"
+  cp "$LIBS"/lib/lib{avcodec,avutil,opus}.*.dylib "$LIBS"/lib/lib{SDL3,SDL3_ttf}.dylib "$HELPER/Contents/Frameworks/"
+  install_name_tool -add_rpath @executable_path/../Frameworks "$HELPER/Contents/MacOS/sloplight-stream"
 else
-  echo "No helper at $HELPER_SRC (run nix build at the repository root first); the app will look for Moonlight.app elsewhere"
+  # (it asks where a library is if it can't find it)
+  for BINARY in "$APP/Contents/MacOS/sloplight" "$HELPER/Contents/MacOS/sloplight-stream"; do
+    dylibbundler --bundle-deps --create-dir --install-path @executable_path/../Frameworks/ \
+      --fix-file "$BINARY" --dest-dir "$(dirname "$BINARY")/../Frameworks/" <<< quit
+  done
 fi
 # Local Network grants are tied to the signing identity, and an ad-hoc one changes with every build
 IDENTITY=-
@@ -68,7 +74,7 @@ fi
 codesign --force --deep --timestamp=none --sign "$IDENTITY" "$APP"
 # Register both bundles so Launch Services picks up the identifiers and plist keys.
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-"$LSREGISTER" -f "$APP/Contents/Helpers/Moonlight.app" >/dev/null 2>&1 || true
+"$LSREGISTER" -f "$HELPER" >/dev/null 2>&1 || true
 "$LSREGISTER" -f "$APP" >/dev/null 2>&1 || true
 echo "Built $APP"
 echo "Run:  open $APP      (macOS asks for Local Network access on first use)"

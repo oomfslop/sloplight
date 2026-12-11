@@ -148,6 +148,8 @@ enum RendererChoice {
     SampleLayer,
     #[cfg(windows)]
     D3d11(super::d3d11::FrameSource),
+    #[cfg(not(target_os = "macos"))]
+    Vulkan(super::vulkan::FrameSource),
 }
 
 impl RendererChoice {
@@ -155,6 +157,8 @@ impl RendererChoice {
     const SOFTWARE: RendererChoice = RendererChoice::Metal { hw_accel: false };
     #[cfg(windows)]
     const SOFTWARE: RendererChoice = RendererChoice::D3d11(super::d3d11::FrameSource::Software);
+    #[cfg(target_os = "linux")]
+    const SOFTWARE: RendererChoice = RendererChoice::Vulkan(super::vulkan::FrameSource::Software);
 
     fn get_type(self) -> RendererType {
         match self {
@@ -164,6 +168,8 @@ impl RendererChoice {
             RendererChoice::SampleLayer => RendererType::VtSampleLayer,
             #[cfg(windows)]
             RendererChoice::D3d11(source) => source.get_renderer_type(),
+            #[cfg(not(target_os = "macos"))]
+            RendererChoice::Vulkan(source) => source.get_renderer_type(),
         }
     }
 
@@ -175,6 +181,8 @@ impl RendererChoice {
             RendererChoice::SampleLayer => Ok(super::sample_layer::SampleLayerRenderer::new(params)?),
             #[cfg(windows)]
             RendererChoice::D3d11(source) => Ok(super::d3d11::D3d11Renderer::new(source, params)?),
+            #[cfg(not(target_os = "macos"))]
+            RendererChoice::Vulkan(source) => Ok(super::vulkan::VulkanRenderer::new(source, params)?),
         }
     }
 }
@@ -265,7 +273,7 @@ fn create_hwaccel_renderer(config: &AVCodecHWConfig, params: &DecoderParams, pas
     if config.methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX as c_int == 0 {
         return None;
     }
-    #[cfg(windows)]
+    #[cfg(not(target_os = "macos"))]
     let _ = params;
     match (pass, config.device_type) {
         // First pass using our top-tier hwaccel implementations
@@ -282,6 +290,11 @@ fn create_hwaccel_renderer(config: &AVCodecHWConfig, params: &DecoderParams, pas
         // Some old drivers decode with DXVA2 but not with D3D11VA
         #[cfg(windows)]
         (1, AVHWDeviceType::AV_HWDEVICE_TYPE_DXVA2) => Some(RendererChoice::D3d11(super::d3d11::FrameSource::Dxva2)),
+        #[cfg(target_os = "linux")]
+        (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI) => Some(RendererChoice::Vulkan(super::vulkan::FrameSource::Vaapi)),
+        // Covers NVIDIA on Linux, and what D3D11VA can't decode on Windows
+        #[cfg(not(target_os = "macos"))]
+        (0, AVHWDeviceType::AV_HWDEVICE_TYPE_VULKAN) => Some(RendererChoice::Vulkan(super::vulkan::FrameSource::VulkanVideo)),
         _ => None,
     }
 }
@@ -1318,8 +1331,8 @@ impl VideoDecoder {
             }
             // Start with the renderer's capabilities
             None if self.is_hardware_accelerated() && self.hw_config.is_null() && !self.codec.is_null() => {
-                // A non-hwaccel hardware decoder: the C++ client picks capabilities from
-                // a table of decoder names (none of which exist on macOS or Windows)
+                // A non-hwaccel hardware decoder: Moonlight PC picks capabilities from
+                // a table of decoder names (which FFmpeg has only with patches)
                 info!("Using capabilities table for decoder: {} -> 0", get_codec_name(self.codec));
                 0
             }

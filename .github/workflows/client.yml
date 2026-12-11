@@ -8,7 +8,6 @@ on:
     branches: ['**']
     tags: ['sloplight-v*']
     paths:
-      - client/**
       - crates/**
       - android/**
       - moonlight-common-c/**
@@ -23,7 +22,6 @@ on:
     branches:
       - master
     paths:
-      - client/**
       - crates/**
       - android/**
       - moonlight-common-c/**
@@ -41,188 +39,90 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Windows
-          - os: windows-2025
-            qt_version: 6.12.0
-            name: windows
-          # macOS: built on the latest (Tahoe) and on Sequoia, the runner the
-          # client was built on before; each app runs on macOS 13 and later
-          - os: macos-26
-            qt_version: 6.11.2
-            name: macos26
-          - os: macos-15
-            qt_version: 6.11.2
-            name: macos15
-
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        working-directory: client
-
+  windows:
+    runs-on: windows-2025
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v5
-        with:
-          fetch-depth: 1
-
-      - name: Set CI version
-        shell: bash
-        run: echo "CI_VERSION=${GITHUB_SHA::6}" >> "$GITHUB_ENV"
-
-      - name: Download dependencies (Windows)
-        if: runner.os == 'Windows'
-        run: powershell ./setup-deps.ps1
-
-      - name: Install create-dmg (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          brew install node
-          npm install --global create-dmg
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-msvc,aarch64-pc-windows-msvc' || 'x86_64-apple-darwin,aarch64-apple-darwin' }}
+          targets: x86_64-pc-windows-msvc,aarch64-pc-windows-msvc
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
 
-      - name: Compiler cache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: client-${{ matrix.os }}
-          variant: ${{ runner.os == 'Windows' && 'sccache' || 'ccache' }}
-          max-size: 2G
-
-      - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          cache: true
-          set-env: ${{ runner.os != 'Windows' }}
-          add-tools-to-path: ${{ runner.os != 'Windows' }}
-          tools: ${{ runner.os == 'Windows' && 'tools_qtcreator_gui' || '' }}
-          version: ${{ matrix.qt_version }}
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@073e34d7c2ab4ae6961ed7cca690b3abd5ba5a7e'
-
-      - name: Install Qt ARM64 (Windows)
-        if: runner.os == 'Windows'
-        uses: jurplel/install-qt-action@v4
-        with:
-          cache: true
-          set-env: false
-          add-tools-to-path: false
-          arch: win64_msvc2022_arm64_cross_compiled
-          version: ${{ matrix.qt_version }}
-
-      - name: Build x64 binaries (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          set "PATH=%QT_PATH%;%PATH%"
-          scripts\build-arch.bat Release x64
-        env:
-          QT_PATH: ${{ runner.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_64\bin
-
-      - name: Build ARM64 binaries (Windows)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: |
-          set "PATH=%QT_PATH%;%PATH%"
-          scripts\build-arch.bat Release arm64
-        env:
-          QT_PATH: ${{ runner.workspace }}\Qt\${{ matrix.qt_version }}\msvc2022_arm64\bin
-
-      - name: Build Package
+      - name: Build
         shell: pwsh
         run: |
-          if ($Env:RUNNER_OS -eq "Windows") {
-            cmd /c scripts\generate-bundle.bat Release
-          } else {
-            bash scripts/generate-dmg.sh Release
-          }
-
-      - name: Upload Binaries (Windows x64)
-        uses: actions/upload-artifact@v6
-        if: runner.os == 'Windows'
-        with:
-          name: Moonlight-${{ matrix.name }}-x64-${{ env.CI_VERSION }}
-          path: client/build/deploy-x64-release/*
-          if-no-files-found: error
-
-      - name: Upload Binaries (Windows arm64)
-        uses: actions/upload-artifact@v6
-        if: runner.os == 'Windows'
-        with:
-          name: Moonlight-${{ matrix.name }}-arm64-${{ env.CI_VERSION }}
-          path: client/build/deploy-arm64-release/*
-          if-no-files-found: error
-
-      - name: Upload Binaries (macOS)
-        uses: actions/upload-artifact@v6
-        if: runner.os == 'macOS'
-        with:
-          name: Moonlight-${{ matrix.name }}-${{ env.CI_VERSION }}
-          path: client/build/installer-Release/*.dmg
-          compression-level: 0
-          if-no-files-found: error
-
-      - name: Upload Symbols
-        uses: actions/upload-artifact@v6
-        with:
-          name: zDevDbgSyms-${{ matrix.name }}-${{ env.CI_VERSION }}
-          path: |
-            client/build/installer-*/*.dsym/*
-            client/build/symbols-*/*.pdb
-          if-no-files-found: error
-
-      - name: Build Sloplight (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: .
-        run: |
+          ./crates/launcher/scripts/setup-deps.ps1
           foreach ($Arch in "x64", "arm64") {
             ./crates/launcher/scripts/bundle-windows.ps1 -Arch $Arch
             Get-FileHash "target/Sloplight-windows-$Arch.zip" | Format-List >> $Env:GITHUB_STEP_SUMMARY
           }
 
-      - name: Upload Sloplight (Windows)
+      - name: Upload
         uses: actions/upload-artifact@v6
-        if: runner.os == 'Windows'
         with:
           name: Sloplight-windows
           path: target/Sloplight-windows-*.zip
           compression-level: 0
           if-no-files-found: error
 
-      - name: Build Sloplight.app (macOS)
-        if: runner.os == 'macOS'
-        working-directory: crates/launcher
-        run: HELPER_SRC=../../client/build/build-Release/app/Moonlight.app ./scripts/bundle-macos.sh
+  # Built on the latest macOS (Tahoe) and on Sequoia; each app runs on macOS 13 and later
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            name: macos26
+          - os: macos-15
+            name: macos15
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build Sloplight.app
+        run: |
+          ./crates/launcher/scripts/setup-deps.sh
+          ./crates/launcher/scripts/bundle-macos.sh
         env:
           # gpui needs macOS 12+, the helper declares 13.0 in its Info.plist.
           MACOSX_DEPLOYMENT_TARGET: "13.0"
 
-      - name: Package Sloplight (macOS)
-        if: runner.os == 'macOS'
+      - name: Package
         run: |
-          ditto -c -k --keepParent ../target/Sloplight.app "Sloplight-${{ matrix.name }}-arm64.zip"
+          ditto -c -k --keepParent target/Sloplight.app "Sloplight-${{ matrix.name }}-arm64.zip"
           shasum -a 256 "Sloplight-${{ matrix.name }}-arm64.zip" | tee -a "$GITHUB_STEP_SUMMARY"
           echo 'The app is ad-hoc signed and not notarized: after unzipping, run `xattr -dr com.apple.quarantine Sloplight.app` or right-click → Open the first time.' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Sloplight (macOS)
+      - name: Upload
         uses: actions/upload-artifact@v6
-        if: runner.os == 'macOS'
         with:
           name: Sloplight-${{ matrix.name }}-arm64
-          path: client/Sloplight-${{ matrix.name }}-arm64.zip
+          path: Sloplight-${{ matrix.name }}-arm64.zip
           if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@v21
+
+      - name: Build
+        run: nix build -L
 
   android:
     runs-on: ubuntu-latest
@@ -316,7 +216,7 @@ jobs:
 
   # Moonlight's own tags are v0.1.0…v6.x, so Sloplight releases use their own prefix.
   release-sloplight:
-    needs: [build, android]
+    needs: [windows, macos, linux, android]
     if: startsWith(github.ref, 'refs/tags/sloplight-v')
     runs-on: ubuntu-latest
     permissions:

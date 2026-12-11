@@ -140,7 +140,7 @@ pub fn redraw_desk_window(hwnd: u64) {
 }
 
 // SAFETY: Metal devices, queues and resources are thread safe, and the layer is only
-// changed under the render lock (as the C++ renderer does from its render thread)
+// changed under the render lock
 unsafe impl Send for MetalRenderer {}
 unsafe impl Sync for MetalRenderer {}
 

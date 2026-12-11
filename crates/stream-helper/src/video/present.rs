@@ -5,7 +5,7 @@ use super::DecoderParams;
 use super::decode::{ACTIVE_VIDEO, DECODER, choose_decoder};
 use crate::config::Settings;
 
-/// The stream's decoder and renderer (C++'s video decoder). Created on the main
+/// The stream's decoder and renderer. Created on the main
 /// thread, which recreates it to follow anything the renderer can't.
 pub struct Presenter {
     active_video: (i32, i32, i32, i32),

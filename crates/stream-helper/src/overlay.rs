@@ -1,5 +1,5 @@
 //! Text overlays over the video (performance stats, connection status, quick menu),
-//! rendered with the ModeSeven font the C++ client ships
+//! rendered with the ModeSeven font
 
 use std::ptr::{NonNull, null_mut};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
@@ -148,7 +148,7 @@ fn notify_overlay_updated(kind: OverlayType) {
 }
 
 fn open_font(size: i32) -> Option<NonNull<TTF_Font>> {
-    let data = include_bytes!("../../../client/app/ModeSeven.ttf");
+    let data = include_bytes!("../assets/ModeSeven.ttf");
     let font = unsafe { TTF_OpenFontIO(SDL_IOFromConstMem(data.as_ptr().cast(), data.len()), true, size as f32) };
     if font.is_null() {
         warn!("TTF_OpenFontIO() failed: {}", crate::session::get_sdl_error());

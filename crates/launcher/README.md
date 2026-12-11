@@ -1,8 +1,8 @@
 # Sloplight launcher
 
-The macOS front end of the Sloplight client: a keyboard-first launcher written in Rust with [GPUI](https://www.gpui.rs), shipped as `Sloplight.app`.
+The front end of the Sloplight client: a keyboard-first launcher written in Rust with [GPUI](https://www.gpui.rs).
 
-It replaces Moonlight's Qt interface, handling hosts, apps, pairing and settings. Streaming is still done by the client's C++ core, which the launcher runs as a helper process (`moonlight stream-helper`).
+It handles hosts, apps, pairing and settings. Streaming is done by the [streaming helper](../stream-helper), which the launcher runs as a process of its own (`sloplight-stream stream-helper`). Elsewhere than on a Mac, `⌘` is `Ctrl`.
 
 ## Use
 
@@ -46,22 +46,17 @@ Colors come from your Zed theme. The launcher reads `~/.config/zed/settings.json
 
 ## Building
 
-```sh
-cargo build --release
-```
+See the [repository's README](../../README.md#building).
 
-The streaming helper is the Moonlight app, built with `nix build` at the repository root. `./scripts/bundle-macos.sh` builds `target/Sloplight.app` at the repository root with the helper inside.
-
-Outside the bundle, the helper is looked up in this order:
+The helper is looked up in this order:
 
 1. the path set in Settings → Advanced
 2. `$SLOPLIGHT_HELPER`
 3. next to its own binary
-4. the Nix `result` link in the repository root
-5. `/Applications/Moonlight.app`
-6. `moonlight` on `$PATH`
+4. inside `Sloplight.app`
+5. `sloplight-stream` on `$PATH`
 
-CI builds `Sloplight.app` for Apple Silicon on `sloplight-v*` tags. The builds aren't notarized, so remove the quarantine flag after unzipping:
+CI builds `Sloplight.app` for Apple Silicon and the Windows zips on `sloplight-v*` tags. The Mac builds aren't notarized, so remove the quarantine flag after unzipping:
 
 ```sh
 xattr -dr com.apple.quarantine Sloplight.app

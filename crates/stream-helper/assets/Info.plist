@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>sloplight-stream</string>
+	<key>LSSupportsGameMode</key>
+	<false/>
+	<key>NSApplicationUpdateCycleEnabled</key>
+	<false/>
+	<key>CFBundleGetInfoString</key>
+	<string>Stream games and other applications from another PC</string>
+	<key>CFBundleIconFile</key>
+	<string>moonlight</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.sloplight.helper</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- Full-screen Spaces on notched Macs: false (or unset) places the window below
+	     the camera housing at native pixel density; true gives the window the whole
+	     panel but macOS then scales the output to fit below the housing, so content
+	     never appears beside the camera either way. -->
+	<key>NSPrefersDisplaySafeAreaCompatibilityMode</key>
+	<false/>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0.0</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>GCSupportedGameControllers</key>
+	<array>
+		<dict>
+			<key>ProfileName</key>
+			<string>ExtendedGamepad</string>
+		</dict>
+	</array>
+	<key>GCSupportsControllerUserInteraction</key>
+	<true/>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Sloplight finds and talks to Apollo, Sunshine and GeForce Experience hosts on your local network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_nvstream._tcp</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>0.1.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleName</key>
+	<string>Sloplight</string>
+	<key>CFBundleDisplayName</key>
+	<string>Sloplight</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+</dict>
+</plist>

@@ -5,6 +5,7 @@ use moonlight_common::*;
 
 use super::get_frame_colorspace;
 
+#[cfg(not(target_os = "linux"))]
 #[derive(Clone, Copy, PartialEq, Default)]
 pub struct FrameFormat {
     width: c_int,
@@ -17,6 +18,7 @@ pub struct FrameFormat {
     chroma_location: Option<AVChromaLocation>,
 }
 
+#[cfg(not(target_os = "linux"))]
 impl FrameFormat {
     pub fn get(frame: &AVFrame) -> FrameFormat {
         FrameFormat {

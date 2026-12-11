@@ -185,11 +185,14 @@ fn is_in_subnet(a: IpAddr, b: IpAddr, prefix: u8) -> bool {
 }
 
 // IFT_PPP, IFT_GIF and IFT_STF (net/if_types.h)
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 const VPN_LINK_KINDS: [u32; 3] = [0x17, 0x37, 0xd7];
 // IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL (WireGuard) and IF_TYPE_TUNNEL (ipifcons.h)
 #[cfg(windows)]
 const VPN_LINK_KINDS: [u32; 3] = [23, 53, 131];
+// ARPHRD_PPP, ARPHRD_TUNNEL, ARPHRD_TUNNEL6 and ARPHRD_NONE (WireGuard and TUN, linux/if_arp.h)
+#[cfg(target_os = "linux")]
+const VPN_LINK_KINDS: [u32; 4] = [512, 768, 769, 0xfffe];
 
 #[derive(Default)]
 struct LinkInfo {
@@ -239,7 +242,10 @@ fn get_link_info(nic: &if_addrs::Interface) -> LinkInfo {
     LinkInfo { kind: row.Type, mtu: row.Mtu, hardware_address: address.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":") }
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
-fn get_link_info(_: &if_addrs::Interface) -> LinkInfo {
-    LinkInfo::default()
+#[cfg(target_os = "linux")]
+fn get_link_info(nic: &if_addrs::Interface) -> LinkInfo {
+    let read = |file| {
+        std::fs::read_to_string(format!("/sys/class/net/{}/{file}", nic.name)).map_or(String::new(), |text| text.trim().to_string())
+    };
+    LinkInfo { kind: read("type").parse().unwrap_or(0), mtu: read("mtu").parse().unwrap_or(0), hardware_address: read("address") }
 }

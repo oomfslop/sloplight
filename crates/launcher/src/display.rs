@@ -1,6 +1,5 @@
 //! Connected displays and their modes, for offering "stream at the size of
-//! this screen" presets. Implemented on macOS (CoreGraphics) and Windows;
-//! elsewhere the list is empty and the UI shows the generic presets only.
+//! this screen" presets. CoreGraphics on macOS, GDI on Windows, sysfs on Linux.
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayInfo {
@@ -48,9 +47,9 @@ pub fn displays() -> Vec<DisplayInfo> {
     {
         windows_displays::displays()
     }
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(target_os = "linux")]
     {
-        Vec::new()
+        linux::displays()
     }
 }
 
@@ -220,6 +219,48 @@ mod windows_displays {
             });
         }
         out.sort_by_key(|d| !d.main);
+        out
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::DisplayInfo;
+
+    // ponytail: sysfs has neither the scale nor the refresh rate, ask the compositor if presets need them
+    pub fn displays() -> Vec<DisplayInfo> {
+        let mut out: Vec<DisplayInfo> = std::fs::read_dir("/sys/class/drm")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                // "card1-eDP-1"
+                let name = entry.file_name().into_string().ok()?;
+                let (_, connector) = name.split_once('-')?;
+                let read = |file| std::fs::read_to_string(entry.path().join(file)).ok();
+                if read("enabled")?.trim() != "enabled" {
+                    return None;
+                }
+                // The preferred mode comes first
+                let modes = read("modes")?;
+                let (w, h) = modes.lines().next()?.split_once('x')?;
+                let native = (w.parse().ok()?, h.parse().ok()?);
+                Some(DisplayInfo {
+                    builtin: ["eDP", "LVDS", "DSI"].iter().any(|kind| connector.starts_with(kind)),
+                    name: connector.into(),
+                    main: false,
+                    native,
+                    current: native,
+                    points: native,
+                    refresh_hz: 0,
+                    below_notch: None,
+                })
+            })
+            .collect();
+        out.sort_by_key(|d| (!d.builtin, d.name.clone()));
+        if let Some(first) = out.first_mut() {
+            first.main = true;
+        }
         out
     }
 }

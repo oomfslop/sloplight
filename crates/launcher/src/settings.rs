@@ -1,5 +1,5 @@
 //! Stream and application settings, persisted as JSON. Mirrors
-//! `StreamingPreferences` so the C++ helper can consume them unchanged.
+//! `StreamingPreferences` as the helper reads them.
 #![allow(dead_code)]
 
 use std::fs;
@@ -515,7 +515,9 @@ impl Default for Settings {
 }
 
 pub fn recommended_window_mode() -> WindowMode {
-    if cfg!(target_os = "macos") { WindowMode::Borderless } else { WindowMode::Fullscreen }
+    // Wayland doesn't support modesetting
+    let borderless = cfg!(target_os = "macos") || std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if borderless { WindowMode::Borderless } else { WindowMode::Fullscreen }
 }
 
 /// Port of `StreamingPreferences::getDefaultBitrate`.

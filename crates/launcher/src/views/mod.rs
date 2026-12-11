@@ -8,6 +8,7 @@ pub mod main_view;
 pub mod overlays;
 pub mod palette;
 pub mod settings;
+pub mod titlebar;
 
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*};
 
@@ -79,7 +80,11 @@ impl gpui::Render for Root {
             .children(self.render_overlays(window, cx))
             .children(self.render_toasts(&theme, cx));
         #[cfg(windows)]
-        let root = root.child(main_view::render_caption_buttons(&theme, window));
+        let root = root.child(titlebar::render_caption_buttons(&theme, window));
+        #[cfg(target_os = "linux")]
+        let root = root.when(titlebar::has_caption_buttons(window), |d| {
+            d.border_1().border_color(theme.border).child(titlebar::render_caption_buttons(&theme, cx)).child(titlebar::render_resize_edges())
+        });
         root
     }
 }

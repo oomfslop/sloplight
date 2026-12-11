@@ -862,7 +862,7 @@ mod tests {
         }
     }
 
-    /// Queries the C++ client (`moonlight stream-helper`) sent to a local listener
+    /// Queries Moonlight PC sent to a local listener
     #[test]
     fn launch_arguments_match_cpp_client() {
         let launch = |gfe: bool, r: LaunchRequest| {

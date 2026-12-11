@@ -16,6 +16,8 @@ pub mod pyrowave;
 #[allow(deprecated)]
 mod sample_layer;
 mod sps;
+#[cfg(not(target_os = "macos"))]
+mod vulkan;
 #[cfg(windows)]
 mod vsync;
 #[cfg(target_os = "macos")]
@@ -74,6 +76,12 @@ pub enum RendererType {
     Dxva2,
     #[cfg(windows)]
     D3d11,
+    #[cfg(target_os = "linux")]
+    Vaapi,
+    #[cfg(not(target_os = "macos"))]
+    VulkanVideo,
+    #[cfg(target_os = "linux")]
+    Vulkan,
 }
 
 impl RendererType {
@@ -89,11 +97,17 @@ impl RendererType {
             RendererType::Dxva2 => "DXVA2 (D3D11)",
             #[cfg(windows)]
             RendererType::D3d11 => "D3D11",
+            #[cfg(target_os = "linux")]
+            RendererType::Vaapi => "VAAPI (Vulkan)",
+            #[cfg(not(target_os = "macos"))]
+            RendererType::VulkanVideo => "Vulkan Video",
+            #[cfg(target_os = "linux")]
+            RendererType::Vulkan => "Vulkan",
         }
     }
 }
 
-/// A video renderer. Its methods synchronize among themselves (the C++ render lock)
+/// A video renderer. Its methods synchronize among themselves
 pub trait Renderer: Send + Sync {
     fn get_type(&self) -> RendererType;
     fn prepare_decoder_context(&self, ctx: &mut AVCodecContext) -> bool;
@@ -227,6 +241,20 @@ impl Drop for Frame {
     fn drop(&mut self) {
         unsafe { av_frame_free(&mut self.0) };
     }
+}
+
+/// Copies a hardware frame to a new software one
+#[cfg(not(target_os = "macos"))]
+pub fn read_back_frame(hw_frame: &AVFrame) -> Option<Frame> {
+    let frame = Frame::alloc()?;
+    let err = unsafe { av_hwframe_transfer_data(frame.as_ptr(), hw_frame, 0) };
+    if err < 0 {
+        error!("av_hwframe_transfer_data() failed: {err}");
+        return None;
+    }
+    // av_hwframe_transfer_data() doesn't transfer metadata
+    unsafe { av_frame_copy_props(frame.as_ptr(), hw_frame) };
+    Some(frame)
 }
 
 /// Asks the main thread to recreate the decoder and renderer

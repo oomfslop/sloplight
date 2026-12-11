@@ -54,6 +54,9 @@ objc2-metal = { version = "0.3", features = ["objc2-io-surface"] }
 objc2-quartz-core = "0.3"
 objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCNetworkConfiguration"] }
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+ash = { version = "0.38", default-features = false, features = ["debug", "std"] }
+
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5"
 ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["swscale"] }
@@ -80,6 +83,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-registry = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.build-dependencies]
+naga = { version = "30", features = ["spv-out", "wgsl-in"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

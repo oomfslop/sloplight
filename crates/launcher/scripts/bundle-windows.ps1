@@ -1,10 +1,10 @@
 # Builds the launcher and the streaming helper, and packs them with their DLLs into
-# target\Sloplight-windows-<arch>.zip. Run client\setup-deps.ps1 first.
+# target\Sloplight-windows-<arch>.zip. Run setup-deps.ps1 first.
 param([ValidateSet("x64", "arm64")][string]$Arch = "x64")
 $ErrorActionPreference = "Stop"
 
 $Root = Resolve-Path "$PSScriptRoot\..\..\.."
-$Libs = "$Root\client\libs\windows"
+$Libs = "$Root\libs\windows"
 $Target = @{ x64 = "x86_64-pc-windows-msvc"; arm64 = "aarch64-pc-windows-msvc" }[$Arch]
 $Out = "$Root\target\Sloplight-windows-$Arch"
 

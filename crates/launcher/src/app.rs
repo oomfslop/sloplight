@@ -229,6 +229,9 @@ pub struct Root {
     pub pending_window_picker: Option<String>,
     /// `SLOPLIGHT_DEBUG_STATE`: open a UI state right after the first poll (for screenshots)
     pub debug_state: Option<String>,
+    /// A press on the header that becomes a window move with the next pointer motion
+    #[cfg(target_os = "linux")]
+    pub header_pressed: bool,
     pub debug_state_applied: bool,
 }
 
@@ -318,6 +321,8 @@ impl Root {
             pending_launcher: None,
             pending_window_picker: None,
             debug_state: None,
+            #[cfg(target_os = "linux")]
+            header_pressed: false,
             debug_state_applied: false,
         };
         root.spawn_event_pumps(rx, stream_rx, cx);
@@ -805,8 +810,8 @@ impl Root {
             self.dialog = Some(Dialog::Error {
                 title: format!("Couldn't start {}", app.name),
                 body: vec![
-                    "The streaming helper (the Moonlight binary) wasn't found.".into(),
-                    "Build it with `nix build` in the moonlight-qt directory, install Moonlight.app, or set its path in Settings > Advanced > Streaming helper.".into(),
+                    "The streaming helper (sloplight-stream) wasn't found.".into(),
+                    "Reinstall Sloplight, or set its path in Settings > Advanced > Streaming helper.".into(),
                 ],
                 details: String::new(),
                 permission: false,

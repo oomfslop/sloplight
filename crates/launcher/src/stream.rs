@@ -1,4 +1,4 @@
-//! Launches the C++ streaming helper (`moonlight stream-helper`) and relays
+//! Launches the streaming helper (`sloplight-stream stream-helper`) and relays
 //! its JSON-lines events back to the UI.
 #![allow(dead_code)]
 
@@ -235,7 +235,7 @@ fn close_windows(pid: u32) -> bool {
     state.1
 }
 
-/// Finds the moonlight binary to use as the streaming helper.
+/// Finds the streaming helper
 pub fn find_helper(settings: &Settings) -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     if !settings.helper_path.trim().is_empty() {
@@ -247,28 +247,16 @@ pub fn find_helper(settings: &Settings) -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent() {
             candidates.push(dir.join(format!("sloplight-stream{EXE_SUFFIX}")));
-            candidates.push(dir.join("moonlight"));
-            candidates.push(dir.join("Moonlight"));
-            // App bundle: Contents/MacOS/sloplight -> Contents/Helpers/Moonlight.app
-            candidates.push(dir.join("../Helpers/Moonlight.app/Contents/MacOS/Moonlight"));
-            candidates.push(dir.join("../Resources/Moonlight.app/Contents/MacOS/Moonlight"));
-            // Dev tree: target/{debug,release}/sloplight -> result at the repository root
-            candidates.push(dir.join("../../result/bin/moonlight"));
-            candidates.push(dir.join("../../result/Applications/Moonlight.app/Contents/MacOS/Moonlight"));
-            candidates.push(dir.join("../../client/app/Moonlight.app/Contents/MacOS/Moonlight"));
-            candidates.push(dir.join("../../client/build/app/Moonlight.app/Contents/MacOS/Moonlight"));
+            // App bundle: next to Contents/MacOS/sloplight
+            candidates.push(dir.join("../Helpers/SloplightStream.app/Contents/MacOS/sloplight-stream"));
         }
-    candidates.push(PathBuf::from("/Applications/Moonlight.app/Contents/MacOS/Moonlight"));
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join("Applications/Moonlight.app/Contents/MacOS/Moonlight"));
-    }
     for c in candidates {
         if c.is_file() {
             return Some(c);
         }
     }
     // PATH lookup
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(format!("moonlight{EXE_SUFFIX}"))).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(format!("sloplight-stream{EXE_SUFFIX}"))).find(|p| p.is_file())
 }
 
 /// Spawns the helper for `app` on `host`. Events arrive on `events`.

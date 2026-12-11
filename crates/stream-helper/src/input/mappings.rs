@@ -21,7 +21,7 @@ pub fn apply() {
         });
     });
 
-    load_database(include_bytes!("../../../../client/app/SDL_GameControllerDB/gamecontrollerdb.txt"));
+    load_database(include_bytes!("../../assets/gamecontrollerdb.txt"));
     if let Some(path) = get_database_cache_path()
         && let Ok(db) = std::fs::read(&path)
         && !load_database(&db)
@@ -158,4 +158,29 @@ mod preferences {
             warn!("Failed to save gamepad mappings: {e}");
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+mod preferences {
+    use std::collections::BTreeMap;
+
+    pub fn read() -> BTreeMap<String, String> {
+        let path = dirs::config_dir().unwrap_or_default().join("Moonlight Game Streaming Project/Moonlight.conf");
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let values: BTreeMap<_, _> = text
+            .lines()
+            .skip_while(|line| *line != "[gcmapping]")
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key, value.trim_matches('"')))
+            .collect();
+        (1..)
+            .map_while(|i| Some((*values.get(&*format!(r"{i}\guid"))?, *values.get(&*format!(r"{i}\mapping"))?)))
+            .map(|(guid, mapping)| (guid.into(), mapping.into()))
+            .collect()
+    }
+
+    // ponytail: SDL_GAMECONTROLLERCONFIG applies but isn't saved, do so once the launcher can edit mappings
+    pub fn write(_: &BTreeMap<String, String>) {}
 }

@@ -123,7 +123,7 @@ fn init_logging() {
     // Keep the file small: start over once it passes 2 MB.
     let truncate = std::fs::metadata(&path).map(|m| m.len() > 2 * 1024 * 1024).unwrap_or(false);
     let file = std::fs::OpenOptions::new().create(true).append(!truncate).write(true).truncate(truncate).open(&path).ok();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,sloplight=debug"))
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,sloplight=debug,tracing=warn,zbus=warn"))
         .target(env_logger::Target::Pipe(Box::new(Tee { file })))
         .init();
     log::info!("sloplight {} starting; log file: {}", env!("CARGO_PKG_VERSION"), path.display());

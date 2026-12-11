@@ -568,7 +568,7 @@ fn create_pipeline(device: &Device, video_format: i32) -> Result<Pipeline> {
         context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
         // We use a common vertex shader for all pixel shaders
-        let bytecode = include_bytes!("../../../../client/app/shaders/d3d11_vertex.fxc");
+        let bytecode = include_bytes!("../../shaders/d3d11_vertex.fxc");
         let mut vertex_shader = None;
         device.CreateVertexShader(bytecode, None, Some(&mut vertex_shader))?;
         context.VSSetShader(vertex_shader.as_ref(), None);
@@ -604,11 +604,11 @@ fn create_pipeline(device: &Device, video_format: i32) -> Result<Pipeline> {
     }
     Ok(Pipeline {
         video_shader: create_pixel_shader(match get_view_formats(video_format) {
-            [DXGI_FORMAT_R8G8B8A8_UNORM] => include_bytes!("../../../../client/app/shaders/d3d11_ayuv_pixel.fxc"),
-            [DXGI_FORMAT_R10G10B10A2_UNORM] => include_bytes!("../../../../client/app/shaders/d3d11_y410_pixel.fxc"),
-            _ => include_bytes!("../../../../client/app/shaders/d3d11_yuv420_pixel.fxc"),
+            [DXGI_FORMAT_R8G8B8A8_UNORM] => include_bytes!("../../shaders/d3d11_ayuv_pixel.fxc"),
+            [DXGI_FORMAT_R10G10B10A2_UNORM] => include_bytes!("../../shaders/d3d11_y410_pixel.fxc"),
+            _ => include_bytes!("../../shaders/d3d11_yuv420_pixel.fxc"),
         })?,
-        overlay_shader: create_pixel_shader(include_bytes!("../../../../client/app/shaders/d3d11_overlay_pixel.fxc"))?,
+        overlay_shader: create_pixel_shader(include_bytes!("../../shaders/d3d11_overlay_pixel.fxc"))?,
         video_blend: create_blend_state(Default::default())?,
         overlay_blend: create_blend_state(D3D11_RENDER_TARGET_BLEND_DESC {
             BlendEnable: true.into(),
@@ -839,18 +839,6 @@ fn convert_frame(
         sws_scale(context, src.as_ptr(), frame.linesize.as_ptr(), 0, height, data.as_ptr(), pitches.as_ptr());
         context
     }
-}
-
-fn read_back_frame(hw_frame: &AVFrame) -> Option<Frame> {
-    let frame = Frame::alloc()?;
-    let err = unsafe { av_hwframe_transfer_data(frame.as_ptr(), hw_frame, 0) };
-    if err < 0 {
-        error!("av_hwframe_transfer_data() failed: {err}");
-        return None;
-    }
-    // av_hwframe_transfer_data() doesn't transfer metadata
-    unsafe { av_frame_copy_props(frame.as_ptr(), hw_frame) };
-    Some(frame)
 }
 
 impl D3d11Renderer {
