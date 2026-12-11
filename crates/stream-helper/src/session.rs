@@ -894,6 +894,9 @@ impl Session {
     }
 
     fn stream(&mut self) {
+        if self.config.settings.rich_presence {
+            show_rich_presence(self.config.app.name.clone());
+        }
         let (x, y, width, height) = self.get_window_dimensions(None);
         info!("Initial window dimensions: {width}x{height}");
         let window = self.create_window(x, y, width, height);
@@ -1013,6 +1016,8 @@ impl Session {
                             if let Some(desk) = &mut desk {
                                 desk.handle_command(&cmd, input);
                             }
+                            #[cfg(not(target_os = "macos"))]
+                            drop(cmd);
                         }
                         c if c == UserEvent::NetworkPathChanged as i32 => {
                             network::stop_network_path_watcher(&mut path_watcher);
@@ -1277,6 +1282,27 @@ impl Session {
         }
         (x, y, width, height)
     }
+}
+
+// The Discord status goes away with the connection to it, when we exit
+fn show_rich_presence(app_name: String) {
+    use discord_rich_presence::activity::{Activity, Assets, Timestamps};
+    use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
+
+    std::thread::spawn(move || {
+        let start = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let activity = Activity::new()
+            .state(format!("Streaming {app_name}"))
+            .timestamps(Timestamps::new().start(start))
+            .assets(Assets::new().large_image("icon"));
+        let mut client = DiscordIpcClient::new("594668102021677159");
+        match client.connect().and_then(|_| client.set_activity(activity)) {
+            Ok(_) => loop {
+                std::thread::park();
+            },
+            Err(e) => info!("Discord isn't available: {e}"),
+        }
+    });
 }
 
 unsafe extern "C" fn end_stream_timer(_: *mut c_void, _: SDL_TimerID, _: u32) -> u32 {

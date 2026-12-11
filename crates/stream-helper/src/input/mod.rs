@@ -35,6 +35,7 @@ pub enum InputEvent {
     AdaptiveTriggers { controller: u16, report: [u8; gamepad::DUALSENSE_OUTPUT_REPORT_SIZE] },
     HostCursor { cursor: HostCursor, pixels: Vec<u8> },
     ClipboardSynced(clipboard::SyncResult),
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     KeyboardLanguageChanged,
 }
 
@@ -285,6 +286,7 @@ impl Input {
         }
     }
 
+    #[cfg(target_os = "macos")]
     pub fn sync_clipboard(&mut self, to_host: bool) {
         self.clipboard.sync(if to_host { clipboard::Direction::ToHost } else { clipboard::Direction::FromHost }, false);
     }

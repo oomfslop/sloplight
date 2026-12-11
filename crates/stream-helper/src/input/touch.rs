@@ -138,7 +138,11 @@ impl Input {
         } else {
             LiSendTouchEvent(event_type, pointer_id, x, y, event.pressure, 0.0, 0.0, LI_ROT_UNKNOWN);
         }
-        // ponytail: Windows' touch feedback stays on while passing touch natively, port disableTouchFeedback() with the Windows build
+        #[cfg(windows)]
+        {
+            static DISABLE_FEEDBACK: std::sync::Once = std::sync::Once::new();
+            DISABLE_FEEDBACK.call_once(|| disable_touch_feedback(self.window));
+        }
     }
 
     fn emulate_absolute_finger_event(&mut self, event: &SDL_TouchFingerEvent) {
@@ -317,5 +321,31 @@ impl Input {
             SDL_EVENT_FINGER_UP => t.touch_down[finger_index] = Default::default(),
             _ => {}
         }
+    }
+}
+
+/// The host shows its own feedback for the touches we pass on
+#[cfg(windows)]
+fn disable_touch_feedback(window: *mut SDL_Window) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Controls::*;
+    use windows::core::BOOL;
+
+    let hwnd = unsafe { SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, std::ptr::null_mut()) };
+    for feedback in [
+        FEEDBACK_TOUCH_CONTACTVISUALIZATION,
+        FEEDBACK_PEN_BARRELVISUALIZATION,
+        FEEDBACK_PEN_TAP,
+        FEEDBACK_PEN_DOUBLETAP,
+        FEEDBACK_PEN_PRESSANDHOLD,
+        FEEDBACK_PEN_RIGHTTAP,
+        FEEDBACK_TOUCH_TAP,
+        FEEDBACK_TOUCH_DOUBLETAP,
+        FEEDBACK_TOUCH_PRESSANDHOLD,
+        FEEDBACK_TOUCH_RIGHTTAP,
+        FEEDBACK_GESTURE_PRESSANDTAP,
+    ] {
+        let enabled = BOOL(0);
+        let _ = unsafe { SetWindowFeedbackSetting(HWND(hwnd), feedback, 0, size_of::<BOOL>() as u32, Some((&raw const enabled).cast())) };
     }
 }

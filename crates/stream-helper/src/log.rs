@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -69,25 +70,29 @@ impl ::log::Log for LogBridge {
 }
 
 fn open_log_file() -> Option<(std::fs::File, String)> {
-    if !cfg!(target_os = "macos") || cfg!(debug_assertions) {
+    if !cfg!(any(target_os = "macos", windows)) || cfg!(debug_assertions) {
         return None;
     }
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    let dir = get_log_dir();
+    let path = dir.join(format!("Moonlight-{secs}.log"));
+    let mut options = std::fs::OpenOptions::new();
+    // /tmp is shared with other users: never open what someone else planted there
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
-        let path = format!("/tmp/Moonlight-{secs}.log");
-        // /tmp is shared with other users: never open what someone else planted there
-        let file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).ok()?;
-        prune_old_logs();
-        Some((file, path))
-    }
-    #[cfg(not(unix))]
-    None
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(&path).ok()?;
+    prune_old_logs(&dir);
+    Some((file, path.display().to_string()))
 }
 
-fn prune_old_logs() {
-    let Ok(entries) = std::fs::read_dir("/tmp") else { return };
+pub fn get_log_dir() -> PathBuf {
+    // On macOS, $TMPDIR is some random folder under /var/folders/ that nobody can easily find
+    if cfg!(windows) { std::env::temp_dir() } else { "/tmp".into() }
+}
+
+fn prune_old_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut logs: Vec<_> = entries
         .filter_map(Result::ok)
         .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("Moonlight-") && n.ends_with(".log")))

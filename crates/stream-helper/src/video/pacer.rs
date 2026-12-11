@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+#[cfg(windows)]
+use std::{sync::MutexGuard, time::Duration};
 
 use moonlight_common::LiGetMicroseconds;
 use sdl3_sys::everything::*;
@@ -14,13 +16,18 @@ use crate::stats::VIDEO_STATS;
 const MAX_QUEUED_FRAMES: usize = 3;
 
 // The maximum number of frames pacer will ever hold is:
-// - 3 frames in the render queue
+// - 3 frames in the pacing or render queue
 // - 1 frame removed from the render queue in the process of rendering
 // - 1 frame for deferred free
 pub const PACER_MAX_OUTSTANDING_FRAMES: i32 = MAX_QUEUED_FRAMES as i32 + 2;
 
 #[derive(Default)]
 struct Queue {
+    /// Frames waiting for their V-sync, if there is a V-sync source
+    #[cfg(windows)]
+    pacing_frames: VecDeque<Frame>,
+    #[cfg(windows)]
+    pacing_history: VecDeque<usize>,
     frames: VecDeque<Frame>,
     history: VecDeque<usize>,
     stopping: bool,
@@ -29,16 +36,18 @@ struct Queue {
 struct Shared {
     queue: Mutex<Queue>,
     not_empty: Condvar,
+    #[cfg(windows)]
+    pacing_not_empty: Condvar,
     renderer: Arc<dyn Renderer>,
     max_video_fps: i32,
 }
 
-// ponytail: macOS has no V-sync source for the pacer (CAMetalDisplayLink paces in the
-// Metal renderer), so this is only its render queue; the pacing queue and V-sync thread
-// come with the Windows/Wayland V-sync sources
 pub struct Pacer {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    // CAMetalDisplayLink paces in the Metal renderer, so macOS needs no V-sync source here
+    #[cfg(windows)]
+    vsync_thread: Option<JoinHandle<()>>,
 }
 
 impl Pacer {
@@ -49,7 +58,14 @@ impl Pacer {
         } else {
             info!("Frame pacing disabled: target {display_fps} Hz with {max_video_fps} FPS stream");
         }
-        let shared = Arc::new(Shared { queue: Default::default(), not_empty: Condvar::new(), renderer, max_video_fps });
+        let shared = Arc::new(Shared {
+            queue: Default::default(),
+            not_empty: Condvar::new(),
+            #[cfg(windows)]
+            pacing_not_empty: Condvar::new(),
+            renderer,
+            max_video_fps,
+        });
         let thread_shared = shared.clone();
         let thread = std::thread::Builder::new()
             .name("PacerRender".into())
@@ -57,20 +73,35 @@ impl Pacer {
             .map_err(|e| error!("Failed to create the render thread: {e}"))
             .ok()?;
         crate::overlay::set_renderer(Some(shared.renderer.clone()));
-        Some(Pacer { shared, thread: Some(thread) })
+        #[cfg(windows)]
+        let vsync_thread = enable_pacing.then(|| {
+            let shared = shared.clone();
+            let source = super::vsync::VsyncSource::new(window);
+            let spawned = std::thread::Builder::new().name("PacerVsync".into()).spawn(move || run_vsync_thread(&shared, source, display_fps));
+            spawned.map_err(|e| error!("Failed to create the V-sync thread: {e}")).ok()
+        });
+        Some(Pacer {
+            shared,
+            thread: Some(thread),
+            #[cfg(windows)]
+            vsync_thread: vsync_thread.flatten(),
+        })
     }
 
     pub fn submit_frame(&self, frame: Frame) {
-        let dropped = {
-            let mut queue = self.shared.queue.lock().unwrap();
-            let dropped = (queue.frames.len() == MAX_QUEUED_FRAMES).then(|| queue.frames.pop_front());
-            queue.frames.push_back(frame);
-            dropped
-        };
-        self.shared.not_empty.notify_one();
-        if dropped.is_some() {
-            VIDEO_STATS.lock().unwrap().active.pacer_dropped_frames += 1;
+        let mut queue = self.shared.queue.lock().unwrap();
+        #[cfg(windows)]
+        if self.vsync_thread.is_some() {
+            let dropped = enqueue_frame(&mut queue.pacing_frames, frame);
+            drop(queue);
+            self.shared.pacing_not_empty.notify_one();
+            count_dropped_frames(dropped);
+            return;
         }
+        let dropped = enqueue_frame(&mut queue.frames, frame);
+        drop(queue);
+        self.shared.not_empty.notify_one();
+        count_dropped_frames(dropped);
     }
 }
 
@@ -78,11 +109,96 @@ impl Drop for Pacer {
     fn drop(&mut self) {
         crate::overlay::set_renderer(None);
         self.shared.queue.lock().unwrap().stopping = true;
+        #[cfg(windows)]
+        {
+            self.shared.pacing_not_empty.notify_all();
+            if let Some(thread) = self.vsync_thread.take() {
+                let _ = thread.join();
+            }
+        }
         self.shared.not_empty.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
     }
+}
+
+/// Returns the frame that had to make room
+fn enqueue_frame(frames: &mut VecDeque<Frame>, frame: Frame) -> Option<Frame> {
+    let dropped = if frames.len() == MAX_QUEUED_FRAMES { frames.pop_front() } else { None };
+    frames.push_back(frame);
+    dropped
+}
+
+fn count_dropped_frames(frames: impl IntoIterator<Item = Frame>) {
+    let count = frames.into_iter().count() as u32;
+    if count != 0 {
+        VIDEO_STATS.lock().unwrap().active.pacer_dropped_frames += count;
+    }
+}
+
+#[cfg(windows)]
+fn run_vsync_thread(shared: &Shared, mut source: super::vsync::VsyncSource, display_fps: i32) {
+    unsafe { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL) };
+    let frame_time = Duration::from_millis(1000 / display_fps as u64);
+    loop {
+        if !source.wait_for_vsync() {
+            // Fall back to a fixed delay if the VSync source fails
+            let queue = shared.queue.lock().unwrap();
+            let _ = shared.pacing_not_empty.wait_timeout_while(queue, frame_time, |q| !q.stopping).unwrap();
+        }
+        let queue = shared.queue.lock().unwrap();
+        if queue.stopping {
+            return;
+        }
+        handle_vsync(shared, queue, display_fps, frame_time);
+    }
+}
+
+#[cfg(windows)]
+fn handle_vsync(shared: &Shared, mut queue: MutexGuard<Queue>, display_fps: i32, frame_time: Duration) {
+    // We may be woken up slightly late so don't go all the way
+    // up to the next V-sync since we may accidentally step into
+    // the next V-sync period. It also takes some amount of time
+    // to do the render itself, so we can't render right before
+    // V-sync happens.
+    const TIMER_SLACK: Duration = Duration::from_millis(3);
+
+    // If the queue length history entries are large, be strict
+    // about dropping excess frames.
+    let mut frame_drop_target = 1;
+    // If we may get more frames per second than we can display, use
+    // frame history to drop frames only if consistently above the
+    // one queued frame mark.
+    if shared.max_video_fps >= display_fps {
+        if queue.pacing_history.iter().any(|&len| len <= 1) {
+            // Be lenient as long as the queue length
+            // resolves before the end of frame history
+            frame_drop_target = 3;
+        }
+        // Keep a rolling 500 ms window of pacing queue history
+        if queue.pacing_history.len() >= (display_fps / 2) as usize {
+            queue.pacing_history.pop_front();
+        }
+        let len = queue.pacing_frames.len();
+        queue.pacing_history.push_back(len);
+    }
+    // Catch up if we're several frames ahead
+    let excess = queue.pacing_frames.len().saturating_sub(frame_drop_target);
+    let mut dropped: Vec<Frame> = queue.pacing_frames.drain(..excess).collect();
+
+    // Wait for a frame to arrive or our V-sync timeout to expire
+    let timeout = frame_time.saturating_sub(TIMER_SLACK).max(Duration::from_millis(1));
+    let (mut queue, _) =
+        shared.pacing_not_empty.wait_timeout_while(queue, timeout, |q| !q.stopping && q.pacing_frames.is_empty()).unwrap();
+    if !queue.stopping
+        && let Some(frame) = queue.pacing_frames.pop_front()
+    {
+        dropped.extend(enqueue_frame(&mut queue.frames, frame));
+        shared.not_empty.notify_one();
+    }
+    drop(queue);
+    count_dropped_frames(dropped);
 }
 
 fn run_render_thread(shared: &Shared) {
@@ -136,7 +252,5 @@ fn render_frame(shared: &Shared, mut frame: Frame, deferred_free: &mut Option<Fr
     // Catch up if we're several frames ahead
     let dropped: Vec<Frame> = queue.frames.drain(..len.saturating_sub(frame_drop_target)).collect();
     drop(queue);
-    if !dropped.is_empty() {
-        VIDEO_STATS.lock().unwrap().active.pacer_dropped_frames += dropped.len() as u32;
-    }
+    count_dropped_frames(dropped);
 }

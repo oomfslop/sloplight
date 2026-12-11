@@ -286,16 +286,100 @@ mod pasteboard {
     }
 }
 
-// ponytail: no clipboard sync off macOS yet, port it with the Windows build
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 mod pasteboard {
+    use std::io::Cursor;
+
+    use clipboard_win::options::NoClear;
+    use clipboard_win::{Clipboard, formats, raw};
+    use image::codecs::bmp::{BmpDecoder, BmpEncoder};
+    use image::{DynamicImage, ImageFormat};
+
+    const BITMAP_FILE_HEADER_SIZE: usize = 14;
+
+    /// Formats whose bytes are the same on both ends
+    const RAW_FORMATS: [(&str, &str); 2] =
+        [("text/rtf", "Rich Text Format"), ("application/x-chromium-web-custom-data", "Chromium Web Custom MIME Data Format")];
+
+    fn get_format(name: &str) -> Option<u32> {
+        raw::register_format(name).map(|f| f.get())
+    }
+
+    /// Changes whenever the clipboard does, including through write()
     pub fn get_change_count() -> isize {
-        0
+        raw::seq_num().map_or(0, |n| n.get() as isize)
     }
 
-    pub fn read(_: usize) -> Vec<(String, Vec<u8>)> {
-        Vec::new()
+    fn open() -> Option<Clipboard> {
+        Clipboard::new_attempts(10).inspect_err(|e| warn!("Failed to open the clipboard: {e}")).ok()
     }
 
-    pub fn write(_: &[(String, Vec<u8>)]) {}
+    fn read_png() -> Option<Vec<u8>> {
+        let mut data = Vec::new();
+        if raw::get_vec(get_format("PNG")?, &mut data).is_ok() {
+            return Some(data);
+        }
+        // Windows makes this from any other bitmap format
+        raw::get_vec(formats::CF_DIB, &mut data).ok()?;
+        let image = DynamicImage::from_decoder(BmpDecoder::new_without_file_header(Cursor::new(data)).ok()?).ok()?;
+        let mut png = Vec::new();
+        image.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).ok()?;
+        Some(png)
+    }
+
+    /// At most `max_bytes` of types and data in total
+    pub fn read(max_bytes: usize) -> Vec<(String, Vec<u8>)> {
+        let Some(_clipboard) = open() else { return Vec::new() };
+        let mut formats = Vec::new();
+        let mut total = 0;
+        let mut add = |kind: &str, data: Vec<u8>| {
+            if !data.is_empty() && total + kind.len() + data.len() <= max_bytes {
+                total += kind.len() + data.len();
+                formats.push((kind.to_string(), data));
+            }
+        };
+        let mut text = Vec::new();
+        let _ = raw::get_string(&mut text);
+        add("text/plain", text);
+        let mut html = Vec::new();
+        let _ = get_format("HTML Format").map(|format| raw::get_html(format, &mut html));
+        add("text/html", html);
+        add("image/png", read_png().unwrap_or_default());
+        for (kind, name) in RAW_FORMATS {
+            let mut data = Vec::new();
+            let _ = get_format(name).map(|format| raw::get_vec(format, &mut data));
+            add(kind, data);
+        }
+        formats
+    }
+
+    fn write_png(png: &[u8]) -> Option<()> {
+        raw::set_without_clear(get_format("PNG")?, png).ok()?;
+        // Most apps only take bitmaps
+        let image = image::load_from_memory_with_format(png, ImageFormat::Png).ok()?.into_rgb8();
+        let mut bmp = Vec::new();
+        BmpEncoder::new(&mut bmp).encode(&image, image.width(), image.height(), image::ExtendedColorType::Rgb8).ok()?;
+        raw::set_without_clear(formats::CF_DIB, &bmp[BITMAP_FILE_HEADER_SIZE..]).ok()
+    }
+
+    pub fn write(formats: &[(String, Vec<u8>)]) {
+        let Some(_clipboard) = open() else { return };
+        let _ = raw::empty();
+        for (kind, data) in formats {
+            let written = match kind.as_str() {
+                "text/plain" => raw::set_string_with(&String::from_utf8_lossy(data), NoClear).ok(),
+                "text/html" => {
+                    get_format("HTML Format").and_then(|format| raw::set_html_with(format, &String::from_utf8_lossy(data), NoClear).ok())
+                }
+                "image/png" => write_png(data),
+                kind => RAW_FORMATS
+                    .iter()
+                    .find(|(k, _)| *k == kind)
+                    .and_then(|(_, name)| raw::set_without_clear(get_format(name)?, data).ok()),
+            };
+            if written.is_none() {
+                info!("{kind} wasn't put on the clipboard");
+            }
+        }
+    }
 }

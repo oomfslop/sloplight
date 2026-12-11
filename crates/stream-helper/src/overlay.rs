@@ -70,6 +70,7 @@ pub fn is_enabled(kind: OverlayType) -> bool {
 }
 
 /// The text of an enabled overlay
+#[cfg(target_os = "macos")]
 pub fn get_text(kind: OverlayType) -> Option<String> {
     let overlay = &OVERLAYS.lock().unwrap()[kind as usize];
     overlay.enabled.then(|| overlay.text.clone())

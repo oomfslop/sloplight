@@ -6,6 +6,7 @@ use moonlight_common::*;
 use sdl3_sys::everything::*;
 
 use super::{Input, InputEvent, push_input_event};
+use crate::video::scale_to_window;
 
 pub struct HostCursorImage {
     id: u64,
@@ -48,7 +49,7 @@ impl Input {
     pub(super) fn get_video_region(&self) -> SDL_Rect {
         let (mut w, mut h) = (0, 0);
         unsafe { SDL_GetWindowSize(self.window, &mut w, &mut h) };
-        get_video_region(self.stream_width, self.stream_height, w, h)
+        scale_to_window(self.stream_width, self.stream_height, w, h)
     }
 
     pub(super) fn is_mouse_in_video_region(&self, x: i32, y: i32) -> bool {
@@ -324,7 +325,7 @@ impl Input {
         }
         let pixels_per_point = if window_width > 0 { pixel_width as f64 / window_width as f64 } else { 1.0 };
         let points_per_host_pixel = if host.display_width != 0 {
-            get_video_region(self.stream_width, self.stream_height, window_width, window_height).w as f64 / host.display_width as f64
+            scale_to_window(self.stream_width, self.stream_height, window_width, window_height).w as f64 / host.display_width as f64
         } else {
             1.0 / pixels_per_point
         };
@@ -390,19 +391,4 @@ impl Input {
         }
         cursor
     }
-}
-
-/// `StreamUtils::scaleSourceToDestinationSurface`: the stream letterboxed into a window
-fn get_video_region(stream_width: i32, stream_height: i32, window_width: i32, window_height: i32) -> SDL_Rect {
-    let mut dst = SDL_Rect { x: 0, y: 0, w: window_width, h: window_height };
-    let dst_h = (window_width as f32 * stream_height as f32 / stream_width as f32).ceil() as i32;
-    let dst_w = (window_height as f32 * stream_width as f32 / stream_height as f32).ceil() as i32;
-    if dst_h > dst.h {
-        dst.x += (dst.w - dst_w) / 2;
-        dst.w = dst_w;
-    } else {
-        dst.y += (dst.h - dst_h) / 2;
-        dst.h = dst_h;
-    }
-    dst
 }

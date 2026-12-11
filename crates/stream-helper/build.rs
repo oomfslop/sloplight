@@ -1,6 +1,15 @@
 use std::path::Path;
 
 fn main() {
+    #[cfg(windows)]
+    {
+        let app = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../client/app");
+        winresource::WindowsResource::new()
+            .set_icon(app.join("moonlight.ico").to_str().unwrap())
+            .set_manifest_file(app.join("Moonlight.exe.manifest").to_str().unwrap())
+            .compile()
+            .unwrap();
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap() != "macos" {
         return;
     }

@@ -28,4 +28,18 @@ foreach ($AssetName in $Assets) {
     Remove-Item $ArchivePath
 }
 
+# The Rust streaming helper uses SDL3, whose SDL_ttf isn't in the prebuilts
+$ArchivePath = Join-Path $env:TEMP "SDL3_ttf.zip"
+Write-Host "Downloading SDL3_ttf..." -ForegroundColor Cyan
+curl.exe -s -L -f -o "$ArchivePath" "https://github.com/libsdl-org/SDL_ttf/releases/download/release-3.2.2/SDL3_ttf-devel-3.2.2-VC.zip"
+if ($LASTEXITCODE -ne 0) {
+    exit $LASTEXITCODE
+}
+$ExtractPath = Join-Path $env:TEMP "SDL3_ttf"
+Expand-Archive -Path $ArchivePath -DestinationPath $ExtractPath -Force
+foreach ($Arch in @("x64", "arm64")) {
+    Copy-Item "$ExtractPath\SDL3_ttf-3.2.2\lib\$Arch\*" "$TargetDir\lib\$Arch"
+}
+Remove-Item $ArchivePath, $ExtractPath -Recurse
+
 Write-Host "Dependencies successfully deployed" -ForegroundColor Green

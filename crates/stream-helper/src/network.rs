@@ -143,13 +143,12 @@ pub fn get_reachability(host: &str, port: u16) -> Reachability {
         warn!("No match found for address: {}", local.ip());
         return Reachability::Unknown;
     };
-    let link = get_link_info(&nic.name);
+    let link = get_link_info(nic);
     info!("Found matching interface: {} {} (point-to-point: {})", nic.name, link.hardware_address, nic.is_p2p());
     info!("Interface Type: {}", link.kind);
     info!("Interface MTU: {}", link.mtu);
 
-    // IFT_PPP, IFT_GIF and IFT_STF (net/if_types.h), which Qt calls PPP and virtual interfaces
-    let is_vpn = matches!(link.kind, 0x17 | 0x37 | 0xd7)
+    let is_vpn = VPN_LINK_KINDS.contains(&link.kind)
         // Treat MTUs under 1500 as likely VPNs
         || (link.mtu != 0 && link.mtu < 1500)
         // Treat point-to-point links as likely VPNs. This check detects OpenVPN on Unix-like OSes.
@@ -185,15 +184,22 @@ fn is_in_subnet(a: IpAddr, b: IpAddr, prefix: u8) -> bool {
     }
 }
 
+// IFT_PPP, IFT_GIF and IFT_STF (net/if_types.h)
+#[cfg(not(windows))]
+const VPN_LINK_KINDS: [u32; 3] = [0x17, 0x37, 0xd7];
+// IF_TYPE_PPP, IF_TYPE_PROP_VIRTUAL (WireGuard) and IF_TYPE_TUNNEL (ipifcons.h)
+#[cfg(windows)]
+const VPN_LINK_KINDS: [u32; 3] = [23, 53, 131];
+
 #[derive(Default)]
 struct LinkInfo {
-    kind: u8,
+    kind: u32,
     mtu: u32,
     hardware_address: String,
 }
 
 #[cfg(target_os = "macos")]
-fn get_link_info(name: &str) -> LinkInfo {
+fn get_link_info(nic: &if_addrs::Interface) -> LinkInfo {
     let mut info = LinkInfo::default();
     let mut addrs = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut addrs) } != 0 {
@@ -203,7 +209,7 @@ fn get_link_info(name: &str) -> LinkInfo {
     while let Some(ifa) = unsafe { cursor.as_ref() } {
         cursor = ifa.ifa_next;
         let is_link = unsafe { ifa.ifa_addr.as_ref() }.is_some_and(|a| a.sa_family as i32 == libc::AF_LINK);
-        if !is_link || ifa.ifa_data.is_null() || unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_bytes() != name.as_bytes() {
+        if !is_link || ifa.ifa_data.is_null() || unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }.to_bytes() != nic.name.as_bytes() {
             continue;
         }
         let data = unsafe { &*ifa.ifa_data.cast::<libc::if_data>() };
@@ -211,7 +217,7 @@ fn get_link_info(name: &str) -> LinkInfo {
         // sdl_data holds the name, then the address; the struct declares less than it may carry
         let address = unsafe { std::slice::from_raw_parts(link.sdl_data.as_ptr().add(link.sdl_nlen as usize).cast::<u8>(), link.sdl_alen as usize) };
         info = LinkInfo {
-            kind: data.ifi_type,
+            kind: data.ifi_type as u32,
             mtu: data.ifi_mtu,
             hardware_address: address.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"),
         };
@@ -221,7 +227,19 @@ fn get_link_info(name: &str) -> LinkInfo {
     info
 }
 
-#[cfg(not(target_os = "macos"))]
-fn get_link_info(_: &str) -> LinkInfo {
+#[cfg(windows)]
+fn get_link_info(nic: &if_addrs::Interface) -> LinkInfo {
+    use windows::Win32::NetworkManagement::IpHelper::{GetIfEntry2, MIB_IF_ROW2};
+
+    let mut row = MIB_IF_ROW2 { InterfaceIndex: nic.index.unwrap_or(0), ..Default::default() };
+    if unsafe { GetIfEntry2(&mut row) }.is_err() {
+        return LinkInfo::default();
+    }
+    let address = &row.PhysicalAddress[..(row.PhysicalAddressLength as usize).min(row.PhysicalAddress.len())];
+    LinkInfo { kind: row.Type, mtu: row.Mtu, hardware_address: address.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":") }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn get_link_info(_: &if_addrs::Interface) -> LinkInfo {
     LinkInfo::default()
 }

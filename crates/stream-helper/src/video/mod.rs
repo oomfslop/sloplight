@@ -1,3 +1,4 @@
+mod color;
 pub mod decode;
 pub mod present;
 #[cfg(target_os = "macos")]
@@ -15,6 +16,8 @@ pub mod pyrowave;
 #[allow(deprecated)]
 mod sample_layer;
 mod sps;
+#[cfg(windows)]
+mod vsync;
 #[cfg(target_os = "macos")]
 mod vt;
 
@@ -32,6 +35,7 @@ pub const RS_AVSBDL: i32 = 3;
 pub struct DecoderParams {
     pub window: *mut SDL_Window,
     pub vds: i32,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub renderer: i32,
     pub video_format: i32,
     pub width: i32,
@@ -153,6 +157,21 @@ pub fn get_frame_colorspace(frame: &AVFrame, decoder_colorspace: c_int) -> c_int
         AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL => COLORSPACE_REC_2020,
         _ => decoder_colorspace,
     }
+}
+
+/// `StreamUtils::scaleSourceToDestinationSurface`: the stream letterboxed into a window
+pub fn scale_to_window(stream_width: i32, stream_height: i32, window_width: i32, window_height: i32) -> SDL_Rect {
+    let mut dst = SDL_Rect { x: 0, y: 0, w: window_width, h: window_height };
+    let dst_h = (window_width as f32 * stream_height as f32 / stream_width as f32).ceil() as i32;
+    let dst_w = (window_height as f32 * stream_width as f32 / stream_height as f32).ceil() as i32;
+    if dst_h > dst.h {
+        dst.x += (dst.w - dst_w) / 2;
+        dst.w = dst_w;
+    } else {
+        dst.y += (dst.h - dst_h) / 2;
+        dst.h = dst_h;
+    }
+    dst
 }
 
 /// Qt's qEnvironmentVariableIntValue(): decimal, 0x hexadecimal or 0 octal
