@@ -1089,7 +1089,6 @@
     },
     "nav": {
       "api_tokens": "API tokens",
-      "browser_stream": "Browser stream",
       "devices": "Devices",
       "integrations": "Integrations",
       "library": "Library",
@@ -1098,109 +1097,6 @@
       "overview": "Overview",
       "stats": "Statistics",
       "settings": "Settings"
-    },
-    "browser_stream": {
-      "capabilities": {
-        "available": "Available",
-        "hdr_ready": "HDR ready",
-        "sdr_only": "SDR only",
-        "title": "This browser and host",
-        "unavailable": "Unavailable"
-      },
-      "cancel": "Cancel connection",
-      "codecs": {
-        "av1": "AV1",
-        "h264": "H.264",
-        "hevc": "HEVC"
-      },
-      "connecting_detail": "Negotiating a direct WebRTC stream with this host.",
-      "controls": {
-        "input": "Forward browser input",
-        "input_help": "Click the stream, then use its mouse, keyboard, and wheel controls.",
-        "performance_overlay_help": "Show connection, decoder, and frame pacing details while streaming.",
-        "title": "Browser controls"
-      },
-      "desktop": "Desktop",
-      "disconnect": "Disconnect stream",
-      "collapse": "Minimize stream",
-      "expand": "Expand stream",
-      "errors": {
-        "connect": "Unable to start browser stream",
-        "connection_failed": "The browser stream connection failed.",
-        "inspect_browser": "This browser could not confirm its video decoding capabilities.",
-        "load_apps": "The application library could not be loaded.",
-        "playback": "Click to start browser playback",
-        "playback_detail": "The stream connected, but this browser needs a user gesture before it can play remote video or audio.",
-        "refresh": "Some browser stream data is unavailable",
-        "unavailable": "This browser stream configuration is not available."
-      },
-      "exit_fullscreen": "Exit fullscreen",
-      "exit_fullscreen_cancel_hint": "Release Esc to cancel",
-      "exit_fullscreen_swipe_hint": "Swipe down to exit",
-      "fullscreen": "Fullscreen",
-      "host_not_ready": "Browser streaming is not ready yet",
-      "input_paused": "Input forwarding pauses while the stream is minimized",
-      "input_ready": "Input forwarding is ready",
-      "input_unavailable": "Input forwarding is unavailable",
-      "install": {
-        "action": "Improve iPad fullscreen",
-        "description": "To remove Safari's address bar before opening fullscreen, tap Safari's Share button, choose Add to Home Screen, keep Open as Web App enabled, then launch Vibeshine from its Home Screen icon. Safari may still briefly show its own fullscreen exit control.",
-        "done": "Got it",
-        "title": "Set up iPad fullscreen"
-      },
-      "picker": {
-        "cover_alt": "Box art for {name}",
-        "desktop_detail": "Stream the host desktop"
-      },
-      "ready_to_start": "Ready to stream in this browser",
-      "ready_to_start_detail": "Choose an application and video settings, then start the browser stream.",
-      "resume_playback": "Play stream",
-      "reasons": {
-        "browser_codec_unavailable": "This browser cannot receive {codec} WebRTC video.",
-        "browser_hdr_unavailable": "This browser cannot confirm HDR {codec} decoding and HDR display output.",
-        "hdr_policy_disabled": "HDR is disabled by the host display policy.",
-        "hdr_required": "The host display policy requires HDR, but this codec or browser cannot support it.",
-        "host_codec_unavailable": "The selected capture adapter does not support {codec}.",
-        "host_disabled": "WebRTC support is disabled in this host build.",
-        "host_hdr_unavailable": "The selected capture adapter does not support HDR {codec}.",
-        "host_unavailable": "The host did not provide browser-stream capabilities.",
-        "host_unverified": "The selected capture adapter has not completed encoder validation.",
-        "invalid_bitrate": "Bitrate must be an integer between {min} and {max} Kbps.",
-        "invalid_dimensions": "Width and height must be even values between {min} and {max}.",
-        "invalid_fps": "Frame rate must be an integer between {min} and {max}.",
-        "invalid_frame_age": "Maximum frame age must be an integer between {min} and {max} frames for this frame rate.",
-        "invalid_pacing_mode": "Choose a valid browser pacing mode.",
-        "invalid_pacing_slack": "Pacing slack must be an integer between {min} and {max} milliseconds."
-      },
-      "refreshing": "Refreshing browser stream readiness",
-      "settings": {
-        "application": "Application",
-        "bitrate": "Bitrate (Kbps; 0 = host default)",
-        "codec": "Video codec",
-        "fps": "Frame rate",
-        "frame_age_help": "Frames older than {milliseconds} ms at {fps} FPS are discarded before playback.",
-        "hdr": "Use HDR",
-        "hdr_forced_off": "HDR is disabled by the host display policy.",
-        "hdr_forced_on": "HDR is required by the host display policy. Choose a confirmed HDR-capable codec.",
-        "hdr_help": "HDR is available only when both the host and this browser confirm a compatible HDR codec and display.",
-        "height": "Height",
-        "mute_host_audio": "Mute host speakers while streaming",
-        "mute_host_audio_help": "Keep audio in this browser without playing it through the host speakers.",
-        "title": "Stream settings",
-        "video": "Video",
-        "width": "Width"
-      },
-      "start": "Start browser stream",
-      "status": {
-        "connected": "Connected",
-        "connecting": "Connecting",
-        "disconnected": "Disconnected",
-        "failed": "Connection failed",
-        "ready": "Ready"
-      },
-      "stream_surface": "Browser stream surface",
-      "title": "Browser stream",
-      "unnamed_application": "Unnamed application"
     },
     "not_found": {
       "action": "Return to overview",
@@ -1217,7 +1113,6 @@
         "openStats": "Open statistics",
         "pairDevice": "Pair a device",
         "reportBug": "Report a bug",
-        "startBrowserStream": "Start browser stream",
         "useLegacyWebUi": "Use legacy Web UI",
         "viewAll": "View all",
         "reviewSetup": "Review setup",
@@ -1395,14 +1290,11 @@
         "generic_title": "Confirm session action",
         "stop_rtsp_all_description": "Stopping the running application ends every active RTSP stream on this host.",
         "stop_rtsp_description": "Stopping the running application ends this RTSP stream.",
-        "stop_rtsp_title": "Stop the RTSP stream?",
-        "stop_webrtc_description": "The selected WebRTC session will close immediately.",
-        "stop_webrtc_title": "Stop this browser stream?"
+        "stop_rtsp_title": "Stop the RTSP stream?"
       },
       "count": {
         "active": "{count} active session | {count} active sessions",
-        "rtsp": "{count} RTSP session active | {count} RTSP sessions active",
-        "webrtc": "{count} WebRTC session active | {count} WebRTC sessions active"
+        "rtsp": "{count} RTSP session active | {count} RTSP sessions active"
       },
       "diagnostic": {
         "ice_candidates": "ICE candidates",
@@ -1413,8 +1305,7 @@
         "action": "Unable to complete the session action.",
         "source_detail": "{source}: {detail}",
         "source_load": "Unable to load {source}.",
-        "stop_rtsp_rejected": "The host did not stop the RTSP stream.",
-        "webrtc_not_found": "The browser stream was not found."
+        "stop_rtsp_rejected": "The host did not stop the RTSP stream."
       },
       "history": {
         "actions": "Actions",
@@ -1432,21 +1323,18 @@
       },
       "notice": {
         "history_deleted": "The session record was deleted.",
-        "stop_rtsp": "The running application and its RTSP stream were asked to stop.",
-        "stop_webrtc": "The browser stream was stopped."
+        "stop_rtsp": "The running application and its RTSP stream were asked to stop."
       },
       "page": {
-        "description": "See active Moonlight and browser streams, inspect diagnostics, and review recent session outcomes. Live values update without moving rows.",
+        "description": "See active Moonlight streams, inspect diagnostics, and review recent session outcomes. Live values update without moving rows.",
         "title": "Sessions"
       },
       "protocol": {
-        "rtsp": "RTSP",
-        "webrtc": "WebRTC"
+        "rtsp": "RTSP"
       },
       "source": {
         "host_status": "Host session status",
-        "rtsp": "RTSP sessions",
-        "webrtc": "WebRTC sessions"
+        "rtsp": "RTSP sessions"
       },
       "status": {
         "awaiting_offer": "Awaiting offer",
@@ -1459,15 +1347,12 @@
         "streaming": "Streaming"
       },
       "value": {
-        "browser_session": "Browser session {id}",
-        "browser_stream": "Browser stream",
         "desktop_stream": "Desktop stream",
         "fps": "{value} fps",
         "frame_count": "No frames | {count} frame | {count} frames",
         "milliseconds": "{value} ms",
         "milliseconds_ago": "{value} ms ago",
         "moonlight_client": "Moonlight client",
-        "negotiating_codec": "Negotiating codec",
         "not_reported": "Not reported",
         "streamed_application": "The streamed application",
         "unknown_client": "Unknown client",

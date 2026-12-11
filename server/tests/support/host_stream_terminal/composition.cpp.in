@@ -32,7 +32,7 @@ struct Pause {
  void wait() { std::unique_lock lock(mutex); if(!enabled) return; entered=true; cv.notify_all(); cv.wait(lock,[&]{return release;}); }
  void reached() { std::unique_lock lock(mutex); if(!cv.wait_for(lock,2s,[&]{return entered;})) throw std::runtime_error("pause not reached"); }
  void resume() { {std::lock_guard lock(mutex); release=true;} cv.notify_all(); }
-} join_pause, expiry_pause, parser_pause, peer_pause;
+} join_pause, expiry_pause, parser_pause;
 std::atomic_bool physical=false, late_ordinary=false, armed=false;
 std::atomic_int running=0, finalizer_calls=0, config_applies=0;
 int failures=0;
@@ -181,19 +181,6 @@ struct rtsp_server_t {
 rtsp_server_t server;
 @ANNOUNCE@
 namespace rtsp_stream {void terminate_sessions(bool p){server.clear(true,p);}}
-// The non-WEBRTC branch of the unchanged real close body still executes map
-// removal, teardown publication, history and capture-finalizer ordering.
-namespace webrtc_stream {
-std::mutex session_mutex;std::atomic_int active_sessions=0,teardown_sessions=0;
-std::condition_variable local_answer_cv;
-std::map<std::string,int> sessions;
-void reset_session_input(std::string_view){}
-namespace host_stats {void webrtc_session_ended(){}}
-namespace session_history {void end_session(std::string){peer_pause.wait();}}
-bool stop_webrtc_capture_if_idle_with_lifecycle_lock(std::unique_lock<std::mutex> &,bool *reserved) {if(*reserved){--teardown_sessions;--running;*reserved=false;}return stream::session::finalize_shared_runtime_if_idle("webrtc_close");}
-@CLOSE_WEBRTC@
-void shutdown_all_sessions(){std::vector<std::string> ids;{std::lock_guard lock(session_mutex);for(auto &[id,s]:sessions){(void)s;ids.push_back(id);}}for(auto &id:ids)close_session(id);}
-}
 namespace proc {struct Process {void terminate(){}} proc;}
 namespace remote_session {void notify_monitor_shutdown(){topology.shutdown();}}
 namespace platf::virtual_display_cleanup {struct Result{bool virtual_displays_removed=true,physical_display_recovered=true;};Result terminate_all(const char *){physical=true;return {};}}
@@ -205,7 +192,7 @@ void reset() {
  remote_session::monitor_transport_losses=0;
  server.monitor_retry_requests=0;
  audio::ac3_encoder=true;audio::eac3_encoder=true;config::audio={};stream::session::allocated_audio={};response_status=0;response_audio_codec.clear();
- join_pause.reset(false);expiry_pause.reset(false);parser_pause.reset(false);peer_pause.reset(false);
+ join_pause.reset(false);expiry_pause.reset(false);parser_pause.reset(false);
  server._session_state->sessions.clear();server.pending_launches.clear();server.startup_pool.queue.clear();server.io_context.queue.clear();
  topology.shutdown(true);topology.set_runtime_callbacks({});
 }
@@ -237,8 +224,6 @@ int main() {
  check(config_applies==1,"expiry notification executes once");
  reset();server.pending_launches.emplace(1,rtsp_server_t::Pending{session,std::chrono::steady_clock::now()+1s});terminal();
  check(config_applies==1 && server.pending_launches.empty(),"actual terminal cancel releases pending Remote Input owner");
- reset();running=1;peer_pause.reset(true);webrtc_stream::sessions.emplace("old",0);webrtc_stream::active_sessions=1;
- blocked_cleanup(peer_pause,"actual WebRTC removed close drains history/capture tail",[]{webrtc_stream::close_session("old");});
  reset();parser_pause.reset(true);server.pending_launches.emplace(1,rtsp_server_t::Pending{session,std::chrono::steady_clock::now()+1s});
  std::string payload;
  for(auto key:{"x-nv-audio.surround.numChannels","x-nv-audio.surround.channelMask","x-nv-audio.surround.AudioQuality","x-nv-video[0].packetSize","x-nv-video[0].clientViewportHt","x-nv-video[0].clientViewportWd","x-nv-video[0].maxFPS","x-nv-vqos[0].bw.maximumBitrateKbps","x-nv-video[0].videoEncoderSlicesPerFrame","x-nv-video[0].maxNumReferenceFrames"}) payload+="a="+std::string(key)+":2\n";

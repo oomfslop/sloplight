@@ -564,7 +564,7 @@ for invariant in (
 # test_component_http_pairing_policy (test_http_pairing.cpp). Keep this contract
 # focused on its static integration boundaries below: request identity wiring,
 # revocation, persistence, and lifecycle admission.
-disable_body = nvhttp.split("bool set_client_enabled", 1)[1].split("bool has_client_uuid", 1)[0]
+disable_body = nvhttp.split("bool set_client_enabled", 1)[1].split("std::string get_cert_by_uuid", 1)[0]
 require(disable_body, "if (!enabled ||", "paired-client disable revocation")
 require(disable_body, "revoke_paired_client_access(uuid)", "paired-client disable revocation")
 enable_fresh_state_position = disable_body.index("config::flag::FRESH_STATE")

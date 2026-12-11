@@ -45,7 +45,6 @@
 #include "config.h"
 #include "config_http_log_policy.h"
 #include "config_http_login_limiter.h"
-#include "host_stream_control.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "file_handler.h"
@@ -71,7 +70,6 @@
 #include "stream.h"
 #include "host_stats.h"
 #include "video.h"
-#include "webrtc_stream.h"
 #include "web_ui.h"
 
 #ifdef _WIN32
@@ -129,7 +127,6 @@ namespace confighttp {
     {"ttf", "font/ttf"},
     {"txt", "text/plain"},
     {"wasm", "application/wasm"},
-    {"webmanifest", "application/manifest+json"},
     {"woff2", "font/woff2"},
     {"xml", "text/xml"},
   };
@@ -382,7 +379,7 @@ namespace confighttp {
     }
 
     bool has_active_stream_sessions() {
-      return rtsp_stream::session_count() > 0 || webrtc_stream::has_active_or_pending_sessions();
+      return rtsp_stream::session_count() > 0;
     }
 
     bool is_rtx_hdr_live_key(std::string_view key) {
@@ -626,78 +623,6 @@ namespace confighttp {
 
   void send_response(resp_https_t response, const nlohmann::json &output_tree) {
     send_response(response, output_tree, {});
-  }
-
-  nlohmann::json load_webrtc_ice_servers() {
-    auto env = std::getenv("SUNSHINE_WEBRTC_ICE_SERVERS");
-    if (!env || !*env) {
-      return nlohmann::json::array();
-    }
-
-    try {
-      auto parsed = nlohmann::json::parse(env);
-      if (parsed.is_array()) {
-        return parsed;
-      }
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "WebRTC: invalid SUNSHINE_WEBRTC_ICE_SERVERS: "sv << e.what();
-    }
-
-    return nlohmann::json::array();
-  }
-
-  nlohmann::json webrtc_session_to_json(const webrtc_stream::SessionState &state) {
-    nlohmann::json output;
-    output["id"] = state.id;
-    output["audio"] = state.audio;
-    output["video"] = state.video;
-    output["encoded"] = state.encoded;
-    output["audio_packets"] = state.audio_packets;
-    output["video_packets"] = state.video_packets;
-    output["audio_dropped"] = state.audio_dropped;
-    output["video_dropped"] = state.video_dropped;
-    output["audio_queue_frames"] = state.audio_queue_frames;
-    output["video_queue_frames"] = state.video_queue_frames;
-    output["video_inflight_frames"] = state.video_inflight_frames;
-    output["has_remote_offer"] = state.has_remote_offer;
-    output["has_local_answer"] = state.has_local_answer;
-    output["ice_candidates"] = state.ice_candidates;
-    output["width"] = state.width ? nlohmann::json(*state.width) : nlohmann::json(nullptr);
-    output["height"] = state.height ? nlohmann::json(*state.height) : nlohmann::json(nullptr);
-    output["fps"] = state.fps ? nlohmann::json(*state.fps) : nlohmann::json(nullptr);
-    output["bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    // WebRTC has no FEC/audio adjustment, so the requested bitrate is the same as the encoder bitrate.
-    output["requested_bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    output["encoder_bitrate_kbps"] = state.bitrate_kbps ? nlohmann::json(*state.bitrate_kbps) : nlohmann::json(nullptr);
-    output["codec"] = state.codec ? nlohmann::json(stream::canonical_codec_name(*state.codec)) : nlohmann::json(nullptr);
-    output["hdr"] = state.hdr ? nlohmann::json(*state.hdr) : nlohmann::json(nullptr);
-    output["yuv444"] = state.yuv444 ? nlohmann::json(*state.yuv444) : nlohmann::json(false);
-    output["stream_gpu_model"] = state.stream_gpu_model ? nlohmann::json(*state.stream_gpu_model) : nlohmann::json(nullptr);
-    output["audio_channels"] = state.audio_channels ? nlohmann::json(*state.audio_channels) : nlohmann::json(nullptr);
-    output["audio_codec"] = state.audio_codec ? nlohmann::json(*state.audio_codec) : nlohmann::json(nullptr);
-    output["profile"] = state.profile ? nlohmann::json(*state.profile) : nlohmann::json(nullptr);
-    output["video_pacing_mode"] = state.video_pacing_mode ? nlohmann::json(*state.video_pacing_mode) : nlohmann::json(nullptr);
-    output["video_pacing_slack_ms"] = state.video_pacing_slack_ms ? nlohmann::json(*state.video_pacing_slack_ms) : nlohmann::json(nullptr);
-    output["video_max_frame_age_ms"] = state.video_max_frame_age_ms ? nlohmann::json(*state.video_max_frame_age_ms) : nlohmann::json(nullptr);
-    output["last_audio_bytes"] = state.last_audio_bytes;
-    output["last_video_bytes"] = state.last_video_bytes;
-    output["video_bytes_total"] = state.video_bytes_total;
-    output["audio_bytes_total"] = state.audio_bytes_total;
-    output["bytes_sent"] = state.video_bytes_total + state.audio_bytes_total;
-    output["last_video_idr"] = state.last_video_idr;
-    output["last_video_frame_index"] = state.last_video_frame_index;
-
-    auto now = std::chrono::steady_clock::now();
-    auto age_or_null = [&now](const std::optional<std::chrono::steady_clock::time_point> &tp) -> nlohmann::json {
-      if (!tp) {
-        return nullptr;
-      }
-      return std::chrono::duration_cast<std::chrono::milliseconds>(now - *tp).count();
-    };
-
-    output["last_audio_age_ms"] = age_or_null(state.last_audio_time);
-    output["last_video_age_ms"] = age_or_null(state.last_video_time);
-    return output;
   }
 
   double round_to(double value, double factor) {
@@ -3262,7 +3187,7 @@ namespace confighttp {
     // these queries can join capture threads or terminate an exited app,
     // blocking every Web UI request while stream teardown waits after resume.
     // The RTSP and control loops own cleanup; report their current snapshots.
-    const int active = rtsp_stream::session_count_no_cleanup() + static_cast<int>(webrtc_stream::active_session_count());
+    const int active = rtsp_stream::session_count_no_cleanup();
     const bool app_running = proc::proc.current_app_id() > 0;
     output_tree["activeSessions"] = active;
     output_tree["appRunning"] = app_running;
@@ -3303,19 +3228,6 @@ namespace confighttp {
     output["sessions"] = nlohmann::json::array();
     for (const auto &info : stream::get_all_session_info()) {
       output["sessions"].push_back(rtsp_session_to_json(info));
-    }
-    send_response(response, output);
-  }
-
-  void listWebRTCSessions(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-    output["sessions"] = nlohmann::json::array();
-    for (const auto &session : webrtc_stream::list_sessions()) {
-      output["sessions"].push_back(webrtc_session_to_json(session));
     }
     send_response(response, output);
   }
@@ -3421,652 +3333,6 @@ namespace confighttp {
     }
     send_response(response, output);
   }
-
-  void getWebRTCCapabilities(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-#ifndef SUNSHINE_ENABLE_WEBRTC
-    output["enabled"] = false;
-    output["availability"] = {
-      {"state", "disabled"},
-      {"reason", "WebRTC support is disabled in this build"},
-    };
-    send_response(response, output);
-    return;
-#else
-    const auto capabilities = nvhttp::get_web_stream_capabilities();
-    constexpr int kMaxWebRtcDimension = 16384;
-    constexpr int kMaxWebRtcFps = 1000;
-    constexpr int kAbsoluteMaxWebRtcBitrateKbps = 500000;
-    const int max_bitrate_kbps = config::video.max_bitrate > 0 ?
-                                      std::min(config::video.max_bitrate, kAbsoluteMaxWebRtcBitrateKbps) :
-                                      kAbsoluteMaxWebRtcBitrateKbps;
-
-    bool hdr_policy_allows = true;
-    std::string_view hdr_policy = "automatic";
-#ifdef _WIN32
-    using hdr_request_override_e = config::video_t::dd_t::hdr_request_override_e;
-    switch (config::video.dd.hdr_request_override) {
-      case hdr_request_override_e::force_on:
-        hdr_policy = "force_on";
-        break;
-      case hdr_request_override_e::force_off:
-        hdr_policy = "force_off";
-        hdr_policy_allows = false;
-        break;
-      case hdr_request_override_e::automatic:
-        break;
-    }
-#endif
-
-    output["enabled"] = true;
-    output["availability"] = {
-      {"state", capabilities.probe_complete ? "ready" : "unverified"},
-      {"reason", capabilities.probe_complete ? "" : "The selected capture adapter has not reported a usable encoder."},
-    };
-    output["codecs"] = {
-      {"h264", {{"supported", capabilities.h264}, {"hdr", false}}},
-      {"hevc", {{"supported", capabilities.hevc}, {"hdr", capabilities.hevc_hdr}}},
-      {"av1", {{"supported", capabilities.av1}, {"hdr", capabilities.av1_hdr}}},
-    };
-    output["hdr_policy_allows"] = hdr_policy_allows;
-    output["hdr_policy"] = std::string {hdr_policy};
-    output["limits"] = {
-      {"min_dimension", 64},
-      {"max_dimension", kMaxWebRtcDimension},
-      {"min_fps", 1},
-      {"max_fps", kMaxWebRtcFps},
-      {"min_bitrate_kbps", 0},
-      {"max_bitrate_kbps", max_bitrate_kbps},
-    };
-    send_response(response, output);
-#endif
-  }
-
-  void createWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-#ifndef SUNSHINE_ENABLE_WEBRTC
-    service_unavailable(response, "WebRTC support is disabled in this build");
-    return;
-#endif
-
-    BOOST_LOG(debug) << "WebRTC: create session request received";
-
-    webrtc_stream::SessionOptions options;
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    auto body = ss.str();
-    if (!body.empty()) {
-      if (!check_content_type(response, request, "application/json")) {
-        return;
-      }
-      try {
-        nlohmann::json input = nlohmann::json::parse(body);
-        if (input.contains("audio")) {
-          options.audio = input.at("audio").get<bool>();
-        }
-        if (input.contains("host_audio")) {
-          options.host_audio = input.at("host_audio").get<bool>();
-        }
-        if (input.contains("video")) {
-          options.video = input.at("video").get<bool>();
-        }
-        if (input.contains("encoded")) {
-          options.encoded = input.at("encoded").get<bool>();
-        }
-        if (input.contains("width")) {
-          options.width = input.at("width").get<int>();
-        }
-        if (input.contains("height")) {
-          options.height = input.at("height").get<int>();
-        }
-        if (input.contains("fps")) {
-          options.fps = input.at("fps").get<int>();
-        }
-        if (input.contains("bitrate_kbps")) {
-          options.bitrate_kbps = input.at("bitrate_kbps").get<int>();
-        }
-        if (input.contains("codec")) {
-          options.codec = input.at("codec").get<std::string>();
-        }
-        if (input.contains("hdr")) {
-          options.hdr = input.at("hdr").get<bool>();
-        }
-        if (input.contains("audio_channels")) {
-          options.audio_channels = input.at("audio_channels").get<int>();
-        }
-        if (input.contains("audio_codec")) {
-          options.audio_codec = input.at("audio_codec").get<std::string>();
-        }
-        if (input.contains("profile")) {
-          options.profile = input.at("profile").get<std::string>();
-        }
-        if (input.contains("app_id")) {
-          options.app_id = input.at("app_id").get<int>();
-        }
-        if (input.contains("client_uuid")) {
-          if (!input.at("client_uuid").is_string()) {
-            bad_request(response, request, "client_uuid must be a string");
-            return;
-          }
-          auto client_uuid = input.at("client_uuid").get<std::string>();
-          if (client_uuid.empty() || !nvhttp::has_client_uuid(client_uuid)) {
-            bad_request(response, request, "Unknown paired client UUID");
-            return;
-          }
-          options.client_uuid = std::move(client_uuid);
-        }
-        if (input.contains("resume")) {
-          options.resume = input.at("resume").get<bool>();
-        }
-        if (input.contains("video_pacing_mode")) {
-          options.video_pacing_mode = input.at("video_pacing_mode").get<std::string>();
-        }
-        if (input.contains("video_pacing_slack_ms")) {
-          options.video_pacing_slack_ms = input.at("video_pacing_slack_ms").get<int>();
-        }
-        if (input.contains("video_max_frame_age_ms")) {
-          options.video_max_frame_age_ms = input.at("video_max_frame_age_ms").get<int>();
-        }
-
-        if (options.codec) {
-          auto lower = *options.codec;
-          boost::algorithm::to_lower(lower);
-          if (lower != "h264" && lower != "hevc" && lower != "av1") {
-            bad_request(response, request, "Unsupported codec");
-            return;
-          }
-          options.codec = std::move(lower);
-        }
-        if (options.audio_codec) {
-          auto lower = *options.audio_codec;
-          boost::algorithm::to_lower(lower);
-          if (lower != "opus" && lower != "aac") {
-            bad_request(response, request, "Unsupported audio codec");
-            return;
-          }
-          options.audio_codec = std::move(lower);
-        }
-        if (options.audio_channels) {
-          int channels = *options.audio_channels;
-          if (channels != 2 && channels != 6 && channels != 8) {
-            bad_request(response, request, "Unsupported audio channel count");
-            return;
-          }
-        }
-        if (options.video_pacing_mode) {
-          auto lower = *options.video_pacing_mode;
-          boost::algorithm::to_lower(lower);
-          if (lower == "smooth") {
-            lower = "smoothness";
-          }
-          if (lower != "latency" && lower != "balanced" && lower != "smoothness") {
-            bad_request(response, request, "Unsupported video pacing mode");
-            return;
-          }
-          options.video_pacing_mode = std::move(lower);
-        }
-        if (options.video_pacing_slack_ms) {
-          const int slack_ms = *options.video_pacing_slack_ms;
-          if (slack_ms < 0 || slack_ms > 10) {
-            bad_request(response, request, "video_pacing_slack_ms must be between 0 and 10");
-            return;
-          }
-        }
-        if (options.video_max_frame_age_ms) {
-          const int max_age_ms = *options.video_max_frame_age_ms;
-          if (max_age_ms < 5 || max_age_ms > 250) {
-            bad_request(response, request, "video_max_frame_age_ms must be between 5 and 250");
-            return;
-          }
-        }
-        if (options.hdr.value_or(false)) {
-#ifdef _WIN32
-          if (config::video.dd.hdr_request_override == config::video_t::dd_t::hdr_request_override_e::force_off) {
-            bad_request(response, request, "HDR is disabled by the host display policy");
-            return;
-          }
-#endif
-          if (!options.encoded) {
-            bad_request(response, request, "HDR requires encoded video for WebRTC sessions");
-            return;
-          }
-          if (!options.codec || (*options.codec != "hevc" && *options.codec != "av1")) {
-            bad_request(response, request, "HDR requires HEVC or AV1 video encoding");
-            return;
-          }
-        }
-#ifdef _WIN32
-        if (config::video.dd.hdr_request_override == config::video_t::dd_t::hdr_request_override_e::force_on &&
-            (!options.codec || (*options.codec != "hevc" && *options.codec != "av1"))) {
-          bad_request(response, request, "The host HDR display policy requires HEVC or AV1 video encoding");
-          return;
-        }
-#endif
-
-        constexpr int kMinWebRtcDimension = 64;
-        constexpr int kMaxWebRtcDimension = 16384;
-        constexpr int kMaxWebRtcFps = 1000;
-        constexpr int kAbsoluteMaxWebRtcBitrateKbps = 500000;
-        const int max_bitrate_kbps = config::video.max_bitrate > 0 ?
-                                          std::min(config::video.max_bitrate, kAbsoluteMaxWebRtcBitrateKbps) :
-                                          kAbsoluteMaxWebRtcBitrateKbps;
-        const auto valid_dimension = [=](const std::optional<int> &dimension) {
-          return !dimension ||
-                 (*dimension >= kMinWebRtcDimension &&
-                  *dimension <= kMaxWebRtcDimension &&
-                  *dimension % 2 == 0);
-        };
-        if (!valid_dimension(options.width) || !valid_dimension(options.height)) {
-          bad_request(response, request, "WebRTC width and height must be even values between 64 and 16384");
-          return;
-        }
-        if (options.fps && (*options.fps < 1 || *options.fps > kMaxWebRtcFps)) {
-          bad_request(response, request, "WebRTC fps must be between 1 and 1000");
-          return;
-        }
-        if (options.bitrate_kbps && (*options.bitrate_kbps < 0 || *options.bitrate_kbps > max_bitrate_kbps)) {
-          bad_request(response, request, "WebRTC bitrate_kbps exceeds this host's allowed range");
-          return;
-        }
-      } catch (const std::exception &e) {
-        bad_request(response, request, e.what());
-        return;
-      }
-    }
-
-    BOOST_LOG(debug) << "WebRTC: creating session";
-    std::optional<std::string> capture_start_error;
-#ifdef _WIN32
-    {
-      // Publish the cleanup tail before capture startup mutates any display or
-      // runtime configuration. The lifecycle gate below then closes the gap
-      // between the failed start releasing its gate and direct VDD cleanup.
-      stream::session::cleanup_reservation_t cleanup_reservation;
-      capture_start_error = webrtc_stream::ensure_capture_started(options);
-      if (capture_start_error) {
-        std::unique_lock<std::mutex> lifecycle_lock(nvhttp::stream_lifecycle_mutex());
-        if (!stream::session::has_shared_runtime_owner()) {
-          (void) platf::virtual_display_cleanup::run(
-            "webrtc_session_start_failed",
-            config::video.dd.config_revert_on_disconnect
-          );
-        }
-      }
-    }
-#else
-    capture_start_error = webrtc_stream::ensure_capture_started(options);
-#endif
-    if (capture_start_error) {
-      bad_request(response, request, capture_start_error->c_str());
-      return;
-    }
-    auto session = webrtc_stream::create_session(options);
-    if (!session) {
-      webrtc_stream::shutdown_all_sessions();
-      service_unavailable(response, "Shutdown in progress");
-      return;
-    }
-    BOOST_LOG(debug) << "WebRTC: session created id=" << session->id;
-    nlohmann::json output;
-    output["status"] = true;
-    output["session"] = webrtc_session_to_json(*session);
-    output["cert_fingerprint"] = webrtc_stream::get_server_cert_fingerprint();
-    output["cert_pem"] = webrtc_stream::get_server_cert_pem();
-    output["ice_servers"] = load_webrtc_ice_servers();
-    send_response(response, output);
-  }
-
-  void getWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    auto session = webrtc_stream::get_session(session_id);
-    if (!session) {
-      bad_request(response, request, "Session not found");
-      return;
-    }
-
-    nlohmann::json output;
-    output["session"] = webrtc_session_to_json(*session);
-    send_response(response, output);
-  }
-
-  void deleteWebRTCSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    nlohmann::json output;
-    if (webrtc_stream::close_session(session_id)) {
-      output["status"] = true;
-    } else {
-      output["error"] = "Session not found";
-    }
-    send_response(response, output);
-  }
-
-  void postWebRTCOffer(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input = nlohmann::json::parse(ss.str());
-      auto sdp = input.at("sdp").get<std::string>();
-      auto type = input.value("type", "offer");
-      nlohmann::json output;
-      if (!webrtc_stream::set_remote_offer(session_id, sdp, type)) {
-        if (!webrtc_stream::get_session(session_id)) {
-          output["error"] = "Session not found";
-        } else {
-          const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-          output["error"] = negotiation_error.empty() ? "Failed to process offer" : negotiation_error;
-        }
-        send_response(response, output);
-        return;
-      }
-
-      std::string answer_sdp;
-      std::string answer_type;
-      if (webrtc_stream::wait_for_local_answer(session_id, answer_sdp, answer_type, std::chrono::seconds {3})) {
-        output["status"] = true;
-        output["answer_ready"] = true;
-        output["sdp"] = answer_sdp;
-        output["type"] = answer_type;
-      } else {
-        const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-        if (!negotiation_error.empty()) {
-          output["error"] = negotiation_error;
-          send_response(response, output);
-          return;
-        }
-        output["status"] = true;
-        output["answer_ready"] = false;
-        output["sdp"] = nullptr;
-        output["type"] = nullptr;
-      }
-      send_response(response, output);
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
-
-  void getWebRTCAnswer(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::string answer_sdp;
-    std::string answer_type;
-    nlohmann::json output;
-    if (webrtc_stream::get_local_answer(session_id, answer_sdp, answer_type)) {
-      output["status"] = true;
-      output["answer_ready"] = true;
-      output["sdp"] = answer_sdp;
-      output["type"] = answer_type;
-    } else {
-      const auto negotiation_error = webrtc_stream::get_negotiation_error(session_id);
-      output["status"] = false;
-      output["error"] = negotiation_error.empty() ? "Answer not ready" : negotiation_error;
-    }
-    send_response(response, output);
-  }
-
-  void postWebRTCIce(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input = nlohmann::json::parse(ss.str());
-      nlohmann::json output;
-      constexpr std::size_t kMaxCandidatesPerRequest = 256;
-      std::vector<nlohmann::json> candidates;
-      if (input.is_array()) {
-        candidates.reserve(std::min<std::size_t>(input.size(), kMaxCandidatesPerRequest));
-        for (const auto &entry : input) {
-          if (candidates.size() >= kMaxCandidatesPerRequest) {
-            break;
-          }
-          candidates.push_back(entry);
-        }
-      } else if (input.contains("candidates") && input["candidates"].is_array()) {
-        const auto &arr = input["candidates"];
-        candidates.reserve(std::min<std::size_t>(arr.size(), kMaxCandidatesPerRequest));
-        for (const auto &entry : arr) {
-          if (candidates.size() >= kMaxCandidatesPerRequest) {
-            break;
-          }
-          candidates.push_back(entry);
-        }
-      } else {
-        candidates.push_back(input);
-      }
-
-      bool ok = true;
-      for (const auto &entry : candidates) {
-        if (!entry.is_object()) {
-          continue;
-        }
-        auto mid = entry.value("sdpMid", "");
-        auto mline_index = entry.value("sdpMLineIndex", -1);
-        auto candidate = entry.value("candidate", "");
-        if (candidate.empty()) {
-          continue;
-        }
-        if (!webrtc_stream::add_ice_candidate(session_id, std::move(mid), mline_index, std::move(candidate))) {
-          ok = false;
-          break;
-        }
-      }
-      if (ok) {
-        output["status"] = true;
-      } else {
-        output["error"] = "Session not found";
-      }
-      send_response(response, output);
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
-
-  void getWebRTCIce(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    std::size_t since = 0;
-    auto query = request->parse_query_string();
-    auto since_it = query.find("since");
-    if (since_it != query.end()) {
-      try {
-        since = static_cast<std::size_t>(std::stoull(since_it->second));
-      } catch (...) {
-        bad_request(response, request, "Invalid since parameter");
-        return;
-      }
-    }
-
-    auto candidates = webrtc_stream::get_local_candidates(session_id, since);
-    nlohmann::json output;
-    output["status"] = true;
-    output["candidates"] = nlohmann::json::array();
-    std::size_t last_index = since;
-    for (const auto &candidate : candidates) {
-      nlohmann::json item;
-      item["sdpMid"] = candidate.mid;
-      item["sdpMLineIndex"] = candidate.mline_index;
-      item["candidate"] = candidate.candidate;
-      item["index"] = candidate.index;
-      output["candidates"].push_back(std::move(item));
-      last_index = std::max(last_index, candidate.index);
-    }
-    output["next_since"] = last_index;
-    send_response(response, output);
-  }
-
-  void getWebRTCIceStream(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string session_id;
-    if (request->path_match.size() > 1) {
-      session_id = request->path_match[1];
-    }
-
-    if (!webrtc_stream::get_session(session_id)) {
-      bad_request(response, request, "Session not found");
-      return;
-    }
-
-    std::size_t since = 0;
-    auto query = request->parse_query_string();
-    auto since_it = query.find("since");
-    if (since_it != query.end()) {
-      try {
-        since = static_cast<std::size_t>(std::stoull(since_it->second));
-      } catch (...) {
-        bad_request(response, request, "Invalid since parameter");
-        return;
-      }
-    }
-
-    std::thread([response, session_id, since]() mutable {
-      response->close_connection_after_response = true;
-
-      response->write({
-        {"Content-Type", "text/event-stream"},
-        {"Cache-Control", "no-cache, no-transform"},
-        {"Connection", "keep-alive"},
-        {"X-Accel-Buffering", "no"},
-        {"Access-Control-Allow-Origin", get_cors_origin()},
-      });
-
-      std::promise<bool> header_error;
-      response->send([&header_error](const SimpleWeb::error_code &ec) {
-        header_error.set_value(static_cast<bool>(ec));
-      });
-      if (header_error.get_future().get()) {
-        return;
-      }
-
-      // Make the initial response large enough for buffering proxies to release
-      // the stream without adding padding to every browser-visible event.
-      constexpr std::size_t sse_proxy_prelude_size = 2048;
-      *response << ':' << std::string(sse_proxy_prelude_size - 3, ' ') << "\n\n";
-      std::promise<bool> prelude_error;
-      response->send([&prelude_error](const SimpleWeb::error_code &ec) {
-        prelude_error.set_value(static_cast<bool>(ec));
-      });
-      if (prelude_error.get_future().get()) {
-        return;
-      }
-
-      auto last_index = since;
-      auto last_keepalive = std::chrono::steady_clock::now();
-
-      while (true) {
-        auto candidates = webrtc_stream::get_local_candidates(session_id, last_index);
-        for (const auto &candidate : candidates) {
-          nlohmann::json payload;
-          payload["sdpMid"] = candidate.mid;
-          payload["sdpMLineIndex"] = candidate.mline_index;
-          payload["candidate"] = candidate.candidate;
-
-          *response << "event: candidate\n";
-          *response << "id: " << candidate.index << "\n";
-          *response << "data: " << payload.dump() << "\n\n";
-
-          std::promise<bool> error;
-          response->send([&error](const SimpleWeb::error_code &ec) {
-            error.set_value(static_cast<bool>(ec));
-          });
-          if (error.get_future().get()) {
-            return;
-          }
-
-          last_index = std::max(last_index, candidate.index);
-        }
-
-        auto now = std::chrono::steady_clock::now();
-        if (now - last_keepalive > std::chrono::seconds(2)) {
-          *response << "event: keepalive\n";
-          *response << "data: {}\n\n";
-          std::promise<bool> error;
-          response->send([&error](const SimpleWeb::error_code &ec) {
-            error.set_value(static_cast<bool>(ec));
-          });
-          if (error.get_future().get()) {
-            return;
-          }
-          last_keepalive = now;
-        }
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      }
-    }).detach();
-  }
-
-  void getWebRTCCert(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    nlohmann::json output;
-    output["cert_fingerprint"] = webrtc_stream::get_server_cert_fingerprint();
-    output["cert_pem"] = webrtc_stream::get_server_cert_pem();
-    send_response(response, output);
-  }
-
 
   /**
    * @brief Get an application's image.
@@ -5884,11 +5150,8 @@ namespace confighttp {
     thread_pool_util::ThreadPool metadata_route_pool;
     metadata_route_pool.start(1);
     clear_token_route_catalog();
-    auto register_api_route = [&](const char *pattern, const char *method, const auto &handler, bool stream_start = false) {
-      server.resource[pattern][method] = [method, handler, stream_start](resp_https_t response, req_https_t request) {
-        // Preserve startup intake across every outer authentication/CSRF gate.
-        // Ordinary operations receive no admission fence.
-        const auto ticket = stream_start ? host_stream_control::request_ticket() : host_stream_control::ticket_t {};
+    auto register_api_route = [&](const char *pattern, const char *method, const auto &handler) {
+      server.resource[pattern][method] = [method, handler](resp_https_t response, req_https_t request) {
         const std::string_view verb {method};
         if (verb == "POST" || verb == "PATCH" || verb == "PUT" || verb == "DELETE") {
           const auto client_id = get_client_id(request);
@@ -5896,27 +5159,19 @@ namespace confighttp {
             return;
           }
         }
-        if constexpr (std::is_invocable_v<decltype(handler), resp_https_t, req_https_t, host_stream_control::ticket_t>) {
-          handler(std::move(response), std::move(request), ticket);
-        } else {
-          handler(std::move(response), std::move(request));
-        }
+        handler(std::move(response), std::move(request));
       };
       record_token_route(normalize_route_pattern(pattern), method);
     };
-    auto register_blocking_api_route = [&](const char *pattern, const char *method, const auto &handler, thread_pool_util::ThreadPool *route_pool = nullptr, bool stream_start = false) {
+    auto register_blocking_api_route = [&](const char *pattern, const char *method, const auto &handler, thread_pool_util::ThreadPool *route_pool = nullptr) {
       auto *worker_pool = route_pool ? route_pool : &blocking_route_pool;
-      register_api_route(pattern, method, [worker_pool, handler, stream_start](resp_https_t response, req_https_t request, host_stream_control::ticket_t ticket) {
+      register_api_route(pattern, method, [worker_pool, handler](resp_https_t response, req_https_t request) {
         if (!authenticate(response, request)) {
           return;
         }
-        auto task = [handler, response, request = std::move(request), ticket]() mutable {
+        auto task = [handler, response, request = std::move(request)]() mutable {
           try {
-            if constexpr (std::is_invocable_v<decltype(handler), resp_https_t, req_https_t, host_stream_control::ticket_t>) {
-              handler(response, request, ticket);
-            } else {
-              handler(response, request);
-            }
+            handler(response, request);
           } catch (const std::exception &e) {
             BOOST_LOG(error) << "Blocking config API handler failed: " << e.what();
             bad_request(response, request, "Internal server error");
@@ -5925,20 +5180,8 @@ namespace confighttp {
             bad_request(response, request, "Internal server error");
           }
         };
-#ifdef _WIN32
-        if (stream_start) {
-          host_stream_control::submit_start(ticket, [worker_pool](auto guarded) {
-            worker_pool->push(std::move(guarded));
-          }, std::move(task), [response] {
-            service_unavailable(response, "Stream request canceled by the host end-stream shortcut. Submit a new request.");
-          });
-          return;
-        }
-#else
-        (void) stream_start;
-#endif
         worker_pool->push(std::move(task));
-      }, stream_start);
+      });
     };
 
     register_api_route("^/api/pin$", "POST", savePin);
@@ -6004,21 +5247,10 @@ namespace confighttp {
     register_api_route("^/api/host/stats$", "GET", getHostStats);
     register_api_route("^/api/host/info$", "GET", getHostInfo);
     register_api_route("^/api/rtsp/sessions$", "GET", listRTSPSessions);
-    register_blocking_api_route("^/api/webrtc/capabilities$", "GET", getWebRTCCapabilities);
-    register_api_route("^/api/webrtc/sessions$", "GET", listWebRTCSessions);
     register_api_route("^/api/history/sessions$", "GET", listSessionHistory);
     register_api_route("^/api/history/sessions/active$", "GET", getActiveSessionHistory);
     register_api_route("^/api/history/sessions/([A-Fa-f0-9-]+)$", "GET", getSessionHistoryDetail);
     register_api_route("^/api/history/sessions/([A-Fa-f0-9-]+)$", "DELETE", deleteSessionHistory);
-    register_blocking_api_route("^/api/webrtc/sessions$", "POST", createWebRTCSession, nullptr, true);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)$", "GET", getWebRTCSession);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)$", "DELETE", deleteWebRTCSession);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/offer$", "POST", postWebRTCOffer);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/answer$", "GET", getWebRTCAnswer);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice$", "GET", getWebRTCIce);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice$", "POST", postWebRTCIce);
-    register_api_route("^/api/webrtc/sessions/([A-Fa-f0-9-]+)/ice/stream$", "GET", getWebRTCIceStream);
-    register_api_route("^/api/webrtc/cert$", "GET", getWebRTCCert);
     // Keep legacy cover upload endpoint present in upstream master
     register_api_route("^/api/covers/upload$", "POST", uploadCover);
     register_api_route("^/api/covers/([0-9]+)$", "GET", getCover);
@@ -6111,7 +5343,6 @@ namespace confighttp {
     metadata_route_pool.stop();
     blocking_route_pool.join();
     metadata_route_pool.join();
-    webrtc_stream::shutdown_all_sessions();
     // std::jthread (cleanup_thread) auto-joins on destruction, no need for joinable/join
   }
 

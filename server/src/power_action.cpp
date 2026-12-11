@@ -28,7 +28,7 @@ namespace nvhttp::power_action {
   }  // namespace
 
   bool activity_t::busy() const {
-    return app || pending || rtsp || running || teardown || webrtc || capture || remote_owner;
+    return app || pending || rtsp || running || teardown || remote_owner;
   }
 
   service_t::service_t(std::mutex &gate):

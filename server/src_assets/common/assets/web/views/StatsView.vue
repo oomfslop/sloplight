@@ -3,7 +3,7 @@ import { configBoolean } from '@/utils/settings';
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 
-import { ApiError, apiDelete, apiGet, apiPost } from '@/services/client';
+import { ApiError, apiGet, apiPost } from '@/services/client';
 import {
   AppButton,
   ConfirmDialog,
@@ -26,7 +26,7 @@ import {
 } from '@/components/stats/historyUtils';
 import type { ChartValuePoint, PerformancePoint } from '@/components/stats/types';
 import type { HostInfo, HostStatsSnapshot } from '@/types/host';
-import type { RTSPSession, SessionSummary, WebRTCSession } from '@/types/sessions';
+import type { RTSPSession, SessionSummary } from '@/types/sessions';
 import { formatBitrate, formatBytes, formatDuration, formatRelativeTime } from '@/utils/format';
 import { downsampleHostHistory } from '@/utils/v2Parity';
 
@@ -42,7 +42,6 @@ interface SessionsPayload<T> {
 
 interface MutationResponse {
   status?: boolean | string;
-  error?: string;
 }
 
 interface CounterSnapshot {
@@ -60,7 +59,6 @@ interface TimedHostStats extends HostStatsSnapshot {
 interface ActiveVisualSession {
   key: string;
   id: string;
-  protocol: 'rtsp' | 'webrtc';
   client: string;
   codec: string;
   resolution: string;
@@ -77,7 +75,6 @@ const hostStats = ref<HostStatsSnapshot | null>(null);
 const hostInfo = ref<HostInfo | null>(null);
 const hostHistory = ref<TimedHostStats[]>([]);
 const rtspSessions = ref<RTSPSession[]>([]);
-const webRtcSessions = ref<WebRTCSession[]>([]);
 const histories = ref<Record<string, PerformancePoint[]>>({});
 const counterSnapshots = new Map<string, CounterSnapshot>();
 const sessionHistory = ref<SessionSummary[]>([]);
@@ -133,11 +130,10 @@ const retentionMs = computed(() => {
   return Math.max(60, Number.isFinite(configured) ? configured : 300) * 1000;
 });
 
-const activeSessions = computed<ActiveVisualSession[]>(() => [
-  ...rtspSessions.value.map((session) => ({
+const activeSessions = computed<ActiveVisualSession[]>(() =>
+  rtspSessions.value.map((session) => ({
     key: `rtsp:${session.uuid}`,
     id: session.uuid,
-    protocol: 'rtsp' as const,
     client: session.device_name || t('ui.sessions.value.moonlight_client'),
     codec: session.codec || t('ui.sessions.value.unknown_codec'),
     resolution: `${session.width} × ${session.height}`,
@@ -151,40 +147,13 @@ const activeSessions = computed<ActiveVisualSession[]>(() => [
     points: histories.value[`rtsp:${session.uuid}`] ?? [],
     hdr: session.hdr,
   })),
-  ...webRtcSessions.value.map((session) => ({
-    key: `webrtc:${session.id}`,
-    id: session.id,
-    protocol: 'webrtc' as const,
-    client: t('ui.sessions.value.browser_session', { id: session.id.slice(0, 8) }),
-    codec: session.codec || t('ui.sessions.value.negotiating_codec'),
-    resolution:
-      session.width && session.height
-        ? `${session.width} × ${session.height}`
-        : t('ui.sessions.value.not_reported'),
-    targetFps: session.fps ?? 0,
-    bitrateKbps: session.encoder_bitrate_kbps ?? 0,
-    duration: t('sessions.live'),
-    latencyMs: null,
-    points: histories.value[`webrtc:${session.id}`] ?? [],
-    hdr: session.hdr ?? false,
-  })),
-]);
+);
 
-const activeRtspSessionCount = computed(
-  () => activeSessions.value.filter((session) => session.protocol === 'rtsp').length,
-);
-const stopConfirmTitle = computed(() =>
-  pendingStop.value?.protocol === 'rtsp'
-    ? t('ui.sessions.confirm.stop_rtsp_title')
-    : t('ui.sessions.confirm.stop_webrtc_title'),
-);
-const stopConfirmDescription = computed(() => {
-  if (pendingStop.value?.protocol !== 'rtsp')
-    return t('ui.sessions.confirm.stop_webrtc_description');
-  return activeRtspSessionCount.value > 1
+const stopConfirmDescription = computed(() =>
+  activeSessions.value.length > 1
     ? t('ui.sessions.confirm.stop_rtsp_all_description')
-    : t('ui.sessions.confirm.stop_rtsp_description');
-});
+    : t('ui.sessions.confirm.stop_rtsp_description'),
+);
 
 const networkTxPoints = computed<ChartValuePoint[]>(() =>
   hostHistory.value.map((point) => ({
@@ -276,14 +245,11 @@ function appendPerformance(
   latencyMs: number | null,
   fallbackFps: number,
   fallbackMbps: number,
-  dropped?: { video: number; audio: number },
 ): void {
   const previous = counterSnapshots.get(key);
   let fps = fallbackFps;
   let throughputMbps = fallbackMbps;
   let qualityEvents = 0;
-  let videoDropped = 0;
-  let audioDropped = 0;
   if (previous) {
     const seconds = (current.timestamp - previous.timestamp) / 1000;
     if (seconds > 0) {
@@ -293,10 +259,6 @@ function appendPerformance(
         Math.max(0, current.losses - previous.losses) +
         Math.max(0, current.recovery - previous.recovery);
     }
-    if (dropped) {
-      videoDropped = Math.max(0, dropped.video - previous.losses);
-      audioDropped = Math.max(0, dropped.audio - previous.recovery);
-    }
   }
   counterSnapshots.set(key, current);
   const point: PerformancePoint = {
@@ -305,7 +267,6 @@ function appendPerformance(
     throughputMbps: Math.round(throughputMbps * 100) / 100,
     qualityEvents,
     fps: Math.round(fps * 10) / 10,
-    ...(dropped ? { videoDropped, audioDropped } : {}),
   };
   const cutoff = current.timestamp - retentionMs.value;
   histories.value = {
@@ -338,22 +299,6 @@ function recordSessionSamples(now: number): void {
         : null,
       session.fps,
       session.encoder_bitrate_kbps / 1000,
-    );
-  }
-  for (const session of webRtcSessions.value) {
-    appendPerformance(
-      `webrtc:${session.id}`,
-      {
-        timestamp: now,
-        bytes: session.bytes_sent,
-        frames: session.last_video_frame_index,
-        losses: session.video_dropped,
-        recovery: session.audio_dropped,
-      },
-      null,
-      session.fps ?? 0,
-      (session.encoder_bitrate_kbps ?? 0) / 1000,
-      { video: session.video_dropped, audio: session.audio_dropped },
     );
   }
 }
@@ -439,10 +384,7 @@ async function refresh(silent = false): Promise<void> {
   refreshInFlight = true;
   if (!silent) refreshing.value = true;
 
-  const requests: Promise<unknown>[] = [
-    apiGet<SessionsPayload<RTSPSession>>('/api/rtsp/sessions'),
-    apiGet<SessionsPayload<WebRTCSession>>('/api/webrtc/sessions'),
-  ];
+  const requests: Promise<unknown>[] = [apiGet<SessionsPayload<RTSPSession>>('/api/rtsp/sessions')];
   if (statsEnabled.value) {
     requests.push(apiGet<HostStatsSnapshot>('/api/host/stats'), apiGet<HostInfo>('/api/host/info'));
   }
@@ -456,13 +398,11 @@ async function refresh(silent = false): Promise<void> {
     return;
   }
   const rtspResult = results[0] as PromiseSettledResult<SessionsPayload<RTSPSession>>;
-  const webRtcResult = results[1] as PromiseSettledResult<SessionsPayload<WebRTCSession>>;
   if (rtspResult.status === 'fulfilled') rtspSessions.value = rtspResult.value.sessions ?? [];
-  if (webRtcResult.status === 'fulfilled') webRtcSessions.value = webRtcResult.value.sessions ?? [];
 
   if (statsEnabled.value) {
-    const statsResult = results[2] as PromiseSettledResult<HostStatsSnapshot>;
-    const infoResult = results[3] as PromiseSettledResult<HostInfo>;
+    const statsResult = results[1] as PromiseSettledResult<HostStatsSnapshot>;
+    const infoResult = results[2] as PromiseSettledResult<HostInfo>;
     if (statsResult.status === 'fulfilled') {
       hostStats.value = statsResult.value;
       const timestamp = Date.now();
@@ -475,8 +415,7 @@ async function refresh(silent = false): Promise<void> {
   }
 
   const now = Date.now();
-  if (rtspResult.status === 'fulfilled' || webRtcResult.status === 'fulfilled')
-    recordSessionSamples(now);
+  if (rtspResult.status === 'fulfilled') recordSessionSamples(now);
   const failures = results.filter((result) => result.status === 'rejected').length;
   error.value = failures ? t('ui.sessions.alert.partial_failure_description') : '';
   if (results.some((result) => result.status === 'fulfilled')) lastUpdated.value = now;
@@ -502,19 +441,9 @@ async function confirmStop(): Promise<void> {
   notice.value = '';
   stoppingSessionKey.value = session.key;
   try {
-    if (session.protocol === 'rtsp') {
-      const response = await apiPost<MutationResponse>('/api/apps/close', {});
-      if (response.status !== true) throw new Error(t('ui.sessions.error.stop_rtsp_rejected'));
-      notice.value = t('ui.sessions.notice.stop_rtsp');
-    } else {
-      const response = await apiDelete<MutationResponse>(
-        `/api/webrtc/sessions/${encodeURIComponent(session.id)}`,
-      );
-      if (response.status !== true) {
-        throw new Error(response.error || t('ui.sessions.error.webrtc_not_found'));
-      }
-      notice.value = t('ui.sessions.notice.stop_webrtc');
-    }
+    const response = await apiPost<MutationResponse>('/api/apps/close', {});
+    if (response.status !== true) throw new Error(t('ui.sessions.error.stop_rtsp_rejected'));
+    notice.value = t('ui.sessions.notice.stop_rtsp');
 
     stopConfirmOpen.value = false;
     pendingStop.value = null;
@@ -729,7 +658,7 @@ onBeforeUnmount(() => {
               <div>
                 <div class="visual-session__badges">
                   <StatusBadge :label="t('sessions.live')" tone="success" compact />
-                  <StatusBadge :label="session.protocol.toUpperCase()" tone="info" compact />
+                  <StatusBadge label="RTSP" tone="info" compact />
                   <StatusBadge
                     v-if="session.hdr"
                     :label="t('sessions.history_hdr')"
@@ -766,10 +695,7 @@ onBeforeUnmount(() => {
                 :disabled="Boolean(stoppingSessionKey)"
                 :aria-label="
                   t('ui.sessions.action.stop_stream_named', {
-                    protocol:
-                      session.protocol === 'rtsp'
-                        ? t('ui.sessions.protocol.rtsp')
-                        : t('ui.sessions.protocol.webrtc'),
+                    protocol: t('ui.sessions.protocol.rtsp'),
                     client: session.client,
                   })
                 "
@@ -778,7 +704,6 @@ onBeforeUnmount(() => {
             </header>
             <SessionPerformanceCharts
               :points="session.points"
-              :protocol="session.protocol"
               :target-fps="session.targetFps"
               :session-id="session.id"
               mode="live"
@@ -885,7 +810,7 @@ onBeforeUnmount(() => {
     />
     <ConfirmDialog
       v-model:open="stopConfirmOpen"
-      :title="stopConfirmTitle"
+      :title="t('ui.sessions.confirm.stop_rtsp_title')"
       :description="stopConfirmDescription"
       :confirm-label="t('ui.sessions.action.stop_stream')"
       :cancel-label="t('_common.cancel')"

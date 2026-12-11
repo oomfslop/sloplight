@@ -46,9 +46,7 @@ const selectedMembers = computed(() =>
 const isGroup = computed(() => selectedMembers.value.length > 1);
 
 const performancePoints = computed<PerformancePoint[]>(() => {
-  return detail.value
-    ? samplesToPerformancePoints(detail.value.samples ?? [], detail.value.protocol)
-    : [];
+  return detail.value ? samplesToPerformancePoints(detail.value.samples ?? []) : [];
 });
 
 function close(): void {
@@ -346,7 +344,6 @@ onBeforeUnmount(() => {
               <SessionPerformanceCharts
                 v-if="performancePoints.length"
                 :points="performancePoints"
-                :protocol="detail.protocol"
                 :target-fps="detail.target_fps"
                 :host-samples="detail.samples"
                 :events="detail.events"

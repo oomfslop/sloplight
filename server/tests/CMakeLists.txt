@@ -367,13 +367,6 @@ if(WIN32)
                 set_tests_properties(test_script_playnite_waveform_helper_x86 PROPERTIES TIMEOUT 35 LABELS "component;script")
             endif()
         endif()
-        add_test(
-            NAME test_script_webrtc_build_cleanup
-            COMMAND "${SUNSHINE_TEST_POWERSHELL_EXECUTABLE}"
-                -NoLogo -NoProfile -ExecutionPolicy Bypass
-                -File "${CMAKE_CURRENT_LIST_DIR}/scripts/test_cleanup_webrtc_build_sources.ps1"
-                -RepositoryRoot "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-        set_tests_properties(test_script_webrtc_build_cleanup PROPERTIES LABELS "fast;script")
     endif()
 endif()
 
@@ -590,17 +583,13 @@ find_package(Threads REQUIRED)
 sunshine_add_test_target(NAME test_component_audio_snapshot CATEGORY component
     TEST_SOURCES "${CMAKE_CURRENT_LIST_DIR}/unit/test_audio_context.cpp"
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/audio_context.cpp"
-    DEFINITIONS SUNSHINE_ENABLE_WEBRTC
     LINK_LIBRARIES Threads::Threads)
 if(TARGET test_component_audio_snapshot)
     add_test(NAME test_component_windows_audio_role_restore COMMAND test_component_audio_snapshot roles.)
     add_test(NAME test_component_audio_display_snapshot COMMAND test_component_audio_snapshot context.)
     add_test(NAME test_component_audio_display_transition COMMAND test_component_audio_snapshot transition.)
-    add_test(NAME test_component_webrtc_video_owner_unwind COMMAND test_component_audio_snapshot --owner-unwind-video)
-    add_test(NAME test_component_webrtc_audio_owner_unwind COMMAND test_component_audio_snapshot --owner-unwind-audio)
     set_tests_properties(test_component_windows_audio_role_restore test_component_audio_display_snapshot
         test_component_audio_display_transition
-        test_component_webrtc_video_owner_unwind test_component_webrtc_audio_owner_unwind
         PROPERTIES LABELS "component" TIMEOUT 30)
 endif()
 
@@ -957,13 +946,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>"
                 --boost-include "$<TARGET_PROPERTY:sunshine_test_host_power_terminal_dependencies,INTERFACE_INCLUDE_DIRECTORIES>")
         set_tests_properties(test_component_host_power_terminal_composition PROPERTIES LABELS "component" TIMEOUT 60)
-        add_test(NAME test_component_webrtc_peer_lifetime_composition
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/scripts/test_webrtc_peer_lifetime_composition.py"
-                --source "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-                --build-dir "${CMAKE_CURRENT_BINARY_DIR}/webrtc-peer-lifetime-composition"
-                --compiler "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_webrtc_peer_lifetime_composition PROPERTIES LABELS "component" TIMEOUT 60)
         add_test(NAME test_component_linux_kmsgrab_initialization
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_kmsgrab_initialization.py"

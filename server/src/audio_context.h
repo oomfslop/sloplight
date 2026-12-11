@@ -62,8 +62,8 @@ namespace audio {
     safe::shared_t<audio_ctx_t> shared_;
   };
 
-  // Both transports use this boundary for blocking joins. A failed join keeps
-  // the hold; a completed join releases it before shared display cleanup.
+  // A failed join keeps the hold; a completed join releases it before shared
+  // display cleanup.
   template<class Join>
   void join_capture_and_release(std::shared_ptr<void> &hold, Join &&join) {
     std::forward<Join>(join)();
@@ -76,5 +76,4 @@ namespace audio {
     control
   };
   void join_rtsp_capture(std::shared_ptr<void> &hold, std::thread &video, std::thread &audio, const std::function<void()> &control_end, const std::function<std::shared_ptr<void>()> &watchdog, const std::function<void(join_stage_e)> &stage);
-  void join_webrtc_capture(std::shared_ptr<void> &hold, std::thread &audio, const std::function<void()> &after_join = {});
 }  // namespace audio

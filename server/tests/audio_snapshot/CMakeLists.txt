@@ -9,7 +9,6 @@ add_executable(audio_snapshot_tests
     "${REPOSITORY}/src/audio_context.cpp")
 target_include_directories(audio_snapshot_tests PRIVATE "${REPOSITORY}")
 target_link_libraries(audio_snapshot_tests PRIVATE Threads::Threads)
-target_compile_definitions(audio_snapshot_tests PRIVATE SUNSHINE_ENABLE_WEBRTC)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(audio_snapshot_tests PRIVATE -Wall -Wextra -Werror)
 endif()
@@ -22,8 +21,5 @@ enable_testing()
 add_test(NAME audio_snapshot_roles COMMAND audio_snapshot_tests roles.)
 add_test(NAME audio_snapshot_ownership COMMAND audio_snapshot_tests context.)
 add_test(NAME audio_snapshot_display_transition COMMAND audio_snapshot_tests transition.)
-add_test(NAME audio_snapshot_video_owner_unwind COMMAND audio_snapshot_tests --owner-unwind-video)
-add_test(NAME audio_snapshot_audio_owner_unwind COMMAND audio_snapshot_tests --owner-unwind-audio)
 set_tests_properties(audio_snapshot_roles audio_snapshot_ownership
-    audio_snapshot_display_transition
-    audio_snapshot_video_owner_unwind audio_snapshot_audio_owner_unwind PROPERTIES TIMEOUT 30)
+    audio_snapshot_display_transition PROPERTIES TIMEOUT 30)

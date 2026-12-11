@@ -178,7 +178,7 @@ namespace {
   }
 
   TEST_F(PowerAction, EveryActiveOrRetainedSessionDimensionRefusesSleep) {
-    const std::array fields {&power::activity_t::app, &power::activity_t::pending, &power::activity_t::rtsp, &power::activity_t::running, &power::activity_t::teardown, &power::activity_t::webrtc, &power::activity_t::capture, &power::activity_t::remote_owner};
+    const std::array fields {&power::activity_t::app, &power::activity_t::pending, &power::activity_t::rtsp, &power::activity_t::running, &power::activity_t::teardown, &power::activity_t::remote_owner};
     for (const auto field : fields) {
       activity = {};
       const auto req = request();

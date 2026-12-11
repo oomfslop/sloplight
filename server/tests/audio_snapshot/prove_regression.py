@@ -25,13 +25,12 @@ files = [
     "src/audio_context.cpp", "src/audio_context.h", "src/audio_role_control.h",
     "src/platform/audio.h", "src/audio_lifecycle_state.h", "src/audio_lifecycle_policy.h",
     "src/thread_safe.h", "src/utility.h", "tests/unit/test_audio_context.cpp",
-    "src/webrtc_capture_owner.h",
     "src/audio_display_transition.h", "src/config_display_transition.h",
     "tests/audio_snapshot/CMakeLists.txt",
 ]
 manifest = {"historical_base": "69e163f33179860b8c63e6dd36ecc73f144e6fbd",
             "scope": "Complete portable production components with device/process/thread boundaries; no native Windows claim.",
-            "baseline_scope": "Refactor-equivalent historical bugs and v2 owner failures plus release-order regression mutations; not unrefactored historical translation units.",
+            "baseline_scope": "Refactor-equivalent historical bugs plus release-order regression mutations; not unrefactored historical translation units.",
             "inputs": {}, "runs": []}
 for name in files:
     manifest["inputs"][name] = hashlib.sha256((repository / name).read_bytes()).hexdigest()
@@ -51,10 +50,6 @@ variants = [
     ("no-early-hold-bug", "baseline-no-early-hold.patch", "roles.pre_display_first_sink", "observed defaults: fallback"),
     ("stale-user-choice-bug", "baseline-stale-user-choice.patch", "roles.newer_choices", "observed communications choice: headset"),
     ("rtsp-early-release-bug", "baseline-release-before-join.patch", "context.rtsp_join", "rtsp observed control destruction at join: 1"),
-    ("webrtc-early-release-bug", "baseline-release-before-join.patch", "context.webrtc_join", "webrtc observed control destruction at join: 1"),
-    ("video-owner-unwind-bug", "baseline-owner-order.patch", "--owner-unwind-video", "owner unwind observed destruction: 1; hold=released"),
-    ("audio-owner-unwind-bug", "baseline-owner-order.patch", "--owner-unwind-audio", "owner unwind observed destruction: 1; hold=released"),
-    ("failed-start-hold-bug", "baseline-start-hold-publication.patch", "context.start_hold_failure", "failed audio start after video=yes observed destruction: 0"),
     ("config-before-hold-bug", "baseline-config-prehold.patch", "transition.config_prehold", "config transition observed defaults: fallback"),
     ("stale-effective-config-bug", "baseline-config-install-order.patch", "transition.config_prehold", "config transition observed defaults: fallback"),
     ("disarm-before-hold-bug", "baseline-disarm-prehold.patch", "transition.first_disarm", "first DISARM observed capture count: 0"),
@@ -84,9 +79,6 @@ for label, patch, selection, observed in variants:
         expected = 1 if patch else 0
         if result.returncode != expected or observed not in result.stdout + result.stderr:
             raise RuntimeError(label + " did not produce the expected observable behavior: " + result.stdout + result.stderr)
-        if not patch:
-            for mode in ("--owner-unwind-video", "--owner-unwind-audio"):
-                command([str(build / "audio_snapshot_tests"), mode], checkout, log)
         manifest["runs"].append({"variant": label, "selection": selection, "exit_code": result.returncode,
                                   "observed": observed, "log": str(output / (label + ".log"))})
         print(label + ": " + observed + ", exit=" + str(result.returncode))

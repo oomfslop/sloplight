@@ -21,7 +21,6 @@ root = args.source.resolve()
 build = args.build_dir.resolve()
 build.mkdir(parents=True, exist_ok=True)
 nv = (root / 'src/nvhttp.cpp').read_text()
-web = (root / 'src/confighttp.cpp').read_text()
 rtsp = (root / 'src/rtsp.cpp').read_text()
 
 
@@ -46,13 +45,6 @@ nv_parts = [statement(nv, '    auto run_on_blocking_pool ='),
             statement(nv, '    auto run_blocking_nvhttp ='),
             statement(nv, '    https_server.resource["^/launch$"'),
             statement(nv, '    https_server.resource["^/resume$"')]
-web_adapter = statement(web, '    auto register_blocking_api_route =')
-registration_start = web.index('    register_blocking_api_route("^/api/webrtc/sessions$"')
-web_registration = web[registration_start:web.index(';', registration_start) + 1]
-service_start = web.index('  void service_unavailable(')
-service_end = web.index('\n  }', service_start) + len('\n  }')
-service_response = web[service_start:service_end]
-
 support = r'''
 #include "src/host_stream_control.h"
 #include "src/nvhttp_dispatch.h"
@@ -63,7 +55,6 @@ support = r'''
 #include <mutex>
 #include <string>
 #include <vector>
-#include <nlohmann/json.hpp>
 namespace SimpleWeb {
   enum class StatusCode { server_error_service_unavailable = 503 };
   using CaseInsensitiveMultimap = std::multimap<std::string, std::string>;
@@ -94,11 +85,10 @@ namespace proc {
 }
 std::mutex lifecycle;
 std::unique_lock<std::mutex> acquire_stream_start_lifecycle_lock() { return std::unique_lock{lifecycle}; }
-int launches = 0, resumes = 0, web_sessions = 0;
+int launches = 0, resumes = 0;
 std::uint64_t last_launch_trace_id = 0, last_resume_trace_id = 0;
 void launch(int &, resp_https_t, req_https_t, int, std::uint64_t trace_id = 0) { ++launches; last_launch_trace_id = trace_id; }
 void resume(int &, resp_https_t, req_https_t, int, bool = true, bool = false, std::uint64_t trace_id = 0) { ++resumes; last_resume_trace_id = trace_id; }
-void createWebRTCSession(resp_https_t, req_https_t) { ++web_sessions; }
 bool authenticate(resp_https_t response, req_https_t request) {
   if (!request->authenticated) response->status = 401;
   return request->authenticated;
@@ -150,34 +140,6 @@ nv_checks = r'''
         !dispatch::include_request_identity_log_fields(last_resume_trace_id),
         "real resume route supplies a redacted request-detail logging context");
 }
-void web_routes() {
-  thread_pool_util::ThreadPool blocking_route_pool;
-  std::map<std::string, Handler> routes;
-  auto register_api_route = [&](const char *pattern, const char *, auto handler, bool stream_start = false) { routes[pattern] = [handler,stream_start](resp_https_t r,req_https_t q) { handler(r,q,stream_start ? host_stream_control::request_ticket() : 0); }; };
-'''
-web_checks = r'''
-  auto &handler = routes["^/api/webrtc/sessions$"];
-  auto denied = std::make_shared<Request>(); denied->authenticated = false;
-  auto denied_response = std::make_shared<Response>();
-  handler(denied_response, denied);
-  check(denied_response->status == 401 && blocking_route_pool.tasks.empty(), "real blocking WebRTC adapter retains authentication before queue");
-  auto old = std::make_shared<Response>();
-  handler(old, std::make_shared<Request>());
-  host_stream_control::terminate([] { return true; }, [] {});
-  blocking_route_pool.run();
-  check(web_sessions == 0, "real WebRTC route rejects pre-terminal accepted queue");
-  check(old->status == 503 && old->body.find("canceled") != std::string::npos, "real WebRTC service_unavailable emits cancellation JSON");
-  const int before_during = web_sessions;
-  auto during = std::make_shared<Response>();
-  host_stream_control::terminate([] { return true; }, [&] { handler(during, std::make_shared<Request>()); });
-  blocking_route_pool.run();
-  check(web_sessions == before_during && during->status == 503, "real WebRTC route rejects intake during final restore");
-  const int before_fresh = web_sessions;
-  handler(std::make_shared<Response>(), std::make_shared<Request>());
-  blocking_route_pool.run();
-  check(web_sessions == before_fresh + 1, "real WebRTC route accepts fresh post-terminal request");
-}
-
 '''
 rtsp_support = r'''
 namespace boost::asio {
@@ -219,10 +181,10 @@ void rtsp_routes() {
   check(server.finalizers == 1 && responses == 2, "actual RTSP delayed socket callback cannot finalize after terminal restore");
 }
 '''
-translation = support + service_response + checks + '\n'.join(nv_parts) + nv_checks + web_adapter + '\n' + web_registration + web_checks
+translation = support + checks + '\n'.join(nv_parts) + nv_checks
 if rtsp_methods:
     translation += rtsp_support + '\n'.join(rtsp_methods) + rtsp_checks
-translation += 'int main() { nv_routes(); web_routes(); ' + ('rtsp_routes(); ' if rtsp_methods else '') + 'return failures == 0 ? 0 : 1; }\n'
+translation += 'int main() { nv_routes(); ' + ('rtsp_routes(); ' if rtsp_methods else '') + 'return failures == 0 ? 0 : 1; }\n'
 
 cpp = build / 'production-route-composition.cpp'
 cpp.write_text(translation)

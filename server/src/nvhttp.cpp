@@ -104,7 +104,6 @@
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
-#include "webrtc_stream.h"
 
 using namespace std::literals;
 
@@ -214,10 +213,7 @@ namespace nvhttp {
       return rtsp_stream::has_pending_launch_or_startup(expire_pending) ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             webrtc_stream::has_teardown_in_progress();
+             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
     }
   }  // namespace
 
@@ -804,13 +800,7 @@ namespace nvhttp {
     std::string pkey;
   } conf_intern;
 
-  struct http_encoder_capabilities_t {
-    // Keep verification paired with the advertised values. On Windows, the
-    // helper may use a temporary adapter identity that is cleared on return.
-    video::advertised_encoder_capabilities_t advertised;
-    bool probe_complete;
-  };
-
+#ifdef _WIN32
   namespace {
     void log_http_encoder_capabilities(
       const video::advertised_encoder_capabilities_t &caps,
@@ -843,10 +833,7 @@ namespace nvhttp {
       BOOST_LOG(logger) << message;
       last_message = message;
     }
-  }  // namespace
 
-#ifdef _WIN32
-  namespace {
     bool display_helper_session_available() {
       if (platf::is_running_as_system()) {
         return true;
@@ -872,7 +859,7 @@ namespace nvhttp {
 
     bool has_active_or_stopping_stream_session();
 
-    http_encoder_capabilities_t advertised_encoder_capabilities_for_http() {
+    video::advertised_encoder_capabilities_t advertised_encoder_capabilities_for_http() {
       std::optional<video::encoder_probe_adapter_hint_lease_t> idle_virtual_adapter_hint;
       std::optional<LUID> idle_virtual_required_adapter;
       if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
@@ -900,10 +887,7 @@ namespace nvhttp {
                              const std::string_view reason
                            ) {
         log_http_encoder_capabilities(caps, probe_complete, adapter_identity, reason);
-        return http_encoder_capabilities_t {
-          .advertised = std::move(caps),
-          .probe_complete = probe_complete,
-        };
+        return caps;
       };
 
       bool probe_complete = false;
@@ -1039,7 +1023,7 @@ namespace nvhttp {
       host_stream_control::activity_guard_t activity;
       if (!activity) return;
       // Serialize the final owner check through cleanup and exclude a
-      // concurrent RTSP or WebRTC start. Callers already holding the lifecycle
+      // concurrent RTSP start. Callers already holding the lifecycle
       // gate must use cleanup_virtual_display_if_idle_locked().
       std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
       cleanup_virtual_display_if_idle_locked();
@@ -2102,63 +2086,6 @@ namespace nvhttp {
   }  // namespace
 #endif
 
-#ifndef _WIN32
-  namespace {
-    bool has_stream_session_activity_for_http_probe() {
-      return rtsp_stream::has_pending_launch_or_startup() ||
-             rtsp_stream::session_count_no_cleanup() > 0 ||
-             stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             webrtc_stream::has_teardown_in_progress();
-    }
-
-    http_encoder_capabilities_t advertised_encoder_capabilities_for_http() {
-      std::string adapter_identity;
-      const auto publish = [&adapter_identity](video::advertised_encoder_capabilities_t caps, const std::string_view reason) {
-        const bool probe_complete = video::has_successful_encoder_probe();
-        log_http_encoder_capabilities(caps, probe_complete, adapter_identity, reason);
-        return http_encoder_capabilities_t {
-          .advertised = std::move(caps),
-          .probe_complete = probe_complete,
-        };
-      };
-
-      if (video::has_successful_encoder_probe()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "matching-cache");
-      }
-
-      std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex(), std::try_to_lock);
-      if (!lifecycle_lock.owns_lock()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "lifecycle-gate");
-      }
-      if (video::has_successful_encoder_probe()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "matching-cache-after-gate");
-      }
-      if (has_stream_session_activity_for_http_probe()) {
-        return publish(video::advertised_encoder_capabilities(false, nullptr, &adapter_identity), "active-or-stopping-session");
-      }
-
-      return publish(video::advertised_encoder_capabilities(true, nullptr, &adapter_identity), "idle-probe");
-    }
-  }  // namespace
-#endif
-
-  web_stream_capabilities_t get_web_stream_capabilities() {
-    const auto snapshot = advertised_encoder_capabilities_for_http();
-    const auto &caps = snapshot.advertised;
-    const bool probe_complete = snapshot.probe_complete;
-    return {
-      .probe_complete = probe_complete,
-      .h264 = probe_complete,
-      .hevc = probe_complete && caps.hevc_mode >= 2,
-      .av1 = probe_complete && caps.av1_mode >= 2,
-      .hevc_hdr = probe_complete && caps.hevc_mode >= 3,
-      .av1_hdr = probe_complete && caps.av1_mode >= 3,
-    };
-  }
-
   struct named_cert_t {
     std::string name;
     std::string uuid;
@@ -2834,14 +2761,13 @@ namespace nvhttp {
       // Joins acquire lifecycle themselves; admission is closed without holding
       // lifecycle, so terminal-owned nested cleanup cannot deadlock on it.
       rtsp_stream::terminate_sessions(false);
-      webrtc_stream::shutdown_all_sessions();
       proc::proc.terminate();
       remote_session::notify_monitor_shutdown();
       {
         // Old queued RTSP workers no longer own this epoch. Complete ordinary
         // runtime cleanup/config restoration before the final physical restore.
         std::unique_lock lifecycle_lock {stream_lifecycle_mutex()};
-        (void) stream::session::finalize_shared_runtime_if_idle("host_end_stream");
+        (void) stream::session::finalize_shared_runtime_if_idle("host_end_stream", {.force_display_revert_when_idle = true});
         // A false finalizer result can mean either no armed work or retained
         // ownership after topology failure. Only the former is safe to finish.
         if (stream::session::has_shared_runtime_owner() ||
@@ -2878,9 +2804,7 @@ namespace nvhttp {
           .pending = rtsp_stream::has_pending_launch_or_startup(),
           .rtsp = rtsp_stream::session_count_no_cleanup() > 0,
           .running = stream::session::running_sessions.load(std::memory_order_acquire) != 0,
-          .teardown = stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 || webrtc_stream::has_teardown_in_progress(),
-          .webrtc = webrtc_stream::has_active_or_pending_sessions(),
-          .capture = webrtc_stream::has_capture_active(),
+          .teardown = stream::session::teardown_sessions.load(std::memory_order_acquire) != 0,
           .remote_owner = has_remote_role_owner(),
         };
       },
@@ -4674,7 +4598,7 @@ namespace nvhttp {
     }
 
 #ifdef _WIN32
-    const auto advertised_video = advertised_encoder_capabilities_for_http().advertised;
+    const auto advertised_video = advertised_encoder_capabilities_for_http();
 #else
     const auto advertised_video = video::advertised_encoder_capabilities(true);
 #endif
@@ -4927,7 +4851,7 @@ namespace nvhttp {
     apps.put("<xmlattr>.status_code", 200);
 
 #ifdef _WIN32
-    const auto advertised_video = advertised_encoder_capabilities_for_http().advertised;
+    const auto advertised_video = advertised_encoder_capabilities_for_http();
 #else
     const auto advertised_video = video::advertised_encoder_capabilities(true);
 #endif
@@ -5701,7 +5625,7 @@ launch_session->exact_target_hold.reset();
         runtime_overrides_applied = true;
       }
     } else {
-      BOOST_LOG(debug) << "Launch while an RTSP/WebRTC session is already active; preserving current runtime overrides.";
+      BOOST_LOG(debug) << "Launch while an RTSP session is already active; preserving current runtime overrides.";
     }
 
     // Prevent interleaving with hot-apply while we prep/start a session
@@ -7494,7 +7418,10 @@ launch_session->exact_target_hold.reset();
     discovery_route_pool.join();
     metrics_route_pool.stop();
     metrics_route_pool.join();
-    webrtc_stream::shutdown_all_sessions();
+    {
+      std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
+      (void) stream::session::finalize_shared_runtime_if_idle("shutdown", {.force_display_revert_when_idle = true});
+    }
     rtsp_stream::terminate_sessions(false);
     remote_session::notify_monitor_shutdown();
 #if defined(_WIN32) || defined(__linux__)
@@ -7742,16 +7669,6 @@ launch_session->exact_target_hold.reset();
     return set_client_grant(uuid, &named_cert_t::allow_admin, allowed);
   }
 
-  bool has_client_uuid(std::string_view uuid) {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    for (const auto &named_cert : client_root.named_devices) {
-      if (named_cert.uuid == uuid) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   std::string get_cert_by_uuid(std::string_view uuid) {
     std::lock_guard<std::mutex> lock(client_mutex);
     for (const auto &named_cert : client_root.named_devices) {
@@ -7803,35 +7720,6 @@ launch_session->exact_target_hold.reset();
       monitor_disconnected = released;
     }
     return disconnect.disconnected || monitor_disconnected;
-  }
-
-  bool get_client_prefer_10bit_sdr(const std::string &uuid) {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    for (const auto &named_cert : client_root.named_devices) {
-      if (named_cert.uuid == uuid) {
-        return named_cert.prefer_10bit_sdr;
-      }
-    }
-    return false;
-  }
-
-  std::unordered_map<std::string, std::string> get_client_config_overrides(const std::string &uuid) {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    for (const auto &named_cert : client_root.named_devices) {
-      if (named_cert.uuid == uuid) {
-        auto overrides = named_cert.config_overrides;
-#ifdef _WIN32
-        if (!named_cert.hdr_profile.empty() && !overrides.contains("rtx_hdr_peak_brightness")) {
-          if (const auto profile_peak = VDISPLAY::hdr_profile_peak_luminance_nits(named_cert.hdr_profile)) {
-            const auto effective_peak = std::clamp<std::uint32_t>(*profile_peak, 400, 2000);
-            overrides.insert_or_assign("rtx_hdr_peak_brightness", std::to_string(effective_peak));
-          }
-        }
-#endif
-        return overrides;
-      }
-    }
-    return {};
   }
 
   // (Windows-only) display_helper_integration is included above

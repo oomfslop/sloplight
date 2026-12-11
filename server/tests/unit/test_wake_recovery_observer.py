@@ -85,23 +85,18 @@ namespace rtsp_stream {
 }
 namespace stream::session {
   std::atomic<unsigned> running_sessions {0}, teardown_sessions {0};
-  bool has_capture_runtime_owner() { return fake::owner || (fake::owner_mask & 32); }
-}
-namespace webrtc_stream {
-  bool has_active_or_pending_sessions() { return fake::owner || (fake::owner_mask & 4); }
-  bool has_capture_active() { return fake::owner || (fake::owner_mask & 8); }
-  bool has_teardown_in_progress() { return fake::owner || (fake::owner_mask & 16); }
+  bool has_capture_runtime_owner() { return fake::owner || (fake::owner_mask & 4); }
 }
 namespace proc {
-  struct Process { int current_app_id() { return fake::owner || (fake::owner_mask & 64) ? 1 : 0; } } proc;
+  struct Process { int current_app_id() { return fake::owner || (fake::owner_mask & 8) ? 1 : 0; } } proc;
 }
 namespace nvhttp {
   std::mutex &stream_lifecycle_mutex() { static std::mutex mutex; return mutex; }
-  bool has_remote_role_owner() { return fake::owner || (fake::owner_mask & 128); }
+  bool has_remote_role_owner() { return fake::owner || (fake::owner_mask & 16); }
 }
 namespace remote_display_topology {
   struct Topology {
-    bool has_live_managed_client_identity() { return fake::owner || (fake::owner_mask & 256); }
+    bool has_live_managed_client_identity() { return fake::owner || (fake::owner_mask & 32); }
     std::set<std::string> protected_remote_monitor_client_ids() {
       return fake::owner ? std::set<std::string>{"retained"} : std::set<std::string>{};
     }
@@ -115,7 +110,7 @@ namespace VDISPLAY {
     std::string device_id;
     ensure_display_backend_e backend {ensure_display_backend_e::none};
   };
-  bool has_retained_ensure_display() { return fake::owner || (fake::owner_mask & 512); }
+  bool has_retained_ensure_display() { return fake::owner || (fake::owner_mask & 64); }
   bool tracked_display_cleanup_target_matches(const TrackedDisplayCleanupTarget &target) {
     return target.backend != ensure_display_backend_e::none && fake::managed.contains(target.device_id);
   }
@@ -126,13 +121,13 @@ namespace VDISPLAY {
     return fake::removal_succeeds;
   }
 }
-namespace platf::virtual_display_cleanup { bool in_progress() { return fake::owner || (fake::owner_mask & 2048); } }
+namespace platf::virtual_display_cleanup { bool in_progress() { return fake::owner || (fake::owner_mask & 256); } }
 std::atomic<bool> g_restore_expected {true};
 std::atomic<std::uint64_t> g_restore_generation {7};
 std::atomic<std::uint64_t> g_final_restore_cleanup_generation {0};
 std::atomic<std::uint64_t> g_last_apply_generation {0};
 std::mutex &pending_apply_execution_mutex() { static std::mutex mutex; return mutex; }
-bool has_pending_apply() { return fake::owner || (fake::owner_mask & 1024); }
+bool has_pending_apply() { return fake::owner || (fake::owner_mask & 128); }
 std::optional<RecoveryStatusSnapshot> query_recovery_status(const RecoveryTicket &, bool park, std::chrono::milliseconds, bool receive_only = false) {
   assert(park != receive_only); // Reads wait passively; only park sends a request.
   if (fake::on_query) fake::on_query();
@@ -200,7 +195,7 @@ int main() {
   assert(cleanup_target_key(sunshine_target) != cleanup_target_key(sudovda_target));
   reset();
   OrphanRecoveryMonitor ownership;
-  for (unsigned mask = 1; mask <= 2048; mask <<= 1) {
+  for (unsigned mask = 1; mask <= 256; mask <<= 1) {
     fake::owner_mask = mask; assert(!ownership.owners_clear_under_lifecycle());
   }
   fake::owner_mask = 0;

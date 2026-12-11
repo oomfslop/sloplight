@@ -195,7 +195,6 @@ stripped in CI and never signed on the runner). The `msi-file` config is the
 | --- | --- |
 | `sunshine.exe` | `Sunshine\` |
 | `uninstall.exe` | `Sunshine\` |
-| `libwebrtc.dll` | `Sunshine\` |
 | `zlib1.dll` | `Sunshine\` |
 | `vibeshine_truehdr.dll` | `Sunshine\` |
 | `sunshinesvc.exe` | `Sunshine\tools\` (bound via the `wix_payload` binder) |

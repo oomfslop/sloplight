@@ -28,7 +28,7 @@ disabled by DPMS. Waking it without holding a PowerDevil inhibitor allowed KDE
 to turn it off again before streaming. A successful fix must acquire inhibition
 before the Wayland DPMS wake, before topology preparation and encoder probing.
 
-Native pending launches and active RTSP/WebRTC capture share a generation-bound
+Native pending launches and active RTSP capture share a generation-bound
 display-power lease. The capability-free `vibeshine-display-power` helper is
 exec'd by the session broker only after permanently dropping UID/capabilities;
 GIO is not linked into the privileged broker. It retries initial readiness

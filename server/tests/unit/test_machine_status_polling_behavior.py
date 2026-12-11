@@ -40,7 +40,6 @@ namespace rtsp_stream {
   int session_count_no_cleanup() { ++passive_stream_queries; return 2; }
   int session_count() { ++destructive_stream_queries; return 2; }
 }
-namespace webrtc_stream { int active_session_count() { return 1; } }
 struct process_t {
   int current_app_id() { ++current_app_queries; return 44; }
   int running() { ++destructive_app_queries; return 1; }
@@ -65,7 +64,7 @@ int main() {
   assert(response_count == 1);
   assert(passive_stream_queries == 1 && destructive_stream_queries == 0);
   assert(current_app_queries == 1 && destructive_app_queries == 0);
-  assert(response_body.at("activeSessions") == 3);
+  assert(response_body.at("activeSessions") == 2);
   assert(response_body.at("appRunning") == true);
   assert(response_body.at("appName") == "Example");
   assert(response_body.at("paused") == false);

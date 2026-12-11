@@ -138,8 +138,8 @@ namespace platf::display_power {
         std::swap(lease->process, replacement->process);
         return lease;
       }
-      // Share one long-lived broker connection across pending/active RTSP and
-      // WebRTC owners. A new launch still gets a fresh wake before topology.
+      // Share one long-lived broker connection across pending/active RTSP
+      // owners. A new launch still gets a fresh wake before topology.
       if (!start_ready("display-wake")) {
         return {};
       }

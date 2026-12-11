@@ -105,7 +105,6 @@ namespace {
   struct session_data_t {
     explicit session_data_t(std::string uuid, const safe::mail_t &mail):
         uuid {std::move(uuid)},
-        idr {mail->event<bool>(this->uuid + "-idr")},
         bitrate_event {mail->event<int>(this->uuid + "-bitrate")} {
     }
 
@@ -113,11 +112,10 @@ namespace {
     int bitrate = 1000;
     int requested = 1000;
     std::atomic<int> pacing_bitrate_kbps {1000};
-    safe::mail_raw_t::event_t<bool> idr;
     safe::mail_raw_t::event_t<int> bitrate_event;
 
     runtime::session_control_t view() {
-      return {uuid, bitrate, requested, pacing_bitrate_kbps, idr, bitrate_event};
+      return {uuid, bitrate, requested, pacing_bitrate_kbps, bitrate_event};
     }
   };
 
@@ -295,20 +293,13 @@ namespace {
     EXPECT_EQ(admissions, 0);
   }
 
-  TEST_F(BroadcastRuntime, IdleIdrDoesNotConstructBroadcast) {
-    idle_control([&] {
-      controls.request_idr_for_all_sessions();
-    });
-  }
-
-  TEST_F(BroadcastRuntime, ActiveBitrateAndIdrPreserveClientFiltering) {
+  TEST_F(BroadcastRuntime, ActiveBitratePreservesClientFiltering) {
     // Real capture producers retain these queues independently of controls.
     auto producers = std::array {mail->queue<int>(queue_ids[0]), mail->queue<int>(queue_ids[1])};
     prepare(1);
     auto owner = broadcast.ref();
     session_data_t a {"A", mail}, b {"B", mail}, no_events {"C", mail};
     no_events.bitrate_event.reset();
-    no_events.idr.reset();
     owner->sessions = {a.view(), b.view(), no_events.view()};
     EXPECT_EQ(controls.set_bitrate_for_sessions("A", 12000), 1);
     EXPECT_EQ(a.bitrate, 12000);
@@ -329,9 +320,6 @@ namespace {
     EXPECT_EQ(a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 24000);
     EXPECT_EQ(stream::pacing::packets_per_ms(0, a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 1376, 1474, 5, 120, 0), 3u);
     EXPECT_EQ(b.requested, 24000);
-    controls.request_idr_for_all_sessions();
-    EXPECT_TRUE(a.idr->pop(0ms));
-    EXPECT_TRUE(b.idr->pop(0ms));
     EXPECT_EQ(starts, 1);
     close(owner);
   }

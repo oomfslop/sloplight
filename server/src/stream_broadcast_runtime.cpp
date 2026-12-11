@@ -42,14 +42,6 @@ namespace stream::broadcast_runtime {
     shutdown->reset();
   }
 
-  void request_idr(sessions_t sessions) {
-    for (auto &session : sessions) {
-      if (session.idr_events) {
-        session.idr_events->raise(true);
-      }
-    }
-  }
-
   int set_bitrate(sessions_t sessions, const std::string &client_uuid, int bitrate_kbps, const std::function<bool()> &admit) {
     if (bitrate_kbps <= 0) {
       return 0;

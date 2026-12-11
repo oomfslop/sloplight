@@ -43,7 +43,7 @@ not establish identity; the host resolves the current exact enabled certificate.
    Additional arguments, duplicate token parameters, bodies and browser Origin
    headers are rejected. Do not send a shell command or an application ID.
 3. The host refuses sleep if any application remains retained for Resume,
-   any RTSP/WebRTC session is active, pending, starting or tearing down, or any
+   any RTSP session is active, pending, starting or tearing down, or any
    Remote Input/Remote Monitor owner remains. End those sessions first. The
    host never terminates someone else's application or session for this action.
 4. HTTP and XML `202` with `SleepAccepted=1` means the request was accepted,

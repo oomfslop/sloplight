@@ -1,7 +1,6 @@
 import type { HostSeriesField, SessionChartPoint } from './useSessionChartHistory';
 
 type Translate = (key: string) => string;
-type Protocol = 'rtsp' | 'webrtc';
 
 interface LineDataset {
   label: string;
@@ -29,7 +28,6 @@ export declare function buildThroughputChartData(
 export declare function buildQualityChartData(
   labels: string[],
   points: SessionChartPoint[],
-  protocol: Protocol,
   t: Translate,
 ): LineChartData;
 export declare function buildFpsChartData(

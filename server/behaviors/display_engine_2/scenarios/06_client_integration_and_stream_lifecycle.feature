@@ -777,12 +777,6 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then it accepts the stable indication only for the current apply request and eligible exclusive virtual SDR session
       And prior or unrelated verification cannot mark the new session stable
 
-    Scenario: Ordinary WebRTC preparation treats unverified completion as nonfatal but not verified
-      Given a WebRTC display apply was accepted
-      When its default-deadline verification is failed, unknown, or unavailable
-      Then Sunshine continues capability preparation
-      And it does not report the display target as verified
-
     Scenario: HTTP capability probing does not turn an unverified display gate into a failed capability response
       Given HTTP capability probing has a virtual-display session with pending, failed, unknown, or timed-out verification
       When it reaches its supplied display-gate deadline
@@ -799,7 +793,7 @@ Feature: Display engine v2 client integration and stream lifecycle
 
       Examples:
         | supervision condition                                      | check cadence |
-        | no counted RTSP session while a launched application identifier remains, including WebRTC-only activity | 20 seconds |
+        | no counted RTSP session while a launched application identifier remains | 20 seconds |
         | every other combination of counted RTSP sessions and launched-application state                       | 5 seconds  |
 
     Scenario: Starting supervision reuses an existing watchdog for a newer active stream
@@ -823,7 +817,7 @@ Feature: Display engine v2 client integration and stream lifecycle
     Scenario: Ordinary watchdog stop preserves only the production active-or-pending predicates
       Given a prior stream asks to stop helper supervision
       When the ordinary stop is processed
-      Then any nonzero shared running-session count or active-or-pending WebRTC session leaves supervision running
+      Then any nonzero shared running-session count leaves supervision running
       And a pending RTSP launch with no running session is not included in that predicate
       And such a pending RTSP launch is protected only when the separate active-session generation mismatch identifies the stop as stale
 
@@ -970,7 +964,6 @@ Feature: Display engine v2 client integration and stream lifecycle
         | caller                    | default budget |
         | RTSP stream start          | 8 seconds      |
         | RTSP stream resume         | 8 seconds      |
-        | WebRTC preparation         | 15 seconds     |
         | ordinary non-stream apply  | 15 seconds     |
 
     Scenario: The RTSP capture consumer receives only one second beyond its producer budget
@@ -1027,13 +1020,6 @@ Feature: Display engine v2 client integration and stream lifecycle
       When RTSP resolves virtual intent
       Then the application target suppresses configured virtual mode only when the client did not explicitly request virtual
       And it does not overwrite an already explicit per-session virtual-mode choice
-
-    Scenario: WebRTC application output has its narrower virtual exception
-      Given a WebRTC application selects a physical output
-      And frame generation does not require virtual display
-      When WebRTC resolves virtual intent
-      Then the application target suppresses other virtual intent without a separate client-explicit exception
-      And frame-generation-required virtual display remains the higher-priority exception
 
     Scenario Outline: Configured physical output fallback distinguishes absence from inactivity
       Given no higher-priority virtual intent is active
@@ -1096,24 +1082,6 @@ Feature: Display engine v2 client integration and stream lifecycle
       Then it prompt-disarms before each of at most five Apply attempts with default waits of 250, 500, 750, 1000, and 1250 milliseconds after failures
       And cancellation stops the sequence while an owned recreated target requests capture reinitialization after success or exhaustion without fabricating Apply success
 
-    Scenario: Recreated WebRTC virtual display uses the same bounded reapply contract
-      Given owned virtual-display recovery recreates a WebRTC target
-      When Sunshine rebuilds the session display intent
-      Then it prompt-disarms before each of at most five Apply attempts with the same progressive default waits
-      And capture reinitialization remains eligible after exhaustion while the failed Apply is not reported successful
-
-    Scenario: WebRTC changes displays only when it owns an eligible start
-      Given WebRTC is preparing capture
-      When RTSP is active or the WebRTC request is resume-only
-      Then ordinary display changes are suppressed
-      And Apply occurs only for normal exclusive ownership, on-demand virtual recreation, or a required virtual refresh
-
-    Scenario: WebRTC verification is a nonfatal 15-second soft gate
-      Given an eligible WebRTC display Apply was accepted
-      When verification does not confirm the target within the shared 15-second default budget
-      Then WebRTC continues later capability preparation when otherwise possible
-      And it records no verified display claim for the failed, unknown, unavailable, or cancelled result
-
   Rule: Virtual backend and adapter selection never silently cross policy boundaries
 
     Scenario: The selected virtual backend owns all virtual-display operations
@@ -1136,7 +1104,7 @@ Feature: Display engine v2 client integration and stream lifecycle
 
     Scenario: Startup cleans an unowned active virtual display
       Given process startup observes an active virtual display
-      And no RTSP or WebRTC session owns it
+      And no RTSP session owns it
       When startup recovery runs
       Then Sunshine requests virtual-display cleanup using the configured restoration policy
       And a shutdown request may abort after that cleanup stage
@@ -1478,16 +1446,16 @@ Feature: Display engine v2 client integration and stream lifecycle
   Rule: Final stream and application ownership determine restoration and cleanup
 
     Scenario: The final runtime owner clears transient target work first
-      Given the last RTSP or WebRTC runtime owner ends
+      Given the last RTSP runtime owner ends
       When Sunshine finalizes shared display ownership
       Then it clears the runtime output, pending Apply work, and deferred stream-start actions before choosing restore or removal
       And an older deferred action cannot retarget capture after finalization
 
-    Scenario: WebRTC capture teardown latches forced restoration until shared runtime is idle
-      Given WebRTC capture teardown contributes finalization while another shared runtime owner may remain
+    Scenario: Host shutdown latches forced restoration until shared runtime is idle
+      Given host shutdown contributes finalization while another shared runtime owner may remain
       When it records forced display restoration for the next idle boundary
       Then that request remains latched until shared runtime finally has no owner
-      And a later RTSP final owner may therefore perform the forced Revert even though WebRTC ended earlier
+      And a later RTSP final owner may therefore perform the forced Revert
       And successful shared-runtime finalization clears the latched request for the next ownership cycle
 
     Scenario: The cancel route preserves its exact teardown order and deferred-launch exception
@@ -1535,7 +1503,7 @@ Feature: Display engine v2 client integration and stream lifecycle
         | a positive duration | schedules removal after that duration without restoration       |
 
     Scenario: An ended or paused final stream cannot recreate its virtual display
-      Given the last RTSP or WebRTC runtime owner ends or enters pause
+      Given the last RTSP runtime owner ends or enters pause
       And a virtual display recovery monitor may still be recreating that session
       When Sunshine finalizes shared display ownership
       Then it cancels that recovery monitor before restore, keep-alive, delayed removal, or teardown

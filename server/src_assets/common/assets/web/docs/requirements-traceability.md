@@ -91,7 +91,7 @@ values are preserved when platform rules hide their controls.
 | Release information and Linux diagnostics                                        | Maintenance                                    | Browser test verifies logs and display setup are reachable                                       |
 | Search, category history and direct field links                                  | Settings                                       | Browser test retains unsaved edits through category navigation                                   |
 | Save, deferred application and restart state                                     | Settings                                       | Snapshot acknowledgement, rejected-save and validation tests                                     |
-| Library, browser streaming, stats, logs, API tokens, authentication              | Existing canonical routes                      | Shared layout primitives and route smoke checks                                                  |
+| Library, stats, logs, API tokens, authentication                                 | Existing canonical routes                      | Shared layout primitives and route smoke checks                                                  |
 
 ### Verification commands
 

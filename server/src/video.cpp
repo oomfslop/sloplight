@@ -54,7 +54,6 @@ extern "C" {
 #include "video_framerate_policy.h"
 #include "video_encoder_probe_policy.h"
 #include "video_policy.h"
-#include "webrtc_stream.h"
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
   #include "platform/linux/cuda.h"
@@ -3671,9 +3670,6 @@ namespace video {
 
       packet->replacements = &session.replacements;
       packet->channel_data = channel_data;
-      if (webrtc_stream::has_active_sessions()) {
-        webrtc_stream::submit_video_packet(*packet);
-      }
       packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
       packets->raise(std::move(packet));
     }
@@ -3693,9 +3689,6 @@ namespace video {
     packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
     packet->frame_timestamp = frame_timestamp;
     packet->host_processing_timestamp = host_processing_timestamp;
-    if (webrtc_stream::has_active_sessions()) {
-      webrtc_stream::submit_video_packet(*packet);
-    }
     packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
     packets->raise(std::move(packet));
 
@@ -3730,9 +3723,6 @@ namespace video {
       packet->after_ref_frame_invalidation = encoded_frame.after_ref_frame_invalidation;
       packet->frame_timestamp = ts.frame_timestamp;
       packet->host_processing_timestamp = ts.host_processing_timestamp;
-      if (webrtc_stream::has_active_sessions()) {
-        webrtc_stream::submit_video_packet(*packet);
-      }
       packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
       packets->raise(std::move(packet));
     }

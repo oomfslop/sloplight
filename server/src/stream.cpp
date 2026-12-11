@@ -83,7 +83,6 @@ extern "C" {
 #include "video_adaptive_pacing.h"
 #include "video_fec_status.h"
 #include "video_pacing_policy.h"
-#include "webrtc_stream.h"
 #ifdef _WIN32
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/display.h"
@@ -861,16 +860,12 @@ namespace stream {
       for (auto *session : *ctx.control_server._sessions) {
         if (session) {
           sessions.push_back({session->device_uuid, session->config.monitor.bitrate, session->config.monitor.client_requested_bitrate,
-                              session->video.pacing_bitrate_kbps, session->video.idr_events, session->video.bitrate_events});
+                              session->video.pacing_bitrate_kbps, session->video.bitrate_events});
         }
       }
       return action(sessions);
     }
   };
-
-  void request_idr_for_all_sessions() {
-    broadcast_controls.request_idr_for_all_sessions();
-  }
 
   namespace {
     std::atomic<std::int64_t> g_video_epoch_ns {0};
@@ -3636,19 +3631,13 @@ namespace stream {
 
     bool has_capture_runtime_owner(const shared_runtime_finalize_context_t &context) {
       const auto rtsp_teardown_count = teardown_sessions.load(std::memory_order_acquire);
-      const auto webrtc_teardown_count = webrtc_stream::teardown_session_count();
       const bool other_rtsp_teardown =
         rtsp_teardown_count > (context.ignore_current_rtsp_teardown ? 1U : 0U);
-      const bool other_webrtc_teardown =
-        webrtc_teardown_count > (context.ignore_current_webrtc_teardown ? 1U : 0U);
 
       return rtsp_stream::has_pending_launch_or_startup() ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              running_sessions.load(std::memory_order_acquire) != 0 ||
-             other_rtsp_teardown ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             other_webrtc_teardown;
+             other_rtsp_teardown;
     }
 
     bool has_shared_runtime_owner(const shared_runtime_finalize_context_t &context) {
@@ -3684,7 +3673,6 @@ namespace stream {
       // every game role, including paused owners, while retaining monitor roles.
       topology.release_all_normal_game_identities();
 #ifdef _WIN32
-      // RTSP termination can leave WebRTC capture active on this exact GUID.
       // Keep it for final idle cleanup until every capture owner has drained.
       if (has_capture_runtime_owner()) {
         return;
@@ -4014,8 +4002,7 @@ namespace stream {
       // unrecoverable part. Everything below waits on the process-wide lifecycle
       // gate, which other threads legitimately hold for much longer than
       // kJoinDeadline: proc_t::terminate() blocks per undo command, nvhttp
-      // launch/resume runs execute() plus two encoder probes under it, and the
-      // WebRTC start holds it across a 15s apply-verification budget. Trapping on
+      // launch/resume runs execute() plus two encoder probes under it. Trapping on
       // that is a false positive that would kill every other live stream.
 
       // Serialize the ownership transition and shared cleanup. Normal session
@@ -4081,7 +4068,6 @@ namespace stream {
       }
 #endif
       if (last_rtsp_session) {
-        webrtc_stream::set_rtsp_sessions_active(false);
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
         if (proc::proc.current_app_id() > 0) {
           system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
@@ -4231,12 +4217,6 @@ namespace stream {
         !session.secondary_game_client && ++frame_limiter_sessions == 1;
       host_stats::rtsp_session_started();
       if (first_rtsp_session || first_frame_limiter_session) {
-        if (first_rtsp_session) {
-          if (!webrtc_stream::has_active_or_pending_sessions()) {
-            webrtc_stream::set_rtsp_capture_config(session.config.monitor, session.config.audio);
-          }
-          webrtc_stream::set_rtsp_sessions_active(true);
-        }
 #if defined(_WIN32) || defined(__linux__)
         if (first_frame_limiter_session) {
           // Apply the stream-owned limiter independently of application launch.

@@ -61,7 +61,7 @@ Feature: Display engine v2 clean-room public contract and defaults
         | singleton-conflict cleanup and settle: 1 second then 300 milliseconds | one retry or unavailable                         | no repeated singleton retry loop                               |
         | new-helper initialization and readiness: 200 milliseconds then 5 seconds at 100-millisecond checks | ready or unavailable | no late readiness adopts expired ownership             |
         | helper supervision outside the zero-RTSP-session plus launched-app condition: 5 seconds | next liveness check is due | a failed check cannot reapply an obsolete display request |
-        | helper supervision with zero counted RTSP sessions and a launched app identifier: 20 seconds | next liveness check is due | WebRTC-only activity does not imply the 5-second cadence |
+        | helper supervision with zero counted RTSP sessions and a launched app identifier: 20 seconds | next liveness check is due | a retained application does not imply the 5-second cadence |
         | shutdown liveness delivery: 250 milliseconds | accepted or unavailable promptly                   | teardown does not extend an earlier ownership                  |
         | prompt disarm budget and throttle: 150 milliseconds | delivered, throttled, or unavailable promptly | repeated requests do not permit uncontrolled recent restore    |
         | disarm grace: 5 seconds                  | recent restore may be stopped; older restore may finish | an older restore is not overwritten by the prompt path       |

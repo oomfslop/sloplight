@@ -99,13 +99,11 @@ namespace stream::broadcast_runtime {
     std::reference_wrapper<int> bitrate;
     std::reference_wrapper<int> client_requested_bitrate;
     std::reference_wrapper<std::atomic<int>> pacing_bitrate_kbps;
-    safe::mail_raw_t::event_t<bool> idr_events;
     safe::mail_raw_t::event_t<int> bitrate_events;
   };
 
   using sessions_t = std::span<session_control_t>;
   using session_action_t = std::function<int(sessions_t)>;
-  void request_idr(sessions_t sessions);
   int set_bitrate(sessions_t sessions, const std::string &client_uuid, int bitrate_kbps, const std::function<bool()> &admit);
 
   // The real shared_t protects construction/destruction. A session adapter only
@@ -121,16 +119,6 @@ namespace stream::broadcast_runtime {
         _broadcast {broadcast},
         _sessions {std::move(sessions)},
         _admit {std::move(admit)} {
-    }
-
-    void request_idr_for_all_sessions() {
-      auto ref = _broadcast.try_ref();
-      if (ref) {
-        _sessions(*ref.get(), [](sessions_t sessions) {
-          request_idr(sessions);
-          return 0;
-        });
-      }
     }
 
     int set_bitrate_for_sessions(const std::string &client_uuid, int bitrate_kbps) {

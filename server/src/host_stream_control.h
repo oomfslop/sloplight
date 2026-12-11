@@ -79,31 +79,6 @@ namespace host_stream_control {
     ~activity_guard_t() { unlock(); }
   };
 
-  // Unlike activity_guard_t's same-thread nesting, a callback reservation can
-  // cross SDK threads. Its last shared owner retires the counted operation.
-  // A missing completion therefore makes terminal's bounded drain fail closed.
-  class callback_guard_t {
-    struct reservation_t {
-      ~reservation_t() {
-        std::lock_guard lock {state().mutex};
-        --state().active;
-        state().idle.notify_all();
-      }
-    };
-    std::shared_ptr<reservation_t> reservation;
-
-  public:
-    callback_guard_t() {
-      std::lock_guard lock {state().mutex};
-      if ((request_ticket() & 1) && !local().registered) return;
-      // Allocate before publishing the counter so allocation failure cannot
-      // strand an activity that no callback owns.
-      reservation = std::make_shared<reservation_t>();
-      ++state().active;
-    }
-    explicit operator bool() const { return static_cast<bool>(reservation); }
-  };
-
   class start_guard_t {
     activity_guard_t activity;
     bool admitted;
@@ -145,11 +120,10 @@ namespace host_stream_control {
     return true;
   }
 
-  // Shared by the actual WebRTC route adapter and NVHTTP single-flight adapter.
   // Rejection must write the protocol response without entering startup code.
   template<class Submit, class Task, class Reject>
-  void submit_start(ticket_t ticket, Submit &&submit, Task &&task, Reject &&reject) {
-    std::forward<Submit>(submit)([ticket, task = std::forward<Task>(task), reject = std::forward<Reject>(reject)]() mutable {
+  void submit_start(Submit &&submit, Task &&task, Reject &&reject) {
+    std::forward<Submit>(submit)([ticket = request_ticket(), task = std::forward<Task>(task), reject = std::forward<Reject>(reject)]() mutable {
       start_guard_t admission {ticket};
       if (!admission) {
         reject();
@@ -157,11 +131,6 @@ namespace host_stream_control {
       }
       task();
     });
-  }
-
-  template<class Submit, class Task, class Reject>
-  void submit_start(Submit &&submit, Task &&task, Reject &&reject) {
-    submit_start(request_ticket(), std::forward<Submit>(submit), std::forward<Task>(task), std::forward<Reject>(reject));
   }
 
   // Queued RTSP workers keep the server alive for shutdown, but only workers

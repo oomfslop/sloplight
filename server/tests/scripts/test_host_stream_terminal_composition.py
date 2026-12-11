@@ -2,7 +2,7 @@
 """Compile actual RTSP clear/expiry/ANNOUNCE and host terminal callers.
 
 The entire ANNOUNCE parser, natural removal loop, expiry extraction/notification,
-WebRTC close body and terminal body are unmodified production fragments. Capture,
+and terminal body are unmodified production fragments. Capture,
 peer, executor, socket and finalizer edges are controlled. The topology failure
 case links the actual topology coordinator. This is portable source composition,
 not native capture, Windows API, or physical-display proof.
@@ -18,7 +18,7 @@ p.add_argument('--compiler', default='g++')
 p.add_argument('--boost-include', default='')
 a = p.parse_args()
 root=a.source.resolve(); out=a.build_dir.resolve(); out.mkdir(parents=True, exist_ok=True)
-rtsp=(root/'src/rtsp.cpp').read_text(); nv=(root/'src/nvhttp.cpp').read_text(); web=(root/'src/webrtc_stream.cpp').read_text()
+rtsp=(root/'src/rtsp.cpp').read_text(); nv=(root/'src/nvhttp.cpp').read_text();
 audio_header=(root/'src/audio.h').read_text(); audio_source=(root/'src/audio.cpp').read_text()
 def body(s, signature, indent):
     start=s.index(signature); end=s.index('\n'+indent+'}',start)+len('\n'+indent+'}')
@@ -45,7 +45,6 @@ fragments={
 'RECONCILE_MONITOR':body(rtsp,'    void reconcile_abandoned_monitor(','    '),
 'ANNOUNCE':body(rtsp,'  bool cmd_announce(','  '),
 'SNAPSHOT':body(rtsp,'  std::shared_ptr<launch_session_t> make_startup_launch_session_snapshot(','  '),
-'CLOSE_WEBRTC':body(web,'  bool close_session(std::string_view id)','  '),
 'TERMINAL':body(nv,'  void terminate_all_streams_from_host(','  '),
 }
 for key, signature in [('RELEASE_HOLDS','    void release_pending_runtime_holds('),('RETAIN_HOLDS','    bool retain_pending_runtime_holds(')]:

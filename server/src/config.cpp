@@ -61,7 +61,6 @@
 #include "stream.h"
 #include "utility.h"
 #include "version_compare.h"
-#include "webrtc_stream.h"
 
 #ifdef __linux__
   #include "platform/linux/private_display.h"
@@ -2777,10 +2776,7 @@ namespace config {
       return rtsp_stream::has_pending_launch_or_startup() ||
              rtsp_stream::session_count_no_cleanup() > 0 ||
              stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0 ||
-             webrtc_stream::has_active_or_pending_sessions() ||
-             webrtc_stream::has_capture_active() ||
-             webrtc_stream::has_teardown_in_progress();
+             stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
     }
 
 #ifdef _WIN32

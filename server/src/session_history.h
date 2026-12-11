@@ -25,7 +25,7 @@ namespace session_history {
 
   struct session_metadata_t {
     std::string uuid;
-    std::string protocol;  // "rtsp" or "webrtc"
+    std::string protocol;
     std::string client_name;
     std::string device_name;
     std::string app_name;
@@ -189,7 +189,7 @@ namespace session_history {
    */
   void reload_settings();
 
-  // ── Session lifecycle (called from stream.cpp / webrtc_stream.cpp) ─
+  // ── Session lifecycle (called from stream.cpp) ─
 
   void begin_session(const session_metadata_t &metadata);
   void end_session(const std::string &uuid);

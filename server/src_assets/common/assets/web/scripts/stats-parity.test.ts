@@ -120,7 +120,7 @@ test('merged reconnect details retain chronological samples/events and source se
     merged.events.map((event) => event.event_type),
     ['stall', 'recovery'],
   );
-  const points = samplesToPerformancePoints(merged.samples, 'rtsp');
+  const points = samplesToPerformancePoints(merged.samples);
   assert.equal(points[0]?.qualityEvents, 0);
   assert.equal(points[2]?.qualityEvents, 0, 'deltas must reset at reconnect boundaries');
   assert.deepEqual(

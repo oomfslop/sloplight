@@ -554,8 +554,7 @@ set it below `0` if the Back/Select shortcut is unwanted.
 The binding and target slot are captured for each new session using file/command
 line settings, then that session's application overrides, then its client overrides.
 Concurrent clients can select different keys and slots, including disabling the
-binding. Global, app or per-client changes apply to new sessions; WebRTC input
-reconnection and capture replacement keep the registered session's settings.
+binding. Global, app or per-client changes apply to new sessions.
 
 ### guide_button_controller
 
@@ -2086,8 +2085,8 @@ dd_remove_virtual_display_after_restore = disabled
 
 ### end_stream_hotkey
 
-Optional Windows host keyboard shortcut that ends **all** RTSP and WebRTC streams,
-cancels pending launches and previously queued launch/resume/WebRTC starts,
+Optional Windows host keyboard shortcut that ends **all** RTSP streams,
+cancels pending launches and previously queued launch/resume starts,
 terminates the current application (including its undo
 commands), and restores the physical desktop. This is separate from the
 restore-only `dd_snapshot_restore_hotkey` action.
@@ -2111,13 +2110,7 @@ The helper runs as the console user. A manually elevated host passes its elevati
 to the helper; service mode uses the console user's existing token without
 requesting elevation. This does not guarantee a limited token when UAC is disabled.
 Before display recovery the host closes stream admission and drains in-process
-startup, teardown, pending-expiry work and WebRTC negotiation through its SDK
-completion callbacks and the cleanup of each enclosing native call, callback
-context and owned peer resource. Inline nested completions retain a shared owner
-of that cleanup reservation until the enclosing callback returns. WebRTC peer
-retirement refuses new native-call guards. Work admitted before retirement may
-finish, including its next SDP SDK stage, while remaining counted for cleanup.
-A missing SDK completion also defers recovery. If existing work does not drain
+startup, teardown and pending-expiry work. If existing work does not drain
 within 30 seconds, or a topology failure retains display ownership, recovery is deferred
 and the log explains the failure; retry after that condition is resolved. The
 30-second limit covers admission draining, not the existing synchronous capture

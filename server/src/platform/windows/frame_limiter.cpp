@@ -97,8 +97,6 @@ namespace platf {
       switch (owner) {
         case frame_limiter_owner::rtsp:
           return "rtsp";
-        case frame_limiter_owner::webrtc:
-          return "webrtc";
         default:
           return "unknown";
       }

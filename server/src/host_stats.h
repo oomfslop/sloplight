@@ -54,12 +54,6 @@ namespace host_stats {
     rtsp_session_ended();
 
   void
-    webrtc_session_started();
-
-  void
-    webrtc_session_ended();
-
-  void
     configuration_changed();
 
 #ifdef SUNSHINE_TESTS

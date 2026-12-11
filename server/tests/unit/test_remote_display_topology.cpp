@@ -938,9 +938,9 @@ TEST(RemoteDisplayTopology, AppExitWaitsForEveryCaptureBeforeMutatingTopology) {
   });
   const auto app = coordinator.reserve_normal_game_identity("game", "Game", {});
   auto rtsp = coordinator.retain_normal_game_capture("game", app.token);
-  auto webrtc = coordinator.retain_normal_game_capture("game", app.token);
+  auto peer = coordinator.retain_normal_game_capture("game", app.token);
   ASSERT_TRUE(rtsp);
-  ASSERT_TRUE(webrtc);
+  ASSERT_TRUE(peer);
   EXPECT_FALSE(coordinator.normal_game_release_pending());
 
   coordinator.release_normal_game_identity("game", app.token);
@@ -953,7 +953,7 @@ TEST(RemoteDisplayTopology, AppExitWaitsForEveryCaptureBeforeMutatingTopology) {
   rtsp.reset();
   coordinator.release_drained_normal_game_identities();
   EXPECT_TRUE(operations.empty());
-  webrtc.reset();
+  peer.reset();
   // A reference destructor may run on the video thread or a failed startup
   // path. Only the caller holding the lifecycle gate may change the display.
   EXPECT_TRUE(operations.empty());
@@ -1493,7 +1493,7 @@ TEST(RemoteDisplayTopology, FreshZeroTokenCaptureWaitsForRetiringNormalDisplay) 
 
   coordinator.release_normal_game_identity("game", app.token);
   ASSERT_TRUE(coordinator.normal_game_release_pending());
-  // A fresh WebRTC desktop capture has no surviving app token. It must wait
+  // A fresh desktop capture has no surviving app token. It must wait
   // rather than inherit the RTSP output without retaining its generation.
   EXPECT_FALSE(coordinator.retain_normal_game_capture("game", 0));
   coordinator.release_drained_normal_game_identities();
@@ -1696,9 +1696,9 @@ TEST(RemoteDisplayTopology, DesktopWithoutAppReleasesOnlyAfterEveryTransportDrai
   });
   const auto desktop = coordinator.reserve_normal_game_identity("desktop", "Desktop", {});
   auto rtsp = coordinator.retain_normal_game_capture("desktop", desktop.token);
-  auto webrtc = coordinator.retain_normal_game_capture("desktop", desktop.token);
+  auto peer = coordinator.retain_normal_game_capture("desktop", desktop.token);
   ASSERT_TRUE(rtsp);
-  ASSERT_TRUE(webrtc);
+  ASSERT_TRUE(peer);
 
   rtsp.reset();
   coordinator.release_idle_normal_game_identities(false, true);
@@ -1706,7 +1706,7 @@ TEST(RemoteDisplayTopology, DesktopWithoutAppReleasesOnlyAfterEveryTransportDrai
   EXPECT_FALSE(coordinator.normal_game_release_pending());
   EXPECT_TRUE(removed.empty());
 
-  webrtc.reset();
+  peer.reset();
   // A pending launch/startup still owns the topology before it has a capture.
   coordinator.release_idle_normal_game_identities(false, true);
   EXPECT_EQ(coordinator.managed_client_identity_count(), 1u);

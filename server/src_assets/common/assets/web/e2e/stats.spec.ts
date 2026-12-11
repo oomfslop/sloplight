@@ -137,7 +137,7 @@ async function installStatsFixture(
       body = { platform: 'linux', version: 'fixture', capture_status: {} };
     } else if (path === '/api/session/status') {
       body = { status: true, activeSessions: 0, appRunning: false };
-    } else if (path === '/api/rtsp/sessions' || path === '/api/webrtc/sessions') {
+    } else if (path === '/api/rtsp/sessions') {
       body = { sessions: [] };
     } else if (path === '/api/host/stats') {
       const sampleIndex = hostStatsRequestCount++;

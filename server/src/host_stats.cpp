@@ -18,7 +18,6 @@ namespace host_stats {
   namespace {
     std::mutex streaming_mutex;
     std::size_t rtsp_sessions = 0;
-    std::size_t webrtc_sessions = 0;
 
     class deinit_t: public platf::deinit_t {
     public:
@@ -57,7 +56,7 @@ namespace host_stats {
     }
 
     void update_streaming_demand() {
-      service().set_streaming(rtsp_sessions > 0 || webrtc_sessions > 0);
+      service().set_streaming(rtsp_sessions > 0);
     }
   }  // namespace
 
@@ -91,20 +90,6 @@ namespace host_stats {
     const std::lock_guard lock(streaming_mutex);
     if (rtsp_sessions > 0) {
       --rtsp_sessions;
-    }
-    update_streaming_demand();
-  }
-
-  void webrtc_session_started() {
-    const std::lock_guard lock(streaming_mutex);
-    ++webrtc_sessions;
-    update_streaming_demand();
-  }
-
-  void webrtc_session_ended() {
-    const std::lock_guard lock(streaming_mutex);
-    if (webrtc_sessions > 0) {
-      --webrtc_sessions;
     }
     update_streaming_demand();
   }

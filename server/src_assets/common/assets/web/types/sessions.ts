@@ -33,47 +33,6 @@ export interface RTSPSession {
   uptime_seconds: number;
 }
 
-export interface WebRTCSession {
-  id: string;
-  audio: boolean;
-  video: boolean;
-  encoded: boolean;
-  audio_packets: number;
-  video_packets: number;
-  audio_dropped: number;
-  video_dropped: number;
-  audio_queue_frames: number;
-  video_queue_frames: number;
-  video_inflight_frames: number;
-  has_remote_offer: boolean;
-  has_local_answer: boolean;
-  ice_candidates: number;
-  width?: number;
-  height?: number;
-  fps?: number;
-  encoder_bitrate_kbps?: number;
-  requested_bitrate_kbps?: number;
-  codec?: string;
-  hdr?: boolean;
-  yuv444?: boolean;
-  stream_gpu_model?: string;
-  audio_channels?: number;
-  audio_codec?: string;
-  profile?: string;
-  video_pacing_mode?: string;
-  video_pacing_slack_ms?: number;
-  video_max_frame_age_ms?: number;
-  video_bytes_total: number;
-  audio_bytes_total: number;
-  bytes_sent: number;
-  last_audio_bytes: number;
-  last_video_bytes: number;
-  last_video_idr: boolean;
-  last_video_frame_index: number;
-  last_audio_age_ms?: number;
-  last_video_age_ms?: number;
-}
-
 export interface SessionSummary {
   uuid: string;
   protocol: string;

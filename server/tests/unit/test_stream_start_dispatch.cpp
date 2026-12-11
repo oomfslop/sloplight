@@ -73,7 +73,7 @@ TEST(StreamStartDispatch, QueuedNvhttpLaunchAndResumeAreCanceledWithProtocolResp
   }
 }
 
-TEST(StreamStartDispatch, ActualWebrtcQueueAdapterCancelsOldAndDuringTerminalIntake) {
+TEST(StreamStartDispatch, QueueAdapterCancelsOldAndDuringTerminalIntake) {
   std::function<void()> old, during;
   int started = 0, rejected = 0;
   auto start = [&] {

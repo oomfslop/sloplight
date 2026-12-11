@@ -36,18 +36,18 @@ namespace platf::linux_display {
           session.virtual_display_mode_override.value_or(config::video.virtual_display_mode) != config::video_t::virtual_display_mode_e::disabled;
         if (virtual_requested || rtsp_stream::hdr_capture_required(session, config::video)) {
           session.virtual_display_failed = true;
-          return {false, {}, "Hyprland KMS supports existing physical SDR outputs only; disable private/Remote Monitor and native HDR capture requests"};
+          return {{}, "Hyprland KMS supports existing physical SDR outputs only; disable private/Remote Monitor and native HDR capture requests"};
         }
         const auto devices = enumerate_devices(display_device::DeviceEnumerationDetail::Full);
         const auto requested = session.output_name_override.value_or(config::video.output_name);
         if (requested.empty()) {
-          return {false, {}, "Hyprland KMS requires an explicit physical SDR connector; set output_name before streaming"};
+          return {{}, "Hyprland KMS requires an explicit physical SDR connector; set output_name before streaming"};
         }
         const auto selected = devices ? std::ranges::find_if(*devices, [&](const auto &device) {
           return requested == device.m_device_id;
         }) : display_device::EnumeratedDeviceList::const_iterator {};
         if (!devices || selected == devices->end()) {
-          return {false, {}, "Hyprland KMS requires an enabled physical output selected by its exact connector name"};
+          return {{}, "Hyprland KMS requires an enabled physical output selected by its exact connector name"};
         }
         session.output_name_override = selected->m_device_id;
         session.virtual_display = false;
@@ -57,7 +57,7 @@ namespace platf::linux_display {
         session.virtual_display_hdr_enabled.reset();
         session.virtual_display_recreated_on_demand = false;
         session.virtual_display_needs_resume_apply = false;
-        return {false, *session.output_name_override, {}};
+        return {*session.output_name_override, {}};
       }
 
       capabilities_t capabilities() const override { return {"hyprland-kms-physical-sdr"}; }
@@ -93,7 +93,7 @@ namespace platf::linux_display {
     public:
       prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool no_active_sessions, bool allow_display_changes) const override {
         auto prepared = linux_private_display::prepare_session(session, no_active_sessions, allow_display_changes);
-        return {prepared.active, std::move(prepared.output_name), std::move(prepared.error)};
+        return {std::move(prepared.output_name), std::move(prepared.error)};
       }
 
       capabilities_t capabilities() const override {

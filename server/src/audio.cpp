@@ -30,7 +30,6 @@ extern "C" {
 #include "process.h"
 #include "thread_safe.h"
 #include "utility.h"
-#include "webrtc_stream.h"
 
 namespace audio {
   using namespace std::literals;
@@ -282,11 +281,7 @@ namespace audio {
           // Reserve enough room for the largest supported 640 kbit/s AC-3 access unit.
           return buffer_t {4096};
         },
-        [&](const auto &sample, buffer_t packet, int bytes) {
-          if (webrtc_stream::has_active_sessions() && channel_data == nullptr) {
-            // Dolby frame duration is fixed at 1536 samples at 48 kHz (32 ms).
-            webrtc_stream::submit_audio_frame(sample, SAMPLE_RATE, config.channels, 1536);
-          }
+        [&](const auto &, buffer_t packet, int bytes) {
           packet.fake_resize(bytes);
           packets->raise(channel_data, std::move(packet));
         }
@@ -314,10 +309,6 @@ namespace audio {
     auto frame_size = config.packetDuration * stream.sampleRate / 1000;
     while (auto sample = samples->pop()) {
       buffer_t packet {1400};
-
-      if (webrtc_stream::has_active_sessions() && channel_data == nullptr) {
-        webrtc_stream::submit_audio_frame(*sample, stream.sampleRate, stream.channelCount, frame_size);
-      }
 
       int bytes = opus_multistream_encode_float(opus.get(), sample->data(), frame_size, std::begin(packet), (opus_int32) packet.size());
       if (bytes < 0) {
@@ -404,12 +395,8 @@ namespace audio {
     // Capture takes place on this thread
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
 
-    std::shared_ptr<sample_queue_t::element_type> samples;
-    std::thread thread;
-    if (!config.bypass_opus) {
-      samples = std::make_shared<sample_queue_t::element_type>(30);
-      thread = std::thread {encodeThread, samples, config, channel_data};
-    }
+    auto samples = std::make_shared<sample_queue_t::element_type>(30);
+    std::thread thread {encodeThread, samples, config, channel_data};
 
     auto fg = util::fail_guard([&]() {
       dolby::finish_capture_session(
@@ -465,13 +452,7 @@ namespace audio {
           return;
       }
 
-      if (config.bypass_opus) {
-        if (channel_data == nullptr) {
-          webrtc_stream::submit_audio_frame(sample_buffer, stream.sampleRate, stream.channelCount, frame_size);
-        }
-      } else {
-        samples->raise(std::move(sample_buffer));
-      }
+      samples->raise(std::move(sample_buffer));
     }
   }
 

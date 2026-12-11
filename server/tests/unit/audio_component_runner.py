@@ -8,7 +8,7 @@ def run(repository, compiler, sanitize, group):
     repository = Path(repository).resolve()
     with tempfile.TemporaryDirectory(prefix="audio-component-") as directory:
         binary = Path(directory) / "audio-tests"
-        flags = ["-std=c++23", "-O1", "-g", "-pthread", "-Wall", "-Wextra", "-Werror", "-DSUNSHINE_ENABLE_WEBRTC"]
+        flags = ["-std=c++23", "-O1", "-g", "-pthread", "-Wall", "-Wextra", "-Werror"]
         if sanitize:
             flags += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
         subprocess.run([compiler, *flags, "-I", str(repository),
@@ -18,5 +18,3 @@ def run(repository, compiler, sanitize, group):
         subprocess.run([str(binary), group], check=True, timeout=30)
         if group == "context.":
             subprocess.run([str(binary), "transition."], check=True, timeout=30)
-            for mode in ("--owner-unwind-video", "--owner-unwind-audio"):
-                subprocess.run([str(binary), mode], check=True, timeout=30)

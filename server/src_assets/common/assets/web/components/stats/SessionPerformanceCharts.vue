@@ -18,7 +18,6 @@ import type { ChartValuePoint, PerformancePoint } from './types';
 const props = withDefaults(
   defineProps<{
     points: PerformancePoint[];
-    protocol?: string;
     targetFps?: number;
     sessionId?: string;
     mode?: 'live' | 'history';
@@ -28,7 +27,6 @@ const props = withDefaults(
     pauseWhenHidden?: boolean;
   }>(),
   {
-    protocol: 'rtsp',
     targetFps: 0,
     sessionId: '',
     mode: 'history',
@@ -53,7 +51,7 @@ const isLive = computed(() => props.mode === 'live' && Boolean(props.sessionId))
 const usingRetainedSamples = computed(() => isLive.value && retainedSamples.value.length > 0);
 const sourcePoints = computed<PerformancePoint[]>(() => {
   const persisted = usingRetainedSamples.value
-    ? samplesToPerformancePoints(retainedSamples.value, props.protocol)
+    ? samplesToPerformancePoints(retainedSamples.value)
     : [];
   if (!persisted.length) return props.points;
   const known = new Set(persisted.map((point) => `${point.timestamp}:${point.segment ?? ''}`));
@@ -122,14 +120,9 @@ const hasHostSeries = computed(() =>
 );
 const hasPerformanceValues = computed(() =>
   displayPoints.value.some((point) =>
-    [
-      point.latencyMs,
-      point.throughputMbps,
-      point.qualityEvents,
-      point.videoDropped,
-      point.audioDropped,
-      point.fps,
-    ].some((value) => value != null && Number.isFinite(value)),
+    [point.latencyMs, point.throughputMbps, point.qualityEvents, point.fps].some(
+      (value) => value != null && Number.isFinite(value),
+    ),
   ),
 );
 
@@ -265,7 +258,6 @@ onBeforeUnmount(() => {
     </p>
 
     <MetricChart
-      v-if="protocol.toLocaleLowerCase() !== 'webrtc'"
       :title="t('sessions.chart_encode_latency')"
       :description="t('sessions.tip_chart_encode_latency')"
       :value="decimal(latest?.latencyMs, ' ms')"
@@ -295,26 +287,6 @@ onBeforeUnmount(() => {
       color="var(--vs-color-status-warning)"
       :range-label="rangeLabel()"
     />
-    <template v-if="protocol.toLocaleLowerCase() === 'webrtc'">
-      <MetricChart
-        :title="t('sessions.video_dropped')"
-        :value="decimal(latest?.videoDropped, '', 0)"
-        :points="values(displayPoints, (point) => point.videoDropped ?? null)"
-        :events="displayEvents"
-        unit=" events"
-        color="var(--vs-color-status-danger)"
-        :range-label="rangeLabel()"
-      />
-      <MetricChart
-        :title="t('sessions.audio_dropped')"
-        :value="decimal(latest?.audioDropped, '', 0)"
-        :points="values(displayPoints, (point) => point.audioDropped ?? null)"
-        :events="displayEvents"
-        unit=" events"
-        color="var(--vs-color-status-warning)"
-        :range-label="rangeLabel()"
-      />
-    </template>
     <MetricChart
       :title="t('sessions.chart_framerate')"
       :description="t('sessions.tip_chart_framerate')"

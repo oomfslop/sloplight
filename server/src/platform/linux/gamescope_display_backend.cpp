@@ -27,7 +27,7 @@ namespace platf::linux_display {
         // Preserve enable_hdr/force_sdr for the capture backend's verified
         // protocol and pixel-format negotiation, including patched Gamescope.
         BOOST_LOG(info) << "Gaming Mode: capturing the existing Gamescope compositor output.";
-        return {false, *session.output_name_override, {}};
+        return {*session.output_name_override, {}};
       }
 
       capabilities_t capabilities() const override { return {"gamescope"}; }

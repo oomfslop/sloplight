@@ -5,7 +5,6 @@
 namespace platf {
   enum class frame_limiter_owner {
     rtsp,
-    webrtc,
     // Keeps the external Proton hook alive while a launch is handed to an
     // already-running Steam daemon, before the stream owner is established.
     application

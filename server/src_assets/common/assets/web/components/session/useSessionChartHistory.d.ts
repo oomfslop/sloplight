@@ -41,7 +41,6 @@ export interface SessionChartPoint {
 interface SessionChartHistoryProps {
   session?: SessionSnapshot;
   sessionId?: string;
-  protocol?: 'rtsp' | 'webrtc';
   mode?: 'live' | 'history';
   historyData?: SessionSample[];
   events?: SessionEvent[];

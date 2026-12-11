@@ -22,7 +22,6 @@ launch = (source / 'nvhttp.cpp').read_text()
 helpers = (source / 'platform/windows/display_helper_request_helpers.cpp').read_text()
 # Wiring guard: the builder behavior is exercised by test_component_display_helper_saved_placement.
 assert 'apply_saved_stream_layout(builder, saved, target->device_id, layout_flags.isolated)' in helpers
-webrtc = (source / 'webrtc_stream.cpp').read_text()
 linux = (source / 'platform/linux/private_display.cpp').read_text()
 start = linux.index('    auto effective_video = config::video;')
 linux_fields = linux[start:linux.index('    const auto parsed = display_device::parse_configuration', start)]
@@ -33,14 +32,6 @@ client_fields = launch[client_start:client_end]
 app_start = launch.index('          launch_session->virtual_display = app_ctx->virtual_screen;')
 app_end = launch.index('          launch_session->app_metadata = std::move(metadata);', app_start)
 app_fields = launch[app_start:app_end]
-web_start = webrtc.index('            launch_session->virtual_display = app_ctx->virtual_screen;')
-web_end = webrtc.index('            launch_session->app_metadata = std::move(metadata);', web_start)
-web_fields = webrtc[web_start:web_end]
-web_finalizer = ''
-web_marker = '      // Resolve display preparation after client and application fields.'
-if web_marker in webrtc:
-    start = webrtc.index(web_marker)
-    web_finalizer = webrtc[start:webrtc.index('      auto key = crypto::rand(16);', start)]
 # The assembly finalizer belongs after both representations have been merged.
 finalizer = ''
 marker = '    // Resolve display preparation after client and application fields.'
@@ -119,15 +110,6 @@ auto assemble(Client client, App app, const std::unordered_map<std::string, std:
 """ + client_fields + app_fields + finalizer + r"""
  return launch_session;
 }
-auto assemble_webrtc(Client client, App app) {
- auto launch_session = std::make_shared<rtsp_stream::launch_session_t>();
- auto app_ctx = std::make_shared<App>(app);
- SessionOptions options {"paired-client"};
- nvhttp::client_overrides = client.config_overrides;
- (void) options;
-""" + web_fields + web_finalizer + r"""
- return launch_session;
-}
 auto linux_preparation(const rtsp_stream::launch_session_t &session) {
 """ + linux_fields + r"""
  return effective_video.dd.configuration_option;
@@ -157,16 +139,6 @@ int main() {
    if (helper.effective_video_config_.dd.configuration_option != expected) { std::cerr << "FAIL RTSP " << name << "\n"; ++failed; }
    ++count;
    if (linux_preparation(*session) != expected) { std::cerr << "FAIL Linux RTSP " << name << "\n"; ++failed; }
-   if (client.output_name_override.empty() && client.virtual_display_mode_override.empty() &&
-       client.virtual_display_layout_override.empty() && !client.always_use_virtual_display && args.empty()) {
-     auto web_session = assemble_webrtc(client, app);
-     web_session->virtual_display = virtual_target;
-     display_helper_integration::helpers::SessionDisplayConfigurationHelper web_helper(config::video, *web_session);
-     ++count;
-     if (web_helper.effective_video_config_.dd.configuration_option != expected) { std::cerr << "FAIL WebRTC " << name << "\n"; ++failed; }
-     ++count;
-     if (linux_preparation(*web_session) != expected) { std::cerr << "FAIL Linux WebRTC " << name << "\n"; ++failed; }
-   }
  };
  check("true inherited VerifyOnly", {}, {}, Prep::verify_only);
  ++count;

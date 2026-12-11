@@ -19,7 +19,6 @@
 #include "rtsp.h"
 #include "session_history_storage.h"
 #include "stream.h"
-#include "webrtc_stream.h"
 #include "session_history_writer.h"
 
 using namespace std::literals;
@@ -260,40 +259,6 @@ namespace session_history::sampler {
       }
     }
 
-    void sample_webrtc_sessions(double ts, const platf::host_stats_t &host) {
-      auto snapshot = webrtc_stream::list_sessions();
-      const auto active_copy = snapshot_active_sessions();
-
-      for (const auto &info : snapshot) {
-        if (!active_copy.contains(info.id)) {
-          continue;
-        }
-
-        double last_video_age_ms = 0;
-        if (info.last_video_time) {
-          last_video_age_ms = std::chrono::duration<double, std::milli>(
-                                std::chrono::steady_clock::now() - *info.last_video_time)
-                                .count();
-        }
-
-        const std::uint64_t frames_sent = static_cast<std::uint64_t>(info.last_video_frame_index > 0 ? info.last_video_frame_index : 0);
-        const std::uint64_t bytes_sent_total = info.video_bytes_total + info.audio_bytes_total;
-        const std::int64_t client_losses = static_cast<std::int64_t>(info.video_dropped);
-
-        record_sampled_session({
-          .session_uuid = info.id,
-          .bytes_sent_total = bytes_sent_total,
-          .packets_sent_video = info.video_packets,
-          .frames_sent = frames_sent,
-          .last_frame_index = info.last_video_frame_index,
-          .video_dropped = info.video_dropped,
-          .audio_dropped = info.audio_dropped,
-          .client_reported_losses = client_losses,
-          .encode_latency_ms = last_video_age_ms,
-        }, ts, host);
-      }
-    }
-
     void sampler_loop() {
       while (g_running.load(std::memory_order_acquire)) {
         bool has_active = false;
@@ -306,7 +271,6 @@ namespace session_history::sampler {
           const double ts = storage::now_unix();
           const auto host = host_stats::latest();
           sample_rtsp_sessions(ts, host);
-          sample_webrtc_sessions(ts, host);
         }
 
         std::this_thread::sleep_for(SAMPLE_INTERVAL);
@@ -408,44 +372,6 @@ namespace session_history::sampler {
 
       result.push_back(std::move(as));
       active_copy.erase(info.uuid);
-    }
-
-    for (const auto &ws : webrtc_stream::list_sessions()) {
-      auto it = active_copy.find(ws.id);
-      if (it == active_copy.end()) {
-        continue;
-      }
-
-      active_session_t as;
-      as.uuid = ws.id;
-      as.protocol = "webrtc";
-      as.client_name = ws.client_name.value_or("");
-      as.device_name = "";
-      as.app_name = it->second.app_name;
-      as.width = ws.width.value_or(0);
-      as.height = ws.height.value_or(0);
-      as.target_fps = ws.fps.value_or(0);
-      as.encoder_bitrate_kbps = ws.bitrate_kbps.value_or(0);
-      as.requested_bitrate_kbps = ws.bitrate_kbps.value_or(0);
-      as.codec = !it->second.codec.empty() ? it->second.codec : stream::canonical_codec_name(ws.codec.value_or(""));
-      as.hdr = ws.hdr.value_or(false);
-      as.yuv444 = ws.yuv444.value_or(false);
-      as.stream_gpu_model = it->second.stream_gpu_model;
-      as.frames_sent = static_cast<std::uint64_t>(ws.last_video_frame_index > 0 ? ws.last_video_frame_index : 0);
-      as.bytes_sent = ws.video_bytes_total + ws.audio_bytes_total;
-      as.client_reported_losses = static_cast<std::int64_t>(ws.video_dropped);
-
-      {
-        std::lock_guard lk {g_aggregators_mutex};
-        auto agg_it = g_aggregators.find(ws.id);
-        if (agg_it != g_aggregators.end()) {
-          as.actual_fps = agg_it->second.last_actual_fps;
-          as.actual_bitrate_kbps = agg_it->second.last_actual_bitrate_kbps;
-          as.frame_interval_jitter_ms = agg_it->second.last_jitter_ms;
-        }
-      }
-
-      result.push_back(std::move(as));
     }
 
     return result;

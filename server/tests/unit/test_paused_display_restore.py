@@ -67,8 +67,8 @@ struct Uuid { std::uint8_t b8[16] {}; };
 namespace fake {
   int dispatches = 0, removals = 0, platform_starts = 0, platform_stops = 0;
   int config_applies = 0, pending_clears = 0;
-  bool dispatch_ok = true, rtsp_pending = false, webrtc_active = false, webrtc_capture = false;
-  unsigned rtsp_sessions = 0, webrtc_teardown = 0;
+  bool dispatch_ok = true, rtsp_pending = false;
+  unsigned rtsp_sessions = 0;
 }
 namespace config {
   struct DD { bool remove_virtual_display_after_restore = false; bool config_revert_on_disconnect = true; int paused_virtual_display_timeout_secs = 0; std::chrono::milliseconds config_revert_delay {}; };
@@ -85,11 +85,6 @@ namespace proc {
 namespace rtsp_stream {
   bool has_pending_launch_or_startup() { return fake::rtsp_pending; }
   unsigned session_count_no_cleanup() { return fake::rtsp_sessions; }
-}
-namespace webrtc_stream {
-  unsigned teardown_session_count() { return fake::webrtc_teardown; }
-  bool has_active_or_pending_sessions() { return fake::webrtc_active; }
-  bool has_capture_active() { return fake::webrtc_capture; }
 }
 namespace remote_display_topology {
   struct Topology {
@@ -141,7 +136,7 @@ namespace platf {
 }
 namespace stream::session {
   struct shared_runtime_finalize_context_t {
-    bool ignore_current_rtsp_teardown = false, ignore_current_webrtc_teardown = false;
+    bool ignore_current_rtsp_teardown = false;
     bool apply_deferred_config = true, force_display_revert_when_idle = false;
     std::optional<std::array<std::uint8_t,16>> virtual_display_guid_bytes;
   };
@@ -169,8 +164,8 @@ namespace nvhttp {
 void reset() {
   fake::dispatches = fake::removals = fake::platform_starts = fake::platform_stops = 0;
   fake::config_applies = fake::pending_clears = 0;
-  fake::dispatch_ok = true; fake::rtsp_pending = fake::webrtc_active = fake::webrtc_capture = false;
-  fake::rtsp_sessions = fake::webrtc_teardown = 0;
+  fake::dispatch_ok = true; fake::rtsp_pending = false;
+  fake::rtsp_sessions = 0;
   remote_display_topology::topology = {};
   config::video = {}; proc::proc.app_id = 1;
   stream::session::running_sessions = stream::session::teardown_sessions = 0;
@@ -232,7 +227,7 @@ int main() {
   assert(fake::dispatches == 2 && fake::removals == 0);
   nvhttp::cleanup_virtual_display_if_idle_locked();
   assert(fake::dispatches == 2 && fake::removals == 0);
-  for (int gate = 0; gate < 9; ++gate) {
+  for (int gate = 0; gate < 6; ++gate) {
     reset();
     switch (gate) {
       case 0: config::video.dd.config_revert_on_disconnect = false; break;
@@ -241,9 +236,6 @@ int main() {
       case 3: fake::rtsp_sessions = 1; break;
       case 4: running_sessions = 1; break;
       case 5: teardown_sessions = 1; break;
-      case 6: fake::webrtc_active = true; break;
-      case 7: fake::webrtc_capture = true; break;
-      case 8: fake::webrtc_teardown = 1; break;
     }
     assert(!finalize_shared_runtime_if_idle("blocked", {}));
     assert(fake::dispatches == 0 && fake::removals == 0 && fake::platform_stops == 0);

@@ -73,13 +73,6 @@
 	path = server/third-party/tray
 	url = https://github.com/Nonary/tray
 	branch = master
-[submodule "server/third-party/libwebrtc"]
-	path = server/third-party/libwebrtc
-	url = https://github.com/Nonary/libwebrtc
-	branch = feat/upgrade-to-m137
-[submodule "server/third-party/depot_tools"]
-	path = server/third-party/depot_tools
-	url = https://chromium.googlesource.com/chromium/tools/depot_tools.git
 [submodule "server/third-party/libvirtualdisplay"]
 	path = server/third-party/libvirtualdisplay
 	url = https://github.com/Nonary/libvirtualdisplay.git

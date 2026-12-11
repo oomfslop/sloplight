@@ -46,9 +46,9 @@ def main():
         redist = fixture / "compiler redist"
         redist.mkdir()
         imports = []
-        for name in ("vcruntime140_1", "vcruntime140", "zlib1", "libwebrtc", "vibeshine_truehdr", "nvngx_truehdr"):
+        for name in ("vcruntime140_1", "vcruntime140", "zlib1", "vibeshine_truehdr", "nvngx_truehdr"):
             source = fixture / f"{name}.c"
-            dependency = "vcruntime140_1" if name == "vcruntime140" else "vcruntime140" if name in ("libwebrtc", "vibeshine_truehdr") else None
+            dependency = "vcruntime140_1" if name == "vcruntime140" else "vcruntime140" if name == "vibeshine_truehdr" else None
             extra_import = f"__declspec(dllimport) int {dependency}_fixture(void);\n" if dependency else ""
             value = f"{dependency}_fixture()" if dependency else "0"
             source.write_text(extra_import + f"__declspec(dllexport) int {name}_fixture(void) {{ return {value}; }}\n")
@@ -58,15 +58,14 @@ def main():
             run([args.link, "/dll", "/noentry", "/nodefaultlib", f"/machine:{machine}",
                  f"/out:{payload / (name + '.dll')}", f"/implib:{library}", str(obj),
                  *([str(fixture / (dependency + ".lib"))] if dependency else [])])
-            if name in ("zlib1", "libwebrtc"):
+            if name == "zlib1":
                 imports.append(library)
         for name in ("vcruntime140", "vcruntime140_1"):
             shutil.move(payload / (name + ".dll"), redist / (name + ".dll"))
         source = fixture / "host.c"
         source.write_text("""__declspec(dllimport) int zlib1_fixture(void);
-__declspec(dllimport) int libwebrtc_fixture(void);
 volatile int zero_filled_fixture[256];
-int main(void) { return zlib1_fixture() + libwebrtc_fixture() + zero_filled_fixture[0]; }
+int main(void) { return zlib1_fixture() + zero_filled_fixture[0]; }
 """)
         obj = fixture / "host.obj"
         run([args.clang, f"--target={target}", "-c", str(source), "-o", str(obj)])
@@ -112,7 +111,6 @@ set(CPACK_PACKAGE_FILE_NAME Vibeshine)
 set(CPACK_PACKAGE_DIRECTORY "${{CMAKE_BINARY_DIR}}/packages")
 set(CPACK_PROJECT_CONFIG_FILE "{cmake_path(repository)}/packaging/windows/wix/generate_sortable_product_guid.cmake")
 set(ZLIB "{cmake_path(payload)}/zlib1.dll")
-set(WEBRTC_RUNTIME_DLL "{cmake_path(payload)}/libwebrtc.dll")
 set(SUNSHINE_TRUEHDR_RUNTIME_FILES "{cmake_path(payload)}/vibeshine_truehdr.dll;{cmake_path(payload)}/nvngx_truehdr.dll")
 foreach(tool IN ITEMS playnite-launcher sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
     add_custom_target(${{tool}})
@@ -131,7 +129,7 @@ include(CPack)
             with zipfile.ZipFile(archive) as zipped:
                 prefix = f"Vibeshine-Windows-{args.architecture}-2.0.1-beta.1-portable/"
                 contents = {name.removeprefix(prefix) for name in zipped.namelist()}
-                for required in ("sunshine.exe", "zlib1.dll", "libwebrtc.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+                for required in ("sunshine.exe", "zlib1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
                                  "vibeshine_truehdr.dll", "nvngx_truehdr.dll",
                                  "tools/sunshine_display_helper.exe", "tools/sunshine_wgc_capture.exe",
                                  "tools/playnite-launcher.exe", "tools/vibeshine_dualsense_haptics.exe",

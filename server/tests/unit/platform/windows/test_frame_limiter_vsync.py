@@ -171,13 +171,8 @@ int main() {
     } else {
      assert(calls.back().limit && !calls.back().disable_limit);
     }
-    const auto call_count=calls.size();
-    platf::frame_limiter_streaming_start(platf::frame_limiter_owner::webrtc,policy);
-    assert(calls.size()==call_count);
     const auto stop_count=stops;
     platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::rtsp);
-    assert(stops==stop_count);
-    platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::webrtc);
     assert(stops==stop_count+1);
     assert(config::frame_limiter.enable);
     assert(config::frame_limiter.provider==provider);
@@ -201,7 +196,7 @@ int main() {
   config::rtss.frame_limit_type=initial_sync;
   config::rtss.allow_virtual_display_override=virtual_override;
   config::sync_override=sync_override;
-  const auto owner=adapter_scenarios%2 ? frame_limiter_owner::webrtc : frame_limiter_owner::rtsp;
+  const auto owner=frame_limiter_owner::rtsp;
   frame_limiter_streaming_start(owner,policy);
   if(provider=="none" || provider=="nvidia-control-panel") {
    assert(applied_sync.empty());

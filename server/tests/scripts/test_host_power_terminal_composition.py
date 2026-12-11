@@ -47,10 +47,9 @@ using Handler=std::function<void(resp_https_t,req_https_t)>;
 namespace thread_pool_util {struct ThreadPool{std::vector<std::function<void()>>tasks;template<class T>void push(T t){tasks.emplace_back(std::move(t));}void run(){auto ready=std::move(tasks);tasks.clear();for(auto&t:ready)t();}};}
 struct Server {std::map<std::string,std::map<std::string,Handler>>resource;};
 namespace rtsp_stream {void terminate_sessions(bool){}}
-namespace webrtc_stream {void shutdown_all_sessions(){}}
 namespace remote_session {void notify_monitor_shutdown(){}}
 namespace proc {struct Proc{void terminate(){}}proc;}
-namespace stream::session {struct cleanup_reservation_t{~cleanup_reservation_t(){}};bool finalize_shared_runtime_if_idle(const char*){return true;}bool has_shared_runtime_owner(){return false;}}
+namespace stream::session {struct cleanup_reservation_t{~cleanup_reservation_t(){}};struct shared_runtime_finalize_context_t{bool force_display_revert_when_idle=false;};bool finalize_shared_runtime_if_idle(const char*,const shared_runtime_finalize_context_t&){return true;}bool has_shared_runtime_owner(){return false;}}
 namespace remote_display_topology {struct Topology{bool shutdown_complete(){return true;}};Topology&instance(){static Topology t;return t;}}
 namespace platf::virtual_display_cleanup {struct Result{bool virtual_displays_removed=true,physical_display_recovered=true;};Result terminate_all(const char*){++physical_calls;if(physical_endpoint)physical_endpoint();return {};}}
 namespace nvhttp {

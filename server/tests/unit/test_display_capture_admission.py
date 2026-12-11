@@ -19,7 +19,7 @@ while depth:
     end += 1
 apply = source[start:end]
 
-# Compile the real launch/resume/WebRTC decision blocks too: APPLY must retain
+# Compile the real launch/resume decision blocks too: APPLY must retain
 # its honest failure result without turning a display preference into a rejected
 # connection (in particular before the user can remotely unlock Windows).
 nvhttp = (root / "src/nvhttp.cpp").read_text()
@@ -30,10 +30,6 @@ launch_block = nvhttp[launch_start:launch_end]
 resume_start = nvhttp.index(request_marker, launch_end)
 resume_end = nvhttp.index("// Apply a per-client HDR profile", resume_start)
 resume_block = nvhttp[resume_start:resume_end]
-webrtc = (root / "src/webrtc_stream.cpp").read_text()
-webrtc_start = webrtc.index(request_marker, webrtc.index("Display helper: applying WebRTC display request"))
-webrtc_end = webrtc.index("        }\n#elif defined(__linux__)", webrtc_start)
-webrtc_block = webrtc[webrtc_start:webrtc_end]
 process = (root / "src/process.cpp").read_text()
 skip_start = process.index("    const bool skip_display_revert = launch_session")
 skip_end = process.index(";", skip_start) + 1
@@ -146,9 +142,8 @@ struct Tree {
   template<class T> void put(const char *, const T &) { assert(false && "display setup rejected the stream"); }
 };
 '''
-for name, block in (("launch", launch_block), ("resume", resume_block), ("webrtc", webrtc_block)):
-    result_type = "std::optional<std::string>" if name == "webrtc" else "void"
-    program += f"{result_type} {name}_startup(display_helper_integration::Session *launch_session) {{\n"
+for name, block in (("launch", launch_block), ("resume", resume_block)):
+    program += f"void {name}_startup(display_helper_integration::Session *launch_session) {{\n"
     program += r'''
   Tree tree;
   const auto display_startup_deadline = std::chrono::steady_clock::now() + 100ms;
@@ -156,8 +151,6 @@ for name, block in (("launch", launch_block), ("resume", resume_block), ("webrtc
 '''
     program += block
     program += '  display_helper_integration::fake::events.emplace_back("capture");\n'
-    if name == "webrtc":
-        program += "  return std::nullopt;\n"
     program += "}\n"
 program += "bool preserves_startup_setup(display_helper_integration::Session *launch_session) {\n"
 program += skip_revert + "\nreturn skip_display_revert;\n}\n"
@@ -211,7 +204,7 @@ int main() {
   // Reboot/login-screen failures, verification failures/timeouts, and missing
   // requests all reach capture through every real startup decision block.
   for (int scenario = 0; scenario < 6; ++scenario) {
-    for (int path = 0; path < 3; ++path) {
+    for (int path = 0; path < 2; ++path) {
       fake::reset();
       if (scenario == 1) fake::applied = false; // lock-screen deferred APPLY
       if (scenario == 2) fake::verification = ApplyVerificationStatus::Failed;
@@ -221,7 +214,6 @@ int main() {
       Session session;
       if (path == 0) launch_startup(&session);
       if (path == 1) resume_startup(&session);
-      if (path == 2) assert(!webrtc_startup(&session));
       assert(fake::events.back() == "capture");
       if (path == 0) {
         assert(session.display_config_preapplied == (scenario == 0));

@@ -446,7 +446,7 @@ Feature: Display engine v2 configuration and mode policy
 
     Scenario Outline: Host HDR request override rewrites effective session intent
       Given HDR request override is <override>
-      When Sunshine forms an RTSP or WebRTC launch session
+      When Sunshine forms an RTSP launch session
       Then effective session HDR is <HDR result>
       And SDR policy is <SDR result>
 
@@ -455,18 +455,6 @@ Feature: Display engine v2 configuration and mode policy
         | automatic | the client's requested HDR state        | the client's 10-bit SDR preference remains      |
         | force on  | enabled                                 | 10-bit SDR preference and forced SDR are cleared |
         | force off | disabled                                | forced SDR is enabled                           |
-
-    Scenario: WebRTC force-off rejects a client HDR request
-      Given host HDR request override is force off
-      When a WebRTC client explicitly requests HDR or validates HDR capability
-      Then the request is rejected as disabled by host display policy
-      And advertised WebRTC HDR policy reports that HDR is not allowed
-
-    Scenario: WebRTC force-on requires an HDR-capable encoded format
-      Given host HDR request override is force on
-      When WebRTC validates or builds the requested video configuration
-      Then the request requires encoded HEVC or AV1 with applicable Main10 capability before it may carry HDR
-      And unavailable Main10 falls back to no HDR encode only where validation has not already rejected the request
 
     Scenario: Any required parse failure rejects the whole configuration
       Given device preparation is enabled

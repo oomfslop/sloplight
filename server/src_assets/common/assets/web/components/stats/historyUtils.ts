@@ -255,22 +255,15 @@ export function samplesToHostSeries(samples: SessionSample[]): HostChartSeries {
 }
 
 /** Convert persisted counters into rates/deltas without crossing reconnect boundaries. */
-export function samplesToPerformancePoints(
-  samples: SessionSample[],
-  protocol: string,
-): PerformancePoint[] {
+export function samplesToPerformancePoints(samples: SessionSample[]): PerformancePoint[] {
   const ordered = [...samples].sort((a, b) => a.timestamp_unix - b.timestamp_unix);
-  const isWebRtc = protocol.toLowerCase() === 'webrtc';
   return ordered.map((sample, index) => {
     const previous = ordered[index - 1];
     const sameStream = previous && (sample.session_uuid || '') === (previous.session_uuid || '');
     const quality = sameStream
-      ? isWebRtc
-        ? Math.max(0, sample.video_dropped - previous.video_dropped) +
-          Math.max(0, sample.audio_dropped - previous.audio_dropped)
-        : Math.max(0, sample.client_reported_losses - previous.client_reported_losses) +
-          Math.max(0, sample.idr_requests - previous.idr_requests) +
-          Math.max(0, sample.ref_invalidations - previous.ref_invalidations)
+      ? Math.max(0, sample.client_reported_losses - previous.client_reported_losses) +
+        Math.max(0, sample.idr_requests - previous.idr_requests) +
+        Math.max(0, sample.ref_invalidations - previous.ref_invalidations)
       : 0;
     const bitrateKbps = nonNegativeNumber(sample.actual_bitrate_kbps);
     return {
@@ -278,8 +271,6 @@ export function samplesToPerformancePoints(
       latencyMs: nonNegativeNumber(sample.encode_latency_ms),
       throughputMbps: bitrateKbps == null ? null : bitrateKbps / 1000,
       qualityEvents: quality,
-      videoDropped: sameStream ? Math.max(0, sample.video_dropped - previous.video_dropped) : 0,
-      audioDropped: sameStream ? Math.max(0, sample.audio_dropped - previous.audio_dropped) : 0,
       fps: nonNegativeNumber(sample.actual_fps),
       segment: sample.session_uuid,
     };

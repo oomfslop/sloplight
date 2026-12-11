@@ -237,8 +237,8 @@ namespace {
     std::atomic<int> pacing_bitrate_a {1000};
     std::atomic<int> pacing_bitrate_b {2000};
     owner->sessions = {
-      {client_a, bitrate_a, requested_a, pacing_bitrate_a, {}, event_a},
-      {client_b, bitrate_b, requested_b, pacing_bitrate_b, {}, event_b},
+      {client_a, bitrate_a, requested_a, pacing_bitrate_a, event_a},
+      {client_b, bitrate_b, requested_b, pacing_bitrate_b, event_b},
     };
     auto response = std::make_shared<response_t>();
     int result = -99;

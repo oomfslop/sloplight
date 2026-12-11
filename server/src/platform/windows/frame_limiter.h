@@ -17,7 +17,6 @@ namespace platf {
 
   enum class frame_limiter_owner : std::uint8_t {
     rtsp = 1u << 0,
-    webrtc = 1u << 1,
   };
 
   enum class frame_limiter_provider {

@@ -57,7 +57,6 @@
     <!-- install root ("Sunshine/") -->
     <pe-file path="Sunshine/sunshine.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/uninstall.exe"><authenticode-sign/></pe-file>
-    <pe-file path="Sunshine/libwebrtc.dll"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/zlib1.dll"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/vibeshine_truehdr.dll"><authenticode-sign/></pe-file>
 

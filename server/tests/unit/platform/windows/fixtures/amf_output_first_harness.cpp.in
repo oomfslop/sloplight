@@ -347,15 +347,6 @@ struct runtime {
   }
 };
 
-namespace webrtc_stream {
-  bool has_active_sessions() {
-    return false;
-  }
-
-  template<class T>
-  void submit_video_packet(T &) {}
-}  // namespace webrtc_stream
-
 struct packet_raw_generic {
   packet_raw_generic(std::vector<uint8_t> d, uint64_t i, bool idr):
       data(std::move(d)),

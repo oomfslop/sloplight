@@ -101,7 +101,7 @@ int main() {
  assert(!backend.prepare_session(session,true,true).error.empty());
  session.output_name_override="DP-1";
  auto result=backend.prepare_session(session,true,true);
- assert(result.error.empty() && !result.owns_output && result.output_name=="DP-1");
+ assert(result.error.empty() && result.output_name=="DP-1");
  assert(session.output_name_override=="DP-1" && session.virtual_display_device_id.empty());
  assert(!session.virtual_display_ready_since && !session.virtual_display_hdr_enabled);
  assert(!session.virtual_display_needs_resume_apply);

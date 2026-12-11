@@ -126,8 +126,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/confighttp_lutris.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_rtss.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.h"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_stream.cpp"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_stream.h"
         "${CMAKE_SOURCE_DIR}/src/rtsp.cpp"
         "${CMAKE_SOURCE_DIR}/src/rtsp.h"
         "${CMAKE_SOURCE_DIR}/src/stream.cpp"
@@ -157,7 +155,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/audio_display_transition.h"
         "${CMAKE_SOURCE_DIR}/src/config_display_transition.h"
         "${CMAKE_SOURCE_DIR}/src/audio_role_control.h"
-        "${CMAKE_SOURCE_DIR}/src/webrtc_capture_owner.h"
         "${CMAKE_SOURCE_DIR}/src/platform/audio.h"
         "${CMAKE_SOURCE_DIR}/src/audio.h"
         "${CMAKE_SOURCE_DIR}/src/audio_policy.cpp"
@@ -322,7 +319,6 @@ include_directories(
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/enet/include"
         "${CMAKE_SOURCE_DIR}/third-party/nanors"
         "${CMAKE_SOURCE_DIR}/third-party/nanors/deps/obl"
-        ${WEBRTC_INCLUDE_DIRS}
         ${SQLITE3_INCLUDE_DIRS}
         ${SUNSHINE_FFMPEG_INCLUDE_DIRS}
         ${OPENSSL_INCLUDE_DIR}

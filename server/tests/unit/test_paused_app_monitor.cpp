@@ -219,7 +219,6 @@ TEST(PausedAppMonitor, SleepAdmissionRetainsAppAndIndependentCaptureOrLeaseOwner
   const std::array independent_owners {
     &power::activity_t::pending, &power::activity_t::rtsp,
     &power::activity_t::running, &power::activity_t::teardown,
-    &power::activity_t::webrtc, &power::activity_t::capture,
     &power::activity_t::remote_owner,
   };
   for (auto field : independent_owners) {
