@@ -38,8 +38,7 @@ program = r'''
 using namespace std::string_view_literals;
 struct req_https_t {};
 struct resp_https_t {};
-struct SunshineHTTPS {};
-template<class T> void print_req(req_https_t) {}
+template<bool https> void print_req(req_https_t) {}
 int result, status, authorized_teardowns, owner_reads;
 bool running, paired, permitted, remote_active;
 std::string requesting_uuid, owner_uuid;

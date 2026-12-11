@@ -1011,7 +1011,6 @@ int main(int argc, char *argv[]) {
     upnp_unmap = discovery::map_ports();
   });
 
-  // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
   if (shutdown_event->peek()) {
     configThread.join();
     return lifetime::desired_exit_code;

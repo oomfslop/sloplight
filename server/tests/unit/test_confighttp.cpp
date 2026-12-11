@@ -60,9 +60,9 @@ namespace confighttp {
   };
 
   TEST_F(ConfigHttpAuthHelpersTest, given_unauthorized_error_when_making_auth_error_then_should_return_proper_response) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::client_error_unauthorized, "Unauthorized");
+    auto result = auth->make_error(401, "Unauthorized");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Unauthorized");
     auto www_auth_it = result.headers.find("WWW-Authenticate");
@@ -70,26 +70,26 @@ namespace confighttp {
   }
 
   TEST_F(ConfigHttpAuthHelpersTest, given_forbidden_error_when_making_auth_error_then_should_return_proper_response) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::client_error_forbidden, "Forbidden");
+    auto result = auth->make_error(403, "Forbidden");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Forbidden");
   }
 
   TEST_F(ConfigHttpAuthHelpersTest, given_redirect_location_when_making_auth_error_then_should_return_redirect_response) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::redirection_temporary_redirect, "");
+    auto result = auth->make_error(307, "");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::redirection_temporary_redirect);
+    EXPECT_EQ(result.code, 307);
     EXPECT_TRUE(result.body.empty());
     auto location_header = result.headers.find("Location");
     EXPECT_EQ(location_header, result.headers.end());
   }
 
   TEST_F(ConfigHttpAuthHelpersTest, given_custom_error_message_when_making_auth_error_then_should_return_response_with_custom_message) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::client_error_forbidden, "Custom error message");
+    auto result = auth->make_error(403, "Custom error message");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Custom error message");
   }
@@ -107,7 +107,7 @@ namespace confighttp {
 
     // Then: Should return forbidden error
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Forbidden: Token does not have permission for this path/method.");
@@ -123,7 +123,7 @@ namespace confighttp {
 
     // Then: Should return unauthorized error
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Unauthorized");
@@ -133,7 +133,7 @@ namespace confighttp {
     auto result = auth->check("127.0.0.1", "", "/api/csrf-token", "GET");
 
     EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result.code, 200);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
   }
@@ -142,14 +142,14 @@ namespace confighttp {
     auto result = auth->check("8.8.8.8", "", "/api/auth/login", "POST");
 
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
   }
 
   TEST_F(ConfigHttpCheckAuthTest, given_disallowed_remote_when_checking_remote_only_then_should_return_forbidden) {
     auto result = auth->check_remote("8.8.8.8");
 
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
   }
 
   TEST(ConfigHttpLoginLimiterTest, blocks_after_bounded_attempts_and_resets_after_success) {
@@ -197,7 +197,7 @@ namespace confighttp {
 
     // Then: Should return unauthorized error for API access
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Credentials not configured");
@@ -212,7 +212,7 @@ namespace confighttp {
 
     // Then: Should return forbidden error
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Forbidden");
@@ -224,7 +224,7 @@ namespace confighttp {
     auto result = auth->check("127.0.0.1", auth_header, "/api/test", "GET");
 
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Unauthorized");
     auto www_auth_it = result.headers.find("WWW-Authenticate");
@@ -238,7 +238,7 @@ namespace confighttp {
     auto result = auth->check("127.0.0.1", auth_header, "/api/test", "GET");
 
     EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result.code, 200);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
   }
@@ -251,7 +251,7 @@ namespace confighttp {
 
     // Then: Should return forbidden error
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_forbidden);
+    EXPECT_EQ(result.code, 403);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Forbidden: Token does not have permission for this path/method.");
@@ -265,7 +265,7 @@ namespace confighttp {
 
     // Then: Should return unauthorized error
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
 
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Unauthorized");
@@ -308,7 +308,7 @@ namespace confighttp {
   TEST_F(ConfigHttpAuthHelpersTest, given_invalid_session_format_then_should_return_error) {
     auto result = auth->check_session("Invalid token");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Invalid session token format");
   }
@@ -316,7 +316,7 @@ namespace confighttp {
   TEST_F(ConfigHttpAuthHelpersTest, given_invalid_session_token_then_should_return_error) {
     auto result = auth->check_session("Session fake_token");
     EXPECT_FALSE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::client_error_unauthorized);
+    EXPECT_EQ(result.code, 401);
     auto json_response = nlohmann::json::parse(result.body);
     EXPECT_EQ(json_response["error"], "Invalid or expired session token");
   }
@@ -324,7 +324,7 @@ namespace confighttp {
   TEST_F(ConfigHttpCheckAuthTest, given_html_page_request_without_auth_when_checking_auth_then_should_redirect_to_login_with_redirect_param) {
     auto result = auth->check("127.0.0.1", "", "/home", "GET");
     EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result.code, 200);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
   }
@@ -332,13 +332,13 @@ namespace confighttp {
   TEST_F(ConfigHttpCheckAuthTest, given_login_page_path_when_checking_auth_then_should_allow_without_authentication) {
     auto result = auth->check("127.0.0.1", "", "/login", "GET");
     EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result.code, 200);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
 
     auto result2 = auth->check("127.0.0.1", "", "/login/", "GET");
     EXPECT_TRUE(result2.ok);
-    EXPECT_EQ(result2.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result2.code, 200);
     EXPECT_TRUE(result2.body.empty());
     EXPECT_TRUE(result2.headers.empty());
   }
@@ -346,7 +346,7 @@ namespace confighttp {
   TEST_F(ConfigHttpCheckAuthTest, given_unknown_auth_scheme_and_html_path_when_checking_auth_then_should_redirect_to_login) {
     auto result = auth->check("127.0.0.1", "Digest realm=foo", "/index.html", "GET");
     EXPECT_TRUE(result.ok);
-    EXPECT_EQ(result.code, SimpleWeb::StatusCode::success_ok);
+    EXPECT_EQ(result.code, 200);
     EXPECT_TRUE(result.body.empty());
     EXPECT_TRUE(result.headers.empty());
   }
@@ -354,7 +354,7 @@ namespace confighttp {
   class ConfigHttpCorsTest: public ConfigHttpAuthHelpersTest {};
 
   TEST_F(ConfigHttpCorsTest, given_auth_error_response_when_creating_then_should_include_correct_cors_headers) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::client_error_unauthorized, "Unauthorized");
+    auto result = auth->make_error(401, "Unauthorized");
 
     auto cors_origin_it = result.headers.find("Access-Control-Allow-Origin");
     EXPECT_NE(cors_origin_it, result.headers.end());
@@ -367,7 +367,7 @@ namespace confighttp {
   }
 
   TEST_F(ConfigHttpCorsTest, given_different_auth_error_when_creating_then_should_include_correct_cors_headers) {
-    auto result = auth->make_error(SimpleWeb::StatusCode::client_error_forbidden, "Forbidden");
+    auto result = auth->make_error(403, "Forbidden");
 
     auto cors_origin_it = result.headers.find("Access-Control-Allow-Origin");
     EXPECT_NE(cors_origin_it, result.headers.end());
@@ -386,7 +386,7 @@ namespace confighttp {
     // Given: A percent-encoded session token in the Cookie header
     std::string raw_token = "token_with_special%3Bchars%20and%25percent";
     std::string encoded_token = "token_with_special%253Bchars%2520and%2525percent";
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Cookie", std::string(session_cookie_name) + "=" + encoded_token);
 
     // When: Extracting the session token
@@ -398,7 +398,7 @@ namespace confighttp {
 
   TEST_F(ConfigHttpAuthHelpersTest, given_no_session_token_in_cookie_when_extracting_then_should_return_empty_string) {
     // Given: No session_token in the Cookie header
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Cookie", "other_cookie=foo");
 
     // When: Extracting the session token
@@ -412,7 +412,7 @@ namespace confighttp {
     // Given: A cookie header with a percent-encoded session token
     std::string raw_token = "token with spaces;and%percent";
     std::string encoded_token = "token%20with%20spaces%3Band%25percent";
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Cookie", std::string(session_cookie_name) + "=" + encoded_token);
 
     // When: Extracting the session token

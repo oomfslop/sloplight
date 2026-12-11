@@ -17,7 +17,6 @@
 
   // third-party includes
   #include <nlohmann/json.hpp>
-  #include <Simple-Web-Server/server_https.hpp>
 
   // local includes
   #include "confighttp.h"
@@ -29,9 +28,6 @@
   #include "src/platform/windows/misc.h"
 
 namespace confighttp {
-
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
 
   // Forward declarations for helpers defined in confighttp.cpp
   bool authenticate(resp_https_t response, req_https_t request);
@@ -356,16 +352,12 @@ namespace confighttp {
 
   #include <boost/process/v1/search_path.hpp>
   #include <nlohmann/json.hpp>
-  #include <Simple-Web-Server/server_https.hpp>
 
   #include "confighttp.h"
   #include "src/config.h"
   #include "src/platform/linux/mangohud_policy.h"
 
 namespace confighttp {
-
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
 
   bool authenticate(resp_https_t response, req_https_t request);
   void print_req(const req_https_t &request);

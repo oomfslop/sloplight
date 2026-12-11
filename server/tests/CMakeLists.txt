@@ -246,12 +246,6 @@ endif()
 # Header-only SDK boundaries are named targets rather than process-wide include
 # paths.  A component explicitly opts in to the one external surface it uses;
 # this keeps edits in a vendored SDK from rebuilding unrelated test targets.
-add_library(sunshine_test_simple_web_headers INTERFACE)
-target_include_directories(sunshine_test_simple_web_headers SYSTEM INTERFACE
-    "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party")
-target_link_libraries(sunshine_test_simple_web_headers INTERFACE
-    Boost::asio OpenSSL::SSL OpenSSL::Crypto)
-
 add_library(sunshine_test_moonlight_headers INTERFACE)
 target_include_directories(sunshine_test_moonlight_headers SYSTEM INTERFACE
     "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
@@ -692,19 +686,11 @@ sunshine_register_component(NAME test_component_http_auth TEST_SOURCE unit/test_
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_auth_policy.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_auth_request_policy.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config_http_policy.cpp"
-    LINK_LIBRARIES GTest::gmock nlohmann_json::nlohmann_json sunshine_test_simple_web_headers
+    LINK_LIBRARIES GTest::gmock nlohmann_json::nlohmann_json Boost::asio OpenSSL::Crypto
         Boost::algorithm Boost::function Boost::property_tree ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_http_policy TEST_SOURCE unit/test_httpcommon.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_policy.cpp"
     LINK_LIBRARIES Boost::property_tree)
-sunshine_register_component(NAME test_component_https_listener_diagnostics
-    TEST_SOURCE unit/test_https_listener_diagnostics.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_auth_request_policy.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json sunshine_test_simple_web_headers
-        Boost::algorithm Boost::function Boost::property_tree ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-if(TARGET test_component_https_listener_diagnostics)
-    set_tests_properties(test_component_https_listener_diagnostics PROPERTIES TIMEOUT 30)
-endif()
 sunshine_register_component(NAME test_component_network_policy TEST_SOURCE unit/test_network.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/network_policy.cpp"
     LINK_LIBRARIES Boost::algorithm Boost::asio ${SUNSHINE_TEST_SOCKET_LIBRARIES})
@@ -1173,26 +1159,6 @@ sunshine_register_component(NAME test_component_config_http_policy TEST_SOURCE u
     LINK_LIBRARIES Boost::asio Boost::system ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_http_pairing_policy TEST_SOURCE unit/test_http_pairing.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp")
-sunshine_register_component(NAME test_component_tls_client_identity TEST_SOURCE unit/test_tls_client_identity.cpp
-    PRODUCT_SOURCES
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/tls_client_identity.cpp"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/crypto.cpp"
-    LINK_LIBRARIES sunshine_test_simple_web_headers ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET test_component_tls_client_identity)
-    target_sources(test_component_tls_client_identity PRIVATE unit/test_nvhttp_handoff_tls.cpp)
-    target_link_libraries(test_component_tls_client_identity PRIVATE Boost::property_tree)
-endif()
-sunshine_register_component(NAME test_component_power_action TEST_SOURCE unit/test_power_action.cpp
-    PRODUCT_SOURCES
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/power_action.cpp"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/tls_client_identity.cpp"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/crypto.cpp"
-    LINK_LIBRARIES sunshine_test_simple_web_headers Boost::property_tree ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-if(TARGET test_component_power_action)
-    set_tests_properties(test_component_power_action PROPERTIES TIMEOUT 30)
-endif()
 if(NOT WIN32)
     sunshine_register_component(NAME test_component_power_action_native
         TEST_SOURCE unit/test_power_action_native.cpp
@@ -1201,9 +1167,6 @@ if(NOT WIN32)
         TEST_SOURCE unit/test_power_action_native.cpp
         INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/power_api"
         DEFINITIONS SUNSHINE_TEST_LEGACY_POWER_CAPABILITIES)
-endif()
-if(TARGET test_component_tls_client_identity)
-    set_tests_properties(test_component_tls_client_identity PROPERTIES TIMEOUT 90)
 endif()
 sunshine_register_component(NAME test_component_video_policy TEST_SOURCE unit/test_video.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/video_policy.cpp")

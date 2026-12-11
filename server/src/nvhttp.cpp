@@ -17,6 +17,7 @@
 #include <format>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -33,13 +34,9 @@
 // lib includes
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
-#include <boost/asio/ssl/context.hpp>
-#include <boost/asio/ssl/context_base.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/xml_parser.hpp>
-#include <Simple-Web-Server/crypto.hpp>
-#include <Simple-Web-Server/server_http.hpp>
 
 // local includes
 #include "app_display_policy.h"
@@ -791,9 +788,6 @@ namespace nvhttp {
 
 
 
-
-  using https_server_t = SunshineHTTPSServer;
-  using http_server_t = SimpleWeb::Server<SimpleWeb::HTTP>;
 
   struct conf_intern_t {
     std::string servercert;
@@ -2136,11 +2130,9 @@ namespace nvhttp {
   std::atomic_bool authorization_state_ready {false};
   std::atomic<uint32_t> session_id_counter;
 
-  using args_t = SimpleWeb::CaseInsensitiveMultimap;
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Request>;
-  using resp_http_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response>;
-  using req_http_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Request>;
+  using args_t = http_server::headers_t;
+  using resp_https_t = std::shared_ptr<http_server::response_t>;
+  using req_https_t = std::shared_ptr<http_server::request_t>;
 
   enum class op_e {
     ADD,  ///< Add certificate
@@ -2708,10 +2700,10 @@ namespace nvhttp {
   }
 
   void write_hardware_metrics(resp_https_t response, const hardware_metrics::response_t &result) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("Cache-Control", "no-store");
-    response->write(static_cast<SimpleWeb::StatusCode>(result.status), result.body.dump(), headers);
+    response->write(result.status, result.body.dump(), headers);
   }
 
   void hardware_metrics_query(hardware_metrics::service_t &service, resp_https_t response, req_https_t request) {
@@ -3418,12 +3410,9 @@ namespace nvhttp {
     pt::write_xml(data, tree);
     auto &response = session.async_insert_pin.response;
     try {
-      if (response.has_left() && response.left()) {
-        response.left()->close_connection_after_response = true;
-        response.left()->write(data.str());
-      } else if (response.has_right() && response.right()) {
-        response.right()->close_connection_after_response = true;
-        response.right()->write(data.str());
+      if (response) {
+        response->close_connection_after_response = true;
+        response->write(data.str());
       }
     } catch (const std::exception &error) {
       BOOST_LOG(debug) << "Closing a pending pairing response failed: " << error.what();
@@ -3519,22 +3508,9 @@ namespace nvhttp {
     remove_session(sess);
   }
 
-  template<class T>
-  struct tunnel;
-
-  template<>
-  struct tunnel<SunshineHTTPS> {
-    static auto constexpr to_string = "HTTPS"sv;
-  };
-
-  template<>
-  struct tunnel<SimpleWeb::HTTP> {
-    static auto constexpr to_string = "NONE"sv;
-  };
-
-  template<class T>
-  void print_req(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    BOOST_LOG(verbose) << "HTTP "sv << request->method << ' ' << request->path << " tunnel="sv << tunnel<T>::to_string;
+  template<bool https>
+  void print_req(req_https_t request) {
+    BOOST_LOG(verbose) << "HTTP "sv << request->method << ' ' << request->path << " tunnel="sv << (https ? "HTTPS"sv : "NONE"sv);
 
     if (!request->header.empty()) {
       BOOST_LOG(verbose) << "Headers:"sv;
@@ -3552,9 +3528,9 @@ namespace nvhttp {
     }
   }
 
-  template<class T>
-  void not_found(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    print_req<T>(request);
+  template<bool https>
+  void not_found(resp_https_t response, req_https_t request) {
+    print_req<https>(request);
 
     pt::ptree tree;
     tree.put("root.<xmlattr>.status_code", 404);
@@ -3563,17 +3539,12 @@ namespace nvhttp {
 
     pt::write_xml(data, tree);
     response->write(data.str());
-
-    *response
-      << "HTTP/1.1 404 NOT FOUND\r\n"
-      << data.str();
-
     response->close_connection_after_response = true;
   }
 
-  template<class T>
-  void unpair(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    print_req<T>(request);
+  template<bool https>
+  void unpair(resp_https_t response, req_https_t request) {
+    print_req<https>(request);
     std::lock_guard pairing_lock {pairing_sessions_mutex};
 
     pt::ptree tree;
@@ -3591,7 +3562,7 @@ namespace nvhttp {
 
     bool removed = false;
 
-    if constexpr (std::is_same_v<T, SunshineHTTPS>) {
+    if constexpr (https) {
       if (auto uuid = get_client_uuid_from_request(request); !uuid.empty()) {
         removed = unpair_client(uuid);
       }
@@ -3606,9 +3577,9 @@ namespace nvhttp {
     (void) unique_id;
   }
 
-  template<class T>
-  void pair(std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    print_req<T>(request);
+  template<bool https>
+  void pair(std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, resp_https_t response, req_https_t request) {
+    print_req<https>(request);
     std::lock_guard pairing_lock {pairing_sessions_mutex};
 
     pt::ptree tree;
@@ -3802,10 +3773,8 @@ namespace nvhttp {
 
     auto &async_response = sess.async_insert_pin.response;
     // Keep Content-Length on this delayed response; Moonlight waits for a complete body.
-    if (async_response.has_left() && async_response.left()) {
-      async_response.left()->write(data.str());
-    } else if (async_response.has_right() && async_response.right()) {
-      async_response.right()->write(data.str());
+    if (async_response) {
+      async_response->write(data.str());
     } else {
       BOOST_LOG(warning) << "PIN submitted but pending pairing session has no response channel";
       remove_session(sess);
@@ -3813,7 +3782,7 @@ namespace nvhttp {
     }
 
     // reset async_response
-    async_response = std::decay_t<decltype(async_response.left())>();
+    async_response.reset();
     // response to the current request
     return true;
   }
@@ -3855,27 +3824,27 @@ namespace nvhttp {
     bool clipboard_request_allowed(resp_https_t &response, req_https_t &request, const char *action) {
       const auto identity = resolve_client_identity_from_request(request);
       if (identity.uuid.empty()) {
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+        response->write(401);
         response->close_connection_after_response = true;
         return false;
       }
       if (!identity.allow_clipboard) {
         BOOST_LOG(info) << "Clipboard " << action << " denied for client [" << identity.name
                         << "]: enable \"Allow clipboard sync\" for this device in the web UI.";
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+        response->write(401);
         response->close_connection_after_response = true;
         return false;
       }
       const auto args = request->parse_query_string();
       if (const auto type = get_arg(args, "type", "text"); type != "text"sv && type != "formats"sv) {
-        response->write(SimpleWeb::StatusCode::client_error_bad_request);
+        response->write(400);
         response->close_connection_after_response = true;
         return false;
       }
       const auto connected = rtsp_stream::get_all_session_client_uuids();
       if (std::find(connected.begin(), connected.end(), identity.uuid) == connected.end()) {
         BOOST_LOG(debug) << "Client [" << identity.name << "] asked for clipboard " << action << " without an active stream";
-        response->write(SimpleWeb::StatusCode::client_error_forbidden);
+        response->write(403);
         response->close_connection_after_response = true;
         return false;
       }
@@ -3884,48 +3853,48 @@ namespace nvhttp {
   }  // namespace
 
   void get_clipboard(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!clipboard_request_allowed(response, request, "read")) return;
     const auto args = request->parse_query_string();
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Cache-Control", "no-store");
     if (get_arg(args, "type", "text") != "formats"sv) {
       headers.emplace("Content-Type", "text/plain; charset=utf-8");
-      response->write(SimpleWeb::StatusCode::success_ok, platf::get_clipboard(), headers);
+      response->write(200, platf::get_clipboard(), headers);
       return;
     }
     const auto sequence = std::to_string(platf::get_clipboard_sequence());
     headers.emplace("X-Clipboard-Sequence", sequence);
     if (sequence != "0" && get_arg(args, "since", "") == sequence) {
-      response->write(SimpleWeb::StatusCode::success_no_content, headers);
+      response->write(204, headers);
       return;
     }
     headers.emplace("Content-Type", "application/octet-stream");
-    response->write(SimpleWeb::StatusCode::success_ok, platf::get_clipboard_formats(clipboard_formats_max_bytes), headers);
+    response->write(200, platf::get_clipboard_formats(clipboard_formats_max_bytes), headers);
   }
 
   void set_clipboard(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!clipboard_request_allowed(response, request, "write")) return;
     if (get_arg(request->parse_query_string(), "type", "text") != "formats"sv) {
       if (!platf::set_clipboard(request->content.string())) {
         BOOST_LOG(warning) << "Setting the host clipboard failed";
-        response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+        response->write(500);
         response->close_connection_after_response = true;
         return;
       }
-      response->write(SimpleWeb::StatusCode::success_ok);
+      response->write(200);
       return;
     }
     if (!platf::set_clipboard_formats(request->content.string())) {
       BOOST_LOG(warning) << "Setting the host clipboard failed";
-      response->write(SimpleWeb::StatusCode::server_error_internal_server_error);
+      response->write(500);
       response->close_connection_after_response = true;
       return;
     }
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("X-Clipboard-Sequence", std::to_string(platf::get_clipboard_sequence()));
-    response->write(SimpleWeb::StatusCode::success_ok, headers);
+    response->write(200, headers);
   }
 
   // App-window streaming support: list the host's windows, fetch an icon,
@@ -3934,19 +3903,19 @@ namespace nvhttp {
     bool windows_request_allowed(resp_https_t &response, req_https_t &request, const char *what) {
       const auto identity = resolve_client_identity_from_request(request);
       if (identity.uuid.empty()) {
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+        response->write(401);
         response->close_connection_after_response = true;
         return false;
       }
       if (!identity.allow_windows) {
         BOOST_LOG(info) << "Window " << what << " denied for client [" << identity.name
                         << "]: enable \"Allow app-window streaming\" for this device in the web UI.";
-        response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+        response->write(401);
         response->close_connection_after_response = true;
         return false;
       }
       if (!host_windows::supported()) {
-        response->write(SimpleWeb::StatusCode::server_error_not_implemented);
+        response->write(501);
         response->close_connection_after_response = true;
         return false;
       }
@@ -3961,8 +3930,8 @@ namespace nvhttp {
       }
     }
 
-    void write_json(resp_https_t &response, const nlohmann::json &body, SimpleWeb::StatusCode code = SimpleWeb::StatusCode::success_ok) {
-      SimpleWeb::CaseInsensitiveMultimap headers;
+    void write_json(resp_https_t &response, const nlohmann::json &body, int code = 200) {
+      http_server::headers_t headers;
       headers.emplace("Content-Type", "application/json");
       headers.emplace("Cache-Control", "no-store");
       response->write(code, body.dump(), headers);
@@ -3976,7 +3945,7 @@ namespace nvhttp {
       if (!identity.uuid.empty()) {
         BOOST_LOG(info) << "Web UI access denied for client [" << identity.name << "]: enable \"Allow web UI access\" for this device in the web UI.";
       }
-      response->write(SimpleWeb::StatusCode::client_error_forbidden);
+      response->write(403);
       response->close_connection_after_response = true;
       return;
     }
@@ -3988,24 +3957,24 @@ namespace nvhttp {
       path += '?' + request->query_string;
     }
     auto relayed = confighttp::relay_admin_request(request->method, path, request->header, request->content.string(), identity.uuid, identity.name);
-    response->write(static_cast<SimpleWeb::StatusCode>(relayed.status), relayed.body, relayed.headers);
+    response->write(relayed.status, relayed.body, relayed.headers);
   }
 
   /** The app launcher: what can be launched (Start menu apps, PATH programs) */
   void get_launchables(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "launcher")) return;
     const auto args = request->parse_query_string();
     const auto list = app_launcher::list(get_arg(args, "refresh", "0") == "1");
     nlohmann::json out = {{"status", list.ok}, {"apps", nlohmann::json::array()}, {"commands", nlohmann::json::array()}};
     for (const auto &a : list.apps) out["apps"].push_back({{"name", a.name}, {"id", a.id}, {"icon", a.icon_key}});
     for (const auto &c : list.commands) out["commands"].push_back({{"name", c.name}, {"path", c.path}});
-    write_json(response, out, list.ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::server_error_service_unavailable);
+    write_json(response, out, list.ok ? 200 : 503);
   }
 
   /** Icons of the launcher's apps, many at once (keys=k1,k2,..): {"key": "<PNG, base64>"} */
   void get_launchable_icons(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "launcher icons")) return;
     const auto args = request->parse_query_string();
     const auto keys = get_arg(args, "keys", "");
@@ -4017,7 +3986,7 @@ namespace nvhttp {
       const auto key = keys.substr(start, end - start);
       start = end + 1;
       if (const auto png = app_launcher::icon_png(key)) {
-        out[key] = SimpleWeb::Crypto::Base64::encode(*png);
+        out[key] = crypto::base64_encode(*png);
       }
     }
     write_json(response, out);
@@ -4025,7 +3994,7 @@ namespace nvhttp {
 
   /** Launch an app of the list (id=) or a command line (command=) as the user */
   void post_launch(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "launch")) return;
     const auto args = request->parse_query_string();
     const auto id = get_arg(args, "id", "");
@@ -4034,13 +4003,13 @@ namespace nvhttp {
     const bool ok = !id.empty() ? app_launcher::launch_app(id, error) : app_launcher::launch_command(command, error);
     nlohmann::json out = {{"status", ok}};
     if (!ok) out["error"] = error;
-    write_json(response, out, ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_bad_request);
+    write_json(response, out, ok ? 200 : 400);
   }
 
   void post_keyboard_language(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (resolve_client_identity_from_request(request).uuid.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_unauthorized);
+      response->write(401);
       response->close_connection_after_response = true;
       return;
     }
@@ -4054,7 +4023,7 @@ namespace nvhttp {
   }
 
   void get_host_windows(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "list")) return;
     nlohmann::json out;
     auto args = request->parse_query_string();
@@ -4089,29 +4058,29 @@ namespace nvhttp {
   }
 
   void get_host_window_icon(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "icon")) return;
     const auto args = request->parse_query_string();
     const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
     const auto png = handle ? host_windows::icon_png(handle) : std::string {};
     if (png.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      response->write(404);
       response->close_connection_after_response = true;
       return;
     }
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "image/png");
     headers.emplace("Cache-Control", "private, max-age=3600");
-    response->write(SimpleWeb::StatusCode::success_ok, png, headers);
+    response->write(200, png, headers);
   }
 
   void get_host_window_hittest(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "hit-test")) return;
     const auto args = request->parse_query_string();
     const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
     if (!handle || !host_windows::exists(handle)) {
-      write_json(response, {{"hit", "none"}}, SimpleWeb::StatusCode::client_error_not_found);
+      write_json(response, {{"hit", "none"}}, 404);
       return;
     }
     // What the app says is under this frame-relative pixel.
@@ -4125,7 +4094,7 @@ namespace nvhttp {
   }
 
   void post_host_window_action(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "action")) return;
     const auto args = request->parse_query_string();
     const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
@@ -4150,7 +4119,7 @@ namespace nvhttp {
       const bool ok = op_name == "adopt"   ? app_desk::adopt(uuid, handle, num("x"), num("y"), num("w"), num("h")) :
                       op_name == "release" ? app_desk::release(uuid, handle) :
                                              app_desk::park(uuid, handle);
-      write_json(response, {{"status", ok}}, ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_not_found);
+      write_json(response, {{"status", ok}}, ok ? 200 : 404);
       return;
     }
     if (handle && op_name == "resize" && app_desk::resize(resolve_client_identity_from_request(request).uuid, handle, num("w"), num("h"))) {
@@ -4159,11 +4128,11 @@ namespace nvhttp {
     }
     host_windows::op_e op;
     if (!handle || !host_windows::parse_op(op_name, op)) {
-      write_json(response, {{"status", false}, {"error", "hwnd and a valid op are required"}}, SimpleWeb::StatusCode::client_error_bad_request);
+      write_json(response, {{"status", false}, {"error", "hwnd and a valid op are required"}}, 400);
       return;
     }
     const bool ok = host_windows::action(handle, op, num("x"), num("y"), num("w"), num("h"));
-    write_json(response, {{"status", ok}}, ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_not_found);
+    write_json(response, {{"status", ok}}, ok ? 200 : 404);
   }
 
   namespace {
@@ -4187,7 +4156,7 @@ namespace nvhttp {
    * puts every adopted window back and lets the display idle out.
    */
   void post_desk(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
     if (!windows_request_allowed(response, request, "desk")) return;
     const auto args = request->parse_query_string();
     const auto uuid = resolve_client_identity_from_request(request).uuid;
@@ -4212,7 +4181,7 @@ namespace nvhttp {
       options.direct = num("direct", 0) != 0;
       const auto desk = app_desk::open(uuid, num("w", 0), num("h", 0), num("fps", 60), num("dpi", 96), options);
       if (!desk.valid) {
-        write_json(response, {{"status", false}, {"error", "the desk display could not be created"}}, SimpleWeb::StatusCode::server_error_service_unavailable);
+        write_json(response, {{"status", false}, {"error", "the desk display could not be created"}}, 503);
         return;
       }
       auto out = desk_json(desk);
@@ -4243,7 +4212,7 @@ namespace nvhttp {
       BOOST_LOG(info) << "Desk trace: client order " << get_arg(args, "hwnds", "") << (get_arg(args, "focus", "0") == "1" ? " +focus" : "")
                       << " (foreground " << app_desk::describe_window(app_desk::foreground_window()) << ')';
       const bool ok = app_desk::order(uuid, top_first, get_arg(args, "focus", "0") == "1");
-      write_json(response, {{"status", ok}}, ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_not_found);
+      write_json(response, {{"status", ok}}, ok ? 200 : 404);
       return;
     }
     if (op == "pin") {
@@ -4259,13 +4228,13 @@ namespace nvhttp {
         if (auto h = parse_window_handle(item)) front.push_back(h);
       }
       const bool ok = app_desk::pin(uuid, front, back);
-      write_json(response, {{"status", ok}}, ok ? SimpleWeb::StatusCode::success_ok : SimpleWeb::StatusCode::client_error_not_found);
+      write_json(response, {{"status", ok}}, ok ? 200 : 404);
       return;
     }
     if (op == "get") {
       const auto desk = app_desk::get(uuid);
       if (!desk) {
-        write_json(response, {{"status", false}}, SimpleWeb::StatusCode::client_error_not_found);
+        write_json(response, {{"status", false}}, 404);
         return;
       }
       auto out = desk_json(*desk);
@@ -4273,7 +4242,7 @@ namespace nvhttp {
       write_json(response, out);
       return;
     }
-    write_json(response, {{"status", false}, {"error", "op must be open, resize, close or get"}}, SimpleWeb::StatusCode::client_error_bad_request);
+    write_json(response, {{"status", false}, {"error", "op must be open, resize, close or get"}}, 400);
   }
 
   /**
@@ -4319,7 +4288,7 @@ namespace nvhttp {
       std::this_thread::sleep_for(std::chrono::milliseconds(layout.windows.empty() ? 40 : 4));
     }
     if (!layout.valid) {
-      write_json(response, {{"gone", true}}, SimpleWeb::StatusCode::client_error_not_found);
+      write_json(response, {{"gone", true}}, 404);
       return;
     }
     nlohmann::json out {
@@ -4380,9 +4349,9 @@ namespace nvhttp {
     write_json(response, out);
   }
 
-  template<class T>
-  void serverinfo(std::shared_ptr<typename SimpleWeb::ServerBase<T>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<T>::Request> request) {
-    print_req<T>(request);
+  template<bool https>
+  void serverinfo(resp_https_t response, req_https_t request) {
+    print_req<https>(request);
 
     int pair_status = 0;
     bool metrics_supported = false;
@@ -4391,7 +4360,7 @@ namespace nvhttp {
     // Artemis and the Sloplight client read it from the "Permission" element to decide
     // which host features (clipboard sync, server commands) to offer.
     std::uint32_t apollo_permissions = 0;
-    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+    if constexpr (https) {
       const auto identity = resolve_client_identity_from_request(request);
       pair_status = !identity.uuid.empty();
       metrics_supported = hardware_metrics::advertised(hardware_metrics_access(request));
@@ -4427,7 +4396,7 @@ namespace nvhttp {
     tree.put("root.uniqueid", http::unique_id);
     tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
     tree.put("root.HardwareMetricsVersion", metrics_supported ? 1 : 0);
-    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+    if constexpr (https) {
       if (pair_status) {
         tree.put("root.PowerActionVersion", 1);
         tree.put("root.SleepSupported", power_action::native_sleep_supported() ? 1 : 0);
@@ -4486,7 +4455,7 @@ namespace nvhttp {
 
     // Only include the MAC address for requests sent from paired clients over HTTPS.
     // For HTTP requests, use a placeholder MAC address that Moonlight knows to ignore.
-    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+    if constexpr (https) {
       tree.put("root.mac", platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address())));
     } else {
       tree.put("root.mac", "00:00:00:00:00:00");
@@ -4573,7 +4542,7 @@ namespace nvhttp {
     const auto active_session = proc::proc.active_session_guard();
     remote_role_gate_snapshot_t remote_gate;
     remote_session::caller_t caller;
-    if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+    if constexpr (https) {
       const auto identity = resolve_client_identity_from_request(request);
       remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
       caller.uuid = identity.uuid;
@@ -4615,10 +4584,10 @@ namespace nvhttp {
     std::ostringstream data;
 
     pt::write_xml(data, tree);
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Cache-Control", "no-store, no-cache, must-revalidate");
     headers.emplace("Pragma", "no-cache");
-    response->write(SimpleWeb::StatusCode::success_ok, data.str(), headers);
+    response->write(200, data.str(), headers);
     response->close_connection_after_response = true;
   }
 
@@ -4741,7 +4710,7 @@ namespace nvhttp {
   }
 
   void applist(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
 
     pt::ptree tree;
 
@@ -4749,10 +4718,10 @@ namespace nvhttp {
       std::ostringstream data;
 
       pt::write_xml(data, tree);
-      SimpleWeb::CaseInsensitiveMultimap headers;
+      http_server::headers_t headers;
       headers.emplace("Cache-Control", "no-store, no-cache, must-revalidate");
       headers.emplace("Pragma", "no-cache");
-      response->write(SimpleWeb::StatusCode::success_ok, data.str(), headers);
+      response->write(200, data.str(), headers);
       response->close_connection_after_response = true;
     });
 
@@ -4878,7 +4847,7 @@ namespace nvhttp {
     // Trace-enabled launch/resume routes correlate with a private trace ID;
     // do not emit raw request headers or query values into verbose logs.
     if (dispatch::include_request_identity_log_fields(trace_id)) {
-      print_req<SunshineHTTPS>(request);
+      print_req<true>(request);
     }
 
 #ifdef _WIN32
@@ -5884,7 +5853,7 @@ launch_session->exact_target_hold.reset();
     // Trace-enabled launch/resume routes correlate with a private trace ID;
     // do not emit raw request headers or query values into verbose logs.
     if (dispatch::include_request_identity_log_fields(trace_id)) {
-      print_req<SunshineHTTPS>(request);
+      print_req<true>(request);
     }
 
 #ifdef _WIN32
@@ -6526,7 +6495,7 @@ launch_session->exact_target_hold.reset();
   }
 
   void cancel(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
 
 #ifdef _WIN32
     // Reserve cleanup before sampling process/session state and retain it
@@ -6624,7 +6593,7 @@ launch_session->exact_target_hold.reset();
   }
 
   void appasset(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
 
     auto args = request->parse_query_string();
     const auto appid = get_arg(args, "appid", "0");
@@ -6650,14 +6619,14 @@ launch_session->exact_target_hold.reset();
     if (!image) {
       image = proc::read_validated_app_image(DEFAULT_APP_IMAGE_PATH);
     }
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "image/png");
-    response->write(SimpleWeb::StatusCode::success_ok, image.value_or(std::string {}), headers);
+    response->write(200, image.value_or(std::string {}), headers);
     response->close_connection_after_response = true;
   }
 
   void setBitrate(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
 
     pt::ptree tree;
     auto g = util::fail_guard([&]() {
@@ -6715,15 +6684,15 @@ launch_session->exact_target_hold.reset();
   }
 
   void getAbrCapabilities(resp_https_t response, req_https_t request) {
-    print_req<SunshineHTTPS>(request);
+    print_req<true>(request);
 
     // Server-side adaptive bitrate decisioning is not implemented. Reporting it unsupported makes
     // Foundation-compatible clients (e.g. Moonlight V+) drive their own local ABR controller, which
     // applies decisions through the runtime /bitrate endpoint above.
     const std::string body = R"({"supported":false,"version":1,"features":["runtime_bitrate"]})";
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json");
-    response->write(SimpleWeb::StatusCode::success_ok, body, headers);
+    response->write(200, body, headers);
     response->close_connection_after_response = true;
   }
 
@@ -6735,11 +6704,11 @@ launch_session->exact_target_hold.reset();
   void sendPyroWaveProbeChunk(const std::shared_ptr<pyrowave_probe_state_t> &state) {
     static const std::string chunk(1024U * 1024U, '\x5a');
     const auto bytes = std::min(state->remaining, chunk.size());
-    state->response->write(chunk.data(), static_cast<std::streamsize>(bytes));
+    state->response->write(chunk.data(), bytes);
     state->remaining -= bytes;
     if (state->remaining > 0) {
-      state->response->send([state](const auto &error) {
-        if (!error) sendPyroWaveProbeChunk(state);
+      state->response->send([state](bool sent) {
+        if (sent) sendPyroWaveProbeChunk(state);
       });
     }
     // The response destructor sends the final buffered chunk.
@@ -6750,7 +6719,7 @@ launch_session->exact_target_hold.reset();
     // connection. The client measures actual host-to-client transfer time.
     const auto identity = resolve_client_identity_from_request(request);
     if (identity.uuid.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_forbidden, "Paired client required");
+      response->write(403, "Paired client required");
       response->close_connection_after_response = true;
       return;
     }
@@ -6764,25 +6733,25 @@ launch_session->exact_target_hold.reset();
         quota = {now, 0};
       }
       if (quota.second >= 8) {
-        response->write(SimpleWeb::StatusCode::client_error_too_many_requests, "Probe rate limit reached");
+        response->write(429, "Probe rate limit reached");
         response->close_connection_after_response = true;
         return;
       }
       ++quota.second;
     }
     constexpr std::size_t probe_bytes = 32U * 1024U * 1024U;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/octet-stream");
     headers.emplace("Cache-Control", "no-store");
     headers.emplace("Content-Length", std::to_string(probe_bytes));
-    response->write(SimpleWeb::StatusCode::success_ok, headers);
+    response->write(200, headers);
     response->close_connection_after_response = true;
     sendPyroWaveProbeChunk(std::make_shared<pyrowave_probe_state_t>(pyrowave_probe_state_t {response, probe_bytes}));
   }
 
   void getPyroWaveUdpProbe(resp_https_t response, req_https_t request) {
     if (resolve_client_identity_from_request(request).uuid.empty()) {
-      response->write(SimpleWeb::StatusCode::client_error_forbidden, "Paired client required");
+      response->write(403, "Paired client required");
       return;
     }
     auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
@@ -6790,7 +6759,7 @@ launch_session->exact_target_hold.reset();
     static std::mutex probe_mutex;
     std::unique_lock lock(probe_mutex, std::try_to_lock);
     if (!lock.owns_lock() || has_stream_session_activity()) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request, "Stop streaming before testing bandwidth");
+      response->write(400, "Stop streaming before testing bandwidth");
       return;
     }
     const auto args = request->parse_query_string();
@@ -6811,7 +6780,7 @@ launch_session->exact_target_hold.reset();
         token.find_first_not_of("0123456789abcdef") != std::string::npos ||
         (handshake != "0" && handshake != "1") ||
         (burst && (fps < 10 || fps > 500 || pace_kbps < kbps || pace_kbps > 9999999))) {
-      response->write(SimpleWeb::StatusCode::client_error_bad_request, "Invalid UDP probe parameters");
+      response->write(400, "Invalid UDP probe parameters");
       return;
     }
     bool announced = false;
@@ -6828,12 +6797,12 @@ launch_session->exact_target_hold.reset();
             // Connection-close framing leaves the XML body unfinished until
             // the handshake and the measured transfer have both completed.
             response->close_connection_after_response = true;
-            SimpleWeb::CaseInsensitiveMultimap headers;
+            http_server::headers_t headers;
             headers.emplace("Content-Type", "application/xml");
             headers.emplace("Cache-Control", "no-store");
             headers.emplace("Connection", "close");
             headers.emplace("X-PyroWave-Udp-Port", std::to_string(udp_port));
-            response->write(SimpleWeb::StatusCode::success_ok, headers);
+            response->write(200, headers);
             response->send();
             announced = true;
           }) : std::function<void(unsigned short)> {},
@@ -6852,7 +6821,7 @@ launch_session->exact_target_hold.reset();
                       << (result.last_send_error ? ", last send error " + std::to_string(result.last_send_error) : std::string());
       std::ostringstream body;
       pt::write_xml(body, tree);
-      if (announced) *response << body.str();
+      if (announced) response->write(body.str().data(), body.str().size());
       else response->write(body.str());
     }
     catch (const std::exception &error) {
@@ -6863,9 +6832,9 @@ launch_session->exact_target_hold.reset();
         tree.put("root.<xmlattr>.status_message", error.what());
         std::ostringstream body;
         pt::write_xml(body, tree);
-        *response << body.str();
+        response->write(body.str().data(), body.str().size());
       }
-      else response->write(SimpleWeb::StatusCode::server_error_internal_server_error, "UDP probe failed");
+      else response->write(500, "UDP probe failed");
     }
   }
 
@@ -6919,8 +6888,8 @@ launch_session->exact_target_hold.reset();
     // launch will store it in host_audio
     bool host_audio {};
 
-    https_server_t https_server {config::nvhttp.cert, config::nvhttp.pkey};
-    http_server_t http_server;
+    http_server::server_t https_server;
+    http_server::server_t http_server;
     thread_pool_util::ThreadPool blocking_route_pool;
     blocking_route_pool.start(1);
     // Discovery routes are observation-only, so they must not queue behind the mutating
@@ -6939,8 +6908,10 @@ launch_session->exact_target_hold.reset();
     metrics_route_pool.start(1);
     auto metrics_busy = std::make_shared<std::atomic_bool>(false);
 
-    // Verify certificates after establishing connection
-    https_server.verify = [add_cert](req_https_t req, SSL *ssl, pending_peer_factory_t pending_peer) {
+    https_server.admit = [add_cert](const resp_https_t &resp, const req_https_t &req) {
+      if (req->get_connection_context()) {
+        return true;
+      }
       // The component owns certificate-chain verification, exact pairing
       // resolution, transport authority and live revocation. The HTTP layer
       // supplies the locked current registry and drains the pairing queue.
@@ -6952,29 +6923,22 @@ launch_session->exact_target_hold.reset();
           BOOST_LOG(verbose) << "Added pending client certificate.";
           cert_chain.add(std::move(cert));
         }
-        result = tls_client_identities.authenticate(req, ssl, cert_chain, client_record_views(client_root), std::move(pending_peer));
+        result = tls_client_identities.authenticate(req, cert_chain, client_record_views(client_root));
       }
-      if (!result.identity) {
-        BOOST_LOG(warning) << "SSL Verification error :: " << result.error;
-        return 0;
+      if (result.identity) {
+        BOOST_LOG(verbose) << "Authenticated an enabled paired TLS client.";
+        return true;
       }
-      BOOST_LOG(verbose) << "Authenticated an enabled paired TLS client.";
-      return 1;
-    };
-
-    https_server.on_verify_failed = [](resp_https_t resp, req_https_t req) {
+      BOOST_LOG(warning) << "SSL Verification error :: " << result.error;
       pt::ptree tree;
-      auto g = util::fail_guard([&]() {
-        std::ostringstream data;
-
-        pt::write_xml(data, tree);
-        resp->write(data.str());
-        resp->close_connection_after_response = true;
-      });
-
       tree.put("root.<xmlattr>.status_code"s, 401);
       tree.put("root.<xmlattr>.query"s, req->path);
       tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      resp->write(data.str());
+      resp->close_connection_after_response = true;
+      return false;
     };
 
     auto run_on_blocking_pool = [](thread_pool_util::ThreadPool &pool, auto task) {
@@ -7047,11 +7011,11 @@ launch_session->exact_target_hold.reset();
       run_on_blocking_pool(discovery_route_pool, std::move(task));
     };
 
-    https_server.default_resource["GET"] = not_found<SunshineHTTPS>;
-    https_server.default_resource["POST"] = not_found<SunshineHTTPS>;
+    https_server.default_resource["GET"] = not_found<true>;
+    https_server.default_resource["POST"] = not_found<true>;
     https_server.resource["^/serverinfo$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
       run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
-        serverinfo<SunshineHTTPS>(std::move(resp), std::move(req));
+        serverinfo<true>(std::move(resp), std::move(req));
       });
     };
     https_server.resource["^/api/hardware-metrics$"]["GET"] =
@@ -7077,13 +7041,13 @@ launch_session->exact_target_hold.reset();
         });
       };
     https_server.resource["^/pair/?$"]["GET"] = [&add_cert](auto resp, auto req) {
-      pair<SunshineHTTPS>(add_cert, resp, req);
+      pair<true>(add_cert, resp, req);
     };
     https_server.resource["^/pair/?$"]["POST"] = [&add_cert](auto resp, auto req) {
-      pair<SunshineHTTPS>(add_cert, resp, req);
+      pair<true>(add_cert, resp, req);
     };
-    https_server.resource["^/unpair/?$"]["GET"] = unpair<SunshineHTTPS>;
-    https_server.resource["^/unpair/?$"]["POST"] = unpair<SunshineHTTPS>;
+    https_server.resource["^/unpair/?$"]["GET"] = unpair<true>;
+    https_server.resource["^/unpair/?$"]["POST"] = unpair<true>;
     https_server.resource["^/applist$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
       run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
         applist(std::move(resp), std::move(req));
@@ -7232,55 +7196,32 @@ launch_session->exact_target_hold.reset();
       });
     };
 
-    https_server.config.reuse_address = true;
-    // Clipboard images; TLS client identity is verified before a body is read
-    https_server.config.max_request_streambuf_size = clipboard_formats_max_bytes + 1024U * 1024U;
-    https_server.config.address = net::get_bind_address(address_family);
-    https_server.config.port = port_https;
-
-    http_server.default_resource["GET"] = not_found<SimpleWeb::HTTP>;
-    http_server.default_resource["POST"] = not_found<SimpleWeb::HTTP>;
+    http_server.default_resource["GET"] = not_found<false>;
+    http_server.default_resource["POST"] = not_found<false>;
     http_server.resource["^/serverinfo$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
       run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
-        serverinfo<SimpleWeb::HTTP>(std::move(resp), std::move(req));
+        serverinfo<false>(std::move(resp), std::move(req));
       });
     };
     http_server.resource["^/pair/?$"]["GET"] = [&add_cert](auto resp, auto req) {
-      pair<SimpleWeb::HTTP>(add_cert, resp, req);
+      pair<false>(add_cert, resp, req);
     };
     http_server.resource["^/pair/?$"]["POST"] = [&add_cert](auto resp, auto req) {
-      pair<SimpleWeb::HTTP>(add_cert, resp, req);
+      pair<false>(add_cert, resp, req);
     };
-    http_server.resource["^/unpair/?$"]["GET"] = unpair<SimpleWeb::HTTP>;
-    http_server.resource["^/unpair/?$"]["POST"] = unpair<SimpleWeb::HTTP>;
+    http_server.resource["^/unpair/?$"]["GET"] = unpair<false>;
+    http_server.resource["^/unpair/?$"]["POST"] = unpair<false>;
 
-    http_server.config.reuse_address = true;
-    http_server.config.max_request_streambuf_size = 256U * 1024U;
-    http_server.config.address = net::get_bind_address(address_family);
-    http_server.config.port = port_http;
-
-    auto accept_and_run = [&](auto *http_server) {
-      try {
-        std::string name = "nvhttp::" + std::to_string(http_server->config.port);
-        platf::set_thread_name(name);
-        http_server->start();
-      } catch (boost::system::system_error &err) {
-        // It's possible the exception gets thrown after calling http_server->stop() from a different thread
-        if (shutdown_event->peek()) {
-          return;
-        }
-
-        BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_https << ", "sv << port_https << "]: "sv << err.what();
-        shutdown_event->raise(true);
-        return;
-      }
-    };
+    const auto bind_address = net::get_bind_address(address_family);
+    if (!https_server.start(bind_address, port_https, clipboard_formats_max_bytes + 1024U * 1024U, cert.c_str(), pkey.c_str(), true) ||
+        !http_server.start(bind_address, port_http, 256U * 1024U)) {
+      BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_http << ", "sv << port_https << ']';
+      shutdown_event->raise(true);
+    }
 #ifdef _WIN32
     platf::hotkey::start_end_stream_hotkey();
     auto stop_hotkey = util::fail_guard([] { platf::hotkey::stop_end_stream_hotkey(); });
 #endif
-    std::thread ssl {accept_and_run, &https_server};
-    std::thread tcp {accept_and_run, &http_server};
     std::jthread pairing_expiry_worker([](std::stop_token stop_token) {
       platf::set_thread_name("pair_expiry");
       while (!stop_token.stop_requested()) {
@@ -7318,9 +7259,6 @@ launch_session->exact_target_hold.reset();
 
     https_server.stop();
     http_server.stop();
-
-    ssl.join();
-    tcp.join();
     blocking_route_pool.stop();
     blocking_route_pool.join();
     discovery_route_pool.stop();

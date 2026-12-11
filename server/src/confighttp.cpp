@@ -28,12 +28,9 @@
 
 // lib includes
 #include <boost/algorithm/string.hpp>
-#include <boost/asio/ssl/context.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <nlohmann/json.hpp>
-#include <Simple-Web-Server/crypto.hpp>
-#include <Simple-Web-Server/server_https.hpp>
 
 #ifdef _WIN32
   #include "platform/windows/misc.h"
@@ -51,7 +48,6 @@
 #include "globals.h"
 #include "http_auth.h"
 #include "httpcommon.h"
-#include "https_listener_diagnostics.h"
 #include "platform/common.h"
 #ifdef _WIN32
   #include "src/platform/windows/image_convert.h"
@@ -261,7 +257,6 @@ namespace confighttp {
     return false;
   }
   namespace fs = std::filesystem;
-  using enum confighttp::StatusCode;
 
   static std::optional<proc::ctx_t> resolve_cover_app_for_uuid(const std::string &uuid) {
     if (uuid.empty()) return std::nullopt;
@@ -295,19 +290,19 @@ namespace confighttp {
   }
 
   struct configured_cover_reply_t {
-    SimpleWeb::StatusCode code;
+    int code;
     std::string body;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
   };
 
   // Authentication and UUID syntax checks stay at the route boundary. This
   // operation owns the response/cache decision for one copied runtime app.
   static configured_cover_reply_t configured_cover_reply(const std::string &uuid, const std::string &expected_version) {
-    configured_cover_reply_t reply {SimpleWeb::StatusCode::client_error_not_found, {}, {
+    configured_cover_reply_t reply {404, {}, {
       {"Cache-Control", "private, no-store"},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"}}};
-    const auto fail = [&](SimpleWeb::StatusCode code, const std::string &message) {
+    const auto fail = [&](int code, const std::string &message) {
       reply.code = code;
       reply.headers.emplace("Content-Type", "application/json");
       reply.body = nlohmann::json {{"status_code", code}, {"error", message}}.dump();
@@ -315,31 +310,27 @@ namespace confighttp {
     };
     try {
       const auto app = resolve_cover_app_for_uuid(uuid);
-      if (!app) return fail(SimpleWeb::StatusCode::client_error_not_found, "Configured cover unavailable. Moonlight may use its default image.");
+      if (!app) return fail(404, "Configured cover unavailable. Moonlight may use its default image.");
       const auto version = proc::configured_app_image_version(*app);
       if (!expected_version.empty() && expected_version != version) {
-        return fail(SimpleWeb::StatusCode::client_error_conflict, "Cover changed. Refresh the application list and try again.");
+        return fail(409, "Cover changed. Refresh the application list and try again.");
       }
       const auto image = proc::read_configured_app_image(app->image_path);
-      if (!image) return fail(SimpleWeb::StatusCode::client_error_not_found, "Configured cover unavailable. Moonlight may use its default image. Use a readable PNG file no larger than 16 MiB.");
+      if (!image) return fail(404, "Configured cover unavailable. Moonlight may use its default image. Use a readable PNG file no larger than 16 MiB.");
       if (proc::configured_app_image_version(*app) != version) {
-        return fail(SimpleWeb::StatusCode::client_error_conflict, "Cover changed. Refresh the application list and try again.");
+        return fail(409, "Cover changed. Refresh the application list and try again.");
       }
-      reply.code = SimpleWeb::StatusCode::success_ok;
+      reply.code = 200;
       reply.body = *image;
       reply.headers.emplace("Content-Type", "image/png");
       return reply;
     } catch (const std::exception &e) {
       BOOST_LOG(warning) << "Configured cover read failed: " << e.what();
-      return fail(SimpleWeb::StatusCode::client_error_not_found, "Configured cover unavailable. Moonlight may use its default image.");
+      return fail(404, "Configured cover unavailable. Moonlight may use its default image.");
     }
   }
 
-  using https_server_t = SimpleWeb::Server<SimpleWeb::HTTPS>;
-
-  using args_t = SimpleWeb::CaseInsensitiveMultimap;
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
+  using args_t = http_server::headers_t;
 
   namespace {
     using token_route_methods_t = std::map<std::string, std::set<std::string, std::less<>>, std::less<>>;
@@ -522,13 +513,13 @@ namespace confighttp {
 
 #ifdef _WIN32
   // RTSS status endpoint (Windows-only)
-  void getRtssStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getLosslessScalingStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void downloadSupportLogs(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getCrashDumpStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postCrashDumpDismiss(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getCrashBundleManifest(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void downloadCrashBundle(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
+  void getRtssStatus(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void getLosslessScalingStatus(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void downloadSupportLogs(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void getCrashDumpStatus(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void postCrashDumpDismiss(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void getCrashBundleManifest(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
+  void downloadCrashBundle(std::shared_ptr<http_server::response_t> response, std::shared_ptr<http_server::request_t> request);
   // Display helper: export current OS state as golden restore snapshot
   void postExportGoldenDisplay(resp_https_t response, req_https_t request);
   // Helper log readers (Windows-only)
@@ -584,7 +575,7 @@ namespace confighttp {
    * @brief Helper to add CORS headers for API responses.
    * @param headers The headers to add CORS to.
    */
-  void add_cors_headers(SimpleWeb::CaseInsensitiveMultimap &headers) {
+  void add_cors_headers(http_server::headers_t &headers) {
     headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
     headers.emplace("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
     headers.emplace("Access-Control-Allow-Headers", "Content-Type, Authorization");
@@ -596,13 +587,13 @@ namespace confighttp {
    * @param output_tree The JSON tree to send.
    */
   void send_response(resp_https_t response, const nlohmann::json &output_tree, std::string_view cache_control) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     if (!cache_control.empty()) {
       headers.emplace("Cache-Control", cache_control);
     }
     add_cors_headers(headers);
-    response->write(success_ok, output_tree.dump(), headers);
+    response->write(200, output_tree.dump(), headers);
   }
 
   void send_response(resp_https_t response, const nlohmann::json &output_tree) {
@@ -810,7 +801,7 @@ namespace confighttp {
    * @param api_response The APIResponse containing the structured response data.
    */
   void write_api_response(resp_https_t response, const APIResponse &api_response) {
-    SimpleWeb::CaseInsensitiveMultimap headers = api_response.headers;
+    http_server::headers_t headers = api_response.headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
@@ -827,14 +818,14 @@ namespace confighttp {
     auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
     BOOST_LOG(info) << "Configuration API: ["sv << address << "] -- not authorized"sv;
 
-    constexpr auto code = client_error_unauthorized;
+    constexpr auto code = 401;
 
     nlohmann::json tree;
     tree["status_code"] = code;
     tree["status"] = false;
     tree["error"] = "Unauthorized";
 
-    const SimpleWeb::CaseInsensitiveMultimap headers {
+    const http_server::headers_t headers {
       {"Content-Type", "application/json"},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"},
@@ -853,12 +844,12 @@ namespace confighttp {
   void send_redirect(resp_https_t response, req_https_t request, const char *path) {
     auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
     BOOST_LOG(info) << "Configuration API: ["sv << address << "] -- not authorized"sv;
-    const SimpleWeb::CaseInsensitiveMultimap headers {
+    const http_server::headers_t headers {
       {"Location", path},
       {"X-Frame-Options", "DENY"},
       {"Content-Security-Policy", "frame-ancestors 'none';"}
     };
-    response->write(redirection_temporary_redirect, headers);
+    response->write(307, headers);
   }
 
   /**
@@ -889,7 +880,7 @@ namespace confighttp {
    */
   bool authenticate(resp_https_t response, req_https_t request) {
     if (auto result = check_auth(request); !result.ok) {
-      if (result.code == StatusCode::redirection_temporary_redirect) {
+      if (result.code == 307) {
         response->write(result.code, result.headers);
       } else if (!result.body.empty()) {
         response->write(result.code, result.body, result.headers);
@@ -1114,13 +1105,13 @@ namespace confighttp {
    * @param error_message The error message to include in the response.
    */
   void not_found(resp_https_t response, [[maybe_unused]] req_https_t request, const std::string &error_message = "Not Found") {
-    constexpr auto code = client_error_not_found;
+    constexpr auto code = 404;
 
     nlohmann::json tree;
     tree["status_code"] = code;
     tree["error"] = error_message;
 
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
     headers.emplace("X-Frame-Options", "DENY");
@@ -1136,13 +1127,13 @@ namespace confighttp {
    * @param error_message The error message to include in the response.
    */
   void bad_request(resp_https_t response, [[maybe_unused]] req_https_t request, const std::string &error_message = "Bad Request") {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     add_cors_headers(headers);
     nlohmann::json error = {{"error", error_message}};
-    response->write(client_error_bad_request, error.dump(), headers);
+    response->write(400, error.dump(), headers);
   }
 
   struct csrf_token_t {
@@ -1242,33 +1233,33 @@ namespace confighttp {
   }
 
   void service_unavailable(resp_https_t response, const std::string &error_message) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     add_cors_headers(headers);
     nlohmann::json error = {{"error", error_message}};
-    response->write(SimpleWeb::StatusCode::server_error_service_unavailable, error.dump(), headers);
+    response->write(503, error.dump(), headers);
   }
 
   void conflict(resp_https_t response, const std::string &error_message) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     add_cors_headers(headers);
     nlohmann::json error = {{"error", error_message}};
-    response->write(SimpleWeb::StatusCode::client_error_conflict, error.dump(), headers);
+    response->write(409, error.dump(), headers);
   }
 
   void gateway_timeout(resp_https_t response, const std::string &error_message) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
     add_cors_headers(headers);
     nlohmann::json error = {{"error", error_message}};
-    response->write(SimpleWeb::StatusCode::server_error_gateway_timeout, error.dump(), headers);
+    response->write(504, error.dump(), headers);
   }
 
   /**
@@ -1332,8 +1323,8 @@ namespace confighttp {
   // Consolidated redirect helper: use the const char* variant below.
 
   namespace {
-    SimpleWeb::CaseInsensitiveMultimap web_headers(std::string_view content_type, bool cache_immutable) {
-      SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t web_headers(std::string_view content_type, bool cache_immutable) {
+      http_server::headers_t headers;
       headers.emplace("Content-Type", std::string {content_type});
       headers.emplace("Cache-Control", cache_immutable ? "public, max-age=31536000, immutable" : "no-cache");
       headers.emplace("Content-Security-Policy",
@@ -1365,7 +1356,7 @@ namespace confighttp {
       }
 
       const bool cache_immutable = extension == "css" || extension == "js" || extension == "woff2";
-      response->write(success_ok, file->data, web_headers(mime_type->second, cache_immutable));
+      response->write(200, file->data, web_headers(mime_type->second, cache_immutable));
     }
   }  // namespace
 
@@ -1633,7 +1624,7 @@ namespace confighttp {
     const auto query = request->parse_query_string();
     const auto version = query.find("v");
     auto reply = configured_cover_reply(uuid, version == query.end() ? "" : version->second);
-    if (reply.code != SimpleWeb::StatusCode::success_ok) {
+    if (reply.code != 200) {
       reply.headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
     }
     response->write(reply.code, reply.body, reply.headers);
@@ -3167,12 +3158,12 @@ namespace confighttp {
         return;
       }
 
-      SimpleWeb::CaseInsensitiveMultimap headers;
+      http_server::headers_t headers;
       headers.emplace("Content-Type", "image/png");
       headers.emplace("X-Frame-Options", "DENY");
       headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
 
-      response->write(SimpleWeb::StatusCode::success_ok, *image, headers);
+      response->write(200, *image, headers);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "GetCover: "sv << e.what();
       bad_request(response, request, e.what());
@@ -3384,13 +3375,13 @@ namespace confighttp {
         bad_request(response, request, "No retained log files are available");
         return;
       }
-      SimpleWeb::CaseInsensitiveMultimap headers;
+      http_server::headers_t headers;
       headers.emplace("Content-Type", "application/zip");
       headers.emplace("Content-Disposition", "attachment; filename=\"vibeshine_logs.zip\"");
       headers.emplace("Cache-Control", "no-store");
       headers.emplace("X-Frame-Options", "DENY");
       headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-      response->write(success_ok, log_export::build_zip_from_entries(entries), headers);
+      response->write(200, log_export::build_zip_from_entries(entries), headers);
     } catch (const std::exception &e) {
       bad_request(response, request, e.what());
     }
@@ -3475,11 +3466,11 @@ namespace confighttp {
       }
     }
 
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "text/plain");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    response->write(success_ok, content, headers);
+    response->write(200, content, headers);
   }
 
 #ifdef _WIN32
@@ -4772,7 +4763,7 @@ namespace confighttp {
       std::string_view line(data, size * count);
       // curl reports the headers of every response it reads, including 100 Continue
       if (line.starts_with("HTTP/")) {
-        static_cast<SimpleWeb::CaseInsensitiveMultimap *>(out)->clear();
+        static_cast<http_server::headers_t *>(out)->clear();
         return size * count;
       }
       const auto colon = line.find(':');
@@ -4784,7 +4775,7 @@ namespace confighttp {
       boost::algorithm::trim(value);
       static const std::set<std::string, std::less<>> dropped {"connection", "content-length", "set-cookie", "transfer-encoding", "keep-alive"};
       if (!dropped.contains(boost::algorithm::to_lower_copy(name))) {
-        static_cast<SimpleWeb::CaseInsensitiveMultimap *>(out)->emplace(std::move(name), std::move(value));
+        static_cast<http_server::headers_t *>(out)->emplace(std::move(name), std::move(value));
       }
       return size * count;
     }
@@ -4801,7 +4792,7 @@ namespace confighttp {
     }
   }  // namespace
 
-  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const SimpleWeb::CaseInsensitiveMultimap &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name) {
+  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name) {
     relayed_response_t out;
     CURL *curl = curl_easy_init();
     if (!curl) {
@@ -4861,14 +4852,7 @@ namespace confighttp {
     auto port_https = net::map_port(PORT_HTTPS);
     auto address_family = net::af_from_enum_string(config::sunshine.address_family);
 
-    https_server_t server(config::nvhttp.cert, config::nvhttp.pkey);
-    configure_https_listener_diagnostics(server, [](std::string_view message) {
-      BOOST_LOG(warning) << message;
-    });
-    // Bound unauthenticated header and body buffering before route dispatch.
-    // Configuration payloads may include base64 artwork, so keep a generous
-    // ceiling while preventing request-driven memory exhaustion.
-    server.config.max_request_streambuf_size = 16U * 1024U * 1024U;
+    http_server::server_t server;
     server.default_resource["DELETE"] = [](resp_https_t response, req_https_t request) {
       bad_request(response, request);
     };
@@ -5031,29 +5015,19 @@ namespace confighttp {
     register_api_route("^/api/auth/status$", "GET", authStatus);
     register_api_route("^/api/auth/sessions$", "GET", listSessions);
     register_api_route("^/api/auth/sessions/([A-Fa-f0-9]+)$", "DELETE", revokeSession);
-    server.config.reuse_address = true;
-    server.config.address = net::get_bind_address(address_family);
-    server.config.port = port_https;
-
-    auto accept_and_run = [&](auto *server) {
-      try {
-        platf::set_thread_name("confighttp::tcp");
-        server->start([](unsigned short) {
-          BOOST_LOG(info) << "Configuration UI available at ["sv << get_web_ui_url() << "]";
-        });
-      } catch (boost::system::system_error &err) {
-        // It's possible the exception gets thrown after calling server->stop() from a different thread
-        if (shutdown_event->peek()) {
-          return;
-        }
-        BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << "]: "sv << err.what();
-        shutdown_event->raise(true);
-        return;
-      }
-    };
     api_token_manager.load_api_tokens();
     session_token_manager.load_session_tokens();
-    std::thread tcp {accept_and_run, &server};
+    const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
+    const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
+    // Bound unauthenticated body buffering before route dispatch. Configuration
+    // payloads may include base64 artwork, so keep a generous ceiling while
+    // preventing request-driven memory exhaustion.
+    if (server.start(net::get_bind_address(address_family), port_https, 16U * 1024U * 1024U, cert.c_str(), pkey.c_str())) {
+      BOOST_LOG(info) << "Configuration UI available at ["sv << get_web_ui_url() << "]";
+    } else {
+      BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << ']';
+      shutdown_event->raise(true);
+    }
 
     // Start a background task to clean up expired session tokens every hour
     std::jthread cleanup_thread([shutdown_event]() {
@@ -5068,8 +5042,6 @@ namespace confighttp {
     shutdown_event->view();
 
     server.stop();
-
-    tcp.join();
     blocking_route_pool.stop();
     metadata_route_pool.stop();
     blocking_route_pool.join();
@@ -5116,12 +5088,12 @@ namespace confighttp {
     const auto admission = login_attempts.consume(remote_address);
     if (!admission.allowed) {
       nlohmann::json body {{"status", false}, {"error", "Too many login attempts"}};
-      SimpleWeb::CaseInsensitiveMultimap headers {
+      http_server::headers_t headers {
         {"Content-Type", "application/json"},
         {"Retry-After", std::to_string(admission.retry_after.count())},
       };
       add_cors_headers(headers);
-      response->write(SimpleWeb::StatusCode::client_error_too_many_requests, body.dump(), headers);
+      response->write(429, body.dump(), headers);
       return;
     }
 
@@ -5151,7 +5123,7 @@ namespace confighttp {
         user_agent = ua->second;
       }
       APIResponse api_response = session_token_api.login(username, password, redirect_url, remember_me, user_agent, remote_address);
-      if (api_response.status_code == StatusCode::success_ok) {
+      if (api_response.status_code == 200) {
         login_attempts.reset(remote_address);
       }
       write_api_response(response, api_response);
@@ -5277,7 +5249,7 @@ namespace confighttp {
     }
 
     APIResponse api_response = session_token_api.revoke_session_by_hash(session_hash);
-    if (api_response.status_code == StatusCode::success_ok && is_current) {
+    if (api_response.status_code == 200 && is_current) {
       std::string clear_cookie = std::string(session_cookie_name) + "=; Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0";
       std::string clear_refresh_cookie = std::string(refresh_cookie_name) + "=; Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0";
       api_response.headers.emplace("Set-Cookie", std::move(clear_cookie));
@@ -5339,9 +5311,9 @@ namespace confighttp {
     tree["login_required"] = login_required;
     tree["authenticated"] = authenticated;
 
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
     add_cors_headers(headers);
-    response->write(SimpleWeb::StatusCode::success_ok, tree.dump(), headers);
+    response->write(200, tree.dump(), headers);
   }
 }  // namespace confighttp

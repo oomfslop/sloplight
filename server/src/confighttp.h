@@ -24,11 +24,8 @@
 #include "http_auth.h"
 #include "thread_safe.h"
 
-#include <Simple-Web-Server/server_https.hpp>
 
 namespace confighttp {
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
 
   constexpr auto PORT_HTTPS = policy::https_port_offset;
   std::string get_web_ui_url(std::string_view path = {});
@@ -36,7 +33,7 @@ namespace confighttp {
 
   struct relayed_response_t {
     int status = 502;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     std::string body;
   };
 
@@ -46,7 +43,7 @@ namespace confighttp {
    * @param path_and_query Path on the web UI server, with its query string.
    * @param client_uuid Paired client the request comes from (one session per client).
    */
-  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const SimpleWeb::CaseInsensitiveMultimap &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name);
+  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name);
 
   // Token scopes for API tokens used by clients.
   using TokenScope = policy::TokenScope;

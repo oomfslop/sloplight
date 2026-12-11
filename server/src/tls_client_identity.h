@@ -6,7 +6,8 @@
 
 #include "crypto.h"
 #include "http_pairing_policy.h"
-#include "nvhttp_server.h"
+#include "http_server.h"
+#include "nvhttp_pending_peer.h"
 
 #include <atomic>
 #include <memory>
@@ -19,7 +20,7 @@
 
 namespace nvhttp::tls_identity {
 
-  using request_t = std::shared_ptr<SimpleWeb::ServerBase<SunshineHTTPS>::Request>;
+  using request_t = std::shared_ptr<http_server::request_t>;
 
   struct client_record_view_t {
     std::string_view uuid;
@@ -62,17 +63,8 @@ namespace nvhttp::tls_identity {
   public:
     authentication_result_t authenticate(
       const request_t &request,
-      SSL *ssl,
       crypto::cert_chain_t &chain,
-      std::span<const client_record_view_t> clients,
-      pending_peer_factory_t pending_peer = {}
-    );
-    authentication_result_t authenticate_certificate(
-      const request_t &request,
-      crypto::x509_t &certificate,
-      crypto::cert_chain_t &chain,
-      std::span<const client_record_view_t> clients,
-      pending_peer_factory_t pending_peer = {}
+      std::span<const client_record_view_t> clients
     );
     std::optional<identity_t> resolve(const request_t &request, std::span<const client_record_view_t> clients);
     pending_peer_factory_t pending_peer(const request_t &request);
@@ -85,14 +77,12 @@ namespace nvhttp::tls_identity {
       const identity_t identity;
       const std::string certificate;
       const std::string certificate_identity;
-      const pending_peer_factory_t pending_peer;
       std::atomic_bool authorized {true};
 
-      authority_t(identity_t value, std::string_view pem, std::string_view der, pending_peer_factory_t peer):
+      authority_t(identity_t value, std::string_view pem, std::string_view der):
           identity(std::move(value)),
           certificate(pem),
-          certificate_identity(der),
-          pending_peer(std::move(peer)) {}
+          certificate_identity(der) {}
     };
 
     std::mutex mutex;

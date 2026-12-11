@@ -1,5 +1,6 @@
 use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::time::Duration;
 use std::{panic, ptr, slice};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
@@ -8,6 +9,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record, error};
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
 mod discovery;
+mod http;
 mod pairing;
 mod port_mapping;
 
@@ -192,4 +194,103 @@ unsafe extern "C" fn rust_pairing_check_client_pairing_secret(
         }
         Err(error) => error.as_ptr(),
     }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn rust_http_serve(
+    address: *const c_char,
+    port: u16,
+    cert_pem: *const c_char,
+    key_pem: *const c_char,
+    client_certificates: bool,
+    max_body: usize,
+    context: *mut c_void,
+    handle: http::HandleRequest,
+    closed: http::CloseConnection,
+) -> *mut Service {
+    let tls = if cert_pem.is_null() {
+        None
+    } else {
+        match http::create_tls_acceptor(&to_str(cert_pem), &to_str(key_pem), client_certificates) {
+            Ok(tls) => Some(tls),
+            Err(e) => {
+                error!("Couldn't set up TLS for port {port}: {e}");
+                return ptr::null_mut();
+            }
+        }
+    };
+    match http::serve(
+        &to_str(address),
+        port,
+        tls,
+        max_body,
+        context,
+        handle,
+        closed,
+    ) {
+        Ok(server) => into_handle(server),
+        Err(e) => {
+            error!("Couldn't listen on port {port}: {e}");
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn rust_http_write(
+    request: *mut http::HttpRequest,
+    status: u16,
+    headers: *const http::RawHeader,
+    header_count: usize,
+    close: bool,
+    data: *const u8,
+    length: usize,
+    last: bool,
+    context: *mut c_void,
+    sent: Option<http::Done>,
+) {
+    let request = unsafe { &mut *request };
+    let headers = if header_count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(headers, header_count) }
+    };
+    let data = if length == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(data, length) }
+    };
+    request.write(
+        status,
+        headers,
+        close,
+        data,
+        last,
+        http::Callback::new(context, sent),
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_http_connected(request: *const http::HttpRequest) -> bool {
+    unsafe { &*request }.connected()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_http_watch(
+    request: *const http::HttpRequest,
+    timeout_ms: u64,
+    context: *mut c_void,
+    ended: http::Done,
+) {
+    unsafe { &*request }.watch(
+        Duration::from_millis(timeout_ms),
+        http::Callback::new(context, Some(ended)),
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_http_free(request: *mut http::HttpRequest) {
+    drop(unsafe { Box::from_raw(request) });
 }

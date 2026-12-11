@@ -38,8 +38,8 @@ std::atomic<int> native_calls{0},physical_calls{0};
 struct Response {
  bool close_connection_after_response=false;int status=0;std::string body;
  void write(const std::string&value){body=value;if(value.find("503")!=std::string::npos)status=503;}
- void write(SimpleWeb::StatusCode code,const std::string&value,const SimpleWeb::CaseInsensitiveMultimap&){status=static_cast<int>(code);body=value;}
- template<class Callback>void send(Callback complete){if(flush_endpoint)flush_endpoint();complete(SimpleWeb::error_code{});}
+ void write(int code,const std::string&value,const http_server::headers_t&){status=code;body=value;}
+ template<class Callback>void send(Callback complete){if(flush_endpoint)flush_endpoint();complete(true);}
 };
 struct Request {std::string method="POST",content;std::multimap<std::string,std::string>header;std::string token;auto parse_query_string()const{return std::multimap<std::string,std::string>{{"token",token}};}};
 using resp_https_t=std::shared_ptr<Response>;using req_https_t=std::shared_ptr<Request>;

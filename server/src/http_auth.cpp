@@ -29,8 +29,6 @@
 #include <ranges>
 #include <regex>
 #include <set>
-#include <Simple-Web-Server/crypto.hpp>
-#include <Simple-Web-Server/server_https.hpp>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1091,7 +1089,7 @@ namespace confighttp {
   APIResponse SessionTokenAPI::login(const std::string &username, const std::string &password, const std::string &redirect_url, bool remember_me, const std::string &user_agent, const std::string &remote_address) {
     if (!validate_credentials(username, password)) {
       BOOST_LOG(info) << "Configuration API: Login failed for user: " << username;
-      return create_error_response("Invalid credentials", StatusCode::client_error_unauthorized);
+      return create_error_response("Invalid credentials", 401);
     }
 
     auto issued = _session_manager.issue_session_tokens(
@@ -1183,11 +1181,11 @@ namespace confighttp {
 
   APIResponse SessionTokenAPI::validate_session(const std::string &session_token) {
     if (session_token.empty()) {
-      return create_error_response("Session token required", SimpleWeb::StatusCode::client_error_unauthorized);
+      return create_error_response("Session token required", 401);
     }
 
     if (bool is_valid = _session_manager.validate_session_token(session_token); !is_valid) {
-      return create_error_response("Invalid or expired session token", SimpleWeb::StatusCode::client_error_unauthorized);
+      return create_error_response("Invalid or expired session token", 401);
     }
 
     return create_success_response();
@@ -1195,12 +1193,12 @@ namespace confighttp {
 
   APIResponse SessionTokenAPI::refresh_session(const std::string &refresh_token, const std::string &user_agent, const std::string &remote_address) {
     if (refresh_token.empty()) {
-      return create_error_response("Refresh token required", StatusCode::client_error_unauthorized);
+      return create_error_response("Refresh token required", 401);
     }
 
     auto refreshed = _session_manager.refresh_session_tokens(refresh_token, user_agent, remote_address);
     if (!refreshed) {
-      return create_error_response("Invalid or expired refresh token", StatusCode::client_error_unauthorized);
+      return create_error_response("Invalid or expired refresh token", 401);
     }
 
     nlohmann::json response_data;
@@ -1269,10 +1267,10 @@ namespace confighttp {
 
   APIResponse SessionTokenAPI::revoke_session_by_hash(const std::string &session_hash) {
     if (session_hash.empty()) {
-      return create_error_response("Session identifier required", StatusCode::client_error_bad_request);
+      return create_error_response("Session identifier required", 400);
     }
     if (!_session_manager.revoke_session_by_hash(session_hash)) {
-      return create_error_response("Session not found", StatusCode::client_error_not_found);
+      return create_error_response("Session not found", 404);
     }
     nlohmann::json data;
     data["message"] = "Session revoked";
@@ -1296,8 +1294,8 @@ namespace confighttp {
         return boost::iequals(username, config::sunshine.username) && util::hex(crypto::hash(password + config::sunshine.salt)).to_string() == config::sunshine.password;
       };
       dependencies.bearer_valid = [](const std::string &raw, const std::string &path, const std::string &method) { return api_token_manager.authenticate_bearer(raw, path, method); };
-      dependencies.session_valid = [](const std::string &token) { return session_token_api.validate_session(token).status_code == StatusCode::success_ok; };
-      dependencies.decode_base64 = [](const std::string &encoded) { return SimpleWeb::Crypto::Base64::decode(encoded); };
+      dependencies.session_valid = [](const std::string &token) { return session_token_api.validate_session(token).status_code == 200; };
+      dependencies.decode_base64 = [](const std::string &encoded) { return crypto::base64_decode(encoded); };
       dependencies.cookie_unescape = [](const std::string &value) { return http::cookie_unescape(value); };
       dependencies.https_port = [] { return net::map_port(confighttp::PORT_HTTPS); };
       return policy::RequestAuthPolicy(std::move(dependencies));
@@ -1315,23 +1313,23 @@ namespace confighttp {
     for (auto &[key, value] : data.items()) {
       response_body[key] = value;
     }
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
-    return APIResponse(StatusCode::success_ok, response_body.dump(), headers);
+    return APIResponse(200, response_body.dump(), headers);
   }
 
-  APIResponse SessionTokenAPI::create_error_response(const std::string &error_message, StatusCode status_code) const {
+  APIResponse SessionTokenAPI::create_error_response(const std::string &error_message, int status_code) const {
     nlohmann::json response_body;
     response_body["status"] = false;
     response_body["error"] = error_message;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json");
     headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
     return APIResponse(status_code, response_body.dump(), headers);
   }
 
-  AuthResult make_auth_error(StatusCode code, const std::string &error) {
+  AuthResult make_auth_error(int code, const std::string &error) {
     return make_request_auth_policy().make_error(code, error);
 #if 0
     AuthResult result {false, code, {}, {}};
@@ -1353,7 +1351,7 @@ namespace confighttp {
   }
 
   AuthResult make_basic_auth_error(const std::string &error_message = "Unauthorized") {
-    AuthResult result = make_auth_error(StatusCode::client_error_unauthorized, error_message);
+    AuthResult result = make_auth_error(401, error_message);
     result.headers.emplace("WWW-Authenticate", "Basic realm=\"Sunshine\"");
     return result;
   }
@@ -1373,7 +1371,7 @@ namespace confighttp {
         return std::nullopt;
       }
       try {
-        std::string decoded = SimpleWeb::Crypto::Base64::decode(encoded);
+        std::string decoded = crypto::base64_decode(encoded);
         auto colon_pos = decoded.find(':');
         if (colon_pos == std::string::npos) {
           return std::nullopt;
@@ -1396,7 +1394,7 @@ namespace confighttp {
   AuthResult check_basic_auth(const std::string &raw_auth) {
     if (auto credentials = parse_basic_credentials(raw_auth);
         credentials && validate_basic_credentials(credentials->first, credentials->second)) {
-      return {true, StatusCode::success_ok, {}, {}};
+      return {true, 200, {}, {}};
     }
     return make_basic_auth_error("Unauthorized");
   }
@@ -1405,9 +1403,9 @@ namespace confighttp {
     return make_request_auth_policy().check_bearer(raw_auth, path, method);
 #if 0
     if (!api_token_manager.authenticate_bearer(raw_auth, path, method)) {
-      return make_auth_error(StatusCode::client_error_forbidden, "Forbidden: Token does not have permission for this path/method.");
+      return make_auth_error(403, "Forbidden: Token does not have permission for this path/method.");
     }
-    return {true, StatusCode::success_ok, {}, {}};
+    return {true, 200, {}, {}};
 #endif
   }
 
@@ -1415,16 +1413,16 @@ namespace confighttp {
     return make_request_auth_policy().check_session(raw_auth);
 #if 0
     if (raw_auth.rfind("Session ", 0) != 0) {
-      return make_auth_error(StatusCode::client_error_unauthorized, "Invalid session token format");
+      return make_auth_error(401, "Invalid session token format");
     }
 
     std::string token = raw_auth.substr(8);
 
-    if (APIResponse api_response = session_token_api.validate_session(token); api_response.status_code == StatusCode::success_ok) {
-      return {true, StatusCode::success_ok, {}, {}};
+    if (APIResponse api_response = session_token_api.validate_session(token); api_response.status_code == 200) {
+      return {true, 200, {}, {}};
     }
 
-    return make_auth_error(StatusCode::client_error_unauthorized, "Invalid or expired session token");
+    return make_auth_error(401, "Invalid or expired session token");
 #endif
   }
 
@@ -1467,12 +1465,12 @@ namespace confighttp {
 
     // Allow welcome page without authentication
     if (base_path == "/welcome" || base_path == "/welcome/") {
-      return {true, StatusCode::success_ok, {}, {}};
+      return {true, 200, {}, {}};
     }
 
     if (auto ip_type = net::from_address(remote_address); ip_type > http::origin_web_ui_allowed) {
       BOOST_LOG(info) << "Configuration API: ["sv << remote_address << "] -- denied"sv;
-      return make_auth_error(StatusCode::client_error_forbidden, "Forbidden");
+      return make_auth_error(403, "Forbidden");
     }
 
     // If no username configured yet, allow unauthenticated access so SPA can drive setup (except protected APIs later)
@@ -1482,19 +1480,19 @@ namespace confighttp {
     bool is_api = base_path.rfind("/api/", 0) == 0;
     bool is_auth_api = (base_path == "/api/auth/login" || base_path == "/api/auth/logout" || base_path == "/api/csrf-token");
     if (!is_api) {
-      return {true, StatusCode::success_ok, {}, {}};  // public content served; SPA handles routing and will trigger API calls
+      return {true, 200, {}, {}};  // public content served; SPA handles routing and will trigger API calls
     }
     if (is_auth_api) {
-      return {true, StatusCode::success_ok, {}, {}};  // login/logout endpoints public (logout will no-op if no token)
+      return {true, 200, {}, {}};  // login/logout endpoints public (logout will no-op if no token)
     }
 
     // From here on: /api/ (non-auth) endpoints must have credentials configured and valid session or bearer token
     if (!credentials_configured) {
-      return make_auth_error(StatusCode::client_error_unauthorized, "Credentials not configured");
+      return make_auth_error(401, "Credentials not configured");
     }
 
     if (auth_header.empty()) {
-      return make_auth_error(StatusCode::client_error_unauthorized, "Unauthorized");
+      return make_auth_error(401, "Unauthorized");
     }
 
     if (auth_header.rfind("Bearer ", 0) == 0) {
@@ -1505,7 +1503,7 @@ namespace confighttp {
       {
         auto session_res = check_session_auth(auth_header);
         if (!session_res.ok) {
-          return make_auth_error(StatusCode::client_error_unauthorized, "Invalid or expired session token");
+          return make_auth_error(401, "Invalid or expired session token");
         }
         return session_res;
       }
@@ -1517,7 +1515,7 @@ namespace confighttp {
     }
 
     // Default: unauthorized
-    return make_auth_error(StatusCode::client_error_unauthorized, "Unauthorized");
+    return make_auth_error(401, "Unauthorized");
 #endif
   }
 
@@ -1526,7 +1524,7 @@ namespace confighttp {
   }
 
   namespace {
-    [[maybe_unused]] std::string extract_cookie_value(const SimpleWeb::CaseInsensitiveMultimap &headers, std::string_view name) {
+    [[maybe_unused]] std::string extract_cookie_value(const http_server::headers_t &headers, std::string_view name) {
       if (auto cookie_it = headers.find("Cookie"); cookie_it != headers.end()) {
         const std::string &cookies = cookie_it->second;
         const std::string prefix = std::string(name) + "=";
@@ -1542,11 +1540,11 @@ namespace confighttp {
     }
   }  // namespace
 
-  std::string extract_session_token_from_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers) {
+  std::string extract_session_token_from_cookie(const http_server::headers_t &headers) {
     return make_request_auth_policy().extract_cookie(headers, session_cookie_name);
   }
 
-  std::string extract_refresh_token_from_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers) {
+  std::string extract_refresh_token_from_cookie(const http_server::headers_t &headers) {
     return make_request_auth_policy().extract_cookie(headers, refresh_cookie_name);
   }
 #endif

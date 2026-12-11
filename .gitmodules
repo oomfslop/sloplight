@@ -49,10 +49,6 @@
 	path = server/third-party/plasma-wayland-protocols
 	url = https://github.com/KDE/plasma-wayland-protocols.git
 	branch = master
-[submodule "server/third-party/Simple-Web-Server"]
-	path = server/third-party/Simple-Web-Server
-	url = https://github.com/Nonary/Simple-Web-Server.git
-	branch = main
 [submodule "server/third-party/TPCircularBuffer"]
 	path = server/third-party/TPCircularBuffer
 	url = https://github.com/michaeltyson/TPCircularBuffer.git

@@ -13,12 +13,9 @@
 #include <cctype>
 #include <cstdint>
 #include <nlohmann/json.hpp>
-#include <Simple-Web-Server/server_https.hpp>
 #include <sstream>
 
 namespace confighttp {
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
   bool authenticate(resp_https_t response, req_https_t request);
   bool check_content_type(resp_https_t response, req_https_t request, const std::string_view &content_type);
   void send_response(resp_https_t response, const nlohmann::json &output_tree);

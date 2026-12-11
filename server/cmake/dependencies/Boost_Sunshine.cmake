@@ -12,7 +12,6 @@ set(BOOST_COMPONENTS
         regex
         system
 )
-# system is not used by Sunshine, but by Simple-Web-Server, added here for convenience
 
 if(NOT WIN32)
     list(APPEND BOOST_COMPONENTS locale)

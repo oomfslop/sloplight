@@ -7,7 +7,7 @@
 #include <ranges>
 
 namespace confighttp::policy {
-  AuthResult RequestAuthPolicy::make_error(StatusCode code, const std::string &error) const {
+  AuthResult RequestAuthPolicy::make_error(int code, const std::string &error) const {
     AuthResult result {false, code, {}, {}};
     result.headers.emplace("Access-Control-Allow-Origin", std::format("https://localhost:{}", _dependencies.https_port()));
     if (!error.empty()) {
@@ -18,7 +18,7 @@ namespace confighttp::policy {
   }
 
   AuthResult RequestAuthPolicy::basic_error() const {
-    auto result = make_error(StatusCode::client_error_unauthorized, "Unauthorized");
+    auto result = make_error(401, "Unauthorized");
     result.headers.emplace("WWW-Authenticate", "Basic realm=\"Sunshine\"");
     return result;
   }
@@ -31,18 +31,18 @@ namespace confighttp::policy {
       const auto colon = decoded.find(':');
       if (colon == std::string::npos || !_dependencies.credentials_valid(decoded.substr(0, colon), decoded.substr(colon + 1))) return basic_error();
     } catch (...) { return basic_error(); }
-    return {true, StatusCode::success_ok, {}, {}};
+    return {true, 200, {}, {}};
   }
 
   AuthResult RequestAuthPolicy::check_bearer(const std::string &raw_auth, const std::string &path, const std::string &method) const {
-    if (!_dependencies.bearer_valid(raw_auth, path, method)) return make_error(StatusCode::client_error_forbidden, "Forbidden: Token does not have permission for this path/method.");
-    return {true, StatusCode::success_ok, {}, {}};
+    if (!_dependencies.bearer_valid(raw_auth, path, method)) return make_error(403, "Forbidden: Token does not have permission for this path/method.");
+    return {true, 200, {}, {}};
   }
 
   AuthResult RequestAuthPolicy::check_session(const std::string &raw_auth) const {
-    if (!raw_auth.starts_with("Session ")) return make_error(StatusCode::client_error_unauthorized, "Invalid session token format");
-    if (!_dependencies.session_valid(raw_auth.substr(8))) return make_error(StatusCode::client_error_unauthorized, "Invalid or expired session token");
-    return {true, StatusCode::success_ok, {}, {}};
+    if (!raw_auth.starts_with("Session ")) return make_error(401, "Invalid session token format");
+    if (!_dependencies.session_valid(raw_auth.substr(8))) return make_error(401, "Invalid or expired session token");
+    return {true, 200, {}, {}};
   }
 
   bool RequestAuthPolicy::is_html_request(const std::string &path) const {
@@ -54,26 +54,26 @@ namespace confighttp::policy {
 
   AuthResult RequestAuthPolicy::check_remote(const std::string &remote_address) const {
     if (!_dependencies.remote_allowed(remote_address)) {
-      return make_error(StatusCode::client_error_forbidden, "Forbidden");
+      return make_error(403, "Forbidden");
     }
-    return {true, StatusCode::success_ok, {}, {}};
+    return {true, 200, {}, {}};
   }
 
   AuthResult RequestAuthPolicy::check(const std::string &remote_address, const std::string &auth_header, const std::string &path, const std::string &method) const {
     auto base_path = path.substr(0, path.find('?'));
-    if (base_path == "/welcome" || base_path == "/welcome/") return {true, StatusCode::success_ok, {}, {}};
+    if (base_path == "/welcome" || base_path == "/welcome/") return {true, 200, {}, {}};
     if (auto remote = check_remote(remote_address); !remote.ok) return remote;
     const bool is_api = base_path.starts_with("/api/");
-    if (!is_api || base_path == "/api/auth/login" || base_path == "/api/auth/logout" || base_path == "/api/csrf-token") return {true, StatusCode::success_ok, {}, {}};
-    if (!_dependencies.credentials_configured()) return make_error(StatusCode::client_error_unauthorized, "Credentials not configured");
-    if (auth_header.empty()) return make_error(StatusCode::client_error_unauthorized, "Unauthorized");
+    if (!is_api || base_path == "/api/auth/login" || base_path == "/api/auth/logout" || base_path == "/api/csrf-token") return {true, 200, {}, {}};
+    if (!_dependencies.credentials_configured()) return make_error(401, "Credentials not configured");
+    if (auth_header.empty()) return make_error(401, "Unauthorized");
     if (auth_header.starts_with("Bearer ")) return check_bearer(auth_header, path, method);
     if (auth_header.starts_with("Session ")) return check_session(auth_header);
     if (const auto space = auth_header.find(' '); space != std::string::npos && boost::iequals(auth_header.substr(0, space), "Basic")) return check_basic(auth_header);
-    return make_error(StatusCode::client_error_unauthorized, "Unauthorized");
+    return make_error(401, "Unauthorized");
   }
 
-  std::string RequestAuthPolicy::extract_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers, std::string_view name) const {
+  std::string RequestAuthPolicy::extract_cookie(const http_server::headers_t &headers, std::string_view name) const {
     const auto it = headers.find("Cookie");
     if (it == headers.end()) return {};
     const auto prefix = std::string(name) + "=";

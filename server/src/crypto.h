@@ -49,6 +49,8 @@ namespace crypto {
   std::string pem(x509_t &x509);
   std::string pem(pkey_t &pkey);
   std::string subject_name(const X509 *x509);
+  std::string base64_encode(std::string_view data);
+  std::string base64_decode(std::string_view data);
 
 
   creds_t gen_creds(const std::string_view &cn, std::uint32_t key_bits);

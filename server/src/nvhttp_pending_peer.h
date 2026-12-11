@@ -18,7 +18,7 @@ namespace nvhttp {
     // Report readiness while continuing to monitor until the worker claims it.
     virtual void prepare(std::function<void(bool)> on_ready) = 0;
     // Called after prepare, immediately before the worker starts. A successful
-    // claim stops TLS probing and leaves the transport ready for the response.
+    // claim stops monitoring.
     virtual bool connected() = 0;
     virtual void stop() = 0;
   };

@@ -5,9 +5,90 @@
 #include "tls_client_identity.h"
 
 #include <algorithm>
+#include <chrono>
+#include <functional>
+#include <mutex>
 #include <unordered_set>
 
 namespace nvhttp::tls_identity {
+  namespace {
+    class request_peer_t final: public pending_peer_t, public std::enable_shared_from_this<request_peer_t> {
+    public:
+      explicit request_peer_t(request_t request):
+          request(std::move(request)) {}
+
+      void start(std::chrono::steady_clock::time_point deadline, std::function<void(pending_peer_end_e)> on_end) override {
+        {
+          std::lock_guard lock(mutex);
+          this->deadline = deadline;
+          this->on_end = std::move(on_end);
+        }
+        request->watch(std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()), [weak = weak_from_this()](bool expired) {
+          if (auto self = weak.lock()) {
+            self->end(expired ? pending_peer_end_e::expired : pending_peer_end_e::disconnected);
+          }
+        });
+      }
+
+      void prepare(std::function<void(bool)> on_ready) override {
+        std::function<void(pending_peer_end_e)> ended;
+        auto reason = pending_peer_end_e::disconnected;
+        bool ready = false;
+        {
+          std::lock_guard lock(mutex);
+          if (!stopped && !claimed) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+              reason = pending_peer_end_e::expired;
+              ended = end_locked();
+            } else if (!request->connected()) {
+              ended = end_locked();
+            } else {
+              ready = true;
+            }
+          }
+        }
+        if (ended) ended(reason);
+        on_ready(ready);
+      }
+
+      bool connected() override {
+        std::lock_guard lock(mutex);
+        if (stopped || claimed || std::chrono::steady_clock::now() >= deadline || !request->connected()) return false;
+        claimed = true;
+        return true;
+      }
+
+      void stop() override {
+        std::lock_guard lock(mutex);
+        end_locked();
+      }
+
+    private:
+      void end(pending_peer_end_e reason) {
+        std::function<void(pending_peer_end_e)> ended;
+        {
+          std::lock_guard lock(mutex);
+          if (claimed) return;
+          ended = end_locked();
+        }
+        if (ended) ended(reason);
+      }
+
+      // Invoked after unlocking so the callback cannot invert the admission/transport lock order.
+      std::function<void(pending_peer_end_e)> end_locked() {
+        if (stopped) return {};
+        stopped = true;
+        return std::move(on_end);
+      }
+
+      request_t request;
+      std::function<void(pending_peer_end_e)> on_end;
+      std::chrono::steady_clock::time_point deadline;
+      std::mutex mutex;
+      bool stopped = false;
+      bool claimed = false;
+    };
+  }  // namespace
 
   std::optional<std::string> exact_certificate_identity(const crypto::x509_t &certificate) {
     if (!certificate) {
@@ -80,28 +161,11 @@ namespace nvhttp::tls_identity {
 
   authentication_result_t store_t::authenticate(
     const request_t &request,
-    SSL *ssl,
     crypto::cert_chain_t &chain,
-    std::span<const client_record_view_t> clients,
-    pending_peer_factory_t pending_peer
+    std::span<const client_record_view_t> clients
   ) {
-    crypto::x509_t certificate {
-#if OPENSSL_VERSION_MAJOR >= 3
-      ssl ? SSL_get1_peer_certificate(ssl) : nullptr
-#else
-      ssl ? SSL_get_peer_certificate(ssl) : nullptr
-#endif
-    };
-    return authenticate_certificate(request, certificate, chain, clients, std::move(pending_peer));
-  }
-
-  authentication_result_t store_t::authenticate_certificate(
-    const request_t &request,
-    crypto::x509_t &certificate,
-    crypto::cert_chain_t &chain,
-    std::span<const client_record_view_t> clients,
-    pending_peer_factory_t pending_peer
-  ) {
+    const auto *der = request ? reinterpret_cast<const unsigned char *>(request->peer_certificate.data()) : nullptr;
+    crypto::x509_t certificate {der ? d2i_X509(nullptr, &der, static_cast<long>(request->peer_certificate.size())) : nullptr};
     reset(request);
     if (!request || !certificate) {
       return {{}, "No client certificate available"};
@@ -121,7 +185,7 @@ namespace nvhttp::tls_identity {
     }
     const auto &client = clients[resolution.index];
     identity_t identity {std::string(client.uuid), std::string(client.name), client.allow_sleep, client.allow_clipboard, client.allow_windows, client.allow_admin};
-    auto authority = std::make_shared<authority_t>(identity, client.certificate, *presented, std::move(pending_peer));
+    auto authority = std::make_shared<authority_t>(identity, client.certificate, *presented);
     {
       std::lock_guard lock(mutex);
       std::erase_if(authorities, [](const auto &entry) {
@@ -129,9 +193,6 @@ namespace nvhttp::tls_identity {
       });
       authorities.emplace_back(authority);
       request->set_connection_context(authority);
-      if (request->get_connection_context() != authority) {
-        return {{}, "TLS connection no longer exists"};
-      }
     }
     return {std::move(identity), nullptr};
   }
@@ -166,7 +227,9 @@ namespace nvhttp::tls_identity {
     if (!request) return {};
     auto authority = std::static_pointer_cast<authority_t>(request->get_connection_context());
     if (!authority || !authority->authorized.load(std::memory_order_acquire)) return {};
-    return authority->pending_peer;
+    return [request]() -> std::shared_ptr<pending_peer_t> {
+      return std::make_shared<request_peer_t>(request);
+    };
   }
 
   void store_t::reset(const request_t &request) {

@@ -17,13 +17,13 @@ namespace confighttp::policy {
   class RequestAuthPolicy {
   public:
     explicit RequestAuthPolicy(RequestAuthDependencies dependencies): _dependencies(std::move(dependencies)) {}
-    AuthResult make_error(StatusCode code, const std::string &error) const;
+    AuthResult make_error(int code, const std::string &error) const;
     AuthResult check_bearer(const std::string &raw_auth, const std::string &path, const std::string &method) const;
     AuthResult check_session(const std::string &raw_auth) const;
     AuthResult check_remote(const std::string &remote_address) const;
     AuthResult check(const std::string &remote_address, const std::string &auth_header, const std::string &path, const std::string &method) const;
     bool is_html_request(const std::string &path) const;
-    std::string extract_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers, std::string_view name) const;
+    std::string extract_cookie(const http_server::headers_t &headers, std::string_view name) const;
 
   private:
     AuthResult basic_error() const;

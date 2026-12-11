@@ -18,11 +18,10 @@
 // lib includes
 #include <boost/property_tree/ptree.hpp>
 #include <nlohmann/json.hpp>
-#include <Simple-Web-Server/server_https.hpp>
 
 // local includes
 #include "crypto.h"
-#include "nvhttp_server.h"
+#include "http_server.h"
 #include "rust.h"
 #include "thread_safe.h"
 
@@ -92,10 +91,7 @@ namespace nvhttp {
     std::unique_ptr<rust_pairing_t, rust_pairing_deleter_t> pairing;
 
     struct {
-      util::Either<
-        std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTP>::Response>,
-        std::shared_ptr<typename SimpleWeb::ServerBase<SunshineHTTPS>::Response>>
-        response;
+      std::shared_ptr<http_server::response_t> response;
       std::string salt = {};
     } async_insert_pin;
   };

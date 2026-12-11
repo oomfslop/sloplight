@@ -29,6 +29,24 @@ namespace crypto {
     _certs.clear();
   }
 
+  std::string base64_encode(std::string_view data) {
+    std::string out(4 * ((data.size() + 2) / 3) + 1, '\0');
+    const auto length = EVP_EncodeBlock(reinterpret_cast<unsigned char *>(out.data()), reinterpret_cast<const unsigned char *>(data.data()), static_cast<int>(data.size()));
+    out.resize(length);
+    return out;
+  }
+
+  std::string base64_decode(std::string_view data) {
+    std::string out(3 * (data.size() / 4) + 3, '\0');
+    const auto length = EVP_DecodeBlock(reinterpret_cast<unsigned char *>(out.data()), reinterpret_cast<const unsigned char *>(data.data()), static_cast<int>(data.size()));
+    if (length < 0) {
+      return {};
+    }
+    // EVP_DecodeBlock counts the padding as decoded zero bytes
+    out.resize(length - (data.ends_with("==") ? 2 : data.ends_with('=') ? 1 : 0));
+    return out;
+  }
+
   std::string subject_name(const X509 *x509) {
     if (!x509) {
       return {};

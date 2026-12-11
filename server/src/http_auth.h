@@ -18,25 +18,25 @@
 #include <vector>
 
 // local includes
+#include "http_server.h"
+
 // platform includes
 #include <boost/function.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <nlohmann/json.hpp>
-#include <Simple-Web-Server/server_https.hpp>
 
 namespace confighttp {
   inline constexpr std::string_view session_cookie_name {"__Host-sunshine_session"};
   inline constexpr std::string_view refresh_cookie_name {"__Host-sunshine_refresh"};
-  using StatusCode = SimpleWeb::StatusCode;
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
+  using resp_https_t = std::shared_ptr<http_server::response_t>;
+  using req_https_t = std::shared_ptr<http_server::request_t>;
 
   struct AuthResult {
     bool ok;
-    StatusCode code;
+    int code;
     std::string body;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
   };
 
   struct ApiTokenManagerDependencies {
@@ -342,9 +342,9 @@ namespace confighttp {
   };
 
   struct APIResponse {
-    StatusCode status_code;
+    int status_code;
     std::string body;
-    SimpleWeb::CaseInsensitiveMultimap headers;
+    http_server::headers_t headers;
 
     /**
      * @brief Construct a response object.
@@ -352,7 +352,7 @@ namespace confighttp {
      * @param response_body Body payload.
      * @param response_headers Extra headers (case-insensitive multimap).
      */
-    APIResponse(StatusCode code, std::string response_body = "", SimpleWeb::CaseInsensitiveMultimap response_headers = {}):
+    APIResponse(int code, std::string response_body = "", http_server::headers_t response_headers = {}):
         status_code(code),
         body(std::move(response_body)),
         headers(std::move(response_headers)) {}
@@ -429,7 +429,7 @@ namespace confighttp {
      * @param status_code HTTP status code (default 400).
      * @return Response with error payload.
      */
-    APIResponse create_error_response(const std::string &error_message, StatusCode status_code = StatusCode::client_error_bad_request) const;
+    APIResponse create_error_response(const std::string &error_message, int status_code = 400) const;
   };
 
   /**
@@ -438,7 +438,7 @@ namespace confighttp {
    * @param error Message body.
    * @return Structured AuthResult.
    */
-  AuthResult make_auth_error(StatusCode code, const std::string &error);
+  AuthResult make_auth_error(int code, const std::string &error);
   /**
    * @brief Check a Bearer token Authorization header.
    * @param raw_auth Header value.
@@ -474,13 +474,13 @@ namespace confighttp {
    * @param headers Case-insensitive header multimap.
    * @return Token string (may be empty if not present).
    */
-  std::string extract_session_token_from_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers);
+  std::string extract_session_token_from_cookie(const http_server::headers_t &headers);
   /**
    * @brief Extract refresh token from Cookie headers.
    * @param headers Case-insensitive header multimap.
    * @return Token string (may be empty if not present).
    */
-  std::string extract_refresh_token_from_cookie(const SimpleWeb::CaseInsensitiveMultimap &headers);
+  std::string extract_refresh_token_from_cookie(const http_server::headers_t &headers);
   extern ApiTokenManager api_token_manager;
   extern SessionTokenManager session_token_manager;
   extern SessionTokenAPI session_token_api;

@@ -100,8 +100,6 @@ namespace nvhttp::dispatch {
     std::ostringstream data;
     boost::property_tree::write_xml(data, tree);
     response->write(data.str());
-    // Simple-Web-Server omits Content-Length when close is set before write.
-    // TLS clients may wait indefinitely for a close-delimited response.
     response->close_connection_after_response = true;
     if constexpr (!std::is_same_v<std::remove_cvref_t<Observer>, no_trace_t>) {
       notify_trace(observer, {trace_stage_e::host_start_canceled_response_write_returned, std::chrono::steady_clock::now() - request_started});

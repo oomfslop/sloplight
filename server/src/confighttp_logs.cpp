@@ -32,8 +32,7 @@
   #include <boost/property_tree/json_parser.hpp>
   #include <boost/property_tree/ptree.hpp>
   #include <nlohmann/json.hpp>
-  #include <Simple-Web-Server/server_https.hpp>
-  #include <zlib.h>
+    #include <zlib.h>
 
   // local includes
   #include "confighttp.h"
@@ -53,10 +52,6 @@
   #include <boost/crc.hpp>
 
 namespace confighttp {
-
-  // Bring request/response types into scope to match confighttp.cpp usage
-  using resp_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response>;
-  using req_https_t = std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request>;
 
   // Forward declarations for helpers defined in confighttp.cpp
   bool authenticate(resp_https_t response, req_https_t request);
@@ -538,9 +533,9 @@ namespace confighttp {
     try {
       auto entries = collect_support_logs();
 
-      write_archive_response<SimpleWeb::CaseInsensitiveMultimap>(
+      write_archive_response<http_server::headers_t>(
         response,
-        SimpleWeb::StatusCode::success_ok,
+        200,
         entries,
         [](const std::vector<ZipDataEntry> &archive_entries) {
           return build_zip_from_entries(archive_entries);
@@ -1485,12 +1480,12 @@ namespace confighttp {
 
       const std::string &fname = selected.filename.empty() ? crash_bundle_base_name() + ".zip" : selected.filename;
 
-      SimpleWeb::CaseInsensitiveMultimap headers;
+      http_server::headers_t headers;
       headers.emplace("Content-Type", "application/zip");
       headers.emplace("Content-Disposition", std::string("attachment; filename=\"") + fname + "\"");
       headers.emplace("X-Frame-Options", "DENY");
       headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-      response->write(SimpleWeb::StatusCode::success_ok, in, headers);
+      response->write(200, in, headers);
       in.close();
       std::error_code ec {};
       std::filesystem::remove(bundle_path, ec);

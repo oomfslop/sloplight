@@ -21,10 +21,6 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         endif()
     endif()
 
-    # GCC 15 will complain about uninitialized variables in some cases (Simple-Web-Server)
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 15)
-        list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-uninitialized)
-    endif()
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     # Clang specific compile options
 
@@ -104,7 +100,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/remote_display_topology.h"
         "${CMAKE_SOURCE_DIR}/src/tls_client_identity.cpp"
         "${CMAKE_SOURCE_DIR}/src/tls_client_identity.h"
-        "${CMAKE_SOURCE_DIR}/src/nvhttp_server.h"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.h"
         "${CMAKE_SOURCE_DIR}/src/nvhttp_dispatch.h"
@@ -117,6 +112,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/power_action.h"
         "${CMAKE_SOURCE_DIR}/src/power_action_http.h"
         "${CMAKE_SOURCE_DIR}/src/power_action_native.cpp"
+        "${CMAKE_SOURCE_DIR}/src/http_server.cpp"
+        "${CMAKE_SOURCE_DIR}/src/http_server.h"
         "${CMAKE_SOURCE_DIR}/src/httpcommon.cpp"
         "${CMAKE_SOURCE_DIR}/src/http_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/httpcommon.h"
