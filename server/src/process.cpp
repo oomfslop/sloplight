@@ -17,6 +17,7 @@
 #include <cstring>
 #include <cwctype>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <iterator>
@@ -3496,7 +3497,7 @@ namespace proc {
         if (ec) return std::nullopt;
         const auto size = std::filesystem::file_size(path, ec);
         if (ec) return std::nullopt;
-        return std::to_string(modified.time_since_epoch().count()) + "-" + std::to_string(size);
+        return std::format("{}-{}", modified.time_since_epoch().count(), size);
       });
   }
 
