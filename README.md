@@ -4,7 +4,7 @@ Streams single Windows apps to a Mac as native windows, plus regular game stream
 
 - [crates](crates): the Sloplight client for macOS, Windows and Linux, written in Rust. It started as a fork of [Moonlight PC](https://github.com/moonlight-stream/moonlight-qt). The [launcher](crates/launcher) (GPUI) handles hosts, apps, pairing and settings, and runs the [streaming helper](crates/stream-helper) for each stream.
 - [android](android): the Android client.
-- [server](server): the Sloplight server, a hard fork of Nonary's Vibeshine (Sunshine-based).
+- [server](server): the Sloplight server, a hard fork of Nonary's Vibeshine (Sunshine-based). It is being rewritten in Rust, the finished parts are in `crates`.
 - [moonlight-common-c](moonlight-common-c): the C parts of the protocol library that the clients and the server still use.
 
 Upstream fork points are in [upstream_commits.txt](upstream_commits.txt).

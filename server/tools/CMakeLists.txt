@@ -13,42 +13,6 @@ include_directories(
         "${CMAKE_SOURCE_DIR}"
 )
 
-set(TOOL_SOURCES
-        "${CMAKE_SOURCE_DIR}/src/logging.cpp"
-        "${CMAKE_SOURCE_DIR}/src/logging_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
-)
-
-add_executable(dxgi-info dxgi.cpp ${TOOL_SOURCES})
-target_link_libraries(dxgi-info
-        ${Boost_LIBRARIES}
-        ${CMAKE_THREAD_LIBS_INIT}
-        dxgi
-        ${PLATFORM_LIBRARIES}
-)
-target_compile_options(dxgi-info PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
-
-add_executable(audio-info audio.cpp ${TOOL_SOURCES})
-target_link_libraries(audio-info
-        ${Boost_LIBRARIES}
-        ${CMAKE_THREAD_LIBS_INIT}
-        ksuser
-        ${PLATFORM_LIBRARIES}
-)
-target_compile_options(audio-info PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
-
-add_executable(sunshinesvc sunshinesvc.cpp)
-target_link_libraries(sunshinesvc
-        ${CMAKE_THREAD_LIBS_INIT}
-        wtsapi32
-        ${PLATFORM_LIBRARIES})
-target_compile_options(sunshinesvc PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
-
-add_custom_command(TARGET sunshinesvc POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/wix_payload/tools"
-        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:sunshinesvc>" "${CMAKE_BINARY_DIR}/wix_payload/tools/sunshinesvc.exe"
-)
-
 # Playnite launcher: per-launch helper that hosts a private IPC server
 add_executable(playnite-launcher
         playnite_launcher/main.cpp
@@ -114,20 +78,6 @@ target_link_libraries(sunshine_wgc_capture
         wtsapi32
         ${PLATFORM_LIBRARIES})
 target_compile_options(sunshine_wgc_capture PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
-
-# Owns a global shortcut in the interactive user's session; the machine host
-# validates the exact child and console session before accepting its IPC.
-# What can be launched, as the signed-in user sees it (Start menu apps with
-# icons, PATH programs): run as that user by the app launcher, JSON on stdout
-add_executable(sloplight_launchables launchables.cpp)
-target_link_libraries(sloplight_launchables PRIVATE ole32 shell32 shlwapi windowscodecs uuid)
-target_compile_definitions(sloplight_launchables PRIVATE _WIN32_WINNT=0x0A00 UNICODE _UNICODE)
-target_link_options(sloplight_launchables PRIVATE -municode)
-
-add_executable(sunshine_end_stream_hotkey end_stream_hotkey.cpp)
-target_link_libraries(sunshine_end_stream_hotkey PRIVATE user32 wtsapi32)
-target_compile_definitions(sunshine_end_stream_hotkey PRIVATE _WIN32_WINNT=0x0602)
-target_compile_options(sunshine_end_stream_hotkey PRIVATE ${SUNSHINE_COMPILE_OPTIONS})
 
 # Display settings helper: detached helper that applies/reverts display settings via IPC.
 # One exe hosts both engines (legacy + v2), selected by --engine= or persisted state.

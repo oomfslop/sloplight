@@ -80,8 +80,8 @@ endif()
 # ViGEmBus installer is no longer bundled or managed by the installer
 
 # Adding tools
-install(TARGETS dxgi-info RUNTIME DESTINATION "tools" COMPONENT dxgi)
-install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
+install(PROGRAMS "${CMAKE_BINARY_DIR}/tools/dxgi-info.exe" DESTINATION "tools" COMPONENT dxgi)
+install(PROGRAMS "${CMAKE_BINARY_DIR}/tools/audio-info.exe" DESTINATION "tools" COMPONENT audio)
 
 
 # Helpers and tools
@@ -100,12 +100,10 @@ endif()
 if (TARGET sunshine_wgc_capture)
     install(TARGETS sunshine_wgc_capture RUNTIME DESTINATION "tools" COMPONENT application)
 endif()
-if (TARGET sloplight_launchables)
-    install(TARGETS sloplight_launchables RUNTIME DESTINATION "tools" COMPONENT application)
-endif ()
-if (TARGET sunshine_end_stream_hotkey)
-    install(TARGETS sunshine_end_stream_hotkey RUNTIME DESTINATION "tools" COMPONENT application)
-endif()
+install(PROGRAMS
+        "${CMAKE_BINARY_DIR}/tools/sloplight_launchables.exe"
+        "${CMAKE_BINARY_DIR}/tools/sunshine_end_stream_hotkey.exe"
+        DESTINATION "tools" COMPONENT application)
 if (TARGET sunshine_display_helper)
     install(TARGETS sunshine_display_helper RUNTIME DESTINATION "tools" COMPONENT application)
 endif()

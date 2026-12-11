@@ -153,18 +153,45 @@ function(sunshine_add_windows_versioninfo target_name)
 endfunction()
 
 foreach(_sunshine_versioned_tool IN ITEMS
-        dxgi-info
-        audio-info
-        sunshinesvc
         playnite-launcher
         sunshine_wgc_capture
-        sunshine_end_stream_hotkey
         sunshine_display_helper)
     if(TARGET "${_sunshine_versioned_tool}")
         sunshine_add_windows_versioninfo("${_sunshine_versioned_tool}")
     endif()
 endforeach()
 unset(_sunshine_versioned_tool)
+
+# The small tools are written in Rust (crates/windows-tools)
+set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_end_stream_hotkey sunshinesvc)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64")
+    set(SUNSHINE_RUST_TARGET x86_64-pc-windows-gnu)
+else()
+    set(SUNSHINE_RUST_TARGET aarch64-pc-windows-gnullvm)
+endif()
+find_program(CARGO_EXECUTABLE cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" REQUIRED)
+set(_rust_tool_files "")
+foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
+    set(_versioninfo_file_description "${_rust_tool}")
+    set(_versioninfo_internal_name "${_rust_tool}")
+    set(_versioninfo_original_filename "${_rust_tool}.exe")
+    set(_versioninfo_product_name "${_rust_tool}")
+    configure_file("${CMAKE_SOURCE_DIR}/src/platform/windows/tool_version.rc.in"
+            "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/${_rust_tool}_versioninfo.rc" @ONLY)
+    list(APPEND _rust_tool_files "${CMAKE_BINARY_DIR}/cargo/${SUNSHINE_RUST_TARGET}/release/${_rust_tool}.exe")
+endforeach()
+add_custom_target(rust_tools ALL
+    COMMAND ${CMAKE_COMMAND} -E env "SUNSHINE_VERSIONINFO_DIR=${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
+            "${CARGO_EXECUTABLE}" build --release --locked -p windows-tools
+            --target ${SUNSHINE_RUST_TARGET} --target-dir "${CMAKE_BINARY_DIR}/cargo"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/tools/sunshinesvc.exe" "${CMAKE_BINARY_DIR}/wix_payload/tools"
+    WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
+    USES_TERMINAL
+    VERBATIM
+)
+add_dependencies(rust_tools generate_windows_versioninfo)
 
 # ViGEmBus version
 set(VIGEMBUS_PACKAGED_V "1.21.442")

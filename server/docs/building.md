@@ -213,6 +213,11 @@ fi
 pacman -S "${dependencies[@]}"
 ```
 
+Install [Rust](https://rustup.rs) and the target the host links with, `aarch64-pc-windows-gnullvm` on ARM64:
+```bash
+rustup target add x86_64-pc-windows-gnu
+```
+
 ##### WebRTC (optional, Windows only)
 Sunshine can link against the libwebrtc C++ wrapper when `SUNSHINE_ENABLE_WEBRTC=ON`. The wrapper source is vendored as
 the `third-party/libwebrtc` submodule, but you must build WebRTC separately and provide a staging directory that

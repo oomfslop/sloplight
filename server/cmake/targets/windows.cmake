@@ -114,7 +114,7 @@ add_custom_command(
 add_custom_target(build_playnite_plugin DEPENDS ${SUNSHINE_PLAYNITE_PLUGIN_OUTPUT_FILES})
 add_dependencies(sunshine build_playnite_plugin)
 
-add_dependencies(sunshine sunshine_end_stream_hotkey sloplight_launchables)
+add_dependencies(sunshine rust_tools)
 
 # Ensure the Windows display helper is built and placed next to the Sunshine binary
 # so the runtime launcher can find it reliably.
@@ -150,15 +150,11 @@ add_custom_command(
 )
 add_custom_target(build_uninstall_ui ALL DEPENDS "${SUNSHINE_UNINSTALL_UI_EXE}")
 
-set(SUNSHINE_WINDOWS_PACKAGED_TARGETS sunshine)
+set(SUNSHINE_WINDOWS_PACKAGED_TARGETS sunshine rust_tools)
 list(APPEND SUNSHINE_WINDOWS_PACKAGED_TARGETS vibeshine_dualsense_haptics vibeshine_dualsense_audio)
 foreach(_packaged_target IN ITEMS
-        dxgi-info
-        audio-info
-        sunshinesvc
         playnite-launcher
         sunshine_wgc_capture
-        sunshine_end_stream_hotkey
         sunshine_display_helper)
     if(TARGET "${_packaged_target}")
         list(APPEND SUNSHINE_WINDOWS_PACKAGED_TARGETS "${_packaged_target}")
