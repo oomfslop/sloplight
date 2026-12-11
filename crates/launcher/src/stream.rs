@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::env::consts::EXE_SUFFIX;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -189,8 +190,8 @@ impl StreamProcess {
         self.child.lock().unwrap().as_ref().map(|c| c.id())
     }
 
-    /// Asks the helper to end the stream cleanly (it handles SIGTERM by
-    /// closing the session like the window's close button would).
+    /// Asks the helper to end the stream cleanly, like the window's close
+    /// button would (it handles SIGTERM that way).
     pub fn terminate(&self) {
         if let Some(child) = self.child.lock().unwrap().as_mut() {
             #[cfg(unix)]
@@ -201,9 +202,37 @@ impl StreamProcess {
                     return;
                 }
             }
+            #[cfg(windows)]
+            if close_windows(child.id()) {
+                return;
+            }
             let _ = child.kill();
         }
     }
+}
+
+/// Whether the process had a window to close
+#[cfg(windows)]
+fn close_windows(pid: u32) -> bool {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE};
+    use windows::core::BOOL;
+
+    unsafe extern "system" fn close_window(window: HWND, param: LPARAM) -> BOOL {
+        // SAFETY: the tuple below outlives the enumeration
+        let (pid, closed) = unsafe { &mut *(param.0 as *mut (u32, bool)) };
+        let mut owner = 0;
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&mut owner));
+            if owner == *pid && IsWindowVisible(window).as_bool() {
+                *closed |= PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok();
+            }
+        }
+        true.into()
+    }
+    let mut state = (pid, false);
+    let _ = unsafe { EnumWindows(Some(close_window), LPARAM(&raw mut state as isize)) };
+    state.1
 }
 
 /// Finds the moonlight binary to use as the streaming helper.
@@ -217,6 +246,7 @@ pub fn find_helper(settings: &Settings) -> Option<PathBuf> {
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent() {
+            candidates.push(dir.join(format!("sloplight-stream{EXE_SUFFIX}")));
             candidates.push(dir.join("moonlight"));
             candidates.push(dir.join("Moonlight"));
             // App bundle: Contents/MacOS/sloplight -> Contents/Helpers/Moonlight.app
@@ -238,15 +268,7 @@ pub fn find_helper(settings: &Settings) -> Option<PathBuf> {
         }
     }
     // PATH lookup
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(':') {
-            let p = Path::new(dir).join("moonlight");
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-    None
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(format!("moonlight{EXE_SUFFIX}"))).find(|p| p.is_file())
 }
 
 /// Spawns the helper for `app` on `host`. Events arrive on `events`.

@@ -142,7 +142,7 @@ fn icon_dir(cache_dir: &std::path::Path) -> PathBuf {
 
 impl Root {
     pub fn host_supports_windows(host: &Host) -> bool {
-        gamestream::apollo::has(host.apollo_permissions, gamestream::apollo::APP_WINDOWS)
+        cfg!(target_os = "macos") && gamestream::apollo::has(host.apollo_permissions, gamestream::apollo::APP_WINDOWS)
     }
 
     /// Fetches the host's window list (and any missing icons) in the background.

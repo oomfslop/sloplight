@@ -203,7 +203,7 @@ pub fn render(root: &mut Root, theme: &Theme, _window: &mut Window, cx: &mut Con
                 .cursor_pointer()
                 .child(icon_el(item.icon, 14., if is_sel { theme.text } else { theme.text_muted }))
                 .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_ellipsis().child(item.label.clone()))
-                .when(!item.detail.is_empty(), |d| d.child(text_sm(theme, item.detail.clone())))
+                .when(!item.detail.is_empty(), |d| d.child(text_sm(theme, format_shortcut(&item.detail))))
                 .when(item.running, |d| d.child(badge(theme, "Running", theme.badge_running, theme.badge_running.alpha(0.12))))
                 .when(is_sel, |d| d.child(kbd(theme, "⏎")))
                 .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, _, _, cx| {

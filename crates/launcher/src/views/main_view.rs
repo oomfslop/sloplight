@@ -115,7 +115,7 @@ impl Root {
             .gap(px(4.))
             .h(px(HEADER_H))
             .flex_none()
-            .pl(px(78.))
+            .when(cfg!(target_os = "macos"), |d| d.pl(px(78.)))
             .pr(px(8.))
             .window_control_area(gpui::WindowControlArea::Drag)
             .when(!settings, |d| d.child(icon_button("add-host", icon::PLUS).tooltip("Add host", Some("⌘N")).on_click(cx.listener(|this, _, window, cx| this.open_add_host(window, cx)))))
@@ -236,7 +236,7 @@ impl Root {
         // The filter keeps the same right inset in both views so it doesn't jump
         // when settings open; only the "Settings" title follows the centered column.
         let left_inset = if settings { 16. + l.settings_offset } else { l.pad };
-        let right_inset = l.pad;
+        let right_inset = if cfg!(windows) { l.pad.max(CAPTION_BUTTON_W * 3. + 8.) } else { l.pad };
         let (filter, filter_text) = if settings {
             (self.settings_view.filter.clone(), self.settings_view.filter_text.clone())
         } else {
@@ -725,4 +725,35 @@ pub fn state_view(theme: &Theme, body_h: f32, icon: Option<AnyElement>, title: i
                 .when_some(body, |d, b| d.child(text_sm(theme, b).text_center().text_size(type_scale::BASE).line_height(type_scale::LH_BASE)))
                 .when(!actions.is_empty(), |d| d.child(div().flex().flex_wrap().justify_center().gap(px(8.)).mt(px(8.)).children(actions))),
         )
+}
+
+pub const CAPTION_BUTTON_W: f32 = 36.;
+
+/// GPUI draws no window buttons over a transparent title bar on Windows
+#[cfg(windows)]
+pub fn render_caption_buttons(theme: &Theme, window: &Window) -> impl IntoElement + use<> {
+    use gpui::WindowControlArea;
+
+    let (hover, close_hover) = (theme.element_hover, gpui::rgb(0xe81120));
+    div().absolute().top_0().right_0().flex().h(px(HEADER_H)).font_family("Segoe MDL2 Assets").text_size(px(10.)).text_color(theme.text).children(
+        [
+            ("minimize", "\u{e921}", WindowControlArea::Min),
+            ("maximize", if window.is_maximized() { "\u{e923}" } else { "\u{e922}" }, WindowControlArea::Max),
+            ("close", "\u{e8bb}", WindowControlArea::Close),
+        ]
+        .map(|(id, glyph, area)| {
+            let is_close = area == WindowControlArea::Close;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(CAPTION_BUTTON_W))
+                .h_full()
+                .occlude()
+                .hover(move |s| if is_close { s.bg(close_hover).text_color(gpui::white()) } else { s.bg(hover) })
+                .window_control_area(area)
+                .child(glyph)
+        }),
+    )
 }

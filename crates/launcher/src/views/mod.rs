@@ -49,7 +49,7 @@ impl gpui::Render for Root {
         let bounds = window.bounds();
         let width = f32::from(bounds.size.width);
 
-        div()
+        let root = div()
             .id("root")
             .key_context("Root")
             .track_focus(&self.focus_handle)
@@ -77,6 +77,9 @@ impl gpui::Render for Root {
             .text_color(theme.text)
             .child(self.render_shell(width, window, cx))
             .children(self.render_overlays(window, cx))
-            .children(self.render_toasts(&theme, cx))
+            .children(self.render_toasts(&theme, cx));
+        #[cfg(windows)]
+        let root = root.child(main_view::render_caption_buttons(&theme, window));
+        root
     }
 }

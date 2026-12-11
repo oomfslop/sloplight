@@ -345,6 +345,15 @@ impl Root {
         .detach();
         root.manager.start_polling();
 
+        // Closing the only window quits the app there
+        #[cfg(not(target_os = "macos"))]
+        {
+            let root = cx.entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                root.update(cx, |root, cx| root.action_quit(&Quit, window, cx));
+                false
+            });
+        }
         cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
             this.update_polling(cx);
@@ -1465,7 +1474,7 @@ impl Root {
     pub fn handle_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
-        let cmd = ks.modifiers.platform;
+        let cmd = ks.modifiers.secondary(cx);
 
         // Settings: recording a system-wide shortcut (Esc: as it was, Delete: none)
         if let Some(kind) = self.recording_hotkey {

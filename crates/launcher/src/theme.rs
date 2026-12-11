@@ -222,7 +222,7 @@ impl Theme {
         let names: Vec<String> = cx.text_system().all_font_names().into_iter().map(|n| n.to_lowercase()).collect();
         let exists = |family: &str| family == ".SystemUIFont" || names.iter().any(|n| n == &family.to_lowercase());
         if !exists(&self.mono_font) {
-            for candidate in ["Iosevka Plxn", "Iosevka", "JetBrains Mono", "SF Mono", "Menlo", "monospace"] {
+            for candidate in ["Iosevka Plxn", "Iosevka", "JetBrains Mono", "SF Mono", "Menlo", "Cascadia Mono", "Consolas", "monospace"] {
                 if exists(candidate) {
                     self.mono_font = candidate.into();
                     break;

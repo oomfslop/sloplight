@@ -792,7 +792,8 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             let mut r = toggle_row(root, cx, theme, "tg-unlock", "Unlock bitrate", "Up to 500 Mbps. Wired LAN only.", |s| s.unlock_bitrate, |s, v| s.unlock_bitrate = v, None);
             r.badge = Some(("Experimental", true));
             rows.push(r);
-            rows.push(segmented_row(root, cx, theme, "seg-codec", "Codec", "", VideoCodec::ALL, &["Auto", "H.264", "HEVC", "AV1", "PyroWave"], |s| s.video_codec_config, |s, v| s.video_codec_config = v, None));
+            let codecs = if is_macos { VideoCodec::ALL } else { &[VideoCodec::Auto, VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1] };
+            rows.push(segmented_row(root, cx, theme, "seg-codec", "Codec", "", codecs, &["Auto", "H.264", "HEVC", "AV1", "PyroWave"][..codecs.len()], |s| s.video_codec_config, |s, v| s.video_codec_config = v, None));
             rows.push(toggle_row(root, cx, theme, "tg-hdr", "HDR", "", |s| s.enable_hdr, |s, v| s.enable_hdr = v, None));
             rows.push(toggle_row(root, cx, theme, "tg-yuv444", "YUV 4:4:4", "Sharper text, more bitrate.", |s| s.enable_yuv444, |s, v| {
                 s.enable_yuv444 = v;
@@ -833,8 +834,10 @@ fn build_rows(root: &mut Root, theme: &Theme, section: &str, cx: &mut Context<Ro
             rows.push(toggle_row(root, cx, theme, "tg-awake", "Keep awake", "", |s| s.keep_awake, |s, v| s.keep_awake = v, None));
         }
         "bandwidth" => {
-            rows.push(toggle_row(root, cx, theme, "tg-aw-efficient", "Efficient encoding", "Stops refining still areas. Much less data, slightly softer detail.", |s| s.app_window_efficient_encoding, |s, v| s.app_window_efficient_encoding = v, None));
-            rows.push(toggle_row(root, cx, theme, "tg-aw-quiet", "Quiet when idle", "One frame a second while nothing changes.", |s| s.app_window_quiet_idle, |s, v| s.app_window_quiet_idle = v, None));
+            if is_macos {
+                rows.push(toggle_row(root, cx, theme, "tg-aw-efficient", "Efficient encoding", "Stops refining still areas. Much less data, slightly softer detail.", |s| s.app_window_efficient_encoding, |s, v| s.app_window_efficient_encoding = v, None));
+                rows.push(toggle_row(root, cx, theme, "tg-aw-quiet", "Quiet when idle", "One frame a second while nothing changes.", |s| s.app_window_quiet_idle, |s, v| s.app_window_quiet_idle = v, None));
+            }
             rows.push(toggle_row(root, cx, theme, "tg-vrr", "Capture on present", "Grabs each frame as the game presents it.", |s| s.vrr_capture, |s, v| s.vrr_capture = v, None));
         }
         "appwindows" => {
@@ -1017,7 +1020,7 @@ const SHARED_ONLY_ROWS: &[&str] = &["Preset", "Launcher shortcut", "Window picke
 const SLOPLIGHT_ROWS: &[&str] = &["Efficient encoding", "Quiet when idle", "Local cursor", "Mouse sensitivity", "Trackpad gestures", "Sync clipboard", "Quit Desktop too"];
 
 pub fn section_shown(root: &Root, id: &str) -> bool {
-    root.app_settings.is_none() || !SHARED_ONLY_SECTIONS.contains(&id)
+    (cfg!(target_os = "macos") || id != "appwindows") && (root.app_settings.is_none() || !SHARED_ONLY_SECTIONS.contains(&id))
 }
 
 /// Sensitivity is on a log scale from 0.25x to 4x, 1x in the middle
@@ -1135,7 +1138,7 @@ fn render_row(theme: &Theme, row: Row, index: usize, last: bool, scoped: bool, c
 
 pub fn handle_key(root: &mut Root, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Root>) {
     let key = event.keystroke.key.as_str();
-    let cmd = event.keystroke.modifiers.platform;
+    let cmd = event.keystroke.modifiers.secondary(cx);
     match (key, cmd) {
         ("escape", _) => root.action_back(&crate::app::Back, _window, cx),
         ("up", true) => {

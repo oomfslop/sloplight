@@ -1,3 +1,13 @@
+// The launcher has no console, so a console app would open one
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+/// A shortcut with the platform's main modifier
+macro_rules! secondary {
+    ($key:literal) => {
+        if cfg!(target_os = "macos") { concat!("cmd-", $key) } else { concat!("ctrl-", $key) }
+    };
+}
+
 mod app;
 mod appwindows;
 mod launcher;
@@ -348,6 +358,9 @@ fn stream_cli(host_q: &str, app_q: &str, seconds: u64) -> i32 {
 }
 
 fn main() {
+    // --probe and --stream print to the terminal they were started from
+    #[cfg(windows)]
+    let _ = unsafe { windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS) };
     init_logging();
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--probe" {
@@ -376,20 +389,22 @@ fn main() {
         ui::text_input::bind_keys(cx);
 
         cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
-            KeyBinding::new("cmd-n", AddHost, None),
-            KeyBinding::new("cmd-r", Refresh, None),
-            KeyBinding::new("cmd-f", FocusFilter, None),
-            KeyBinding::new("cmd-i", ToggleInspector, None),
-            KeyBinding::new("cmd-shift-c", CopyHostAddress, None),
-            KeyBinding::new("cmd-shift-h", ToggleHiddenApps, None),
-            KeyBinding::new("cmd-k", QuickLaunch, None),
+            KeyBinding::new(secondary!("q"), Quit, None),
+            KeyBinding::new(secondary!(","), OpenSettings, None),
+            KeyBinding::new(secondary!("n"), AddHost, None),
+            KeyBinding::new(secondary!("r"), Refresh, None),
+            KeyBinding::new(secondary!("f"), FocusFilter, None),
+            KeyBinding::new(secondary!("i"), ToggleInspector, None),
+            KeyBinding::new(secondary!("shift-c"), CopyHostAddress, None),
+            KeyBinding::new(secondary!("shift-h"), ToggleHiddenApps, None),
+            KeyBinding::new(secondary!("k"), QuickLaunch, None),
+            #[cfg(target_os = "macos")]
             KeyBinding::new("cmd-o", LaunchOnHost, None),
+            #[cfg(target_os = "macos")]
             KeyBinding::new("cmd-shift-o", ShowHostWindows, None),
-            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new(secondary!("w"), CloseWindow, None),
         ]);
-        cx.on_action(|_: &CloseWindow, cx| cx.hide());
+        cx.on_action(|_: &CloseWindow, cx| if cfg!(target_os = "macos") { cx.hide() } else { cx.quit() });
 
         cx.set_menus(vec![
             Menu {

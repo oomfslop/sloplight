@@ -182,6 +182,25 @@ jobs:
             client/build/symbols-*/*.pdb
           if-no-files-found: error
 
+      - name: Build Sloplight (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          foreach ($Arch in "x64", "arm64") {
+            ./crates/launcher/scripts/bundle-windows.ps1 -Arch $Arch
+            Get-FileHash "target/Sloplight-windows-$Arch.zip" | Format-List >> $Env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Upload Sloplight (Windows)
+        uses: actions/upload-artifact@v6
+        if: runner.os == 'Windows'
+        with:
+          name: Sloplight-windows
+          path: target/Sloplight-windows-*.zip
+          compression-level: 0
+          if-no-files-found: error
+
       - name: Build Sloplight.app (macOS)
         if: runner.os == 'macOS'
         working-directory: crates/launcher
@@ -314,6 +333,7 @@ jobs:
           body: |
             - **Sloplight-macos26-arm64.zip**: built on macOS 26 (Tahoe)
             - **Sloplight-macos15-arm64.zip**: built on macOS 15 (Sequoia)
+            - **Sloplight-windows-x64.zip**, **Sloplight-windows-arm64.zip**: Windows 10 and later; unzip and run sloplight.exe
             - **Sloplight-android-<abi>.apk**: Android; most phones want arm64-v8a
 
             The macOS apps are ad-hoc signed and not notarized: after unzipping, run `xattr -dr com.apple.quarantine Sloplight.app` or right-click → Open the first time.

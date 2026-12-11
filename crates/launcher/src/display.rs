@@ -1,6 +1,6 @@
 //! Connected displays and their modes, for offering "stream at the size of
-//! this screen" presets. Only macOS is implemented (CoreGraphics); elsewhere
-//! the list is empty and the UI shows the generic presets only.
+//! this screen" presets. Implemented on macOS (CoreGraphics) and Windows;
+//! elsewhere the list is empty and the UI shows the generic presets only.
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DisplayInfo {
@@ -44,7 +44,11 @@ pub fn displays() -> Vec<DisplayInfo> {
     {
         macos::displays()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        windows_displays::displays()
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         Vec::new()
     }
@@ -173,4 +177,49 @@ mod macos {
     }
 }
 
+#[cfg(windows)]
+mod windows_displays {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::core::PCWSTR;
 
+    use super::DisplayInfo;
+
+    pub fn displays() -> Vec<DisplayInfo> {
+        let mut out = Vec::new();
+        for i in 0.. {
+            let mut device = DISPLAY_DEVICEW { cb: size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
+            if !unsafe { EnumDisplayDevicesW(None, i, &mut device, 0) }.as_bool() {
+                break;
+            }
+            let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
+            if !device.StateFlags.contains(DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)
+                || !unsafe { EnumDisplaySettingsW(PCWSTR(device.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool()
+            {
+                continue;
+            }
+            let (mut dpi, mut dpi_y) = (96, 96);
+            unsafe {
+                let position = mode.Anonymous1.Anonymous2.dmPosition;
+                let monitor = MonitorFromPoint(POINT { x: position.x, y: position.y }, MONITOR_DEFAULTTONEAREST);
+                let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_y);
+            }
+            // The largest mode may be one the driver scales down, so it doesn't tell the native resolution
+            let current = (mode.dmPelsWidth as i32, mode.dmPelsHeight as i32);
+            let main = device.StateFlags.contains(DISPLAY_DEVICE_PRIMARY_DEVICE);
+            out.push(DisplayInfo {
+                name: format!("Display {}{}", out.len() + 1, if main { " (main)" } else { "" }),
+                builtin: false,
+                main,
+                native: current,
+                current,
+                points: (current.0 * 96 / dpi as i32, current.1 * 96 / dpi as i32),
+                refresh_hz: mode.dmDisplayFrequency as i32,
+                below_notch: None,
+            });
+        }
+        out.sort_by_key(|d| !d.main);
+        out
+    }
+}

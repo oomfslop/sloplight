@@ -58,6 +58,14 @@ pub fn mono_sm(theme: &Theme, s: impl Into<SharedString>) -> Div {
 
 // ------------------------------------------------------------------ kbd chip
 
+/// The shortcut as the platform writes it ("⇧⌘H" → "Ctrl+Shift+H")
+pub fn format_shortcut(keys: &str) -> String {
+    if cfg!(target_os = "macos") {
+        return keys.into();
+    }
+    keys.replace("⇧⌘", "Ctrl+Shift+").replace('⌘', "Ctrl+").replace('⌫', "Backspace").replace('⏎', "Enter")
+}
+
 pub fn kbd(theme: &Theme, keys: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -69,7 +77,7 @@ pub fn kbd(theme: &Theme, keys: impl Into<SharedString>) -> Div {
         .line_height(px(16.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_muted)
-        .child(keys.into())
+        .child(format_shortcut(&keys.into()))
 }
 
 // ------------------------------------------------------------------ button
@@ -564,7 +572,7 @@ impl MenuEntry {
         MenuEntry { label: label.into(), shortcut: None, checked: None, icon: None, disabled: false, destructive: false, separator_before: false, on_select: Some(Box::new(on_select)) }
     }
     pub fn shortcut(mut self, s: impl Into<SharedString>) -> Self {
-        self.shortcut = Some(s.into());
+        self.shortcut = Some(format_shortcut(&s.into()).into());
         self
     }
     pub fn checked(mut self, c: bool) -> Self {
