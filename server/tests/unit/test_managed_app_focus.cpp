@@ -3,24 +3,6 @@
 
 #include <gtest/gtest.h>
 
-TEST(ManagedAppFocus, LegacyAliasesAndExplicitSharedPrecedence) {
-  std::unordered_map<std::string, std::string> vars {
-    {"playnite_focus_attempts", "7"},
-    {"app_focus_attempts", "0"},
-    {"playnite_focus_timeout_secs", "40"},
-    {"playnite_focus_exit_on_first", "yes"},
-    {"app_focus_exit_on_first", "off"},
-    {"playnite_enabled", "true"}
-  };
-  const auto options = managed_app_focus::parse_policy(vars);
-  EXPECT_EQ(options.attempts, 0);
-  EXPECT_EQ(options.timeout_secs, 40);
-  EXPECT_FALSE(options.exit_on_first);
-  EXPECT_FALSE(options.enabled());
-  ASSERT_EQ(vars.size(), 1U);
-  EXPECT_TRUE(vars.contains("playnite_enabled"));
-}
-
 TEST(ManagedAppFocus, InvalidAndBoundedValues) {
   std::unordered_map<std::string, std::string> vars {
     {"app_focus_attempts", "12junk"},
@@ -58,11 +40,6 @@ TEST(ManagedAppFocus, FirstSuccessAndHardDiscoveryLimitStopFocus) {
   EXPECT_FALSE(timeout.active(start + std::chrono::seconds(180)));
   budget disabled({0, 15, false}, start);
   EXPECT_FALSE(disabled.active(start));
-}
-
-TEST(ManagedAppFocus, DisabledPolicyIsPassedExplicitlyToPlaynite) {
-  EXPECT_EQ(managed_app_focus::launcher_arguments({0, 0, false}), " --focus-attempts 0 --focus-timeout 0");
-  EXPECT_EQ(managed_app_focus::launcher_arguments({3, 15, true}), " --focus-attempts 3 --focus-timeout 15 --focus-exit-on-first");
 }
 
 TEST(ManagedAppFocus, SteamIdentitySelectsProtonAndExcludesOtherGamesAndSteam) {
@@ -107,14 +84,13 @@ TEST(ManagedAppFocus, ReplacementWindowRearmsButRepeatedObservationDoesNot) {
   EXPECT_FALSE(retry.observe("7:splash", start + 16s));
   EXPECT_FALSE(retry.can_focus(start + 16s));
   EXPECT_TRUE(retry.observe("7:game", start + 25s));
-  EXPECT_EQ(retry.deadline(), start + 40s);
+  EXPECT_FALSE(retry.can_focus(start + 40s));
   EXPECT_FALSE(retry.can_focus("7:splash", start + 25s));
   EXPECT_TRUE(retry.can_focus("7:game", start + 25s));
-  retry.refresh(start + 26s);
-  EXPECT_FALSE(retry.can_focus("7:splash", start + 26s));
-  EXPECT_TRUE(retry.can_focus("7:game", start + 40s));
+  EXPECT_TRUE(retry.can_focus("7:game", start + 39s));
   EXPECT_TRUE(retry.observe("8:game", start + 39s));
-  EXPECT_EQ(retry.deadline(), start + 54s);
+  EXPECT_TRUE(retry.can_focus(start + 53s));
+  EXPECT_FALSE(retry.can_focus(start + 54s));
   retry.confirmed();
   EXPECT_TRUE(retry.active(start + 39s));
   retry.confirmed();
@@ -122,15 +98,13 @@ TEST(ManagedAppFocus, ReplacementWindowRearmsButRepeatedObservationDoesNot) {
   EXPECT_FALSE(retry.observe("9:new", start + 40s));
 }
 
-TEST(ManagedAppFocus, HardCapBoundsNewWindowsAndStatusRefresh) {
+TEST(ManagedAppFocus, HardCapBoundsNewWindows) {
   using namespace managed_app_focus;
   using namespace std::chrono_literals;
   const auto start = budget::clock::time_point {};
   budget retry({100, 15, false}, start);
   for (int n = 0; n < 180; ++n) {
     retry.observe(std::to_string(n), start + std::chrono::seconds(n));
-    retry.refresh(start + std::chrono::seconds(n));
-    EXPECT_LE(retry.deadline(), start + 180s);
   }
   EXPECT_FALSE(retry.active(start + 180s));
   EXPECT_FALSE(retry.can_focus(start + 180s));
@@ -144,7 +118,6 @@ TEST(ManagedAppFocus, TimeoutLongerThanDiscoveryFloorIsPreserved) {
   budget retry({3, 240, false}, start);
   EXPECT_TRUE(retry.active(start + 239s));
   retry.observe("7:game", start + 25s);
-  EXPECT_EQ(retry.deadline(), start + 240s);
   EXPECT_TRUE(retry.can_focus(start + 239s));
   EXPECT_FALSE(retry.active(start + 240s));
 }
@@ -170,5 +143,5 @@ TEST(ManagedAppFocus, EmptyIdentityDoesNotArmAndNewSessionForgetsOldWindows) {
   EXPECT_TRUE(first.observe("7:game", start + 25s));
   budget next({3, 15, false}, start + 26s);
   EXPECT_TRUE(next.observe("7:game", start + 26s));
-  EXPECT_EQ(next.deadline(), start + 41s);
+  EXPECT_FALSE(next.can_focus(start + 41s));
 }

@@ -85,7 +85,7 @@ void get(){confighttp::fixture_routes.at({"^/api/apps$","GET"})(0,std::make_shar
 void no_transient_fields(const json& disk){
  CHECK(!disk.contains("current_app"));CHECK(!disk.contains("host_uuid"));CHECK(!disk.contains("host_name"));
  for(const auto& row:disk.at("apps")){
-  CHECK(!row.contains("index"));CHECK(!row.contains("id"));CHECK(!row.contains("cover-version"));CHECK(!row.contains("playnite-icon-version"));CHECK(!row.contains("remote-session"));
+  CHECK(!row.contains("index"));CHECK(!row.contains("id"));CHECK(!row.contains("cover-version"));CHECK(!row.contains("remote-session"));
  }
 }
 void successful_list(){
@@ -125,7 +125,7 @@ void invalid_ordinary_normalization(){
  CHECK(fixture_response["apps"][0]["index"]==0);CHECK(!fixture_response["apps"][0].contains("id"));CHECK(fixture_response["apps"][1]["id"]=="104");
 }
 
-json without_response_metadata(json app){app.erase("index");app.erase("id");app.erase("cover-version");app.erase("playnite-icon-version");app.erase("remote-session");return app;}
+json without_response_metadata(json app){app.erase("index");app.erase("id");app.erase("cover-version");app.erase("remote-session");return app;}
 void invalid_own_legacy_fields(){
  const json legacy={{"auto-detach","true"},{"elevated","false"},{"exit-timeout","5"},
   {"prep-cmd",json::array({{{"do","prepare"},{"elevated","true"}}})},

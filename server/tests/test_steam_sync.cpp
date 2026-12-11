@@ -22,10 +22,10 @@ TEST(SteamSync, RepairsManualFallbackCoverWithoutChangingLaunchSettings) {
   EXPECT_EQ(root["apps"][0]["image-path"], "custom.png");
 }
 
-TEST(SteamSync, PreservesManualAndPlayniteEntries) {
+TEST(SteamSync, PreservesManualAndOtherProviderEntries) {
   nlohmann::json root = {{"apps", nlohmann::json::array({
                                     nlohmann::json {{"name", "Manual"}},
-                                    nlohmann::json {{"name", "Playnite"}, {"playnite-id", "x"}},
+                                    nlohmann::json {{"name", "Lutris"}, {"lutris-id", "x"}},
                                   })}};
   platf::steam::game_t game;
   game.app_id = 10;
@@ -33,7 +33,7 @@ TEST(SteamSync, PreservesManualAndPlayniteEntries) {
   EXPECT_TRUE(platf::steam::sync::policy::reconcile(root, {game}));
   ASSERT_EQ(root["apps"].size(), 3U);
   EXPECT_EQ(root["apps"][0]["name"], "Manual");
-  EXPECT_EQ(root["apps"][1]["name"], "Playnite");
+  EXPECT_EQ(root["apps"][1]["name"], "Lutris");
   EXPECT_EQ(root["apps"][2]["steam-id"], "10");
 }
 

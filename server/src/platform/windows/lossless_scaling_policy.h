@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace playnite_launcher::lossless::policy {
+namespace platf::lossless::policy {
 
   struct restart_state {
     std::size_t running_process_count = 0;
@@ -27,4 +27,4 @@ namespace playnite_launcher::lossless::policy {
   [[nodiscard]] std::optional<std::wstring> select_launch_executable(const launch_executables &executables);
   [[nodiscard]] std::wstring build_executable_filter(const std::vector<std::wstring> &executable_names);
 
-}  // namespace playnite_launcher::lossless::policy
+}  // namespace platf::lossless::policy

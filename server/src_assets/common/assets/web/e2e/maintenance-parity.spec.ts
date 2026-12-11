@@ -2,10 +2,8 @@ import { test, expect, type Page } from '@playwright/test';
 
 interface HostOptions {
   platform?: 'windows' | 'linux';
-  markBeforeDelete?: boolean;
   apps?: Array<Record<string, unknown>>;
   browse?: boolean;
-  playniteUndetected?: boolean;
   golden?: Record<string, unknown>;
   config?: Record<string, unknown>;
   termination?: Record<string, unknown>;
@@ -20,21 +18,17 @@ async function setupHost(page: Page, options: HostOptions = {}) {
     encoder: 'nvenc',
     lossless_scaling_path: '',
     lossless_scaling_legacy_auto_detect: false,
-    playnite_auto_sync: true,
     ...options.config,
   };
   const goldenStatus: Record<string, unknown> = { exists: false, ...options.golden };
   const calls = {
     crashManifest: 0,
     crashParts: [] as number[],
-    launch: 0,
-    purgeAutosync: 0,
     appDeletes: [] as string[],
     appDeleteBodies: [] as unknown[],
     appDeleteHeaders: [] as Record<string, string>[],
     browse: [] as string[],
     configPatches: [] as Record<string, unknown>[],
-    playniteStatus: 0,
     failGoldenStatus: false,
     goldenStatusReads: 0,
     goldenExports: 0,
@@ -94,44 +88,12 @@ async function setupHost(page: Page, options: HostOptions = {}) {
       body = options.termination ?? { status: true, topology_restored: true };
     } else if (path === '/api/apps') {
       body = { apps: currentApps };
-    } else if (path === '/api/playnite/status') {
-      calls.playniteStatus += 1;
-      body = {
-        enabled: true,
-        available: true,
-        active: false,
-        installed: true,
-        extensions_dir: options.playniteUndetected ? '' : 'C:\\Playnite\\Extensions',
-        installed_version: '1.0.0',
-        packaged_version: '1.0.0',
-        update_available: false,
-      };
-    } else if (path === '/api/playnite/categories' || path === '/api/playnite/games') {
-      body = [];
-    } else if (path === '/api/playnite/launch' && method === 'POST') {
-      calls.launch += 1;
-      body = { status: true };
-    } else if (path === '/api/apps/purge_autosync' && method === 'POST') {
-      calls.purgeAutosync += 1;
-      const removed = currentApps.filter((app) => app['playnite-managed'] === 'auto').length;
-      currentApps = currentApps.filter((app) => app['playnite-managed'] !== 'auto');
-      body = {
-        status: true,
-        removed,
-      };
     } else if (method === 'DELETE' && /^\/api\/apps\/[^/]+$/.test(path)) {
       const uuid = decodeURIComponent(path.slice('/api/apps/'.length));
       calls.appDeletes.push(uuid);
-      const payload = request.postData() ? request.postDataJSON() : null;
-      calls.appDeleteBodies.push(payload);
+      calls.appDeleteBodies.push(request.postData());
       calls.appDeleteHeaders.push(request.headers());
-      if (options.markBeforeDelete) {
-        currentApps = currentApps.map((app) => app.uuid === uuid ? { ...app, 'remote-monitor-profile': true } : app);
-      }
-      const beforeCount = currentApps.length;
-      currentApps = currentApps.filter((app) => app.uuid !== uuid ||
-        (payload?.['provider-maintenance'] === true && app['remote-monitor-profile'] === true));
-      body = { status: true, removed: beforeCount - currentApps.length };
+      currentApps = currentApps.filter((app) => app.uuid !== uuid);
     } else if (path === '/api/steam/status') {
       body = { enabled: true, available: true, game_count: 0 };
     } else if (path === '/api/steam/games') {
@@ -253,45 +215,6 @@ test('Windows maintenance exposes every crash part and recovers a failed part', 
   });
 });
 
-test('Windows Playnite launch is actionable and auto-sync purge is separately confirmed', async ({
-  page,
-}) => {
-  const calls = await setupHost(page, {
-    apps: [
-      { uuid: 'auto-1', name: 'Managed game', 'playnite-id': 'p1', 'playnite-managed': 'auto' },
-      { uuid: 'manual-1', name: 'Manual game', 'playnite-id': 'p2' },
-      { uuid: 'steam-1', name: 'Steam game', 'steam-id': 's1', 'steam-managed': 'auto' },
-    ],
-  });
-  await page.goto('/integrations');
-  await expect(page.getByRole('button', { name: 'Launch Playnite' })).toBeVisible();
-  await page.getByRole('button', { name: 'Launch Playnite' }).click();
-  await expect.poll(() => calls.launch).toBe(1);
-
-  await expect(page.getByRole('button', { name: 'Remove auto-synced apps' })).toBeVisible();
-  await page.getByRole('button', { name: 'Remove auto-synced apps' }).click();
-  await expect(page.getByRole('dialog')).toContainText('currently 1');
-  expect(calls.purgeAutosync).toBe(0);
-  await page.screenshot({
-    path: '/tmp/vibeshine-ui-results/maintenance-playnite-desktop.png',
-    animations: 'disabled',
-    fullPage: false,
-  });
-  await page.setViewportSize({ width: 390, height: 1000 });
-  await page.screenshot({
-    path: '/tmp/vibeshine-ui-results/maintenance-playnite-mobile.png',
-    animations: 'disabled',
-    fullPage: false,
-  });
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  expect(calls.purgeAutosync).toBe(0);
-
-  await page.getByRole('button', { name: 'Remove auto-synced apps' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove auto-synced apps' }).click();
-  await expect.poll(() => calls.purgeAutosync).toBe(1);
-  await expect(page.getByRole('button', { name: 'Remove auto-synced apps' })).toHaveCount(0);
-});
-
 test('Lossless picker browses host roots and UNC directories without saving until selected', async ({
   page,
 }) => {
@@ -338,56 +261,6 @@ test('Lossless picker browses host roots and UNC directories without saving unti
   expect(calls.browse).toContain('\\\\server\\share');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-});
-
-test('Windows library provider purge keeps explicit Monitor profiles and other providers', async ({ page }) => {
-  const calls = await setupHost(page, {
-    apps: [
-      {
-        uuid: 'managed-playnite',
-        name: 'Managed game',
-        'playnite-id': 'p1',
-        'playnite-managed': 'auto',
-      },
-      { uuid: 'a1234567-1234-4234-8234-123456789abc', name: 'Retained Monitor profile', 'playnite-id': 'profile', 'playnite-managed': 'auto', 'remote-monitor-profile': true },
-      { uuid: 'manual-playnite', name: 'Manual game', 'playnite-id': 'p2' },
-      { uuid: 'fullscreen-playnite', name: 'Playnite (Fullscreen)', cmd: ['--fullscreen'] },
-      { uuid: 'steam-game', name: 'Steam game', 'steam-id': 's1' },
-      { uuid: 'custom-app', name: 'Custom app', cmd: ['custom.exe'] },
-    ],
-  });
-  await page.goto('/library');
-  await expect(page.locator('.library-page')).toBeVisible();
-  const purgeButton = page.getByRole('button', { name: 'Remove Playnite entries' });
-  await expect(purgeButton).toBeVisible();
-  await purgeButton.click();
-  await expect(page.getByRole('dialog')).toContainText('currently 3');
-  await expect(page.getByRole('dialog')).toContainText('Explicit Monitor profiles are kept');
-  expect(calls.appDeletes).toEqual([]);
-  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
-  expect(calls.appDeletes).toEqual([]);
-
-  await purgeButton.click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove Playnite entries' }).click();
-  await expect
-    .poll(() => calls.appDeletes)
-    .toEqual(['managed-playnite', 'manual-playnite', 'fullscreen-playnite']);
-  expect(calls.appDeleteBodies).toEqual(Array(3).fill({ 'provider-maintenance': true }));
-  for (const headers of calls.appDeleteHeaders) {
-    expect(headers['content-type']).toContain('application/json');
-    expect(headers['x-csrf-token']).toBe('test-token');
-  }
-  await expect(page.getByText('Removed 3 Playnite applications.', { exact: true })).toBeVisible();
-  await expect(purgeButton).toHaveCount(0);
-  await expect(page.getByText('Retained Monitor profile', { exact: true }).first()).toBeVisible();
-});
-
-test('Linux integrations do not query or expose Playnite', async ({ page }) => {
-  const calls = await setupHost(page, { platform: 'linux' });
-  await page.goto('/integrations');
-  await expect(page.locator('.integrations-page')).toBeVisible();
-  await expect(page.getByText('Playnite', { exact: true })).toHaveCount(0);
-  expect(calls.playniteStatus).toBe(0);
 });
 
 test('Linux virtual display termination requires confirmation and avoids Windows recovery APIs', async ({
@@ -477,24 +350,6 @@ test('Linux termination distinguishes successful removal from failed physical re
   ).toBeVisible();
 });
 
-test('Playnite detection failure exposes a host directory picker and saves its selection', async ({
-  page,
-}) => {
-  const calls = await setupHost(page, { playniteUndetected: true });
-  await page.goto('/integrations');
-  const policies = page.locator('#playnite-policies');
-  await expect(policies).toHaveAttribute('open', '');
-  await policies.getByRole('button', { name: 'Browse host' }).click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog).toHaveAccessibleName('Choose Playnite directory');
-  await dialog.getByRole('option', { name: /C:/ }).click();
-  await expect(dialog).toContainText('Selected folder: C:\\');
-  await dialog.getByRole('button', { name: 'Use selected path' }).click();
-  await expect(policies.getByLabel('Playnite directory', { exact: true })).toHaveValue('C:\\');
-  expect(calls.configPatches).toEqual([]);
-  await policies.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect.poll(() => calls.configPatches).toEqual([{ playnite_install_dir: 'C:\\' }]);
-});
 test('disabled display maintenance exposes session recovery without activating the helper', async ({
   page,
 }) => {
@@ -709,20 +564,6 @@ for (const initiallyAvailable of [false, true]) {
     ).toBe('same-document');
   });
 }
-
-
-test('maintenance cleanup reports zero after latest row becomes marked', async ({ page }) => {
-  const calls = await setupHost(page, { markBeforeDelete: true, apps: [
-    { uuid: 'a1234567-1234-4234-8234-123456789abc', name: 'Intervening profile', 'playnite-id': 'p1', 'playnite-managed': 'auto' },
-  ] });
-  await page.goto('/library');
-  await page.getByRole('button', { name: 'Remove Playnite entries' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove Playnite entries' }).click();
-  await expect.poll(() => calls.appDeletes.length).toBe(1);
-  expect(calls.appDeleteBodies).toEqual([{ 'provider-maintenance': true }]);
-  await expect(page.getByText('Removed 0 Playnite applications.', { exact: true })).toBeVisible();
-  await expect(page.getByText('Intervening profile', { exact: true }).first()).toBeVisible();
-});
 
 test('deliberate Library row deletion keeps empty request body', async ({ page }) => {
   const calls = await setupHost(page, { apps: [

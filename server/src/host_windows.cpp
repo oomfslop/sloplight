@@ -18,7 +18,7 @@
 
   #include "platform/windows/image_convert.h"
   #include "platform/windows/utf_utils.h"
-  #include "tools/playnite_launcher/focus_utils.h"
+  #include "src/platform/windows/focus_utils.h"
 #endif
 
 namespace host_windows {
@@ -97,7 +97,7 @@ namespace host_windows {
 
     std::wstring process_image(DWORD pid) {
       std::wstring path;
-      if (!playnite_launcher::focus::get_process_image_path(pid, path)) return {};
+      if (!platf::focus::get_process_image_path(pid, path)) return {};
       return path;
     }
 

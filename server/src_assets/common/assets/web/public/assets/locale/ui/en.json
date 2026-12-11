@@ -35,9 +35,6 @@
         "description": "Choose artwork from the matching IGDB results.",
         "empty": "No matching covers were found. Try adjusting the application name.",
         "errorTitle": "Cover selection unavailable",
-        "playniteTitle": "This changes Playnite metadata",
-        "playniteUpdateError": "Vibeshine downloaded the cover but could not replace this game's cover metadata in Playnite.",
-        "playniteWarning": "Choosing a cover here replaces this game's cover metadata in Playnite.",
         "pathDisclosure": "Advanced: cover image path",
         "providerHelp": "Choose replacement artwork without exposing provider-managed file paths.",
         "searchAction": "Search",
@@ -277,16 +274,6 @@
         },
         "title": "RTX HDR calibration"
       },
-      "playnite": {
-        "browse": "Browse Playnite games",
-        "empty": "No installed Playnite games match this name.",
-        "linkedHelp": "This entry will launch through its linked Playnite game.",
-        "loadFailed": "Unable to load Playnite games. Check that the Playnite integration is installed and active.",
-        "loading": "Loading Playnite games...",
-        "resultsLabel": "Matching Playnite games",
-        "unavailable": "Playnite game search is unavailable because its integration is not installed or active.",
-        "useCustom": "Use a custom application"
-      },
       "gamePicker": {
         "browse": "Browse games",
         "resultsLabel": "Games from your libraries",
@@ -506,33 +493,18 @@
         "disable": "Disable",
         "install": "Install",
         "installDriver": "Install driver",
-        "installExtension": "Install extension",
-        "launchPlaynite": "Launch Playnite",
-        "launchingPlaynite": "Launching Playnite",
         "enable": "Enable",
-        "purgeAutosync": "Remove auto-synced apps",
         "refreshStatus": "Refresh status",
         "registerLayer": "Register layer",
-        "removeExtension": "Remove extension",
         "repair": "Repair",
         "repairDriver": "Repair driver",
         "repairRegistration": "Repair registration",
-        "rescan": "Rescan",
-        "update": "Update",
-        "updateExtension": "Update extension"
+        "rescan": "Rescan"
       },
       "applying": "Applying",
       "checksFailed": "Some integration checks failed",
       "confirm": {
         "defaultTitle": "Confirm integration action",
-        "playniteInstallDescription": "Playnite will close and reopen to install or update the Vibeshine extension.",
-        "playniteInstallTitle": "Install the Playnite extension?",
-        "playniteRemoveDescription": "Playnite will close to remove the extension. Library synchronization will stop until the extension is installed again.",
-        "playniteRemoveTitle": "Remove the Playnite extension?",
-        "playnitePurgeAutosyncDescriptionOne": "There is currently {count} Playnite-managed auto-synced application entry. Confirm to remove auto-synced entries only; manually added apps and other providers are kept. Explicit Monitor profiles are kept; delete a profile individually to remove it.",
-        "playnitePurgeAutosyncDescriptionOther": "There are currently {count} Playnite-managed auto-synced application entries. Confirm to remove auto-synced entries only; manually added apps and other providers are kept. Explicit Monitor profiles are kept; delete a profile individually to remove it.",
-        "playnitePurgeAutosyncTitle": "Remove auto-synced Playnite apps?",
-        "playniteUpdateTitle": "Update the Playnite extension?",
         "vigemDescription": "The bundled elevated installer will modify the virtual controller driver on this host.",
         "vigemInstallTitle": "Install ViGEmBus?",
         "vigemRepairTitle": "Repair ViGEmBus?",
@@ -553,13 +525,6 @@
         "lutrisGames": "Lutris games are unavailable.",
         "lutrisSyncFailed": "Unable to synchronize Lutris.",
         "lutrisSyncRejected": "Lutris did not accept the synchronization request.",
-        "playniteStatus": "Playnite status is unavailable.",
-        "playniteApps": "The application library could not be loaded for a safe purge.",
-        "playniteLaunchFailed": "Unable to launch Playnite.",
-        "playniteLaunchRejected": "Playnite did not accept the launch request.",
-        "playnitePurgeFailed": "Unable to remove auto-synced Playnite apps.",
-        "playniteSyncFailed": "Unable to synchronize Playnite.",
-        "playniteSyncRejected": "Playnite did not accept the synchronization request.",
         "providerUpdateFailed": "Unable to update integration settings.",
         "steamStatus": "Steam status is unavailable.",
         "steamGames": "Steam games are unavailable.",
@@ -585,12 +550,6 @@
         "shortDescription": "Scaling and frame-generation launch support."
       },
       "notices": {
-        "playniteAutosyncPurgedOne": "Removed {count} Playnite-managed auto-synced application entry.",
-        "playniteAutosyncPurgedOther": "Removed {count} Playnite-managed auto-synced application entries.",
-        "playniteInstalled": "The Playnite extension was installed.",
-        "playniteLaunched": "Playnite launch requested.",
-        "playniteRemoved": "The Playnite extension was removed.",
-        "playniteSynced": "Playnite synchronization completed.",
         "mangohudUpdated": "MangoHUD settings updated.",
         "lutrisSynced": "Lutris synchronization completed.",
         "lutrisExclusionsUpdated": "Lutris game exclusions updated.",
@@ -599,11 +558,6 @@
         "steamSynced": "Steam synchronization completed.",
         "vigemCompleted": "The ViGEmBus installer completed.",
         "vulkanRefreshed": "The Vulkan HDR layer registration was refreshed."
-      },
-      "playnite": {
-        "description": "Synchronizes installed games and metadata through the Vibeshine extension.",
-        "shortDescription": "Library synchronization and launch integration.",
-        "policies_title": "Library and launch policies"
       },
       "mangohud": {
         "alwaysShowGraph": "Always show frame-time graph",
@@ -728,7 +682,6 @@
       },
       "status": {
         "detected": "Detected",
-        "installationUnknown": "Installation unknown",
         "notConfigured": "Not configured",
         "notDetected": "Not detected",
         "notInstalled": "Not installed",
@@ -736,7 +689,6 @@
         "ready": "Ready",
         "repairNeeded": "Repair needed",
         "unavailable": "Unavailable",
-        "updateAvailable": "Update available",
         "updateRequired": "Update required",
         "windowsOnly": "Windows only"
       },
@@ -767,7 +719,6 @@
         "editLabel": "Edit {name}",
         "menuLabel": "Actions for {name}",
         "moreLabel": "More actions for {name}",
-        "removePlaynite": "Remove Playnite entries",
         "showMore": "Show more",
         "tryAgain": "Try again",
         "sources": "Manage sources"
@@ -813,15 +764,6 @@
       "loading": "Loading applications",
       "page": {
         "title": "Library"
-      },
-      "purgePlaynite": {
-        "busy": "Removing Playnite entries",
-        "confirm": "Remove Playnite entries",
-        "descriptionOne": "There is currently {count} Playnite-linked application entry. Confirm to remove Playnite entries, including manual Playnite entries and the Playnite fullscreen launcher. Steam, Lutris, custom, and other applications are kept. Explicit Monitor profiles are kept; delete a profile individually to remove it.",
-        "descriptionOther": "There are currently {count} Playnite-linked application entries. Confirm to remove Playnite entries, including manual Playnite entries and the Playnite fullscreen launcher. Steam, Lutris, custom, and other applications are kept. Explicit Monitor profiles are kept; delete a profile individually to remove it.",
-        "errorTitle": "Playnite removal failed",
-        "failed": "One or more Playnite entries could not be removed.",
-        "title": "Remove Playnite entries?"
       },
       "progress": {
         "shown": "{visible} of {total} shown"
@@ -1618,11 +1560,6 @@
         "status_unavailable_description": "The host could not report installation status. You can still enter a path manually.",
         "use_detected": "Save detected path",
         "use_selected": "Use selected path",
-        "playnite": {
-          "directory_label": "Playnite directory",
-          "directory_hint": "If automatic detection fails, choose the host folder containing Playnite.DesktopApp.exe. Save settings before installing the plugin. Clear the path to restore automatic detection.",
-          "browse_title": "Choose Playnite directory"
-        },
         "lossless": {
           "not_detected": "Lossless Scaling was not found. Install it from Steam or enter the full path to LosslessScaling.exe.",
           "path_is_directory": "The selected path is a folder. Choose LosslessScaling.exe itself.",

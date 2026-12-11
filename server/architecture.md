@@ -232,17 +232,14 @@ time are excluded from results; legacy clients retain the original transfer.
 
 Timing follow-up reviewed from source primary `97835dbfb14faafd8b4f13d98bc00cc921d45296`
 (2026-10-18). `src/managed_app_focus.h` owns the shared steady-clock discovery
-and activation bounds. Steam/Lutris sessions and both Playnite game launch
-branches wait up to `max(180s, app_focus_timeout_secs)` for eligible window
-identities. Each unseen process/window identity arms the configured focus
+and activation bounds. Steam/Lutris sessions wait up to
+`max(180s, app_focus_timeout_secs)` for eligible window identities. Each unseen process/window identity arms the configured focus
 window, capped by the original hard limit; observations and status refreshes do
 not move that limit or restore confirmed-success counts. Expired activation
 windows permit further discovery but no activation of stale windows.
 
 Windows retains visible, unowned target-window discovery and confirms the
-specific window/PID; direct Playnite keeps its foreground confirmation dedupe
-and Lossless Scaling refocus callback. The fullscreen library UI has its own
-existing focus budget. Linux resolves the installed Steam/Lutris catalog target,
+specific window/PID. Linux resolves the installed Steam/Lutris catalog target,
 filters process identity (including protected Steam exclusions), then inspects
 KWin normal taskbar windows by PID/internalId before activating a selected ID.
 The same script handles native Wayland and XWayland windows. Each script is

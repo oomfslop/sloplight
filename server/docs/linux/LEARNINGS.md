@@ -176,7 +176,7 @@ unknown, malformed, or ambiguous pairing state fails closed.
 
 Provider scanning runs as the selected session user. Its response is bounded
 and path-free so the machine host never consumes user-controlled executable or
-filesystem authority. Linux enables Steam; Playnite remains Windows-only.
+filesystem authority. Linux enables Steam.
 
 ## Readiness is end-to-end
 

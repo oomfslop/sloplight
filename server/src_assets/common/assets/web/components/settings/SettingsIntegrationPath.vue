@@ -5,7 +5,7 @@ import { useI18n } from 'vue-i18n';
 import { apiGet } from '@/services/client';
 import { AppButton, HostPathPicker, StatusBadge } from '@/components/ui';
 
-type IntegrationKind = 'rtss' | 'lossless' | 'playnite';
+type IntegrationKind = 'rtss' | 'lossless';
 type StatusTone = 'neutral' | 'info' | 'success' | 'warning' | 'danger';
 
 interface RtssStatus {
@@ -31,7 +31,7 @@ interface LosslessStatus {
   candidates?: string[];
 }
 
-type IntegrationStatus = RtssStatus | LosslessStatus | { extensions_dir?: string };
+type IntegrationStatus = RtssStatus | LosslessStatus;
 
 const props = withDefaults(
   defineProps<{
@@ -99,7 +99,6 @@ const candidates = computed(() => {
 });
 
 const detectedPath = computed(() => {
-  if (props.kind === 'playnite') return '';
   if (props.kind === 'rtss') {
     return rtssStatus.value?.path_exists
       ? normalizeWindowsPath(rtssStatus.value.resolved_path)
@@ -119,8 +118,6 @@ const selectedDetectedPath = computed(
 );
 
 const ready = computed(() => {
-  if (props.kind === 'playnite')
-    return Boolean(status.value && 'extensions_dir' in status.value && status.value.extensions_dir);
   if (props.kind === 'rtss') {
     return Boolean(rtssStatus.value?.path_exists && rtssStatus.value.hooks_found);
   }
@@ -172,7 +169,6 @@ const statusLabel = computed(() => {
 });
 
 const statusDescription = computed(() => {
-  if (props.kind === 'playnite') return t('ui.settings.integrations.playnite.directory_hint');
   if (loading.value) return t('ui.settings.integrations.checking_description');
   if (loadError.value) return t('ui.settings.integrations.status_unavailable_description');
 
@@ -224,12 +220,7 @@ async function refresh(): Promise<void> {
         ? configuredPath.value || (userEdited.value ? normalizeWindowsPath(draftPath.value) : '')
         : '';
     const query = queryPath ? `?path=${encodeURIComponent(queryPath)}` : '';
-    const endpoint =
-      props.kind === 'playnite'
-        ? '/api/playnite/status'
-        : props.kind === 'rtss'
-          ? '/api/rtss/status'
-          : '/api/lossless_scaling/status';
+    const endpoint = props.kind === 'rtss' ? '/api/rtss/status' : '/api/lossless_scaling/status';
     status.value = await apiGet<IntegrationStatus>(`${endpoint}${query}`);
 
     const firstCandidate = candidates.value[0];
@@ -359,14 +350,8 @@ onMounted(() => void refresh());
 
     <HostPathPicker
       v-if="browseOpen"
-      :title="
-        t(
-          props.kind === 'playnite'
-            ? 'ui.settings.integrations.playnite.browse_title'
-            : 'ui.settings.integrations.browse_title',
-        )
-      "
-      :type="props.kind === 'playnite' ? 'directory' : 'executable'"
+      :title="t('ui.settings.integrations.browse_title')"
+      type="executable"
       :initial-path="draftPath || selectedDetectedPath"
       @pick="updatePath"
       @close="browseOpen = false"

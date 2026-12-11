@@ -39,14 +39,11 @@ namespace platf {
   // requested rate was not confirmed, so another limiter must not be enabled.
   rtss_apply_result rtss_streaming_start(int numerator, int denominator);
 
-  // Re-apply RTSS frame limit and related settings without resetting originals.
-  rtss_apply_result rtss_streaming_refresh(int numerator, int denominator);
-
   // Resolve any durable RTSS recovery snapshot before another limiter is
   // enabled. retained_exclusive means the caller must not select that limiter.
   rtss_recovery_audit_result rtss_audit_pending_recovery();
 
-  // True when the most recent stream start/refresh abandoned RTSS hooks after
+  // True when the most recent stream start abandoned RTSS hooks after
   // the response deadline. Callers may select another provider only when the
   // associated apply result is safe_to_fallback.
   bool rtss_hooks_stalled();

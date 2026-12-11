@@ -345,31 +345,6 @@ if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
     set_tests_properties(test_component_ffmpeg_package_pin PROPERTIES LABELS "component" TIMEOUT 60)
 endif()
 
-if(WIN32)
-    find_program(SUNSHINE_TEST_POWERSHELL_EXECUTABLE NAMES pwsh powershell)
-    if(SUNSHINE_TEST_POWERSHELL_EXECUTABLE)
-        add_test(NAME test_script_playnite_waveform_bridge
-            COMMAND "${SUNSHINE_TEST_POWERSHELL_EXECUTABLE}" -NoLogo -NoProfile -ExecutionPolicy Bypass
-                -File "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_waveform_launch.ps1" -CompileBridge)
-        set_tests_properties(test_script_playnite_waveform_bridge PROPERTIES LABELS "component;script")
-        if(TARGET vibeshine_dualsense_haptics)
-            add_test(NAME test_script_playnite_waveform_helper
-                COMMAND "${SUNSHINE_TEST_POWERSHELL_EXECUTABLE}" -NoLogo -NoProfile -ExecutionPolicy Bypass
-                    -File "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_waveform_launch.ps1"
-                    -CompileBridge -NativeHelperDirectory "$<TARGET_FILE_DIR:vibeshine_dualsense_haptics>")
-            set_tests_properties(test_script_playnite_waveform_helper PROPERTIES TIMEOUT 35 LABELS "component;script")
-            set(_playnite_x86_powershell "$ENV{WINDIR}/SysWOW64/WindowsPowerShell/v1.0/powershell.exe")
-            if(EXISTS "${_playnite_x86_powershell}")
-                add_test(NAME test_script_playnite_waveform_helper_x86
-                    COMMAND "${_playnite_x86_powershell}" -NoLogo -NoProfile -ExecutionPolicy Bypass
-                        -File "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_waveform_launch.ps1"
-                        -CompileBridge -NativeHelperDirectory "$<TARGET_FILE_DIR:vibeshine_dualsense_haptics>")
-                set_tests_properties(test_script_playnite_waveform_helper_x86 PROPERTIES TIMEOUT 35 LABELS "component;script")
-            endif()
-        endif()
-    endif()
-endif()
-
 # The foundation target proves that the fast path needs only GTest and the
 # universal test entry. Registrations use the test_fast_ and test_component_
 # naming convention and must declare their exact sources, definitions, and link
@@ -628,9 +603,6 @@ sunshine_register_component(NAME test_component_config_parse TEST_SOURCE unit/te
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")
-sunshine_register_component(NAME test_component_config_playnite TEST_SOURCE test_config_playnite.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config_playnite_parse.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json)
 set(STEAM_DISCOVERY_TEST_LIBRARIES "")
 if(WIN32)
     set(STEAM_DISCOVERY_TEST_LIBRARIES advapi32 shell32 wtsapi32)
@@ -1649,19 +1621,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 endif()
 
 if(WIN32)
-    sunshine_register_component(NAME test_component_playnite_protocol TEST_SOURCE test_playnite_protocol.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/playnite_protocol.cpp")
-    foreach(_playnite_test IN ITEMS
-            test_playnite_autosync_reconcile.cpp
-            test_playnite_sync_autosync.cpp)
-        get_filename_component(_playnite_name "${_playnite_test}" NAME_WE)
-        sunshine_register_component(NAME "test_component_${_playnite_name}" TEST_SOURCE "${_playnite_test}"
-            PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/playnite_sync_policy.cpp"
-            LINK_LIBRARIES nlohmann_json::nlohmann_json)
-    endforeach()
-    sunshine_register_component(NAME test_component_test_playnite_sync TEST_SOURCE test_playnite_sync.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/playnite_sync_policy.cpp"
-            LINK_LIBRARIES nlohmann_json::nlohmann_json)
     sunshine_register_component(NAME test_component_display_helper_watchdog TEST_SOURCE unit/test_display_helper_watchdog.cpp
         PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_watchdog.cpp")
     sunshine_register_component(NAME test_component_display_helper_session_deferral TEST_SOURCE unit/test_display_helper_session_deferral.cpp
@@ -1747,7 +1706,7 @@ if(WIN32)
         LINK_LIBRARIES sunshine_test_moonlight_headers Boost::process)
     sunshine_register_component(NAME test_component_virtual_display_cleanup_policy TEST_SOURCE unit/test_virtual_display_cleanup_policy.cpp)
     sunshine_register_component(NAME test_component_lossless_scaling_policy TEST_SOURCE unit/test_lossless_scaling.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/tools/playnite_launcher/lossless_scaling_policy.cpp")
+        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/lossless_scaling_policy.cpp")
 endif()
 
 # The repair waits for a frame from a newly initialized capture instance.
@@ -1821,11 +1780,6 @@ if(Python3_Interpreter_FOUND)
             endif()
         endforeach()
     endif()
-    find_program(SUNSHINE_TEST_DOTNET NAMES dotnet dotnet.exe)
-    add_test(NAME regression_playnite_connector_lifecycle
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/playnite_connector/test_lifecycle.py"
-            --dotnet "${SUNSHINE_TEST_DOTNET}")
-    set_tests_properties(regression_playnite_connector_lifecycle PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 find_program(SUNSHINE_TEST_GXX NAMES g++)
 if(Python3_Interpreter_FOUND AND SUNSHINE_TEST_GXX)
@@ -1891,14 +1845,6 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_reactivation.py")
     add_test(NAME regression_virtual_display_live_recovery
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_live_recovery.py")
-    add_test(NAME regression_playnite_close_grace
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_close_grace.py")
-    add_test(NAME regression_playnite_plugin_upgrade
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_plugin_upgrade.py")
-    add_test(NAME regression_playnite_duplicate_migration
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_playnite_duplicate_migration.py")
-    set_tests_properties(regression_playnite_close_grace regression_playnite_plugin_upgrade regression_playnite_duplicate_migration
-        PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 # Compile extracted production AMF submission and delivery without a GPU.

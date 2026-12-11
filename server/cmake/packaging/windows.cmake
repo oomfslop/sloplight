@@ -81,7 +81,6 @@ install(TARGETS audio-info RUNTIME DESTINATION "tools" COMPONENT audio)
 
 
 # Helpers and tools
-# - Playnite launcher helper used for Playnite-managed app launches
 # - WGC capture helper used by the WGC display backend
 # - Display helper used for applying/reverting display settings
 install(TARGETS vibeshine_dualsense_haptics vibeshine_dualsense_audio
@@ -90,9 +89,6 @@ if(DEFINED _MINHOOK_DLL)
     install(FILES "${_MINHOOK_DLL}" DESTINATION "tools" COMPONENT application)
 endif()
 
-if (TARGET playnite-launcher)
-    install(TARGETS playnite-launcher RUNTIME DESTINATION "tools" COMPONENT application)
-endif()
 if (TARGET sunshine_wgc_capture)
     install(TARGETS sunshine_wgc_capture RUNTIME DESTINATION "tools" COMPONENT application)
 endif()
@@ -543,11 +539,6 @@ install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/firewall/"
 # Sunshine assets
 install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/assets/"
         DESTINATION "${SUNSHINE_ASSETS_DIR}"
-        COMPONENT assets)
-
-# Plugins (built binaries and manifests only; no SDK or project sources)
-install(DIRECTORY "${CMAKE_BINARY_DIR}/plugins/"
-        DESTINATION "plugins"
         COMPONENT assets)
 
 # copy assets (excluding shaders) to build directory, for running without install

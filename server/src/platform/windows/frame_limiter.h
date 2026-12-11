@@ -48,7 +48,6 @@ namespace platf {
     frame_limiter_owner owner,
     bool keep_rtss_running = false
   );
-  void frame_limiter_streaming_refresh();
 
   bool frame_limiter_prepare_launch(const framegen::stream_start_policy_t &policy);
 

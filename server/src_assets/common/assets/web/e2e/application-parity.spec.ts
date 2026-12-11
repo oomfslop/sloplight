@@ -43,11 +43,9 @@ async function setupHost(page: Page, options: HostOptions = {}) {
       saves.push(saved);
       apps = [saved];
       body = { status: true };
-    } else if (path === '/api/playnite/status') {
-      body = { installed: true, active: false };
     } else if (path === '/api/steam/status') {
       body = { enabled: true, available: true };
-    } else if (path === '/api/steam/games' || path === '/api/playnite/games') {
+    } else if (path === '/api/steam/games') {
       body = [];
     } else if (path === '/api/lutris/games') {
       body = { enabled: false, games: [] };
@@ -199,25 +197,6 @@ test('Lossless Scaling preserves explicit zero numeric overrides', async ({ page
     'lossless-scaling-launch-delay': 0,
     'lossless-scaling-custom': { 'flow-scale': 0 },
   });
-});
-
-test('managed applications keep provider gating', async ({ page }) => {
-  await setupHost(page, {
-    apps: [
-      {
-        uuid: appUuid,
-        name: 'Managed app',
-        'playnite-id': 'managed-game',
-        'playnite-managed': 'auto',
-      },
-    ],
-  });
-  await page.goto(`/library/${appUuid}`);
-  await expect(page.locator('#app-auto-detach')).toHaveCount(0);
-  await expect(page.locator('#app-wait-all')).toHaveCount(0);
-  await expect(page.locator('#app-elevated')).toHaveCount(0);
-  await expect(page.locator('#app-exclude-global-prep')).toBeVisible();
-  await expect(page.locator('#app-exit-timeout')).toHaveValue('10');
 });
 
 test('Linux applications hide Windows-only controls', async ({ page }) => {

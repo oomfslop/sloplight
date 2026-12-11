@@ -31,30 +31,7 @@ namespace {
 }  // namespace
 
 int wmain(int argc, wchar_t **argv) {
-  // Playnite can be a 32-bit process even when Steam and the game are 64-bit.
-  // Run storefront preparation here instead of loading our DLL into Playnite.
-  if (argc == 2 && wcscmp(argv[1], L"--prepare-steam") == 0) {
-    wchar_t mapping[128] {}, directory[32768] {}, path[32768] {};
-    const auto mapping_length = GetEnvironmentVariableW(dualsense_haptics::environment_key, mapping, 128);
-    const auto directory_length = GetEnvironmentVariableW(L"VIBESHINE_DUALSENSE_HAPTICS_DIRECTORY", directory, 32768);
-    const auto path_length = GetModuleFileNameW(nullptr, path, 32768);
-    if (!mapping_length || mapping_length >= 128 || !directory_length || directory_length >= 32768 ||
-        !path_length || path_length >= 32768) {
-      std::fwprintf(stderr, L"DualSense haptics: missing or invalid storefront preparation parameters.\n");
-      return 125;
-    }
-    std::wstring dll(path);
-    dll = dll.substr(0, dll.find_last_of(L"\\") + 1) + L"vibeshine_dualsense_audio.dll";
-    const auto library = LoadLibraryExW(dll.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    const auto prepare = library ? reinterpret_cast<DWORD(WINAPI *)(const wchar_t *, const wchar_t *, BOOL)>(GetProcAddress(library, "VibeshineHapticsPreparePlaynite")) : nullptr;
-    if (!prepare || !prepare(mapping, directory, TRUE)) {
-      std::fwprintf(stderr, L"DualSense haptics: Steam hook preparation failed (Windows error %lu).\n", GetLastError());
-      return 125;
-    }
-    return 0;
-  }
-  const bool playnite = argc == 3 && wcscmp(argv[1], L"--playnite") == 0;
-  if (argc != 2 && !playnite) {
+  if (argc != 2) {
     return 125;
   }
   wchar_t name[128] {};
@@ -98,16 +75,14 @@ int wmain(int argc, wchar_t **argv) {
   }
   std::wstring dll(path);
   dll = dll.substr(0, dll.find_last_of(L"\\") + 1) + L"vibeshine_dualsense_audio.dll";
-  const auto game_command = argv[playnite ? 2 : 1];
+  const auto game_command = argv[1];
   std::vector<wchar_t> command(game_command, game_command + wcslen(game_command) + 1);
   STARTUPINFOW startup {sizeof(startup)};
   PROCESS_INFORMATION child {};
   if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &startup, &child)) {
     return 125;
   }
-  // The connector arms Playnite and its running storefront before dispatching
-  // the game. Injecting only this helper would miss already-running launchers.
-  bool ok = playnite ? ResumeThread(child.hThread) != static_cast<DWORD>(-1) : dualsense_haptics::inject(child, dll, name);
+  const bool ok = dualsense_haptics::inject(child, dll, name);
   if (!ok) {
     std::fwprintf(stderr, L"DualSense haptics: audio hook initialization failed; game was not resumed.\n");
     TerminateProcess(child.hProcess, 125);

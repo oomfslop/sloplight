@@ -124,7 +124,6 @@ namespace platf {
  bool rtss_is_configured() { return true; }
  rtss_recovery_audit_result rtss_audit_pending_recovery() { return rtss_recovery_audit_result::clear; }
  rtss_apply_result rtss_streaming_start(int, int) { applied_sync=config::rtss.frame_limit_type; return rtss_result; }
- rtss_apply_result rtss_streaming_refresh(int, int) { return rtss_apply_result::safe_to_fallback; }
  bool rtss_hooks_stalled() { return stalled; }
  void rtss_streaming_stop(bool) {}
  bool rtss_warmup_process() { return true; }
@@ -164,10 +163,6 @@ int main() {
     assert(calls.back().fps==120);
     if (std::string(provider)=="rtss") {
      assert(calls.back().disable_limit && !calls.back().limit);
-     stalled=true;
-     platf::frame_limiter_streaming_refresh();
-     assert(calls.size()==2 && calls.back().vsync==vsync);
-     assert(calls.back().limit && !calls.back().disable_limit);
     } else {
      assert(calls.back().limit && !calls.back().disable_limit);
     }

@@ -140,7 +140,7 @@ int main(void) {
   char *focus_request[] = {"broker", "managed-focus", "steam", "42", "3", "15", "0", NULL};
   CHECK(managed_focus_arguments_are_safe(7, focus_request));
   CHECK(!managed_focus_arguments_are_safe(6, focus_request));
-  focus_request[2] = "playnite";
+  focus_request[2] = "epic";
   CHECK(!managed_focus_arguments_are_safe(7, focus_request));
   focus_request[2] = "lutris";
   CHECK(managed_focus_arguments_are_safe(7, focus_request));

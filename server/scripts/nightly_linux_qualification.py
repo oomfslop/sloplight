@@ -1,7 +1,7 @@
 """Parse successful hosted native qualification without concealing skips."""
 import re
 
-EXPECTED_SKIPS = {'regression_playnite_connector_lifecycle', 'pyrowave_linux_gpu'}
+EXPECTED_SKIPS = {'pyrowave_linux_gpu'}
 
 
 def final_ctest_result(logs):

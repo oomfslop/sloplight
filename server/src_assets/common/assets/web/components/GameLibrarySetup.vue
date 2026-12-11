@@ -37,36 +37,17 @@ const settingsLoaded = ref(false);
 const error = ref('');
 const notice = ref('');
 const config = ref<Record<string, unknown>>({});
-const playniteInstalled = ref(false);
 const selected = reactive<Record<string, boolean>>({
-  playnite: false,
   steam: false,
   lutris: false,
 });
-const windows = computed(() => props.platform.toLowerCase().includes('windows'));
 const linux = computed(() => props.platform.toLowerCase().includes('linux'));
 const libraries = computed(() => [
-  ...(windows.value
-    ? [
-        {
-          id: 'playnite',
-          name: 'Playnite',
-          benefit:
-            'Bring games from multiple stores into one Windows library, with Playnite artwork and launch settings.',
-          detail:
-            'Requires Playnite and the Vibeshine extension. Setup installs the extension for you.',
-          recommended: true,
-        },
-      ]
-    : []),
   {
     id: 'steam',
     name: 'Steam',
     benefit: 'Sync your recent Steam games directly, with Steam box art and launch support.',
-    detail: windows.value
-      ? 'Use it instead of Playnite, or alongside it. No Playnite extension required.'
-      : 'Uses your local Steam library. No extra library manager required.',
-    recommended: false,
+    detail: 'Uses your local Steam library. No extra library manager required.',
   },
   ...(linux.value
     ? [
@@ -77,7 +58,6 @@ const libraries = computed(() => [
             'Add installed Linux games from Lutris, including games using Wine and other runners.',
           detail:
             'Works alongside Steam. Steam games in Lutris are excluded from automatic sync by default.',
-          recommended: false,
         },
       ]
     : []),
@@ -96,18 +76,13 @@ async function load() {
   error.value = '';
   notice.value = '';
   try {
-    const [settings, playnite] = await Promise.all([
-      props.request('GET', '/api/config'),
-      windows.value ? props.request('GET', '/api/playnite/status') : Promise.resolve({}),
-    ]);
+    const settings = await props.request('GET', '/api/config');
     if (settings.status === false) throw new Error('Unable to load settings');
     config.value = settings;
-    playniteInstalled.value = playnite.installed === true || playnite.active === true;
     for (const library of libraries.value) {
       selected[library.id] =
         flag(settings[library.id + '_enabled'], true) &&
-        flag(settings[library.id + '_auto_sync'], library.id !== 'steam') &&
-        (library.id !== 'playnite' || playniteInstalled.value);
+        flag(settings[library.id + '_auto_sync'], library.id !== 'steam');
     }
     for (const { id } of libraries.value) {
       options[id] = {
@@ -136,17 +111,6 @@ async function save() {
   error.value = '';
   notice.value = '';
   try {
-    let installed = false;
-    if (windows.value && selected['playnite'] && !playniteInstalled.value) {
-      const result = await props.request('POST', '/api/playnite/install', { restart: false });
-      if (result.status === false || result.success === false)
-        throw new Error(
-          result.error ||
-            'Unable to install the Playnite extension. Install Playnite, then try again.',
-        );
-      installed = true;
-      playniteInstalled.value = true;
-    }
     const patch: Record<string, unknown> = {};
     for (const library of libraries.value) {
       // Linux always exposes Steam discovery; its synchronization is opt-in.
@@ -163,9 +127,7 @@ async function save() {
     if (result.status === false)
       throw new Error(result.error || 'Unable to save game library settings.');
     Object.assign(config.value, patch);
-    notice.value = installed
-      ? 'Libraries saved. Open or restart Playnite to finish connecting the extension.'
-      : 'Game library settings saved.';
+    notice.value = 'Game library settings saved.';
     configured.value = selectedLibraries.value.length > 0;
     emit('configured', configured.value);
     emit('saved');
@@ -241,10 +203,7 @@ watch(
         >
           <input v-model="selected[library.id]" type="checkbox" :aria-label="library.name" />
           <span>
-            <strong
-              >{{ library.name }}
-              <small v-if="library.recommended">Recommended on Windows</small></strong
-            >
+            <strong>{{ library.name }}</strong>
             <span>{{ library.benefit }}</span>
             <span class="game-library-setup__detail">{{ library.detail }}</span>
           </span>

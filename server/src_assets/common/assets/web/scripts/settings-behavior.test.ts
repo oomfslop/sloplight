@@ -142,7 +142,7 @@ test('every runtime override has an editor or belongs to the adapter pair', asyn
     assert.ok(key === 'adapter_pnp_id' || settingsFields.has(key), key);
 });
 
-test('managed application focus settings are shared across platforms and separate from Playnite', async () => {
+test('managed application focus settings are shared across platforms', async () => {
   const { settingsCategories, settingsDestinations } = await import('../configs/settingsSchema.ts');
   const focus = settingsCategories.flatMap((category) => category.groups).find((group) => group.id === 'app_focus');
   assert.deepEqual(focus?.fields.map((field) => field.key), [

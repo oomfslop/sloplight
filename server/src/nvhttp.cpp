@@ -3276,9 +3276,6 @@ namespace nvhttp {
           metadata.id = app_ctx->id;
           metadata.name = app_ctx->name;
           metadata.virtual_screen = app_ctx->virtual_screen;
-          metadata.has_command = !app_ctx->cmd.empty();
-          metadata.has_playnite = !app_ctx->playnite_id.empty();
-          metadata.playnite_fullscreen = app_ctx->playnite_fullscreen;
           launch_session->client_display_warning_requested = client_display_warning_requested(args, client_settings, app_ctx);
           launch_session->virtual_display = app_ctx->virtual_screen;
           if (!launch_session->virtual_display_mode_override && app_ctx->virtual_display_mode_override) {
@@ -4909,8 +4906,7 @@ namespace nvhttp {
       }
       if (configured != configured_apps.end() && remote_session::identify(entry.id, entry.uuid) == remote_session::control_e::none) {
         // Without a process (Desktop) quitting loses nothing, so clients may do it freely
-        const bool has_process = !configured->cmd.empty() || !configured->detached.empty() || !configured->playnite_id.empty() ||
-                                 configured->playnite_fullscreen || !configured->steam_id.empty() || !configured->lutris_id.empty() ||
+        const bool has_process = !configured->cmd.empty() || !configured->detached.empty() || !configured->steam_id.empty() || !configured->lutris_id.empty() ||
                                  !configured->game_paths.empty();
         app.put("HasProcess", has_process ? 1 : 0);
       }

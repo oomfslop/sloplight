@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Exercise the real launcher hooks without Playnite, Steam, or controller hardware.
+// Exercise the real launcher hooks without Steam or controller hardware.
 #include "attach.h"
 
 #include <cstdio>

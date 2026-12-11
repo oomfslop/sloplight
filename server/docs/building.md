@@ -213,8 +213,7 @@ fi
 pacman -S "${dependencies[@]}"
 ```
 
-The Windows build requires the [.NET SDK](https://dotnet.microsoft.com/download)
-to compile the bundled Playnite plugin. It is also used when creating a WiX installer.
+Creating a WiX installer requires the [.NET SDK](https://dotnet.microsoft.com/download).
 
 ### Clone
 Ensure [git](https://git-scm.com) is installed on your system, then clone the repository using the following command:

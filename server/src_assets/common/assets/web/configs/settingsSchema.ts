@@ -2,7 +2,6 @@ import {
   advancedEncoderGroups,
   extendedDefaults,
   extendedField,
-  playnitePolicyFields,
 } from './extendedSettings.ts';
 import { NETWORK_PORT_MAX, NETWORK_PORT_MIN } from '../utils/network.ts';
 export type SettingsFieldKind =
@@ -1347,21 +1346,6 @@ export const settingsDestinations: Array<{
   keys: string[];
   platform?: SettingsField['platform'];
 }> = [
-  {
-    labelKey: 'ui.integrations.playnite.policies_title',
-    to: '/integrations#playnite-policies',
-    platform: 'windows',
-    keys: playnitePolicyFields
-      .map((field) => field.key)
-      .concat([
-        'playnite',
-        'playnite_sync_categories',
-        'playnite_exclude_games',
-        'playnite_exclude_categories',
-        'playnite_sync_plugins',
-        'playnite_exclude_plugins',
-      ]),
-  },
   {
     labelKey: 'ui.integrations.steam.name',
     to: '/integrations#integration-steam',

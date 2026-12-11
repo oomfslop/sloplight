@@ -1,6 +1,6 @@
 #include "src/managed_app_focus.h"
 
-#include "tools/playnite_launcher/focus_utils.h"
+#include "src/platform/windows/focus_utils.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -17,19 +17,19 @@ namespace managed_app_focus {
             while (!cancelled_ && remaining.active(budget::clock::now())) {
               std::vector<HWND> windows;
               for (const auto &dir : app.install_dirs) {
-                const auto found = playnite_launcher::focus::discover_game_windows(dir.wstring());
+                const auto found = platf::focus::discover_game_windows(dir.wstring());
                 windows.insert(windows.end(), found.begin(), found.end());
               }
               for (auto window : windows) {
-                remaining.observe(playnite_launcher::focus::window_identity(window), budget::clock::now());
+                remaining.observe(platf::focus::window_identity(window), budget::clock::now());
               }
               // An expired activation allowance does not invalidate an already
               // focused game. Additional windows must not displace it.
-              if (!cancelled_ && playnite_launcher::focus::find_foreground_game_window(windows)) {
+              if (!cancelled_ && platf::focus::find_foreground_game_window(windows)) {
                 remaining.confirmed();
               } else {
                 for (auto window : windows) {
-                  const auto identity = playnite_launcher::focus::window_identity(window);
+                  const auto identity = platf::focus::window_identity(window);
                   const auto cancel = [&] { return cancelled_ || !remaining.can_focus(identity, budget::clock::now()); };
                   if (cancelled_) {
                     break;
@@ -37,7 +37,7 @@ namespace managed_app_focus {
                   if (cancel()) {
                     continue;
                   }
-                  if (playnite_launcher::focus::focus_game_window(window, cancel)) {
+                  if (platf::focus::focus_game_window(window, cancel)) {
                     remaining.confirmed();
                     break;
                   }

@@ -83,10 +83,8 @@ namespace proc {
     // Executables or folders of the real game when cmd starts a launcher. The app
     // lives as long as processes started from them, not as long as the launcher.
     std::vector<std::string> game_paths;
-    // When present, this app should be launched via Playnite instead of direct cmd.
-    std::string playnite_id;
-    // When true, launch Playnite in fullscreen mode via the helper.
-    bool playnite_fullscreen;
+    // Written by older versions without a command; must not run as a desktop session.
+    bool unsupported_playnite_entry {false};
     bool frame_gen_limiter_fix;
     bool elevated;
     bool virtual_screen {false};

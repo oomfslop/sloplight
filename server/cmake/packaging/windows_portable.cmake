@@ -1,7 +1,7 @@
 # ZIP packages use the same installed runtime as the MSI, with an as-caller
 # launcher and a clean profile for physical-display capture.
 set(SUNSHINE_PORTABLE_EXECUTABLES sunshine.exe tools/dxgi-info.exe tools/audio-info.exe)
-foreach(_portable_target IN ITEMS playnite-launcher sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
+foreach(_portable_target IN ITEMS sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
     if(TARGET "${_portable_target}")
         list(APPEND SUNSHINE_PORTABLE_EXECUTABLES "tools/${_portable_target}.exe")
     endif()
@@ -58,11 +58,6 @@ if(CMAKE_HOST_WIN32)
 endif()
 list(REMOVE_DUPLICATES SUNSHINE_PORTABLE_REDISTRIBUTABLE_DIRS_EFFECTIVE)
 
-get_filename_component(_portable_plugin_filename "${SUNSHINE_PLAYNITE_PLUGIN_DLL}" NAME)
-if(_portable_plugin_filename STREQUAL "")
-    message(FATAL_ERROR "Portable packaging requires the built Playnite plugin path.")
-endif()
-
 set(SUNSHINE_PORTABLE_REQUIRED_FILES
     ${SUNSHINE_PORTABLE_EXECUTABLES}
     ${SUNSHINE_PORTABLE_LIBRARIES}
@@ -70,10 +65,7 @@ set(SUNSHINE_PORTABLE_REQUIRED_FILES
     assets/desktop.png
     assets/steam.png
     assets/tray/sunshine.ico
-    assets/shaders/directx/cursor_vs.hlsl
-    plugins/playnite/SunshinePlaynite/extension.yaml
-    plugins/playnite/SunshinePlaynite/${_portable_plugin_filename}
-    plugins/playnite/SunshinePlaynite/icon.png)
+    assets/shaders/directx/cursor_vs.hlsl)
 
 set(_portable_templates "${CMAKE_CURRENT_LIST_DIR}/../../packaging/windows/portable")
 set(SUNSHINE_INSTALLER_CPACK_PROJECT_CONFIG "${CPACK_PROJECT_CONFIG_FILE}")

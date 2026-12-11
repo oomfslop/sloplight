@@ -60,16 +60,12 @@
     <pe-file path="Sunshine/zlib1.dll"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/vibeshine_truehdr.dll"><authenticode-sign/></pe-file>
 
-    <!-- Bundled first-party Playnite extension -->
-    <pe-file path="Sunshine/plugins/playnite/SunshinePlaynite/VibeshinePlaynite.dll"><authenticode-sign/></pe-file>
-
     <!-- Sunshine/tools\ -->
     <pe-file path="Sunshine/tools/sunshinesvc.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/dxgi-info.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/audio-info.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/vibeshine_dualsense_haptics.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/vibeshine_dualsense_audio.dll"><authenticode-sign/></pe-file>
-    <pe-file path="Sunshine/tools/playnite-launcher.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/sunshine_wgc_capture.exe"><authenticode-sign/></pe-file>
     <pe-file path="Sunshine/tools/sunshine_display_helper.exe"><authenticode-sign/></pe-file>
 
@@ -151,7 +147,6 @@
         <include path="Sunshine/*.dll"       min-matches="0" max-matches="unbounded"/>
         <include path="Sunshine/tools/*.exe" min-matches="0" max-matches="unbounded"/>
         <include path="Sunshine/tools/*.dll" min-matches="0" max-matches="unbounded"/>
-        <include path="Sunshine/plugins/playnite/SunshinePlaynite/*.dll" min-matches="0" max-matches="unbounded"/>
         <for-each><authenticode-sign/></for-each>
       </pe-file-set>
       <authenticode-sign/>

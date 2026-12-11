@@ -50,7 +50,6 @@
   #include "src/display_helper_integration.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/playnite_integration.h"
   #include "src/platform/windows/rtss_integration.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/virtual_display.h"
@@ -986,14 +985,6 @@ int main(int argc, char *argv[]) {
 
     return -1;
   }
-
-#ifdef _WIN32
-  // Start Playnite integration (IPC + handlers)
-  std::unique_ptr<platf::deinit_t> playnite_integration_guard;
-  if (config::playnite.enabled) {
-    playnite_integration_guard = platf::playnite::start();
-  }
-#endif
 
   std::thread configThread {confighttp::start};
 

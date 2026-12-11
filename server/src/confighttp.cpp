@@ -87,8 +87,6 @@
 #if defined(_WIN32)
   #include "platform/windows/misc.h"
   #include "src/platform/windows/ipc/misc_utils.h"
-  #include "src/platform/windows/playnite_integration.h"
-  #include "src/platform/windows/playnite_sync.h"
 
   #include <windows.h>
 #endif
@@ -454,7 +452,7 @@ namespace confighttp {
       }
 
       for (const auto &key : keys) {
-        if (key.rfind("app_focus_", 0) == 0 || key.rfind("playnite_", 0) == 0) {
+        if (key.rfind("app_focus_", 0) == 0) {
           continue;
         }
 
@@ -523,24 +521,10 @@ namespace confighttp {
 #endif
 
 #ifdef _WIN32
-  // Forward declarations for Playnite handlers implemented in confighttp_playnite.cpp
-  void getPlayniteStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void installPlaynite(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void uninstallPlaynite(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getPlayniteGames(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void getPlayniteCategories(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteForceSync(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteCover(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void postPlayniteLaunch(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  // Helper to keep confighttp.cpp free of Playnite details
-  void enhance_app_with_playnite_cover(nlohmann::json &input_tree);
-  void enhance_app_with_playnite_icon(nlohmann::json &input_tree);
-  // New: download Playnite-related logs as a ZIP
-
   // RTSS status endpoint (Windows-only)
   void getRtssStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
   void getLosslessScalingStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
-  void downloadPlayniteLogs(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
+  void downloadSupportLogs(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
   void getCrashDumpStatus(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
   void postCrashDumpDismiss(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
   void getCrashBundleManifest(std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Response> response, std::shared_ptr<typename SimpleWeb::ServerBase<SimpleWeb::HTTPS>::Request> request);
@@ -1443,10 +1427,6 @@ namespace confighttp {
       nlohmann::json file_tree = nlohmann::json::parse(content);
       const auto original_file_tree = file_tree;
 
-#ifdef _WIN32
-      // No auto-insert here; controlled by config 'playnite_fullscreen_entry_enabled'.
-#endif
-
       // Legacy versions of Sunshine used strings for boolean and integers, let's convert them
       // List of keys to convert to boolean
       std::vector<std::string> boolean_keys = {
@@ -1605,22 +1585,8 @@ namespace confighttp {
       // Added after persistence so these transient fields never get written to apps.json.
       if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
         attach_configured_cover_versions(file_tree["apps"]);
-        auto art_stamp = [](const std::string &path) -> long long {
-          std::error_code ec;
-          auto t = fs::last_write_time(fs::path(path), ec);
-          if (ec) {
-            return 0;
-          }
-          return static_cast<long long>(t.time_since_epoch().count());
-        };
         for (auto &app : file_tree["apps"]) {
           try {
-            if (app.contains("playnite-icon-path") && app["playnite-icon-path"].is_string()) {
-              const auto v = art_stamp(app["playnite-icon-path"].get<std::string>());
-              if (v) {
-                app["playnite-icon-version"] = v;
-              }
-            }
             const auto control = configurable_remote_session(app.value("uuid", ""));
             if (control != remote_session::control_e::none) {
               app["remote-session"] = control == remote_session::control_e::input ? "input" : "monitor";
@@ -1671,71 +1637,6 @@ namespace confighttp {
       reply.headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
     }
     response->write(reply.code, reply.body, reply.headers);
-  }
-
-  /**
-   * @brief Serve a Playnite application's icon image by UUID.
-   */
-  void getAppIcon(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::string uuid;
-    if (request->path_match.size() > 1) {
-      uuid = request->path_match[1];
-    }
-    if (uuid.empty()) {
-      bad_request(response, request, "Missing application uuid");
-      return;
-    }
-
-    try {
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(content);
-      if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-        not_found(response, request);
-        return;
-      }
-
-      fs::path icon_path;
-      for (const auto &app : file_tree["apps"]) {
-        if (!app.contains("uuid") || !app["uuid"].is_string()) {
-          continue;
-        }
-        if (app["uuid"].get<std::string>() != uuid) {
-          continue;
-        }
-        if (app.contains("playnite-icon-path") && app["playnite-icon-path"].is_string()) {
-          std::string raw_path = app["playnite-icon-path"].get<std::string>();
-          boost::algorithm::trim(raw_path);
-          if (!raw_path.empty()) {
-            icon_path = raw_path;
-          }
-        }
-        break;
-      }
-
-      if (icon_path.empty() || !fs::exists(icon_path)) {
-        not_found(response, request);
-        return;
-      }
-
-      std::ifstream in(icon_path, std::ios::binary);
-      if (!in) {
-        bad_request(response, request, "Unable to read application icon");
-        return;
-      }
-
-      SimpleWeb::CaseInsensitiveMultimap headers;
-      headers.emplace("Content-Type", "image/png");
-      headers.emplace("X-Frame-Options", "DENY");
-      headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-      response->write(success_ok, in, headers);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "GetAppIcon: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
   }
 
   /**
@@ -1814,22 +1715,6 @@ namespace confighttp {
         overrides.erase("nvenc_force_split_encode");
         normalize_adapter_config_pair(overrides);
       }
-
-      // If image-path omitted but we have a Playnite id, let Playnite helper resolve a cover (Windows)
-#ifdef _WIN32
-      enhance_app_with_playnite_cover(input_tree);
-      enhance_app_with_playnite_icon(input_tree);
-      try {
-        // A marked profile owns its literal identity even with Playnite metadata.
-        if (!remote_session::marked_monitor_profile(input_tree) &&
-            input_tree.contains("playnite-id") && input_tree["playnite-id"].is_string()) {
-          const auto playnite_id = input_tree["playnite-id"].get<std::string>();
-          if (!playnite_id.empty()) {
-            input_tree["uuid"] = platf::playnite::sync::policy::canonical_playnite_app_uuid(playnite_id);
-          }
-        }
-      } catch (...) {}
-#endif
 
 #ifndef _WIN32
       if ((input_tree.contains("gen1-framegen-fix") && input_tree["gen1-framegen-fix"].is_boolean() && input_tree["gen1-framegen-fix"].get<bool>()) ||
@@ -2012,17 +1897,12 @@ namespace confighttp {
 
   /**
    * @brief Delete an application.
-   * @details Optional JSON boolean provider-maintenance selects ordinary current
-   * rows with the literal UUID, retains every marked Monitor profile, and returns
-   * the actual removed count. Empty or false requests keep deliberate deletion.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
    * @api_examples{/api/apps/@c uuid| DELETE| null}
    */
   void deleteApp(resp_https_t response, req_https_t request) {
-    // Empty-body requests retain deliberate per-row deletion semantics.
-
     if (!authenticate(response, request)) {
       return;
     }
@@ -2030,133 +1910,40 @@ namespace confighttp {
     print_req(request);
 
     try {
-      std::stringstream body_stream;
-      body_stream << request->content.rdbuf();
-      const auto raw_body = body_stream.str();
-      bool provider_maintenance = false;
-      if (!raw_body.empty()) {
-        if (!check_content_type(response, request, "application/json")) return;
-        const auto input_tree = nlohmann::json::parse(raw_body);
-        if (input_tree.contains("provider-maintenance")) {
-          if (!input_tree["provider-maintenance"].is_boolean()) {
-            bad_request(response, request, "provider-maintenance must be a boolean");
-            return;
-          }
-          provider_maintenance = input_tree["provider-maintenance"].get<bool>();
-        }
-      }
       std::lock_guard apps_lock {apps_file_mutex()};
       nlohmann::json output_tree;
-      nlohmann::json new_apps = nlohmann::json::array();
       std::string file = file_handler::read_file(config::stream.file_apps.c_str());
       nlohmann::json file_tree = nlohmann::json::parse(file);
       const auto original_file_tree = file_tree;
       auto &apps_node = file_tree["apps"];
       const std::string target = request->path_match[1];
-      const auto index = provider_maintenance ? std::optional<size_t> {} : resolve_app_index_token(apps_node, target);
-      if (!provider_maintenance && !index) {
+      const auto index = resolve_app_index_token(apps_node, target);
+      if (!index) {
         bad_request(response, request, std::format("Application '{}' not found", target));
         return;
       }
 
-      if (!provider_maintenance) {
-        const auto &app = apps_node[*index];
-        const auto control = configurable_remote_session(app.value("uuid", std::string {}));
-        const char *key = control == remote_session::control_e::input ? "input" :
-                          control == remote_session::control_e::monitor ? "monitor" :
-                          app.value("name", std::string {}) == "Desktop" ? "desktop" : nullptr;
-        if (key) {
-          if (!file_tree.contains("removed-system-apps") || !file_tree["removed-system-apps"].is_object())
-            file_tree["removed-system-apps"] = nlohmann::json::object();
-          file_tree["removed-system-apps"][key] = app;
-        }
+      const auto &app = apps_node[*index];
+      const auto control = configurable_remote_session(app.value("uuid", std::string {}));
+      const char *key = control == remote_session::control_e::input ? "input" :
+                        control == remote_session::control_e::monitor ? "monitor" :
+                        app.value("name", std::string {}) == "Desktop" ? "desktop" : nullptr;
+      if (key) {
+        if (!file_tree.contains("removed-system-apps") || !file_tree["removed-system-apps"].is_object())
+          file_tree["removed-system-apps"] = nlohmann::json::object();
+        file_tree["removed-system-apps"][key] = app;
       }
 
-#ifdef _WIN32
-      // Detect if the app being removed is the Playnite fullscreen launcher
-      auto is_playnite_fullscreen = [](const nlohmann::json &app) -> bool {
-        try {
-          if (app.contains("playnite-fullscreen") && app["playnite-fullscreen"].is_boolean() && app["playnite-fullscreen"].get<bool>()) {
-            return true;
-          }
-          if (app.contains("cmd") && app["cmd"].is_string()) {
-            auto s = app["cmd"].get<std::string>();
-            if (s.find("playnite-launcher") != std::string::npos && s.find("--fullscreen") != std::string::npos) {
-              return true;
-            }
-          }
-          if (app.contains("name") && app["name"].is_string() && app["name"].get<std::string>() == "Playnite (Fullscreen)") {
-            return true;
-          }
-        } catch (...) {}
-        return false;
-      };
-#endif
-
-      if (provider_maintenance && !apps_node.is_array()) {
-        bad_request(response, request, "Apps configuration missing or invalid");
-        return;
-      }
-      std::size_t removed_count = 0;
-      bool disabled_fullscreen_flag = false;
-#ifdef _WIN32
-      bool disable_fullscreen = false;
-#endif
-      for (size_t i = 0; i < apps_node.size(); ++i) {
-        const bool match = provider_maintenance ?
-          (apps_node[i].is_object() && !remote_session::marked_monitor_profile(apps_node[i]) &&
-           apps_node[i].contains("uuid") && apps_node[i]["uuid"].is_string() &&
-           apps_node[i]["uuid"].get<std::string>() == target &&
-           configurable_remote_session(target) == remote_session::control_e::none) : i == *index;
-        if (!match) {
-          new_apps.push_back(apps_node[i]);
-        } else {
-          ++removed_count;
-          // If user deletes the Playnite fullscreen app, turn off the config flag
-#ifdef _WIN32
-          try {
-            if (is_playnite_fullscreen(apps_node[i])) {
-              disable_fullscreen = true;
-            }
-          } catch (...) {
-          }
-#endif
-        }
-      }
-      if (provider_maintenance && removed_count == 0) {
-        send_response(response, nlohmann::json {{"status", true}, {"removed", 0}});
-        return;
-      }
-      file_tree["apps"] = new_apps;
+      apps_node.erase(*index);
       if (const auto error = proc::monitor_profile_changes_error(original_file_tree, file_tree, file); !error.empty()) {
         bad_request(response, request, std::string {error});
         return;
       }
-#ifdef _WIN32
-      if (disable_fullscreen) {
-        try {
-          auto current_cfg = config::parse_config(file_handler::read_file(config::sunshine.config_file.c_str()));
-          current_cfg["playnite_fullscreen_entry_enabled"] = "false";
-          std::stringstream config_stream;
-          for (const auto &kv : current_cfg) {
-            config_stream << kv.first << " = " << kv.second << std::endl;
-          }
-          file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
-          config::apply_config_now();
-          disabled_fullscreen_flag = true;
-        } catch (...) {}
-      }
-#endif
-
       file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
       proc::refresh(config::stream.file_apps);
 
       output_tree["status"] = true;
-      if (provider_maintenance) output_tree["removed"] = removed_count;
-      else output_tree["result"] = std::format("application {} deleted", *index);
-      if (disabled_fullscreen_flag) {
-        output_tree["playniteFullscreenDisabled"] = true;
-      }
+      output_tree["result"] = std::format("application {} deleted", *index);
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "DeleteApp: "sv << e.what();
@@ -2415,10 +2202,6 @@ namespace confighttp {
     output_tree["profiles"] = std::move(profiles);
     send_response(response, output_tree);
   }
-
-#ifdef _WIN32
-  // removed unused forward declaration for default_playnite_ext_dir()
-#endif
 
   /**
    * @brief Update stored settings for a paired client.
@@ -3545,47 +3328,6 @@ namespace confighttp {
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "UploadCover: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Purge ordinary auto-synced Playnite applications; explicit Monitor profiles are retained.
-   * @api_examples{/api/apps/purge_autosync| POST| null}
-   */
-  void purgeAutoSyncedApps(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    try {
-      std::lock_guard apps_lock {apps_file_mutex()};
-      nlohmann::json output_tree;
-      nlohmann::json new_apps = nlohmann::json::array();
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-      auto &apps_node = file_tree["apps"];
-
-      int removed = 0;
-      for (auto &app : apps_node) {
-        std::string managed = app.contains("playnite-managed") && app["playnite-managed"].is_string() ? app["playnite-managed"].get<std::string>() : std::string();
-        if (managed == "auto" && !remote_session::marked_monitor_profile(app)) {
-          ++removed;
-          continue;
-        }
-        new_apps.push_back(app);
-      }
-
-      file_tree["apps"] = new_apps;
-      confighttp::refresh_client_apps_cache(file_tree);
-
-      output_tree["status"] = true;
-      output_tree["removed"] = removed;
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "purgeAutoSyncedApps: "sv << e.what();
       bad_request(response, request, e.what());
     }
   }
@@ -5231,7 +4973,6 @@ namespace confighttp {
     register_api_route("^/api/health/crashdump/dismiss$", "POST", postCrashDumpDismiss);
 #endif
     register_api_route("^/api/apps/([A-Fa-f0-9-]+)/cover$", "GET", getAppCover);
-    register_api_route("^/api/apps/([A-Fa-f0-9-]+)/icon$", "GET", getAppIcon);
     register_api_route("^/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$", "DELETE", deleteApp);
     register_api_route("^/api/apps/([0-9]+)$", "DELETE", deleteApp);
     register_api_route("^/api/clients/unpair-all$", "POST", unpairAll);
@@ -5256,7 +4997,6 @@ namespace confighttp {
     register_api_route("^/api/covers/([0-9]+)$", "GET", getCover);
     register_api_route("^/api/vigembus/status$", "GET", getViGEmBusStatus);
     register_api_route("^/api/vigembus/install$", "POST", installViGEmBus);
-    register_api_route("^/api/apps/purge_autosync$", "POST", purgeAutoSyncedApps);
 #if defined(_WIN32) || defined(__linux__)
     register_api_route("^/api/frame-limiter/status$", "GET", getFrameLimiterStatus);
 #endif
@@ -5271,20 +5011,12 @@ namespace confighttp {
     register_api_route("^/api/lutris/launch$", "POST", postLutrisLaunch);
 #endif
 #ifdef _WIN32
-    register_api_route("^/api/playnite/status$", "GET", getPlayniteStatus);
     register_api_route("^/api/rtss/status$", "GET", getRtssStatus);
     register_api_route("^/api/lossless_scaling/status$", "GET", getLosslessScalingStatus);
-    register_api_route("^/api/playnite/install$", "POST", installPlaynite);
-    register_api_route("^/api/playnite/uninstall$", "POST", uninstallPlaynite);
-    register_api_route("^/api/playnite/games$", "GET", getPlayniteGames);
-    register_api_route("^/api/playnite/categories$", "GET", getPlayniteCategories);
-    register_api_route("^/api/playnite/force_sync$", "POST", postPlayniteForceSync);
-    register_blocking_api_route("^/api/playnite/cover$", "POST", postPlayniteCover);
-    register_api_route("^/api/playnite/launch$", "POST", postPlayniteLaunch);
     // Export logs bundle (Windows only). Collection and sanitizing can take
     // seconds on large log sets; keep it off the single io thread so the rest
     // of the WebUI stays responsive during an export.
-    register_blocking_api_route("^/api/logs/export$", "GET", downloadPlayniteLogs);
+    register_blocking_api_route("^/api/logs/export$", "GET", downloadSupportLogs);
     register_blocking_api_route("^/api/logs/export_crash/manifest$", "GET", getCrashBundleManifest);
     register_blocking_api_route("^/api/logs/export_crash$", "GET", downloadCrashBundle);
 #else

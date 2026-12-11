@@ -213,12 +213,6 @@ function(sunshine_prepare_windows_portable)
     file(GLOB_RECURSE _portable_images LIST_DIRECTORIES FALSE
         "${PORTABLE_STAGE}/*.exe" "${PORTABLE_STAGE}/*.dll")
     foreach(_image IN LISTS _portable_images)
-        # The Playnite extension can carry a managed/non-PE fixture; the
-        # native images are checked by the dependency scan above.
-        file(READ "${_image}" _signature OFFSET 0 LIMIT 2 HEX)
-        if(NOT _signature STREQUAL "4d5a")
-            continue()
-        endif()
         execute_process(COMMAND "${PORTABLE_OBJDUMP}" -p "${_image}"
             RESULT_VARIABLE _dump_status OUTPUT_VARIABLE _imports ERROR_VARIABLE _dump_error)
         if(NOT _dump_status EQUAL 0)

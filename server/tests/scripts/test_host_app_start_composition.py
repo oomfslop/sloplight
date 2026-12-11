@@ -65,7 +65,7 @@ namespace remote_display_topology {struct Topology{bool shutdown_complete(){retu
 std::mutex lifecycle;
 std::atomic<int> physical_calls{0},launch_sessions{0};
 namespace proc {
- struct ctx_t {std::string uuid="app",name="Application";bool remote_monitor_profile=false;};
+ struct ctx_t {std::string uuid="app",name="Application";bool remote_monitor_profile=false;bool unsupported_playnite_entry=false;};
  struct proc_t {
   std::vector<ctx_t> apps{ctx_t{}};std::atomic<int> app_id{-1},executions{0};
   const auto &get_apps(){return apps;}

@@ -485,7 +485,6 @@ namespace platf::dxgi {
 
   class NamedPipeFactory: public IAsyncPipeFactory {
   public:
-    using SecurityDescriptorBuilder = std::function<bool(SECURITY_DESCRIPTOR &desc, PACL *out_pacl)>;
     /**
      * @brief Creates a client named pipe.
      * @param pipe_name The name of the pipe to connect to.
@@ -511,10 +510,6 @@ namespace platf::dxgi {
     // privileged parent preclaims a private endpoint and passes the handle to
     // one explicitly selected child process.
     winrt::file_handle create_server_handle(const std::string &pipe_name, bool inheritable = false);
-
-    // Optional: inject a custom security descriptor builder used by create_server.
-    // If not set, defaults to existing behavior (SYSTEM-only SD, otherwise default security).
-    void set_security_descriptor_builder(SecurityDescriptorBuilder builder);
 
     // Permit peer identity checks without granting the server impersonation rights.
     void set_client_identification_only();
@@ -593,7 +588,6 @@ namespace platf::dxgi {
     DWORD _expected_server_process_id = 0;
     bool _first_pipe_instance_only = false;
     bool _system_only_server = false;
-    SecurityDescriptorBuilder _secdesc_builder;  // optional custom SD builder (Playnite can override)
   };
 
   // Validate and duplicate a preclaimed named-pipe server handle. The caller
@@ -648,9 +642,6 @@ namespace platf::dxgi {
       std::chrono::steady_clock::time_point operation_deadline
     );
 
-    // Forward a custom SD builder into the underlying NamedPipeFactory
-    void set_security_descriptor_builder(NamedPipeFactory::SecurityDescriptorBuilder builder);
-    void set_client_identification_only();
     void set_expected_server_process_id(DWORD process_id);
     void set_first_pipe_instance_only();
 

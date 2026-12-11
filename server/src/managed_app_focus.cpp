@@ -7,12 +7,6 @@
 namespace managed_app_focus {
   policy settings;
 
-  std::string launcher_arguments(policy options) {
-    return " --focus-attempts " + std::to_string(options.attempts) +
-           " --focus-timeout " + std::to_string(options.timeout_secs) +
-           (options.exit_on_first ? " --focus-exit-on-first" : "");
-  }
-
   policy parse_policy(std::unordered_map<std::string, std::string> &vars) {
     policy result;
     const auto take = [&vars](const std::string &key) -> std::string {
@@ -42,9 +36,6 @@ namespace managed_app_focus {
       });
       result.exit_on_first = raw == "true" || raw == "yes" || raw == "enable" || raw == "enabled" || raw == "on" || raw == "1";
     };
-    integer("playnite_focus_attempts", result.attempts, 100);
-    integer("playnite_focus_timeout_secs", result.timeout_secs, 300);
-    boolean("playnite_focus_exit_on_first");
     integer("app_focus_attempts", result.attempts, 100);
     integer("app_focus_timeout_secs", result.timeout_secs, 300);
     boolean("app_focus_exit_on_first");

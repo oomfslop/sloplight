@@ -2,17 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { groupLibraryGames } from '../utils/libraryGames.ts';
 
-test('groups matching titles and defaults to Playnite, Steam, then Lutris', () => {
+test('groups matching titles and defaults to Steam, then Lutris', () => {
   const games = groupLibraryGames([
     { provider: 'lutris', id: '1', name: ' Portal  2 ' },
     { provider: 'steam', id: '620', name: 'Portal 2' },
-    { provider: 'playnite', id: 'abc', name: 'PORTAL 2' },
     { provider: 'steam', id: '620', name: 'Portal 2' },
   ]);
   assert.equal(games.length, 1);
   assert.deepEqual(
     games[0]?.entries.map((entry) => entry.provider),
-    ['playnite', 'steam', 'lutris'],
+    ['steam', 'lutris'],
   );
 });
 

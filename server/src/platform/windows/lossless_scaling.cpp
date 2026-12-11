@@ -1,11 +1,11 @@
-#include "tools/playnite_launcher/lossless_scaling.h"
-#include "tools/playnite_launcher/lossless_scaling_policy.h"
+#include "src/platform/windows/lossless_scaling.h"
+#include "src/platform/windows/lossless_scaling_policy.h"
 
 #include "src/logging.h"
 #include "src/platform/windows/ipc/misc_utils.h"
 #include "src/platform/windows/misc.h"
 #include "src/utility.h"
-#include "tools/playnite_launcher/focus_utils.h"
+#include "src/platform/windows/focus_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -40,7 +40,7 @@
 
 using namespace std::chrono_literals;
 
-namespace playnite_launcher::lossless {
+namespace platf::lossless {
   lossless_scaling_runtime_state capture_lossless_scaling_state();
 
   namespace {
@@ -107,17 +107,6 @@ namespace playnite_launcher::lossless {
       return path;
     }
 
-    bool parse_env_flag(const char *value) {
-      if (!value) {
-        return false;
-      }
-      std::string v(value);
-      std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-      });
-      return v == "1" || v == "true" || v == "yes";
-    }
-
     std::optional<int> parse_env_int(const char *value) {
       if (!value || !*value) {
         return std::nullopt;
@@ -130,36 +119,6 @@ namespace playnite_launcher::lossless {
       } catch (...) {
       }
       return std::nullopt;
-    }
-
-    std::optional<int> parse_env_int_allow_zero(const char *value) {
-      if (!value || !*value) {
-        return std::nullopt;
-      }
-      try {
-        return std::stoi(value);
-      } catch (...) {
-        return std::nullopt;
-      }
-    }
-
-    std::optional<bool> parse_env_flag_optional(const char *value) {
-      if (!value || !*value) {
-        return std::nullopt;
-      }
-      return parse_env_flag(value);
-    }
-
-    std::optional<std::string> parse_env_string(const char *value) {
-      if (!value || !*value) {
-        return std::nullopt;
-      }
-      std::string converted(value);
-      boost::algorithm::trim(converted);
-      if (converted.empty()) {
-        return std::nullopt;
-      }
-      return converted;
     }
 
     struct lossless_hotkey_t {
@@ -408,20 +367,6 @@ namespace playnite_launcher::lossless {
         return std::nullopt;
       }
       return std::clamp(*value, min_value, max_value);
-    }
-
-    std::optional<double> parse_env_double(const char *value) {
-      if (!value || !*value) {
-        return std::nullopt;
-      }
-      try {
-        double v = std::stod(value);
-        if (std::isfinite(v) && v > 0.0) {
-          return v;
-        }
-      } catch (...) {
-      }
-      return std::nullopt;
     }
 
     std::optional<double> clamp_optional_double(std::optional<double> value, double min_value, double max_value) {
@@ -831,41 +776,6 @@ namespace playnite_launcher::lossless {
         return false;
       }
       return minimize_main_lossless_window(pid) || minimize_any_visible_window(pid);
-    }
-
-    [[maybe_unused]] bool minimize_visible_windows_except(DWORD keep_pid) {
-      struct Ctx {
-        DWORD keep;
-        bool minimized = false;
-      } ctx {keep_pid, false};
-
-      EnumWindows([](HWND hwnd, LPARAM param) -> BOOL {
-        auto *ctx = reinterpret_cast<Ctx *>(param);
-        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
-          return TRUE;
-        }
-        if (GetWindow(hwnd, GW_OWNER) != nullptr) {
-          return TRUE;
-        }
-        DWORD pid = 0;
-        GetWindowThreadProcessId(hwnd, &pid);
-        if (pid == 0 || pid == ctx->keep) {
-          return TRUE;
-        }
-        RECT rect {};
-        if (!GetWindowRect(hwnd, &rect)) {
-          return TRUE;
-        }
-        if ((rect.right - rect.left) <= 1 || (rect.bottom - rect.top) <= 1) {
-          return TRUE;
-        }
-        if (ShowWindowAsync(hwnd, SW_SHOWMINNOACTIVE)) {
-          ctx->minimized = true;
-        }
-        return TRUE;
-      },
-                  reinterpret_cast<LPARAM>(&ctx));
-      return ctx.minimized;
     }
 
     HWND focus_any_visible_window_for_pid(DWORD pid) {
@@ -1517,79 +1427,30 @@ namespace playnite_launcher::lossless {
 
   }  // namespace
 
-  lossless_scaling_options lossless_scaling_env_loader::load() const {
-    lossless_scaling_options opt;
-    opt.enabled = policy::should_enable_runtime(
-      parse_env_flag(std::getenv("SUNSHINE_LOSSLESS_SCALING_ENABLED")),
-      parse_env_flag(std::getenv("SUNSHINE_LOSSLESS_SCALING_FRAMEGEN"))
-    );
-    opt.target_fps = parse_env_int(std::getenv("SUNSHINE_LOSSLESS_SCALING_TARGET_FPS"));
-    opt.rtss_limit = parse_env_int(std::getenv("SUNSHINE_LOSSLESS_SCALING_RTSS_LIMIT"));
-    opt.active_profile = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_ACTIVE_PROFILE"));
-    opt.capture_api = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_CAPTURE_API"));
-    opt.queue_target = parse_env_int_allow_zero(std::getenv("SUNSHINE_LOSSLESS_SCALING_QUEUE_TARGET"));
-    opt.hdr_enabled = parse_env_flag_optional(std::getenv("SUNSHINE_LOSSLESS_SCALING_HDR"));
-    opt.flow_scale = clamp_optional_int(parse_env_int_allow_zero(std::getenv("SUNSHINE_LOSSLESS_SCALING_FLOW_SCALE")), k_flow_scale_min, k_flow_scale_max);
-    opt.performance_mode = parse_env_flag_optional(std::getenv("SUNSHINE_LOSSLESS_SCALING_PERFORMANCE_MODE"));
-    opt.resolution_scale_factor = clamp_optional_double(parse_env_double(std::getenv("SUNSHINE_LOSSLESS_SCALING_RESOLUTION_SCALE")), k_resolution_factor_min, k_resolution_factor_max);
-    opt.frame_generation_mode = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_FRAMEGEN_MODE"));
-    opt.lsfg3_mode = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_LSFG3_MODE"));
-    opt.scaling_type = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_SCALING_TYPE"));
-    opt.sharpness = clamp_optional_int(parse_env_int_allow_zero(std::getenv("SUNSHINE_LOSSLESS_SCALING_SHARPNESS")), k_sharpness_min, k_sharpness_max);
-    opt.ls1_sharpness = clamp_optional_int(parse_env_int_allow_zero(std::getenv("SUNSHINE_LOSSLESS_SCALING_LS1_SHARPNESS")), k_sharpness_min, k_sharpness_max);
-    opt.anime4k_type = parse_env_string(std::getenv("SUNSHINE_LOSSLESS_SCALING_ANIME4K_TYPE"));
-    opt.anime4k_vrs = parse_env_flag_optional(std::getenv("SUNSHINE_LOSSLESS_SCALING_ANIME4K_VRS"));
-    opt.legacy_auto_detect = parse_env_flag(std::getenv("SUNSHINE_LOSSLESS_SCALING_LEGACY_AUTO_DETECT"));
-    if (auto delay = parse_env_int_allow_zero(std::getenv("SUNSHINE_LOSSLESS_SCALING_LAUNCH_DELAY"))) {
-      opt.launch_delay_seconds = std::max(0, *delay);
-    }
-    if (auto configured = get_lossless_scaling_env_path()) {
-      if (!configured->empty()) {
-        opt.configured_path = configured;
-      }
-    }
-    finalize_lossless_options(opt);
-    return opt;
-  }
-
-  lossless_scaling_metadata_loader::lossless_scaling_metadata_loader(lossless_scaling_app_metadata metadata):
-      _metadata(std::move(metadata)) {
-  }
-
-  lossless_scaling_options lossless_scaling_metadata_loader::load() const {
-    lossless_scaling_options opt;
-    opt.enabled = _metadata.enabled;
-    opt.target_fps = _metadata.target_fps;
-    opt.rtss_limit = _metadata.rtss_limit;
-    opt.configured_path = _metadata.configured_path;
-    opt.active_profile = _metadata.active_profile;
-    opt.capture_api = _metadata.capture_api;
-    opt.queue_target = _metadata.queue_target;
-    opt.hdr_enabled = _metadata.hdr_enabled;
-    opt.flow_scale = clamp_optional_int(_metadata.flow_scale, k_flow_scale_min, k_flow_scale_max);
-    opt.performance_mode = _metadata.performance_mode;
-    opt.resolution_scale_factor = clamp_optional_double(_metadata.resolution_scale_factor, k_resolution_factor_min, k_resolution_factor_max);
-    opt.frame_generation_mode = _metadata.frame_generation_mode;
-    opt.lsfg3_mode = _metadata.lsfg3_mode;
-    opt.scaling_type = _metadata.scaling_type;
-    opt.sharpness = clamp_optional_int(_metadata.sharpness, k_sharpness_min, k_sharpness_max);
-    opt.ls1_sharpness = clamp_optional_int(_metadata.ls1_sharpness, k_sharpness_min, k_sharpness_max);
-    opt.anime4k_type = _metadata.anime4k_type;
-    opt.anime4k_vrs = _metadata.anime4k_vrs;
-    opt.launch_delay_seconds = std::max(0, _metadata.launch_delay_seconds);
-    opt.legacy_auto_detect = _metadata.legacy_auto_detect;
-    finalize_lossless_options(opt);
-    return opt;
-  }
-
-  lossless_scaling_options read_lossless_scaling_options() {
-    lossless_scaling_env_loader loader;
-    return loader.load();
-  }
-
   lossless_scaling_options read_lossless_scaling_options(const lossless_scaling_app_metadata &metadata) {
-    lossless_scaling_metadata_loader loader(metadata);
-    return loader.load();
+    lossless_scaling_options opt;
+    opt.enabled = metadata.enabled;
+    opt.target_fps = metadata.target_fps;
+    opt.rtss_limit = metadata.rtss_limit;
+    opt.configured_path = metadata.configured_path;
+    opt.active_profile = metadata.active_profile;
+    opt.capture_api = metadata.capture_api;
+    opt.queue_target = metadata.queue_target;
+    opt.hdr_enabled = metadata.hdr_enabled;
+    opt.flow_scale = clamp_optional_int(metadata.flow_scale, k_flow_scale_min, k_flow_scale_max);
+    opt.performance_mode = metadata.performance_mode;
+    opt.resolution_scale_factor = clamp_optional_double(metadata.resolution_scale_factor, k_resolution_factor_min, k_resolution_factor_max);
+    opt.frame_generation_mode = metadata.frame_generation_mode;
+    opt.lsfg3_mode = metadata.lsfg3_mode;
+    opt.scaling_type = metadata.scaling_type;
+    opt.sharpness = clamp_optional_int(metadata.sharpness, k_sharpness_min, k_sharpness_max);
+    opt.ls1_sharpness = clamp_optional_int(metadata.ls1_sharpness, k_sharpness_min, k_sharpness_max);
+    opt.anime4k_type = metadata.anime4k_type;
+    opt.anime4k_vrs = metadata.anime4k_vrs;
+    opt.launch_delay_seconds = std::max(0, metadata.launch_delay_seconds);
+    opt.legacy_auto_detect = metadata.legacy_auto_detect;
+    finalize_lossless_options(opt);
+    return opt;
   }
 
   std::optional<DWORD> lossless_scaling_select_focus_pid(const std::string &install_dir_utf8, const std::string &exe_path_utf8, std::optional<DWORD> preferred_pid) {
@@ -2227,4 +2088,4 @@ namespace playnite_launcher::lossless {
     }
   }
 
-}  // namespace playnite_launcher::lossless
+}  // namespace platf::lossless

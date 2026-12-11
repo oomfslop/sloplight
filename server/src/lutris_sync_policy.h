@@ -1,7 +1,7 @@
 /** @file src/lutris_sync_policy.h */
 #pragma once
 
-#include "config_playnite.h"
+#include "config_steam.h"
 #include "lutris_integration.h"
 
 #include <nlohmann/json.hpp>

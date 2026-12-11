@@ -1,13 +1,16 @@
 /** @file src/config_steam.h */
 #pragma once
 
-#include "config_playnite.h"
-
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace config {
+  struct id_name_t {
+    std::string id;
+    std::string name;
+  };
+
   struct steam_t {
     bool enabled = false;
     bool auto_sync = false;

@@ -89,9 +89,6 @@ namespace rtsp_stream {
       std::string id;
       std::string name;
       bool virtual_screen;
-      bool has_command;
-      bool has_playnite;
-      bool playnite_fullscreen;
     };
 
     std::optional<app_metadata_t> app_metadata;

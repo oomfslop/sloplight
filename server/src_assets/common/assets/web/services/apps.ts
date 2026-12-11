@@ -6,7 +6,6 @@ export type AppRecord = ServerApp & Record<string, unknown>;
 
 export interface AppMutationResult extends Record<string, unknown> {
   status?: boolean;
-  removed?: number;
 }
 
 export type AppServiceErrorCode = 'missing-app-uuid' | 'save-rejected';
@@ -25,7 +24,6 @@ const transientFields = new Set([
   'id',
   'index',
   'image-version',
-  'playnite-icon-version',
   'remote-session',
 ]);
 
@@ -71,8 +69,7 @@ export async function saveApp(app: AppRecord): Promise<AppMutationResult> {
   return result;
 }
 
-export function deleteApp(uuid: string, options: { providerMaintenance?: boolean } = {}): Promise<AppMutationResult> {
+export function deleteApp(uuid: string): Promise<AppMutationResult> {
   if (!uuid) return Promise.reject(new AppServiceError('missing-app-uuid'));
-  return apiDelete<AppMutationResult>(`/api/apps/${encodeURIComponent(uuid)}`,
-    options.providerMaintenance ? { 'provider-maintenance': true } : undefined);
+  return apiDelete<AppMutationResult>(`/api/apps/${encodeURIComponent(uuid)}`);
 }

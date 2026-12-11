@@ -1,8 +1,8 @@
-#include "tools/playnite_launcher/lossless_scaling_policy.h"
+#include "src/platform/windows/lossless_scaling_policy.h"
 
 #include <cwctype>
 
-namespace playnite_launcher::lossless::policy {
+namespace platf::lossless::policy {
 
   bool should_launch_new_instance(restart_state state, bool force_launch) {
     return force_launch || state.running_process_count == 0 || state.stopped;
@@ -34,4 +34,4 @@ namespace playnite_launcher::lossless::policy {
     return filter;
   }
 
-}  // namespace playnite_launcher::lossless::policy
+}  // namespace platf::lossless::policy

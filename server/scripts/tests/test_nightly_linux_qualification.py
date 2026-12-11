@@ -4,13 +4,13 @@ import unittest
 sys.path.insert(0, str(Path(__file__).parents[1]))
 from nightly_linux_qualification import final_ctest_result
 
-SKIPS = '\n141 - regression_playnite_connector_lifecycle (Skipped)\n155 - pyrowave_linux_gpu (Skipped)\n'
+SKIPS = '\n155 - pyrowave_linux_gpu (Skipped)\n'
 
 class QualificationTests(unittest.TestCase):
     def test_modern_and_legacy_summary_preserve_exact_skips(self):
         for summary in ('100% tests passed out of 155', '100% tests passed, 0 tests failed out of 155'):
             result = final_ctest_result(summary + SKIPS)
-            self.assertEqual((result['total'],result['passed'],result['failed'],len(result['skipped'])), (155,153,0,2))
+            self.assertEqual((result['total'],result['passed'],result['failed'],len(result['skipped'])), (155,154,0,1))
 
     def test_failed_partial_missing_or_extra_skips_rejected(self):
         for log in ('99% tests passed, 1 tests failed out of 155'+SKIPS,

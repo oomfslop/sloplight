@@ -112,25 +112,7 @@ void effective_identity_regressions() {
  fixture_environment=json::object();
  auto legacy_expression=json{{"name","Legacy expression"},{"uuid","$(BROKEN"}};
  assert(save_json(legacy_expression,json::array())["http"]==200);
- // Windows saveApp executes its real conditional body; provider APIs are controlled leaves.
- for(const std::string provider_id:{other,identity,std::string("legacy-provider-token"),std::string("")}) {
-  auto marked=good;marked["playnite-id"]=provider_id;
-  auto saved=save_json(marked,json::array());assert(saved["http"]==200&&saved["writes"]==1);
-  assert(saved["disk"]["apps"][0]["uuid"]==identity&&saved["disk"]["apps"][0]["remote-monitor-profile"]==true);
-  auto edited=marked;edited["name"]="Edited provider profile";
-  saved=save_json(edited,saved["disk"]["apps"]);assert(saved["http"]==200&&saved["disk"]["apps"].size()==1&&saved["disk"]["apps"][0]["uuid"]==identity);
-  auto loaded=parse_profile_rows(saved["disk"]["apps"]);assert(loaded.size()==1&&loaded[0].uuid==identity&&loaded[0].remote_monitor_profile);
-  if(windows_save_path&&!provider_id.empty()) {
-   auto ordinary=marked;ordinary.erase("remote-monitor-profile");saved=save_json(ordinary,json::array());
-   assert(saved["http"]==200);auto canonical=provider_id;std::transform(canonical.begin(),canonical.end(),canonical.begin(),[](unsigned char c){return std::toupper(c);});
-   assert(saved["disk"]["apps"].back()["uuid"]==canonical);
-  }
- }
- if(windows_save_path) {
-  auto collision=json{{"name","Incoming ordinary provider"},{"uuid",other},{"playnite-id",identity}};
-  assert_denied(collision,json::array({good}));
- }
- std::cout<<"PASS actual effective configured identities: JSON/OS environments, sequential expansion, UUID case, both row orders, ordinary inserts/updates/duplicates, malformed marked preservation, literal target contrast, marked Playnite identity and ordinary canonical compatibility\n";
+ std::cout<<"PASS actual effective configured identities: JSON/OS environments, sequential expansion, UUID case, both row orders, ordinary inserts/updates/duplicates, malformed marked preservation, literal target contrast\n";
 }
 int json_main() {
  get_apps_regressions();
@@ -355,13 +337,9 @@ void migration_regressions() {
   std::cout<<"PASS actual target generated UUID assignments: Virtual Display/fallback Desktop/legacy Input/Terminate, both cases; marked API/load/projection rejection and unchanged ordinary identity routing\n";
  }
 """
- windows_prelude=''
  if windows:
-  playnite=(root/'src/platform/windows/playnite_sync_policy.cpp').read_text()
-  windows_prelude='namespace platf::playnite::sync::policy {\n'+function(playnite,'std::string canonical_playnite_app_uuid(')+'\n}\n'
-  windows_prelude+='namespace confighttp {void enhance_app_with_playnite_cover(json&){} void enhance_app_with_playnite_icon(json&){} }\n'
   helper='#define _WIN32\n'+helper+'\n#undef _WIN32\n'
- return base+ADAPTERS+'}\n'+production+migration+windows_prelude+'namespace confighttp {\n'+helper+'}\n'+parser+get_tests+migration_tests+publication+TESTS.replace('int json_main() {',native_tests+'int json_main() {')
+ return base+ADAPTERS+'}\n'+production+migration+'namespace confighttp {\n'+helper+'}\n'+parser+get_tests+migration_tests+publication+TESTS.replace('int json_main() {',native_tests+'int json_main() {')
 
 
 

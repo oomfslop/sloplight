@@ -79,12 +79,9 @@ namespace platf {
     std::uint8_t g_stream_owner_mask = 0;
     bool g_nvcp_started = false;
     bool g_rtss_cleanup_needed = false;
-    bool g_nvcp_force_vsync_off = false;
-    bool g_nvcp_apply_smooth_motion = false;
     bool g_gen1_framegen_fix_active = false;
     bool g_gen2_framegen_fix_active = false;
     bool g_stream_policy_overrides_active = false;
-    frame_limit_t g_last_effective_limit;
     bool g_prev_frame_limiter_enabled = false;
     std::string g_prev_frame_limiter_provider;
     bool g_prev_frame_limiter_provider_set = false;
@@ -305,8 +302,6 @@ namespace platf {
     // Frame generation pacing must respect the separate VSYNC preference.
     // The dummy-plug HDR workaround already sets this preference in config.
     const bool want_nv_vsync_override = config::frame_limiter.disable_vsync && nvidia_gpu_present && nvcp_ready;
-    g_nvcp_force_vsync_off = want_nv_vsync_override;
-    g_nvcp_apply_smooth_motion = want_smooth_motion;
 
     bool nvcp_already_invoked = false;
     std::uint32_t effective_limit_millihz = policy.frame_limit_millihz > 0 ?
@@ -319,7 +314,6 @@ namespace platf {
       effective_limit_millihz = config::frame_limiter.fps_limit_millihz;
     }
     const auto effective_limit = make_frame_limit(effective_limit_millihz);
-    g_last_effective_limit = effective_limit;
 
     BOOST_LOG(debug) << "Frame limiter decision: configured_provider="
                      << frame_limiter_provider_to_string(parse_provider(config::frame_limiter.provider))
@@ -560,51 +554,6 @@ namespace platf {
     g_active_provider = frame_limiter_provider::none;
     g_nvcp_started = false;
     g_rtss_cleanup_needed = false;
-    g_nvcp_force_vsync_off = false;
-    g_nvcp_apply_smooth_motion = false;
-    g_last_effective_limit = {};
-  }
-
-  void frame_limiter_streaming_refresh() {
-    std::scoped_lock lock {g_lifecycle_mutex};
-    if (g_active_provider != frame_limiter_provider::rtss || g_last_effective_limit.millihz == 0) {
-      return;
-    }
-
-    const auto result =
-      rtss_streaming_refresh(g_last_effective_limit.rtss_numerator, g_last_effective_limit.rtss_denominator);
-    if (result == rtss_apply_result::applied) {
-      BOOST_LOG(info) << "Frame limiter provider 'rtss' refreshed";
-    } else if (result == rtss_apply_result::retained_exclusive) {
-      BOOST_LOG(warning) << "RTSS refresh was not confirmed; keeping RTSS as the exclusive frame-limiter provider";
-    } else if (rtss_hooks_stalled() && frame_limiter_nvcp::is_available()) {
-      if (rtss_audit_pending_recovery() == rtss_recovery_audit_result::retained_exclusive) {
-        BOOST_LOG(warning) << "RTSS recovery remains unresolved; refusing NVIDIA limiter fallback";
-        return;
-      }
-      BOOST_LOG(warning) << "RTSS stalled while refreshing the frame limit; falling back to the NVIDIA driver";
-      if (g_nvcp_started) {
-        frame_limiter_nvcp::streaming_stop();
-        g_nvcp_started = false;
-      }
-      log_nvcp_fractional_rounding(g_last_effective_limit);
-      if (frame_limiter_nvcp::streaming_start(
-            g_last_effective_limit.nvcp_fps,
-            true,
-            false,
-            g_nvcp_force_vsync_off,
-            false,
-            g_nvcp_apply_smooth_motion
-          )) {
-        g_active_provider = frame_limiter_provider::nvidia_control_panel;
-        g_nvcp_started = true;
-        BOOST_LOG(info) << "Frame limiter provider 'nvidia-control-panel' applied after RTSS refresh failure";
-      } else {
-        BOOST_LOG(warning) << "NVIDIA driver frame limiter failed after RTSS refresh failure";
-      }
-    } else {
-      BOOST_LOG(warning) << "RTSS frame-limit refresh failed without a safe fallback provider transition";
-    }
   }
 
   frame_limiter_provider frame_limiter_active_provider() {

@@ -13,9 +13,7 @@ export interface App {
   'working-dir'?: string;
   'game-path'?: string | string[];
   'image-path'?: string;
-  'playnite-icon-path'?: string;
   'image-version'?: number | string;
-  'playnite-icon-version'?: number;
   'exclude-global-prep-cmd'?: boolean;
   'config-overrides'?: Record<string, unknown>;
   elevated?: boolean;

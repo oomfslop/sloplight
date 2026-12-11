@@ -96,7 +96,6 @@ jobs:
         shell: pwsh
         run: |
           "NODEJS_PATH=$(Split-Path -Parent (Get-Command node).Source)" >> $env:GITHUB_ENV
-          "DOTNET_PATH=$((Get-Command dotnet).Source)" >> $env:GITHUB_ENV
           $wixRoot = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14'
           "WIX=$wixRoot\" >> $env:GITHUB_ENV
           (Join-Path $wixRoot 'bin') >> $env:GITHUB_PATH
@@ -125,8 +124,7 @@ jobs:
           export PATH="$PATH:$(cygpath -u "$NODEJS_PATH")"
           # cmake must get npm.cmd (a Windows path), not the POSIX npm shim.
           NPM_PATH="$(cygpath -m "${NODEJS_PATH}/npm.cmd")"
-          DOTNET_EXE="$(cygpath -m "${DOTNET_PATH}")"
-          echo "npm: ${NPM_PATH} ($(npm --version)), dotnet: ${DOTNET_EXE}"
+          echo "npm: ${NPM_PATH} ($(npm --version))"
           export CCACHE_DIR="$(cygpath -u "${GITHUB_WORKSPACE}")/.ccache"
           ccache --max-size=1G --zero-stats
           cmake -B build -G Ninja \
@@ -142,7 +140,6 @@ jobs:
             -DBUILD_VIRTUALDISPLAY_TOOLS=OFF \
             -DBUILD_VIRTUALDISPLAY_VULKAN_LAYER=OFF \
             -DSUNSHINE_ENABLE_PYROWAVE=OFF \
-            -DSUNSHINE_DOTNET_EXECUTABLE="${DOTNET_EXE}" \
             -DSUNSHINE_NPM_EXECUTABLE="${NPM_PATH}" \
             -DSUNSHINE_ASSETS_DIR=assets \
             -DSUNSHINE_PUBLISHER_NAME="${GITHUB_REPOSITORY_OWNER}" \

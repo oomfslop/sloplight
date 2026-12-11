@@ -4984,7 +4984,7 @@ distribution, not only a single maximum. Restore `0` if there is no repeatable b
 
 ### steam_enabled
 
-Enables local Steam library discovery, synchronization, and launch support. Disabled by default on all platforms; it can be combined with `playnite_enabled` or used by itself.
+Enables local Steam library discovery, synchronization, and launch support. Disabled by default on all platforms.
 
 Default: `false`
 
@@ -4993,8 +4993,8 @@ Default: `false`
 Synchronizes the games selected by the Steam policy into `apps.json` when
 configuration is applied and checks for manifest, local play-history, library,
 metadata, and artwork changes every 30 seconds while Vibeshine is running.
-Steam-managed entries use stable Steam IDs; manual and Playnite-managed entries
-are preserved.
+Steam-managed entries use stable Steam IDs; manual entries are
+preserved.
 
 Default: `false`
 
@@ -5024,8 +5024,8 @@ Default: `30`
 ### steam_autosync_remove_uninstalled
 
 When enabled, Steam-managed entries whose installed manifest disappears are
-removed during synchronization. Manual and Playnite-managed entries are never
-removed by this provider. Recent-only synchronization always removes managed
+removed during synchronization. Manual entries are never removed by this
+provider. Recent-only synchronization always removes managed
 games that leave the selected recent set so the configured limit remains
 effective.
 
@@ -5053,7 +5053,7 @@ their catalog.
 Default: `false`
 
 The manual application picker shows installed, importable Steam games by
-default, matching the Playnite picker. Vibeshine also reads Steam's local user
+default. Vibeshine also reads Steam's local user
 play-history and `appinfo.vdf` caches to rank installed games for recent-game
 synchronization without requiring a Steam Web API key or a public profile.
 
@@ -5076,7 +5076,7 @@ Default: `true`
 ### lutris_autosync_remove_uninstalled
 
 Removes Lutris-managed applications when their installed record disappears.
-Manual, Steam-managed, and Playnite-managed entries are preserved.
+Manual and Steam-managed entries are preserved.
 
 Default: `true`
 
@@ -5094,110 +5094,6 @@ enabled, a direct Steam entry with the same Steam app ID wins, so duplicate
 catalog entries are not created.
 
 Default: `false`
-
-## Playnite Integration
-
-### playnite_install_dir
-
-Optional host directory containing `Playnite.DesktopApp.exe`. Use the Playnite directory picker under Integrations when automatic detection cannot find the installation, then save before installing the plugin. This setting also supplies the executable location for game and fullscreen launches. Installed copies retain their extensions in the user's RoamingAppData; portable copies use `Extensions` inside the selected directory. Clear the setting to restore automatic detection.
-
-Default: empty (automatic detection)
-
-### playnite_enabled
-
-Enables Playnite library synchronization and launch support on Windows. Disable this setting to use Steam by itself, or leave both providers enabled to combine their catalogs. Playnite is unavailable on Linux.
-
-Default: `true` on Windows
-
-### playnite_sync_all_installed
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td>
-            When set to <code>true</code>, Sunshine synchronises every installed Playnite game into
-            <code>apps.json</code>, in addition to any recent or category-based selections.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td>@code{}false@endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td>@code{}playnite_sync_all_installed = true@endcode</td>
-    </tr>
-</table>
-
-### playnite_autosync_remove_uninstalled
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td>
-            Controls whether Sunshine removes auto-synced games when they are uninstalled in Playnite.
-            Set to <code>true</code> to drop entries immediately when Playnite reports them as uninstalled.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td>@code{}true@endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td>@code{}playnite_autosync_remove_uninstalled = false@endcode</td>
-    </tr>
-</table>
-
-### playnite_sync_plugins
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td>
-            List of Playnite library plugin IDs whose installed games should always be auto-synced.
-            Accepts a JSON array of objects with <code>id</code>/<code>name</code> pairs or a comma-separated list of plugin IDs.
-            Any installed game originating from the listed plugins is included even if it is not in the recent list.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td>@code{}@endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td>@code{}
-playnite_sync_plugins = [
-  {"id": "CB91DFC9-B977-43BF-8E70-55F46E410FAB", "name": "Steam"},
-  "83DD83A4-0CF7-49FB-9138-8547F6B60C18"
-]
-@endcode</td>
-    </tr>
-</table>
-
-### playnite_exclude_categories
-
-<table>
-    <tr>
-        <td>Description</td>
-        <td>
-            List of Playnite categories to omit from Sunshine's auto-sync. Accepts a JSON array of objects
-            with <code>id</code>/<code>name</code> pairs or a comma-separated list of category names. Any
-            game tagged with one of these categories is skipped even if it matches recent-activity or
-            inclusion-category rules.
-        </td>
-    </tr>
-    <tr>
-        <td>Default</td>
-        <td>@code{}@endcode</td>
-    </tr>
-    <tr>
-        <td>Example</td>
-        <td>@code{}
-playnite_exclude_categories = ["Steam", {"id": "deck", "name": "Steam Deck"}]
-@endcode</td>
-    </tr>
-</table>
 
 ## Advanced runtime and recovery options
 
@@ -5320,7 +5216,7 @@ Lets GPU encoders read each Windows Graphics Capture frame directly from the cap
 
 ## Managed application focus
 
-Focus policy is shared by managed Steam, Lutris and Playnite launches. Windows
+Focus policy is shared by managed Steam and Lutris launches. Windows
 uses foreground window activation, Linux uses the selected KDE/KWin desktop
 session for both native Wayland and Xwayland games, and macOS activates the
 running game application. Manual applications and Desktop launches do not
@@ -5348,11 +5244,6 @@ limit receives only the remaining time.
 ### app_focus_exit_on_first
 
 Stop after the first confirmed foreground activation. Default: `false`.
-
-The previous `playnite_focus_attempts`, `playnite_focus_timeout_secs` and
-`playnite_focus_exit_on_first` keys remain readable aliases. Explicit shared
-keys take precedence. The web interface removes the corresponding old key
-when saving a shared focus setting, including resetting it to its default.
 
 ### hardware_metrics
 

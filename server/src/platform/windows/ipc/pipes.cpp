@@ -245,27 +245,7 @@ namespace platf::dxgi {
       }
     });
 
-    bool security_configured = false;
-
-    if (_secdesc_builder) {
-      if (_secdesc_builder(secDesc, &rawDacl)) {
-        secAttr.nLength = static_cast<DWORD>(sizeof(secAttr));
-        secAttr.lpSecurityDescriptor = &secDesc;
-        secAttr.bInheritHandle = inheritable ? TRUE : FALSE;
-        pSecAttr = &secAttr;
-        security_configured = true;
-      } else {
-        DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Custom security descriptor builder failed (error=" << err
-                           << "); falling back to default pipe ACL";
-        if (rawDacl) {
-          LocalFree(rawDacl);
-          rawDacl = nullptr;
-        }
-      }
-    }
-
-    if (!security_configured && platf::dxgi::is_running_as_system()) {
+    if (platf::dxgi::is_running_as_system()) {
       if (!create_security_descriptor(secDesc, &rawDacl)) {
         BOOST_LOG(error) << "Failed to init security descriptor";
         return {};
@@ -274,7 +254,6 @@ namespace platf::dxgi {
       secAttr.lpSecurityDescriptor = &secDesc;
       secAttr.bInheritHandle = inheritable ? TRUE : FALSE;
       pSecAttr = &secAttr;
-      security_configured = true;
     }
 
     winrt::file_handle hPipe {
@@ -301,10 +280,6 @@ namespace platf::dxgi {
       return {};
     }
     return hPipe;
-  }
-
-  void NamedPipeFactory::set_security_descriptor_builder(SecurityDescriptorBuilder builder) {
-    _secdesc_builder = std::move(builder);
   }
 
   void NamedPipeFactory::set_client_identification_only() {
@@ -550,14 +525,6 @@ namespace platf::dxgi {
       return nullptr;
     }
     return handshake_client(std::move(first_pipe), cancelled, operation_deadline);
-  }
-
-  void AnonymousPipeFactory::set_security_descriptor_builder(NamedPipeFactory::SecurityDescriptorBuilder builder) {
-    _pipe_factory.set_security_descriptor_builder(std::move(builder));
-  }
-
-  void AnonymousPipeFactory::set_client_identification_only() {
-    _pipe_factory.set_client_identification_only();
   }
 
   void AnonymousPipeFactory::set_expected_server_process_id(const DWORD process_id) {
@@ -937,7 +904,7 @@ namespace platf::dxgi {
       sizeof(message)
     );
 
-    // Wait for control client to connect (match Playnite connector's 10s timeout with margin)
+    // Wait for control client to connect
     pipe->wait_for_client_connection(15000);
 
     if (!pipe->is_connected()) {

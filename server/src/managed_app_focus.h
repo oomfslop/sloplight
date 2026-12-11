@@ -19,10 +19,8 @@ namespace managed_app_focus {
     }
   };
 
-  // Old Playnite keys are read as aliases; explicit shared keys take precedence.
   policy parse_policy(std::unordered_map<std::string, std::string> &vars);
   extern policy settings;
-  std::string launcher_arguments(policy options);
 
   // Discovery and focus have separate bounds. Wait for eligible window identities
   // for at most max(180s, timeout); a newly observed identity arms the configured
@@ -59,24 +57,6 @@ namespace managed_app_focus {
       deadline_ = std::min(hard_deadline_, now + std::chrono::seconds(options_.timeout_secs));
       seen_[identity] = deadline_;
       return true;
-    }
-
-    // A status update may extend a still-active allowance. It cannot revive an
-    // expired splash, move the hard cap, or reset the confirmed-success count.
-    void refresh(clock::time_point now) {
-      if (active(now) && !seen_.empty()) {
-        const auto extended = std::min(hard_deadline_, now + std::chrono::seconds(options_.timeout_secs));
-        for (auto &[identity, deadline] : seen_) {
-          if (now < deadline) {
-            deadline = extended;
-            deadline_ = std::max(deadline_, extended);
-          }
-        }
-      }
-    }
-
-    clock::time_point deadline() const {
-      return deadline_;
     }
 
     void confirmed() {

@@ -178,7 +178,6 @@ test('Everyday integrates Linux pacing tools and Remote Monitor with the shared 
     '/integrations#integration-steam',
   );
   await expect(libraries.getByRole('link', { name: 'Lutris' })).toBeVisible();
-  await expect(libraries.getByRole('link', { name: /Playnite/ })).toHaveCount(0);
   await page.locator('#setting-frame_limiter_enable').check();
   await page.locator('#setting-frame_limiter_provider').selectOption('mangohud');
   await page.locator('#setting-mangohud_limiter_method').selectOption('early');
@@ -215,10 +214,6 @@ test('Everyday integrates Windows RTSS and Lossless Scaling paths', async ({ pag
   await expect(page.locator('#setting-mangohud_preset')).toHaveCount(0);
   await expect(page.locator('#setting-rtss_install_path')).toBeVisible();
   await expect(page.locator('#setting-lossless_scaling_path')).toBeVisible();
-  const playnite = page
-    .getByRole('navigation', { name: 'Game library integrations' })
-    .getByRole('link', { name: /Playnite/ });
-  await expect(playnite).toHaveAttribute('href', '/integrations#integration-playnite');
   await expect(page.locator('#setting-frame_limiter_provider option[value="proton"]')).toHaveCount(
     0,
   );
@@ -235,9 +230,6 @@ test('Everyday integrates Windows RTSS and Lossless Scaling paths', async ({ pag
     rtss_install_path: 'C:\\Tools\\RTSS',
     lossless_scaling_path: 'C:\\Games\\LosslessScaling.exe',
   });
-  await playnite.click();
-  await expect(page).toHaveURL(/integrations#integration-playnite/);
-  await expect(page.locator('#integration-playnite')).toBeVisible();
 });
 
 test('Windows identifies unsupported saved providers without silently rewriting them', async ({
@@ -501,19 +493,6 @@ test('search reaches integration settings and Linux adapters accept a render-dev
     'href',
     '/integrations#integration-lutris',
   );
-});
-
-test('Windows Playnite policies load and save inside v2', async ({ page }) => {
-  const patches = await host(page, 'windows');
-  await page.goto('/integrations#playnite-policies');
-  await expect(page.locator('#playnite_auto_sync')).toBeVisible();
-  await page.locator('#playnite_auto_sync').uncheck();
-  await page
-    .locator('#playnite-policies')
-    .getByRole('button', { name: 'Save changes', exact: true })
-    .click();
-  await expect.poll(() => patches.length).toBe(1);
-  expect(patches[0]).toEqual({ playnite_auto_sync: false });
 });
 
 test('mobile navigation traps focus and returns it to the menu button', async ({ page }) => {
@@ -886,9 +865,7 @@ for (const platform of ['linux', 'windows']) {
     await expect.poll(() => requests.includes('/api/steam/games')).toBe(true);
     if (platform === 'linux') {
       await expect.poll(() => requests.includes('/api/lutris/games')).toBe(true);
-      expect(requests.some((path) => path.startsWith('/api/playnite/'))).toBe(false);
     } else {
-      await expect.poll(() => requests.includes('/api/playnite/status')).toBe(true);
       expect(requests.some((path) => path.startsWith('/api/lutris/'))).toBe(false);
     }
   });
@@ -910,12 +887,6 @@ for (const platform of ['windows', 'linux']) {
       }
       return route.fulfill({ json: { apps: [] } });
     });
-    await page.route('**/api/playnite/status', (route) =>
-      route.fulfill({ json: { installed: true, active: true } }),
-    );
-    await page.route('**/api/playnite/games', (route) =>
-      route.fulfill({ json: [{ id: 'playnite-portal', name: 'Portal', installed: true }] }),
-    );
     await page.route('**/api/steam/games*', (route) =>
       route.fulfill({
         json: {
@@ -956,16 +927,17 @@ for (const platform of ['windows', 'linux']) {
     await page.goto('/library/new');
     await page.locator('#app-name').fill('Portal');
     const result = page.getByRole('option', {
-      name: platform === 'windows' ? 'Portal Playnite · Steam' : 'Portal Steam · Lutris',
+      name: platform === 'windows' ? 'Portal Steam' : 'Portal Steam · Lutris',
       exact: true,
     });
     await expect(result).toBeVisible();
     await result.click();
     const source = page.getByRole('combobox', { name: 'Launch with' });
-    await expect(source).toHaveValue(
-      platform === 'windows' ? 'playnite:playnite-portal' : 'steam:400',
-    );
-    await source.selectOption(platform === 'windows' ? 'steam:400' : 'lutris:9');
+    if (platform === 'windows') await expect(source).toHaveCount(0);
+    else {
+      await expect(source).toHaveValue('steam:400');
+      await source.selectOption('lutris:9');
+    }
     await page.getByRole('button', { name: 'Save application', exact: true }).first().click();
     await expect.poll(() => saved.length).toBe(1);
     expect(saved[0]).toMatchObject(
@@ -981,7 +953,6 @@ for (const platform of ['windows', 'linux']) {
             'image-path': '/covers/lutris_9.png',
           },
     );
-    expect(saved[0]).not.toHaveProperty('playnite-id');
     await page.locator('#app-name').fill('Portal 2');
     await page.locator('#app-name').press('ArrowDown');
     await page.locator('#app-name').press('Enter');
@@ -994,30 +965,23 @@ for (const platform of ['windows', 'linux']) {
   });
 }
 
-test('game library setup supports multiple Windows libraries without enabling Steam by default', async ({
+test('game library setup does not enable Steam by default on Windows', async ({
   page,
 }, testInfo) => {
   const patches = await host(page, 'windows');
-  await page.route('**/api/playnite/status', (route) =>
-    route.fulfill({ json: { installed: true, active: true } }),
-  );
   await page.goto('/library');
   await page.getByRole('button', { name: 'Library manager settings', exact: true }).click();
   const dialog = page.getByRole('dialog', {
     name: /Setup Game Library Integration|Library manager settings/,
   });
-  await expect(dialog.getByText('Recommended on Windows')).toBeVisible();
-  await expect(dialog.getByRole('checkbox', { name: 'Playnite', exact: true })).toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: 'Steam', exact: true })).not.toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: 'Lutris', exact: true })).toHaveCount(0);
   await dialog.getByRole('checkbox', { name: 'Steam', exact: true }).check();
   await dialog.getByRole('button', { name: 'Next: Library settings' }).click();
-  await dialog.getByRole('spinbutton', { name: 'Recent games', exact: true }).last().fill('7');
+  await dialog.getByRole('spinbutton', { name: 'Recent games', exact: true }).fill('7');
   await dialog.getByRole('button', { name: 'Save settings', exact: true }).click();
   await expect(dialog.getByRole('status')).toHaveText('Game library settings saved.');
   expect(patches.at(-1)).toMatchObject({
-    playnite_enabled: true,
-    playnite_auto_sync: true,
     steam_enabled: true,
     steam_auto_sync: true,
     steam_sync_all_installed: false,
@@ -1085,9 +1049,6 @@ test('encoder failures direct the overview to diagnostics', async ({ page }) => 
 
 test('initial library setup refreshes apps and persists editable settings', async ({ page }) => {
   await host(page, 'windows');
-  await page.route('**/api/playnite/status', (route) =>
-    route.fulfill({ json: { installed: false } }),
-  );
   let synced = false;
   await page.route('**/api/steam/force_sync', (route) => {
     synced = true;

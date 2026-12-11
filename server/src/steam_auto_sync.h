@@ -1,7 +1,7 @@
 /** @file src/steam_auto_sync.h */
 #pragma once
 
-#include "config_playnite.h"
+#include "config_steam.h"
 
 #include <condition_variable>
 #include <cstdint>

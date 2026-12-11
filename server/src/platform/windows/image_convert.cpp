@@ -3,12 +3,6 @@
 #include "image_convert.h"
 
 #include <algorithm>
-#include <array>
-#include <cwctype>
-#include <deque>
-#include <filesystem>
-#include <string_view>
-#include <utility>
 #include <vector>
 
 #include <wincodec.h>
@@ -121,8 +115,6 @@ namespace platf::img {
   }
 
   namespace {
-    namespace fs = std::filesystem;
-
     // Wide resource-type ids (the RT_GROUP_ICON / RT_ICON macros resolve to the ANSI form
     // unless UNICODE is defined for this translation unit).
     const LPCWSTR kRtGroupIconW = MAKEINTRESOURCEW(14);
@@ -246,141 +238,6 @@ namespace platf::img {
       scan_icon_group(mod, name, *reinterpret_cast<IconScan *>(param));
       return TRUE;
     }
-
-    IconScan scan_executable_icons(const std::wstring &exe_path) {
-      IconScan scan;
-      HMODULE mod = LoadLibraryExW(exe_path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
-      if (!mod) {
-        return scan;
-      }
-      EnumResourceNamesW(mod, kRtGroupIconW, enum_icon_group_cb, reinterpret_cast<LONG_PTR>(&scan));
-      FreeLibrary(mod);
-      return scan;
-    }
-
-    std::wstring to_lower(std::wstring s) {
-      std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) {
-        return static_cast<wchar_t>(std::towlower(c));
-      });
-      return s;
-    }
-
-    bool has_exe_extension(const fs::path &p) {
-      return to_lower(p.extension().wstring()) == L".exe";
-    }
-
-    // Store/front-end launchers whose icon is *not* the game's branding.
-    bool is_launcher_exe(const std::wstring &filename_lower) {
-      static const std::array<std::wstring_view, 22> kLaunchers = {
-        L"steam.exe", L"steamservice.exe", L"steamwebhelper.exe",
-        L"epicgameslauncher.exe", L"galaxyclient.exe", L"goggalaxy.exe",
-        L"origin.exe", L"eadesktop.exe", L"easteamproxy.exe", L"link2ea.exe",
-        L"battle.net.exe", L"battlenet.exe", L"upc.exe", L"uplay.exe",
-        L"ubisoftconnect.exe", L"ubisoftgamelauncher.exe", L"bethesdanetlauncher.exe",
-        L"itch.exe", L"playnite.desktopapp.exe", L"playnite.fullscreenapp.exe",
-        L"cmd.exe", L"explorer.exe"
-      };
-      for (const auto &name : kLaunchers) {
-        if (filename_lower == name) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    // Redistributables / crash handlers / installers bundled next to a game.
-    bool is_helper_exe(const std::wstring &filename_lower) {
-      static const std::array<std::wstring_view, 18> kHelpers = {
-        L"crashreport", L"crashhandler", L"crashpad", L"unitycrashhandler",
-        L"ueprereq", L"prereq", L"vcredist", L"vc_redist", L"dxsetup",
-        L"directx", L"redist", L"unins", L"uninstall", L"dotnet",
-        L"oalinst", L"easyanticheat", L"anticheat", L"touchup"
-      };
-      for (const auto &needle : kHelpers) {
-        if (filename_lower.find(needle) != std::wstring::npos) {
-          return true;
-        }
-      }
-      return false;
-    }
-
-    // Locate the executable whose icon best represents a game: the explicit play-action exe when
-    // usable, otherwise the largest plausible .exe inside the install directory. The directory walk
-    // is deliberately robust -- a single unreadable entry (reparse point, locked file) must skip
-    // only that directory, never abort the whole scan -- and tightly bounded so it stays cheap even
-    // for very large game installs.
-    fs::path find_primary_executable(const std::wstring &exe_hint, const std::wstring &install_dir) {
-      std::error_code ec;
-      if (!exe_hint.empty()) {
-        fs::path candidate(exe_hint);
-        if (has_exe_extension(candidate) && fs::is_regular_file(candidate, ec) &&
-            !is_launcher_exe(to_lower(candidate.filename().wstring()))) {
-          return candidate;
-        }
-      }
-
-      if (install_dir.empty()) {
-        return {};
-      }
-      fs::path root(install_dir);
-      if (!fs::is_directory(root, ec)) {
-        return {};
-      }
-
-      fs::path best;
-      uintmax_t best_size = 0;
-      int scanned = 0;
-      constexpr int kMaxEntries = 3000;
-      constexpr int kMaxDepth = 3;
-
-      // Breadth-first so shallow directories (where the main executable usually lives) are scanned
-      // first; the per-directory iterator isolates errors to a single directory.
-      std::deque<std::pair<fs::path, int>> queue;
-      queue.emplace_back(root, 0);
-      while (!queue.empty() && scanned < kMaxEntries) {
-        const auto [dir, depth] = queue.front();
-        queue.pop_front();
-        std::error_code dir_ec;
-        fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, dir_ec);
-        const fs::directory_iterator end;
-        for (; it != end; it.increment(dir_ec)) {
-          if (dir_ec) {
-            break;  // give up on this directory only, keep processing the queue
-          }
-          if (++scanned >= kMaxEntries) {
-            break;
-          }
-          std::error_code entry_ec;
-          const fs::directory_entry &entry = *it;
-          if (entry.is_directory(entry_ec)) {
-            if (!entry_ec && depth + 1 < kMaxDepth) {
-              queue.emplace_back(entry.path(), depth + 1);
-            }
-            continue;
-          }
-          if (!entry.is_regular_file(entry_ec) || entry_ec) {
-            continue;
-          }
-          const fs::path &p = entry.path();
-          if (!has_exe_extension(p)) {
-            continue;
-          }
-          const std::wstring fn = to_lower(p.filename().wstring());
-          if (is_launcher_exe(fn) || is_helper_exe(fn)) {
-            continue;
-          }
-          const uintmax_t sz = entry.file_size(entry_ec);
-          if (entry_ec) {
-            continue;
-          }
-          if (sz > best_size) {
-            best_size = sz;
-            best = p;
-          }
-        }
-      }
-      return best;
-    }
   }  // namespace
 
   namespace {
@@ -469,10 +326,6 @@ namespace platf::img {
     return true;
   }
 
-  int probe_largest_icon_size(const std::wstring &exe_path) {
-    return scan_executable_icons(exe_path).best_dim;
-  }
-
   bool extract_largest_icon_png(const std::wstring &exe_path, const std::wstring &dst_path, int &out_native_size) {
     out_native_size = 0;
     HMODULE mod = LoadLibraryExW(exe_path.c_str(), nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
@@ -507,91 +360,5 @@ namespace platf::img {
       out_native_size = scan.best_dim;
     }
     return ok;
-  }
-
-  int image_pixel_width(const std::wstring &src_path) {
-    CoInitGuard co;
-    winrt::com_ptr<IWICImagingFactory> factory;
-    if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(factory.put())))) {
-      return 0;
-    }
-    winrt::com_ptr<IWICBitmapDecoder> decoder;
-    if (FAILED(factory->CreateDecoderFromFilename(src_path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, decoder.put()))) {
-      return 0;
-    }
-    UINT frames = 0;
-    if (FAILED(decoder->GetFrameCount(&frames)) || frames == 0) {
-      return 0;
-    }
-    int max_width = 0;
-    for (UINT i = 0; i < frames; ++i) {
-      winrt::com_ptr<IWICBitmapFrameDecode> frame;
-      if (FAILED(decoder->GetFrame(i, frame.put()))) {
-        continue;
-      }
-      UINT w = 0, h = 0;
-      if (SUCCEEDED(frame->GetSize(&w, &h)) && static_cast<int>(w) > max_width) {
-        max_width = static_cast<int>(w);
-      }
-    }
-    return max_width;
-  }
-
-  bool resolve_best_app_icon_png(const std::wstring &icon_src, const std::wstring &exe_hint, const std::wstring &install_dir, const std::wstring &dst_path, IconResolutionInfo *info) {
-    std::error_code ec;
-    constexpr int kMinUsableIconPx = 96;
-
-    // Fast path: an already high-resolution cache stays as-is (icons are effectively static).
-    const int dst_width = fs::exists(fs::path(dst_path), ec) ? image_pixel_width(dst_path) : 0;
-    if (dst_width >= kMinUsableIconPx) {
-      if (info) {
-        info->exe.clear();
-        info->exe_size = 0;
-        info->icon_size = 0;
-      }
-      return true;
-    }
-
-    const fs::path exe = find_primary_executable(exe_hint, install_dir);
-    const int exe_size = exe.empty() ? 0 : probe_largest_icon_size(exe.wstring());
-    const int icon_size = icon_src.empty() ? 0 : image_pixel_width(icon_src);
-    if (info) {
-      info->exe = exe.wstring();
-      info->exe_size = exe_size;
-      info->icon_size = icon_size;
-    }
-
-    const int best_source = std::max(exe_size, icon_size);
-    if (best_source < kMinUsableIconPx) {
-      return false;
-    }
-    if (dst_width >= best_source) {
-      return true;
-    }
-
-    auto extract_usable_exe_icon = [&]() {
-      if (exe.empty() || exe_size < kMinUsableIconPx) {
-        return false;
-      }
-      int got = 0;
-      if (!extract_largest_icon_png(exe.wstring(), dst_path, got) || got < kMinUsableIconPx) {
-        return false;
-      }
-      return image_pixel_width(dst_path) >= kMinUsableIconPx;
-    };
-
-    // Prefer the executable's branded icon when it is at least as large as Playnite's.
-    if (exe_size > 0 && exe_size >= icon_size) {
-      if (extract_usable_exe_icon()) {
-        return true;
-      }
-    }
-    if (icon_size >= kMinUsableIconPx && convert_to_png_96dpi(icon_src, dst_path) && image_pixel_width(dst_path) >= kMinUsableIconPx) {
-      return true;
-    }
-    if (extract_usable_exe_icon()) {
-      return true;
-    }
-    return false;
   }
 }  // namespace platf::img

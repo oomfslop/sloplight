@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Complete publication handlers with actual identity/publication policy.
 
-Controlled HTTP/auth/file/cache, discovery/artwork and Playnite configuration
-leaves. Executes complete DELETE, purge, target reorder, Playnite runtime
-publisher/config reconciliation and target runtime/retry migration bodies.
+Controlled HTTP/auth/file/cache and discovery/artwork leaves. Executes complete
+DELETE, target reorder and target runtime/retry migration bodies.
 No server, full process parse, native provider/driver or device claim.
 """
 from pathlib import Path
@@ -20,38 +19,19 @@ def fixture(root):
  code=code.replace('struct request_t { std::stringstream content; };','struct request_t { std::stringstream content; std::vector<std::string> path_match; std::string method="DELETE"; };')
  http=(root/'src/confighttp.cpp').read_text();process=(root/'src/process.cpp').read_text()
  code+='\n#include <format>\nnamespace confighttp {\n'+function(http,'std::optional<size_t> resolve_app_index_token(')+'\n'
- for name in ['void deleteApp(','void purgeAutoSyncedApps(']+(['void reorderApps('] if 'void reorderApps(' in http else []):code+=function(http,name)+'\n'
- code+='}\nnamespace platf::playnite {void force_sync(bool){}}\n'
- code+='namespace config {playnite_t playnite; playnite_t parse_playnite(std::unordered_map<std::string,std::string>&){return playnite;}\n#define _WIN32\n'+function((root/'src/config_playnite.cpp').read_text(),'void apply_playnite(')+'\n#undef _WIN32\n}\n'
- code+='namespace platf::playnite::sync {\n'+function((root/'src/platform/windows/playnite_sync.cpp').read_text(),'void write_and_refresh_apps(')+'\n}\n'
+ for name in ['void deleteApp(']+(['void reorderApps('] if 'void reorderApps(' in http else []):code+=function(http,name)+'\n'
+ code+='}\n'
  if 'void migrate(' in process:code+='namespace proc {\n'+function(process,'void migrate(')+'\n}\n'
  code+=TESTS
  if 'void reorderApps(' in http:code+=TARGET_TESTS
  code+='\nint main(int argc,char**argv){std::string which=argc>1?argv[1]:"all";\n'
- for test in ['purge','deletion','runtime','fullscreen']+(['reorder','migration','repair'] if 'void reorderApps(' in http else []):code+='if(which=="all"||which=="'+test+'")'+test+'_witness();\n'
+ for test in ['deletion']+(['reorder','migration','repair'] if 'void reorderApps(' in http else []):code+='if(which=="all"||which=="'+test+'")'+test+'_witness();\n'
  code+='}\n';sys.path.pop(0);return code
 TESTS=r'''
 const std::string profile_id="a1234567-1234-4234-8234-123456789abc";
 const std::string ordinary_id="b1234567-1234-4234-8234-123456789abc";
 const std::string spare_id="c1234567-1234-4234-8234-123456789abc";
 auto deletion_request(const std::string& token){auto req=std::make_shared<request_t>();req->path_match={"",token};return req;}
-void purge_witness(){
- auto profile=profile_json(profile_id);profile["playnite-managed"]="auto";
- auto normal=json{{"name","ordinary auto"},{"uuid",ordinary_id},{"playnite-managed","auto"}};
- for(const json marker:{json(false),json("true"),json(1),json(nullptr)}){
-  normal["remote-monitor-profile"]=marker;
-  auto manual=json{{"name","manual"},{"uuid",spare_id},{"playnite-managed","manual"}};
-  const json before={{"apps",json::array({profile,normal,manual})}};reset(before);
-  confighttp::purgeAutoSyncedApps(0,std::make_shared<request_t>());
-  assert(fixture_http==200&&fixture_writes==1&&fixture_refreshes==1&&fixture_response["removed"]==1);
-  assert_retained(fixture_disk,profile);assert_retained(fixture_disk,manual);assert(fixture_disk["apps"].size()==2);
- }
- // Invalid profiles are also retained for repair by provider purge.
- profile["uuid"]="not-a-uuid";reset({{"apps",json::array({profile,normal})}});
- confighttp::purgeAutoSyncedApps(0,std::make_shared<request_t>());
- assert(fixture_http==200&&fixture_response["removed"]==1);assert_retained(fixture_disk,profile);
- std::cout<<"PASS complete provider purge: valid/invalid marked auto profiles retained; only ordinary imports counted; strict marker compatibility\n";
-}
 void deletion_witness(){
  auto profile=profile_json(profile_id);auto normal=json{{"name","ordinary"},{"uuid",ordinary_id}};
  reset({{"apps",json::array({profile,normal})}});confighttp::deleteApp(0,deletion_request("1"));
@@ -70,29 +50,6 @@ void deletion_witness(){
   assert(proc::configured_monitor_profile_error_from_file(before["apps"][0],fixture_disk,fixture_raw).empty());unsetenv("V7_ORDER_Z");
  }
  std::cout<<"PASS complete DELETE: individual valid/invalid profile deletion allowed; safe ordinary deletion; source raw-order conflict denies before disk/cache\n";
-}
-void runtime_witness(){
- auto profile=profile_json(profile_id);const json before={{"apps",json::array({profile})}};reset(before);
- auto collision=before;collision["apps"].push_back({{"name","provider duplicate"},{"uuid",profile_id}});
- bool rejected=false;try{platf::playnite::sync::write_and_refresh_apps(collision,"fixture-apps.json");}catch(const std::invalid_argument&){rejected=true;}
- assert(rejected&&fixture_writes==0&&fixture_refreshes==0&&fixture_disk==before);
- auto safe=before;safe["apps"].push_back({{"name","ordinary"},{"uuid",ordinary_id}});
- platf::playnite::sync::write_and_refresh_apps(safe,"fixture-apps.json");
- assert(fixture_writes==1&&fixture_refreshes==1&&fixture_disk["apps"].size()==2);assert_retained(fixture_disk,profile);
- std::cout<<"PASS complete Playnite runtime publisher: conflicts deny before disk/cache; safe publication writes exactly once\n";
-}
-void fullscreen_witness(){
- auto profile=profile_json(profile_id);profile["playnite-fullscreen"]=true;profile["name"]="Playnite (Fullscreen)";
- auto normal=profile;normal.erase("remote-monitor-profile");normal["uuid"]=ordinary_id;
- for(bool reverse:{false,true}){
-  reset({{"apps",reverse?json::array({normal,profile}):json::array({profile,normal})}});
-  config::playnite.enabled=false;config::playnite.auto_sync=false;config::playnite.fullscreen_entry_enabled=false;
-  std::unordered_map<std::string,std::string> vars;config::apply_playnite(vars);
-  assert(fixture_writes==1&&fixture_refreshes==1&&fixture_disk["apps"]==json::array({profile}));
-  reset({{"apps",json::array({profile})}});config::apply_playnite(vars);
-  assert(fixture_writes==0&&fixture_refreshes==0&&fixture_disk["apps"]==json::array({profile}));
- }
- std::cout<<"PASS complete Windows config Playnite reconciliation: fullscreen metadata cannot remove marked profiles; ordinary fullscreen cleanup continues\n";
 }
 '''
 TARGET_TESTS=r'''

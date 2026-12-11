@@ -34,7 +34,7 @@ import {
   saveApp,
   type AppRecord,
 } from '@/services/apps';
-import { searchCovers, updatePlayniteCover, uploadCover } from '@/services/covers';
+import { searchCovers, uploadCover } from '@/services/covers';
 import {
   gamepadOptionsForPlatform,
   settingsCategories,
@@ -89,9 +89,6 @@ interface EditorForm {
   workingDir: string;
   gamePathsText: string;
   imagePath: string;
-  playniteIconPath: string;
-  playniteId: string;
-  playniteManaged: string;
   steamId: string;
   steamManaged: string;
   steamSource: string;
@@ -172,17 +169,6 @@ interface RtxHdrCalibrationField {
 interface SelectOption {
   value: string;
   label: string;
-}
-
-interface PlayniteGame {
-  id: string;
-  name: string;
-  installed?: boolean;
-}
-
-interface PlayniteStatus {
-  active?: boolean;
-  installed?: boolean | null;
 }
 
 interface SteamGame {
@@ -358,11 +344,6 @@ const deleteOpen = ref(false);
 const deleteError = ref('');
 const errors = reactive<Record<string, string>>({});
 const gamePickerOpen = ref(false);
-const playniteGames = ref<PlayniteGame[]>([]);
-const playniteGamesLoaded = ref(false);
-const playniteGamesLoading = ref(false);
-const playniteGamesError = ref('');
-const playniteGamesUnavailable = ref(false);
 const gameActiveIndex = ref(-1);
 const steamGames = ref<SteamGame[]>([]);
 const steamGamesLoaded = ref(false);
@@ -548,29 +529,17 @@ const rtxHdrCalibrationFields = computed<RtxHdrCalibrationField[]>(() => [
     step: 1,
   },
 ]);
-const isPlayniteLinked = computed(() => Boolean(form.playniteId.trim()));
 const isSteamLinked = computed(() => Boolean(form.steamId.trim()));
 const isLutrisLinked = computed(() => Boolean(form.lutrisId.trim()));
-const isProviderLinked = computed(
-  () => isPlayniteLinked.value || isSteamLinked.value || isLutrisLinked.value,
-);
+const isProviderLinked = computed(() => isSteamLinked.value || isLutrisLinked.value);
 
 function managedProviderLabel(provider: string, managed: string): string {
   return managed === 'auto' ? t('ui.application.providers.managed', { provider }) : provider;
 }
 type LibraryEntry =
-  | { provider: 'playnite'; id: string; name: string; game: PlayniteGame }
   | { provider: 'steam'; id: string; name: string; game: SteamGame }
   | { provider: 'lutris'; id: string; name: string; game: LutrisGame };
 const libraryEntries = computed<LibraryEntry[]>(() => [
-  ...playniteGames.value
-    .filter((game) => game.installed !== false)
-    .map((game) => ({
-      provider: 'playnite' as const,
-      id: game.id,
-      name: game.name,
-      game,
-    })),
   ...steamGames.value
     .filter((game) => game.installed && !game.filtered)
     .map((game) => ({
@@ -589,20 +558,16 @@ const libraryEntries = computed<LibraryEntry[]>(() => [
     })),
 ]);
 const filteredLibraryGames = computed(() => groupLibraryGames(libraryEntries.value, form.name));
-const libraryGamesLoading = computed(
-  () => playniteGamesLoading.value || steamGamesLoading.value || lutrisGamesLoading.value,
-);
+const libraryGamesLoading = computed(() => steamGamesLoading.value || lutrisGamesLoading.value);
 const libraryGamesErrors = computed(() =>
-  [playniteGamesError.value, steamGamesError.value, lutrisGamesError.value].filter(Boolean),
+  [steamGamesError.value, lutrisGamesError.value].filter(Boolean),
 );
 const selectedLibraryKey = computed(() =>
-  form.playniteId
-    ? 'playnite:' + form.playniteId
-    : form.steamId
-      ? 'steam:' + form.steamId
-      : form.lutrisId
-        ? 'lutris:' + form.lutrisId
-        : '',
+  form.steamId
+    ? 'steam:' + form.steamId
+    : form.lutrisId
+      ? 'lutris:' + form.lutrisId
+      : '',
 );
 const selectedLibraryAlternatives = computed(
   () =>
@@ -1223,9 +1188,6 @@ const editableKeys = new Set([
   'working-dir',
   'game-path',
   'image-path',
-  'playnite-icon-path',
-  'playnite-id',
-  'playnite-managed',
   'steam-id',
   'steam-managed',
   'steam-source',
@@ -1278,7 +1240,6 @@ const transientKeys = new Set([
   'id',
   'index',
   'image-version',
-  'playnite-icon-version',
   'remote-session',
 ]);
 
@@ -1313,9 +1274,6 @@ function emptyForm(): EditorForm {
     workingDir: '',
     gamePathsText: '',
     imagePath: '',
-    playniteIconPath: '',
-    playniteId: '',
-    playniteManaged: '',
     steamId: '',
     steamManaged: '',
     steamSource: '',
@@ -1759,9 +1717,6 @@ function hydrate(app: AppRecord): void {
       .filter((value): value is string => typeof value === 'string')
       .join('\n'),
     imagePath: asString(app['image-path']),
-    playniteIconPath: asString(app['playnite-icon-path']),
-    playniteId: asString(app['playnite-id']),
-    playniteManaged: asString(app['playnite-managed']),
     steamId: asString(app['steam-id']),
     steamManaged: asString(app['steam-managed']),
     steamSource: asString(app['steam-source']),
@@ -1792,9 +1747,7 @@ function hydrate(app: AppRecord): void {
     excludeGlobalPrepCmd: asBoolean(app['exclude-global-prep-cmd']),
     exitTimeout: hasExplicitExitTimeout
       ? asNumberText(app['exit-timeout'])
-      : app['playnite-id']
-        ? '10'
-        : '5',
+      : '5',
     virtualScreen: asBoolean(app['virtual-screen']),
     virtualDisplayMode: asString(app['virtual-display-mode']),
     virtualDisplayLayout: asString(app['virtual-display-layout']),
@@ -2023,9 +1976,6 @@ function buildPayload(): AppRecord {
   if (gamePaths.length) payload['game-path'] = gamePaths;
   else delete payload['game-path'];
   setOptionalString(payload, 'image-path', form.imagePath);
-  setOptionalString(payload, 'playnite-icon-path', form.playniteIconPath);
-  setOptionalString(payload, 'playnite-id', form.playniteId);
-  setOptionalString(payload, 'playnite-managed', form.playniteManaged);
   setOptionalString(payload, 'steam-id', form.steamId);
   setOptionalString(payload, 'steam-managed', form.steamManaged);
   setOptionalString(payload, 'steam-source', form.steamSource);
@@ -2071,12 +2021,6 @@ function buildPayload(): AppRecord {
   return payload;
 }
 
-function clearPlayniteLink(): void {
-  form.playniteIconPath = '';
-  form.playniteId = '';
-  form.playniteManaged = '';
-}
-
 function canonicalSteamUuid(steamId: string): string {
   try {
     const suffix = BigInt(steamId).toString(16).padStart(12, '0').slice(-12);
@@ -2117,58 +2061,6 @@ function cancelGameClose(): void {
   if (gameCloseTimer === null) return;
   window.clearTimeout(gameCloseTimer);
   gameCloseTimer = null;
-}
-
-function waitForPlaynite(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
-}
-
-async function loadPlayniteGames(): Promise<void> {
-  if (playniteGamesLoading.value || playniteGamesLoaded.value) return;
-
-  playniteGamesLoading.value = true;
-  playniteGamesError.value = '';
-  playniteGamesUnavailable.value = false;
-  try {
-    let sawActiveConnection = false;
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      const status = await apiGet<PlayniteStatus>('/api/playnite/status');
-      if (status.installed !== true && status.active !== true) {
-        playniteGames.value = [];
-        playniteGamesUnavailable.value = true;
-        playniteGamesLoaded.value = true;
-        return;
-      }
-
-      sawActiveConnection ||= status.active === true;
-      const payload = await apiGet<unknown>('/api/playnite/games');
-      const games = Array.isArray(payload) ? payload : [];
-      playniteGames.value = games
-        .filter(
-          (game): game is Record<string, unknown> =>
-            Boolean(game) && typeof game === 'object' && !Array.isArray(game),
-        )
-        .map((game) => ({
-          id: asString(game.id),
-          name: asString(game.name) || asString(game.id),
-          installed: game.installed === undefined ? undefined : asBoolean(game.installed),
-        }))
-        .filter((game) => Boolean(game.id) && Boolean(game.name) && game.installed !== false)
-        .sort((left, right) => left.name.localeCompare(right.name));
-      if (playniteGames.value.length) {
-        playniteGamesLoaded.value = true;
-        return;
-      }
-      if (attempt < 7) await waitForPlaynite(500);
-    }
-
-    playniteGamesUnavailable.value = !sawActiveConnection;
-    playniteGamesLoaded.value = sawActiveConnection;
-  } catch {
-    playniteGamesError.value = t('ui.application.playnite.loadFailed');
-  } finally {
-    playniteGamesLoading.value = false;
-  }
 }
 
 function steamGame(value: unknown): SteamGame | null {
@@ -2300,7 +2192,6 @@ function openGamePicker(): void {
   cancelGameClose();
   gamePickerOpen.value = true;
   gameActiveIndex.value = -1;
-  if (isWindowsHost.value) void loadPlayniteGames();
   void loadSteamGames();
   if (isLinuxHost.value) void loadLutrisGames();
 }
@@ -2316,8 +2207,7 @@ function closeGamePicker(): void {
 
 function selectLibraryGame(entry: LibraryEntry): void {
   cancelGameClose();
-  if (entry.provider === 'playnite') selectPlayniteGame(entry.game);
-  else if (entry.provider === 'steam') selectSteamGame(entry.game);
+  if (entry.provider === 'steam') selectSteamGame(entry.game);
   else selectLutrisGame(entry.game);
   gamePickerOpen.value = false;
   gameActiveIndex.value = -1;
@@ -2339,7 +2229,6 @@ function steamCommand(uri: string): string {
 }
 
 function selectSteamGame(game: SteamGame): void {
-  clearPlayniteLink();
   clearLutrisLink();
   form.name = game.name;
   form.uuid = canonicalSteamUuid(game.steamId) || newUuid();
@@ -2356,7 +2245,6 @@ function selectSteamGame(game: SteamGame): void {
   form.steamArtworkFormat = game.artworkFormat;
   form.steamAppType = game.appType;
   form.steamArtworkClientCompatible = game.artworkClientCompatible;
-  form.playniteIconPath = '';
   form.cmd = steamCommand(game.launchUri);
   form.autoDetach = true;
   form.waitAll = false;
@@ -2397,7 +2285,6 @@ function canonicalLutrisUuid(lutrisId: string): string {
 }
 
 function selectLutrisGame(game: LutrisGame): void {
-  clearPlayniteLink();
   clearSteamLink();
   form.name = game.name;
   form.uuid = canonicalLutrisUuid(game.id) || newUuid();
@@ -2416,24 +2303,6 @@ function selectLutrisGame(game: LutrisGame): void {
   form.imagePath = game.imagePath || './assets/box.png';
   selectedCoverPreview.value = '';
   coverPickerOpen.value = false;
-}
-
-function selectPlayniteGame(game: PlayniteGame): void {
-  cancelGameClose();
-  clearSteamLink();
-  clearLutrisLink();
-  form.name = game.name;
-  form.uuid = newUuid();
-  form.playniteId = game.id;
-  form.playniteManaged = 'manual';
-  form.cmd = '';
-  form.workingDir = '';
-  form.imagePath = '';
-  selectedCoverPreview.value = '';
-  coverPickerOpen.value = false;
-  form.playniteIconPath = '';
-  gamePickerOpen.value = false;
-  gameActiveIndex.value = -1;
 }
 
 function appendGamePath(path: string): void {
@@ -2471,19 +2340,12 @@ async function chooseCover(cover: CoverCandidate): Promise<void> {
   coverBusy.value = true;
   try {
     const imagePath = await uploadCover(cover);
-    if (isPlayniteLinked.value) {
-      await updatePlayniteCover(form.playniteId, cover);
-    }
     form.imagePath = imagePath;
     selectedCoverPreview.value = cover.url;
     coverFailed.value = false;
     coverPickerOpen.value = false;
   } catch {
-    coverError.value = t(
-      isPlayniteLinked.value
-        ? 'ui.application.coverPicker.playniteUpdateError'
-        : 'ui.application.coverPicker.uploadError',
-    );
+    coverError.value = t('ui.application.coverPicker.uploadError');
   } finally {
     coverBusy.value = false;
   }
@@ -2491,7 +2353,6 @@ async function chooseCover(cover: CoverCandidate): Promise<void> {
 
 function useCustomApplication(): void {
   cancelGameClose();
-  clearPlayniteLink();
   gamePickerOpen.value = false;
   gameActiveIndex.value = -1;
   clearSteamLink();
@@ -2499,7 +2360,6 @@ function useCustomApplication(): void {
 }
 
 function handleNameInput(): void {
-  if (isPlayniteLinked.value) clearPlayniteLink();
   if (isSteamLinked.value) clearSteamLink();
   if (isLutrisLinked.value) clearLutrisLink();
   openGamePicker();
@@ -3074,14 +2934,6 @@ watch(
 );
 
 watch(
-  () => form.playniteId,
-  (playniteId) => {
-    if (formHydrating || !playniteId) return;
-    if (form.exitTimeout === '5') form.exitTimeout = '10';
-  },
-);
-
-watch(
   () => [form.virtualScreen, form.virtualDisplayMode, form.displayOutput, form.configOverridesJson],
   () => {
     if (!frameGenHealth.value && !frameGenHealthLoading.value) return;
@@ -3242,13 +3094,11 @@ onBeforeUnmount(() => {
             </div>
             <span id="app-name-help" class="vs-field__helper">
               {{
-                isPlayniteLinked
-                  ? t('ui.application.playnite.linkedHelp')
-                  : isSteamLinked
-                    ? t('ui.application.steam.linkedHelp')
-                    : isLutrisLinked
-                      ? t('ui.application.lutris.linkedHelp')
-                      : t('ui.application.fields.name.help')
+                isSteamLinked
+                  ? t('ui.application.steam.linkedHelp')
+                  : isLutrisLinked
+                    ? t('ui.application.lutris.linkedHelp')
+                    : t('ui.application.fields.name.help')
               }}
             </span>
             <span v-if="errors.name" id="app-name-error" class="vs-field__error">{{
@@ -3258,17 +3108,17 @@ onBeforeUnmount(() => {
             <div
               v-if="isNew && gamePickerOpen"
               id="app-game-options"
-              class="editor-playnite-picker"
+              class="editor-game-picker"
               role="listbox"
               :aria-label="t('ui.application.gamePicker.resultsLabel')"
             >
-              <p v-if="libraryGamesLoading" class="editor-playnite-picker__notice">
+              <p v-if="libraryGamesLoading" class="editor-game-picker__notice">
                 {{ t('ui.application.gamePicker.loading') }}
               </p>
               <p
                 v-for="error in libraryGamesErrors"
                 :key="error"
-                class="editor-playnite-picker__notice"
+                class="editor-game-picker__notice"
               >
                 {{ error }}
               </p>
@@ -3276,8 +3126,8 @@ onBeforeUnmount(() => {
                 v-for="(group, index) in filteredLibraryGames"
                 :id="'app-game-option-' + index"
                 :key="group.key"
-                class="editor-playnite-option"
-                :class="{ 'editor-playnite-option--active': gameActiveIndex === index }"
+                class="editor-game-option"
+                :class="{ 'editor-game-option--active': gameActiveIndex === index }"
                 type="button"
                 role="option"
                 :aria-selected="gameActiveIndex === index"
@@ -3295,7 +3145,7 @@ onBeforeUnmount(() => {
               </button>
               <p
                 v-if="!libraryGamesLoading && !filteredLibraryGames.length"
-                class="editor-playnite-picker__notice"
+                class="editor-game-picker__notice"
               >
                 {{ t('ui.application.gamePicker.empty') }}
               </p>
@@ -3313,23 +3163,7 @@ onBeforeUnmount(() => {
               </select>
             </label>
 
-            <div v-if="isPlayniteLinked" class="editor-playnite-link vs-cluster">
-              <StatusBadge
-                :label="managedProviderLabel('Playnite', form.playniteManaged)"
-                :tone="form.playniteManaged === 'auto' ? 'success' : 'info'"
-                compact
-              />
-              <span>{{ form.playniteId }}</span>
-              <AppButton
-                v-if="isPlayniteLinked"
-                size="compact"
-                variant="tertiary"
-                icon="x"
-                :label="t('ui.application.playnite.useCustom')"
-                @click="useCustomApplication"
-              />
-            </div>
-            <div v-if="isSteamLinked" class="editor-playnite-link vs-cluster">
+            <div v-if="isSteamLinked" class="editor-game-link vs-cluster">
               <StatusBadge
                 :label="managedProviderLabel('Steam', form.steamManaged)"
                 :tone="form.steamManaged === 'auto' ? 'success' : 'info'"
@@ -3343,7 +3177,7 @@ onBeforeUnmount(() => {
                 @click="useCustomApplication"
               />
             </div>
-            <div v-if="isLutrisLinked" class="editor-playnite-link vs-cluster">
+            <div v-if="isLutrisLinked" class="editor-game-link vs-cluster">
               <StatusBadge
                 :label="managedProviderLabel('Lutris', form.lutrisManaged)"
                 :tone="form.lutrisManaged === 'auto' ? 'success' : 'info'"
@@ -3559,18 +3393,13 @@ onBeforeUnmount(() => {
               <span class="vs-field__helper">
                 {{
                   t(
-                    isPlayniteLinked
-                      ? 'ui.application.coverPicker.playniteWarning'
-                      : isProviderLinked
-                        ? 'ui.application.coverPicker.providerHelp'
-                        : 'ui.application.fields.imagePath.help',
+                    isProviderLinked
+                      ? 'ui.application.coverPicker.providerHelp'
+                      : 'ui.application.fields.imagePath.help',
                   )
                 }}
               </span>
-              <details
-                v-if="isProviderLinked && !isPlayniteLinked"
-                class="editor-inline-disclosure"
-              >
+              <details v-if="isProviderLinked" class="editor-inline-disclosure">
                 <summary>{{ t('ui.application.coverPicker.pathDisclosure') }}</summary>
                 <input
                   id="app-image-path"
@@ -3583,14 +3412,6 @@ onBeforeUnmount(() => {
               </details>
             </div>
 
-            <InlineAlert
-              v-if="isPlayniteLinked"
-              class="editor-field editor-field--full"
-              tone="info"
-              :title="managedProviderLabel('Playnite', form.playniteManaged)"
-            >
-              {{ t('apps.playnite_edit_notice') }}
-            </InlineAlert>
             <InlineAlert
               v-if="isSteamLinked"
               class="editor-field editor-field--full"
@@ -3611,7 +3432,6 @@ onBeforeUnmount(() => {
         </div>
         <div v-if="!isRemoteSession" class="vs-settings-group application-launch-settings">
           <SettingRow
-            v-if="!isPlayniteLinked"
             :label="t('apps.auto_detach')"
             :description="t('apps.auto_detach_desc')"
             control-id="app-auto-detach"
@@ -3623,7 +3443,6 @@ onBeforeUnmount(() => {
             </label>
           </SettingRow>
           <SettingRow
-            v-if="!isPlayniteLinked"
             :label="t('apps.wait_all')"
             :description="t('apps.wait_all_desc')"
             control-id="app-wait-all"
@@ -3668,7 +3487,7 @@ onBeforeUnmount(() => {
             </div>
           </SettingRow>
           <SettingRow
-            v-if="isWindowsHost && !isPlayniteLinked"
+            v-if="isWindowsHost"
             :label="t('ui.application.fields.elevated.label')"
             :description="t('ui.application.fields.elevated.description')"
             control-id="app-elevated"
@@ -3736,7 +3555,6 @@ onBeforeUnmount(() => {
 
             <div v-if="showLosslessPanel" class="lossless-editor__body">
               <InlineAlert
-                v-if="!isPlayniteLinked"
                 tone="warning"
                 :title="t('ui.application.options.frameMode.lossless')"
               >
@@ -4803,7 +4621,6 @@ onBeforeUnmount(() => {
       :busy="coverBusy"
       :candidates="coverCandidates"
       :error="coverError"
-      :playnite-managed="isPlayniteLinked"
       @search="runCoverSearch"
       @pick="chooseCover"
     />
@@ -5025,7 +4842,7 @@ onBeforeUnmount(() => {
 
 .editor-name-control,
 .editor-path-control,
-.editor-playnite-link,
+.editor-game-link,
 .framegen-health__heading,
 .framegen-health__row-title,
 .framegen-health__coverage {
@@ -5053,7 +4870,7 @@ onBeforeUnmount(() => {
   gap: var(--vs-space-8);
 }
 
-.editor-playnite-picker {
+.editor-game-picker {
   overflow: auto;
   max-block-size: 17rem;
   border: var(--vs-border-width) solid var(--vs-color-border-strong);
@@ -5062,7 +4879,7 @@ onBeforeUnmount(() => {
   box-shadow: var(--vs-shadow-raised);
 }
 
-.editor-playnite-option {
+.editor-game-option {
   display: flex;
   inline-size: 100%;
   align-items: center;
@@ -5077,12 +4894,12 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.editor-playnite-option:last-of-type {
+.editor-game-option:last-of-type {
   border-block-end: 0;
 }
 
-.editor-playnite-option:hover,
-.editor-playnite-option--active {
+.editor-game-option:hover,
+.editor-game-option--active {
   background: var(--vs-color-bg-subtle);
 }
 
@@ -5095,21 +4912,21 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.editor-playnite-option:focus-visible {
+.editor-game-option:focus-visible {
   position: relative;
   z-index: 1;
   outline: var(--vs-focus-width) solid var(--vs-color-focus);
   outline-offset: calc(var(--vs-focus-width) * -1);
 }
 
-.editor-playnite-picker__notice {
+.editor-game-picker__notice {
   margin: 0;
   padding: var(--vs-space-12);
   color: var(--vs-color-text-secondary);
   font-size: var(--vs-type-size-helper);
 }
 
-.editor-playnite-link {
+.editor-game-link {
   flex-wrap: wrap;
   gap: var(--vs-space-8);
   color: var(--vs-color-text-secondary);

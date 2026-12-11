@@ -28,7 +28,7 @@ import {
 
 type ViewMode = 'grid' | 'list';
 type SortMode = 'name' | 'name-desc' | 'source';
-type AppProvider = 'playnite' | 'steam' | 'lutris';
+type AppProvider = 'steam' | 'lutris';
 
 interface ProviderInfo {
   id: AppProvider;
@@ -76,10 +76,6 @@ const deleteTarget = ref<AppRecord | null>(null);
 const deleteOpen = ref(false);
 const deleteBusy = ref(false);
 const deleteError = ref('');
-const purgePlayniteOpen = ref(false);
-const purgePlayniteBusy = ref(false);
-const purgePlayniteError = ref('');
-const purgePlayniteRemoved = ref<number | null>(null);
 let queryTimer: number | undefined;
 let observer: IntersectionObserver | undefined;
 
@@ -114,13 +110,6 @@ function commandSummary(app: AppRecord): string {
 }
 
 function providerInfo(app: AppRecord): ProviderInfo | null {
-  if (typeof app['playnite-id'] === 'string' && app['playnite-id'].trim()) {
-    return {
-      id: 'playnite',
-      name: 'Playnite',
-      managed: app['playnite-managed'] === 'auto',
-    };
-  }
   if (typeof app['steam-id'] === 'string' && app['steam-id'].trim()) {
     return { id: 'steam', name: 'Steam', managed: app['steam-managed'] === 'auto' };
   }
@@ -129,32 +118,6 @@ function providerInfo(app: AppRecord): ProviderInfo | null {
   }
   return null;
 }
-
-const isWindows = computed(() =>
-  String(system.metadata?.platform ?? '')
-    .toLocaleLowerCase()
-    .includes('windows'),
-);
-
-function isPlayniteFullscreenEntry(app: AppRecord): boolean {
-  if (app['playnite-fullscreen'] === true) return true;
-  if (app.name === 'Playnite (Fullscreen)') return true;
-  const command = Array.isArray(app.cmd)
-    ? app.cmd.filter((part): part is string => typeof part === 'string').join(' ')
-    : typeof app.cmd === 'string'
-      ? app.cmd
-      : '';
-  const normalized = command.toLocaleLowerCase();
-  return normalized.includes('playnite-launcher') && normalized.includes('--fullscreen');
-}
-
-function isPlayniteEntry(app: AppRecord): boolean {
-  return providerInfo(app)?.id === 'playnite' || isPlayniteFullscreenEntry(app);
-}
-
-const purgeablePlayniteEntries = computed(() =>
-  apps.value.filter((app) => isPlayniteEntry(app) && app['remote-monitor-profile'] !== true && Boolean(appUuid(app))),
-);
 
 function providerLabel(app: AppRecord): string {
   const provider = providerInfo(app);
@@ -172,7 +135,6 @@ function searchSummary(app: AppRecord): string {
   return [
     commandSummary(app),
     providerLabel(app),
-    app['playnite-id'],
     app['steam-id'],
     app['lutris-id'],
     app['steam-install-dir'],
@@ -478,41 +440,6 @@ async function confirmDelete(): Promise<void> {
   }
 }
 
-function requestPurgePlaynite(): void {
-  if (!isWindows.value || purgePlayniteBusy.value || !purgeablePlayniteEntries.value.length) return;
-  purgePlayniteError.value = '';
-  purgePlayniteRemoved.value = null;
-  purgePlayniteOpen.value = true;
-}
-
-async function confirmPurgePlaynite(): Promise<void> {
-  if (purgePlayniteBusy.value) return;
-  const targets = [...purgeablePlayniteEntries.value];
-  if (!targets.length) {
-    purgePlayniteOpen.value = false;
-    return;
-  }
-  purgePlayniteBusy.value = true;
-  purgePlayniteError.value = '';
-  try {
-    let removed = 0;
-    for (const app of targets) {
-      const result = await deleteApp(appUuid(app), { providerMaintenance: true });
-      if (result.status === false || !Number.isInteger(result.removed) || result.removed! < 0) {
-        throw new Error(t('ui.library.purgePlaynite.failed'));
-      }
-      removed += result.removed!;
-    }
-    purgePlayniteOpen.value = false;
-    purgePlayniteRemoved.value = removed;
-    await load();
-  } catch (cause) {
-    purgePlayniteError.value = serviceError(cause, 'ui.library.purgePlaynite.failed');
-  } finally {
-    purgePlayniteBusy.value = false;
-  }
-}
-
 function loadMore(): void {
   renderLimit.value = Math.min(renderLimit.value + PAGE_SIZE, filteredApps.value.length);
 }
@@ -606,13 +533,6 @@ function libraryRequest(
           ><UiIcon name="integrations" />{{ t('ui.library.actions.sources') }}</RouterLink
         >
         <AppButton
-          v-if="isWindows && purgeablePlayniteEntries.length"
-          icon="trash"
-          variant="tertiary"
-          :label="t('ui.library.actions.removePlaynite')"
-          @click="requestPurgePlaynite"
-        />
-        <AppButton
           icon="plus"
           variant="primary"
           :label="t('ui.library.actions.add')"
@@ -628,11 +548,6 @@ function libraryRequest(
         @click="restoreSystemApp(app.id)" />
     </section>
 
-    <InlineAlert
-      v-if="purgePlayniteRemoved !== null"
-      tone="success"
-      :title="t('playnite.apps_purged', { count: purgePlayniteRemoved })"
-    />
     <InlineAlert
       v-if="error"
       tone="danger"
@@ -942,35 +857,6 @@ function libraryRequest(
         announce="assertive"
       >
         {{ deleteError }}
-      </InlineAlert>
-    </ConfirmDialog>
-
-    <ConfirmDialog
-      v-model:open="purgePlayniteOpen"
-      :title="t('ui.library.purgePlaynite.title')"
-      :description="
-        t(
-          purgeablePlayniteEntries.length === 1
-            ? 'ui.library.purgePlaynite.descriptionOne'
-            : 'ui.library.purgePlaynite.descriptionOther',
-          { count: purgeablePlayniteEntries.length },
-        )
-      "
-      :confirm-label="t('ui.library.purgePlaynite.confirm')"
-      :cancel-label="t('_common.cancel')"
-      :busy-label="t('ui.library.purgePlaynite.busy')"
-      tone="danger"
-      :busy="purgePlayniteBusy"
-      :close-on-confirm="false"
-      @confirm="confirmPurgePlaynite"
-    >
-      <InlineAlert
-        v-if="purgePlayniteError"
-        tone="danger"
-        :title="t('ui.library.purgePlaynite.errorTitle')"
-        announce="assertive"
-      >
-        {{ purgePlayniteError }}
       </InlineAlert>
     </ConfirmDialog>
   </div>

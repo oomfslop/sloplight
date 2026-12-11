@@ -36,7 +36,7 @@ async function mockHost(page: Page, platform = 'linux', nvidia = true, trueHdrSu
     } else if (path === '/api/apps') body = { apps: [app] };
     else if (path.endsWith('/games') || path === '/api/display-devices') body = [];
     else if (path === '/api/auth/sessions') body = { sessions: [] };
-    else if (path === '/api/playnite/status' || path === '/api/steam/status')
+    else if (path === '/api/steam/status')
       body = { installed: false, enabled: false, active: false };
     await route.fulfill({ json: body });
   });

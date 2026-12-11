@@ -1,7 +1,6 @@
-#include "tools/playnite_launcher/focus_utils.h"
+#include "src/platform/windows/focus_utils.h"
 
 #include "src/logging.h"
-#include "src/platform/windows/ipc/misc_utils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,7 +13,7 @@
 
 using namespace std::chrono_literals;
 
-namespace playnite_launcher::focus {
+namespace platf::focus {
   namespace {
 
     std::wstring normalize_path(std::wstring value) {
@@ -47,7 +46,7 @@ namespace playnite_launcher::focus {
       auto normalized_dir = normalize_path(dir);
       // Never strip a bare drive root down to its designator: "d:\" would become
       // "d:", and the boundary check below would then accept every path on that
-      // volume. Matches the guard in playnite_process.cpp's normalizer.
+      // volume.
       while (
         normalized_dir.size() > 1 &&
         normalized_dir.back() == L'\\' &&
@@ -131,7 +130,7 @@ namespace playnite_launcher::focus {
       return path_starts_with_dir(path, dir);
     }
 
-    bool append_candidate_if_match(DWORD pid, const std::wstring &install_dir, std::vector<std::pair<DWORD, SIZE_T>> &matches, bool require_window) {
+    bool append_candidate_if_match(DWORD pid, const std::wstring &install_dir, std::vector<std::pair<DWORD, SIZE_T>> &matches) {
       if (pid == 0) {
         return false;
       }
@@ -139,7 +138,7 @@ namespace playnite_launcher::focus {
       if (!process_matches_dir(pid, install_dir, path)) {
         return false;
       }
-      if (require_window && !find_main_window_for_pid(pid)) {
+      if (!find_main_window_for_pid(pid)) {
         return false;
       }
       matches.push_back({pid, query_working_set(pid)});
@@ -241,185 +240,23 @@ namespace playnite_launcher::focus {
     return nullptr;
   }
 
-  bool focus_process_by_name_extended(const wchar_t *exe_name_w, int max_successes, int timeout_secs, bool exit_on_first, std::function<bool()> cancel, DWORD *confirmed_pid_out) {
-    if (!exe_name_w || timeout_secs <= 0 || max_successes < 0) {
-      return false;
-    }
-    if (confirmed_pid_out) {
-      *confirmed_pid_out = 0;
-    }
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, timeout_secs));
-    int successes = 0;
-    bool any = false;
-    auto last_apply = std::chrono::steady_clock::now() - 1s;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (cancel && cancel()) {
-        break;
-      }
-      std::vector<DWORD> pids;
-      try {
-        pids = platf::dxgi::find_process_ids_by_name(exe_name_w);
-      } catch (...) {
-        pids.clear();
-      }
-      if (pids.empty()) {
-        std::this_thread::sleep_for(1s);
-        continue;
-      }
-      for (auto pid : pids) {
-        if (cancel && cancel()) {
-          break;
-        }
-        if (confirm_foreground_pid(pid)) {
-          successes++;
-          any = true;
-          if (confirmed_pid_out) {
-            *confirmed_pid_out = pid;
-          }
-          BOOST_LOG(info) << "Confirmed focus for PID=" << pid << " (already foreground), successes=" << successes;
-          if (exit_on_first || (max_successes > 0 && successes >= max_successes)) {
-            return true;
-          }
-          std::this_thread::sleep_for(200ms);
-          continue;
-        }
-        auto now = std::chrono::steady_clock::now();
-        if (now - last_apply < 1s) {
-          continue;
-        }
-        HWND hwnd = find_main_window_for_pid(pid);
-        if (hwnd && try_focus_hwnd(hwnd)) {
-          std::this_thread::sleep_for(100ms);
-          if (confirm_foreground_pid(pid)) {
-            successes++;
-            any = true;
-            if (confirmed_pid_out) {
-              *confirmed_pid_out = pid;
-            }
-            BOOST_LOG(info) << "Confirmed focus for PID=" << pid << ", successes=" << successes;
-            if (exit_on_first || (max_successes > 0 && successes >= max_successes)) {
-              return true;
-            }
-          }
-        }
-        last_apply = now;
-      }
-      std::this_thread::sleep_for(1s);
-    }
-    return any;
-  }
-
-  std::vector<DWORD> find_pids_under_install_dir_sorted(const std::wstring &install_dir, bool require_window) {
+  std::vector<DWORD> find_pids_under_install_dir_sorted(const std::wstring &install_dir) {
     auto pids = enumerate_process_ids();
     std::vector<std::pair<DWORD, SIZE_T>> matches;
     matches.reserve(pids.size());
     for (auto pid : pids) {
-      append_candidate_if_match(pid, install_dir, matches, require_window);
+      append_candidate_if_match(pid, install_dir, matches);
     }
     return extract_sorted_pids(std::move(matches));
   }
 
-  std::vector<DWORD> find_pids_under_install_dir_sorted(const std::wstring &install_dir) {
-    return find_pids_under_install_dir_sorted(install_dir, true);
-  }
-
-  bool focus_by_install_dir_extended(const std::wstring &install_dir, int max_successes, int total_wait_sec, bool exit_on_first, std::function<bool()> cancel, DWORD *confirmed_pid_out) {
-    if (install_dir.empty() || total_wait_sec <= 0 || max_successes < 0) {
-      return false;
-    }
-    if (confirmed_pid_out) {
-      *confirmed_pid_out = 0;
-    }
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(std::max(1, total_wait_sec));
-    int successes = 0;
-    bool any = false;
-    auto last_apply = std::chrono::steady_clock::now() - 1s;
-    while (std::chrono::steady_clock::now() < deadline) {
-      if (cancel && cancel()) {
-        break;
-      }
-      auto candidates = find_pids_under_install_dir_sorted(install_dir);
-      if (candidates.empty()) {
-        std::this_thread::sleep_for(1s);
-        continue;
-      }
-      for (auto pid : candidates) {
-        if (cancel && cancel()) {
-          break;
-        }
-        if (confirm_foreground_pid(pid)) {
-          successes++;
-          any = true;
-          if (confirmed_pid_out) {
-            *confirmed_pid_out = pid;
-          }
-          BOOST_LOG(info) << "Confirmed focus (installDir) for PID=" << pid << " (already foreground), successes=" << successes;
-          if (exit_on_first || (max_successes > 0 && successes >= max_successes)) {
-            return true;
-          }
-          continue;
-        }
-        auto now = std::chrono::steady_clock::now();
-        if (now - last_apply < 1s) {
-          continue;
-        }
-        HWND hwnd = find_main_window_for_pid(pid);
-        if (hwnd && try_focus_hwnd(hwnd)) {
-          std::this_thread::sleep_for(100ms);
-          if (confirm_foreground_pid(pid)) {
-            successes++;
-            any = true;
-            if (confirmed_pid_out) {
-              *confirmed_pid_out = pid;
-            }
-            BOOST_LOG(info) << "Confirmed focus (installDir) for PID=" << pid << ", successes=" << successes;
-            if (exit_on_first || (max_successes > 0 && successes >= max_successes)) {
-              return true;
-            }
-          }
-        }
-        last_apply = now;
-      }
-      std::this_thread::sleep_for(1s);
-    }
-    return any;
-  }
-
-  std::vector<HWND> discover_game_windows(const std::wstring &install_dir, const std::wstring &game_exe, bool prefer_exe) {
+  std::vector<HWND> discover_game_windows(const std::wstring &install_dir) {
     std::vector<HWND> windows;
-    const auto add = [&](DWORD pid) {
-      window_search search {pid, &windows};
-      EnumWindows(collect_window_proc, reinterpret_cast<LPARAM>(&search));
-    };
-    const auto directory = [&] {
-      if (!install_dir.empty()) {
-        for (auto pid : find_pids_under_install_dir_sorted(install_dir)) {
-          add(pid);
-        }
+    if (!install_dir.empty()) {
+      for (auto pid : find_pids_under_install_dir_sorted(install_dir)) {
+        window_search search {pid, &windows};
+        EnumWindows(collect_window_proc, reinterpret_cast<LPARAM>(&search));
       }
-    };
-    const auto executable = [&] {
-      const std::filesystem::path path(game_exe);
-      const auto name = path.filename().wstring();
-      if (name.empty()) {
-        return;
-      }
-      for (auto pid : platf::dxgi::find_process_ids_by_name(name.c_str())) {
-        std::wstring image;
-        // A full executable path must not arm focus for another installation
-        // that happens to use the same executable basename.
-        if (!path.has_parent_path() ||
-            (get_process_image_path(pid, image) && normalize_path(image) == normalize_path(game_exe))) {
-          add(pid);
-        }
-      }
-    };
-    if (prefer_exe) {
-      executable();
-      directory();
-    } else {
-      directory();
-      executable();
     }
     return windows;
   }
@@ -462,13 +299,4 @@ namespace playnite_launcher::focus {
     return true;
   }
 
-  void terminate_pid(DWORD pid) {
-    HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, pid);
-    if (!h) {
-      return;
-    }
-    TerminateProcess(h, 1);
-    CloseHandle(h);
-  }
-
-}  // namespace playnite_launcher::focus
+}  // namespace platf::focus

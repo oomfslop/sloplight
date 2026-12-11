@@ -325,21 +325,11 @@ const category = computed(
 
 const isSearching = computed(() => search.value.trim().length > 0);
 const everydayLibraryDestinations = computed(() =>
-  settingsDestinations
-    .filter(
-      (destination) =>
-        matchesPlatform(destination, hostPlatform.value) &&
-        destination.keys.some((key) => ['steam', 'playnite', 'lutris'].includes(key)),
-    )
-    .map((destination) =>
-      destination.keys.includes('playnite')
-        ? {
-            ...destination,
-            labelKey: 'playnite.title',
-            to: '/integrations#integration-playnite',
-          }
-        : destination,
-    ),
+  settingsDestinations.filter(
+    (destination) =>
+      matchesPlatform(destination, hostPlatform.value) &&
+      destination.keys.some((key) => ['steam', 'lutris'].includes(key)),
+  ),
 );
 
 const filteredGroups = computed(() => {

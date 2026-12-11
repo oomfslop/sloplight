@@ -5,7 +5,6 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 
-import PlaynitePolicySettings from '@/components/settings/PlaynitePolicySettings.vue';
 import { ApiError, apiGet, apiPatch, apiPost } from '@/services/client';
 import {
   AppButton,
@@ -20,18 +19,6 @@ import {
 } from '@/components/ui';
 import { useSystemStore } from '@/stores/system';
 
-interface PlayniteStatus {
-  enabled?: boolean;
-  available?: boolean;
-  active?: boolean;
-  installed?: boolean | null;
-  legacy_plugin?: boolean;
-  extensions_dir?: string;
-  installed_version?: string;
-  packaged_version?: string;
-  update_available?: boolean;
-}
-
 interface SteamStatus {
   enabled?: boolean;
   forced?: boolean;
@@ -40,7 +27,6 @@ interface SteamStatus {
   importable_game_count?: number;
   excluded_game_count?: number;
   tool_game_count?: number;
-  playnite_available?: boolean;
   auto_sync?: boolean;
   sync_all_installed?: boolean;
   recent_games?: number;
@@ -141,32 +127,18 @@ interface VulkanStatus {
 interface MutationResult {
   status?: boolean;
   error?: string;
-  removed?: number;
-}
-
-interface LibraryApp {
-  uuid?: string;
-  name?: string;
-  'playnite-managed'?: string;
-  'remote-monitor-profile'?: unknown;
 }
 
 type IntegrationId =
   | 'steam'
   | 'lutris'
   | 'mangohud'
-  | 'playnite'
   | 'rtss'
   | 'lossless'
   | 'vigem'
   | 'vulkan';
 type SteamGameFilter = 'all' | 'included' | 'excluded';
-type PendingAction =
-  | 'playnite-install'
-  | 'playnite-uninstall'
-  | 'playnite-purge-autosync'
-  | 'vigem-install'
-  | 'vulkan-register';
+type PendingAction = 'vigem-install' | 'vulkan-register';
 
 interface IntegrationSummary {
   id: IntegrationId;
@@ -179,10 +151,6 @@ interface IntegrationSummary {
 
 const { t } = useI18n();
 const system = useSystemStore();
-const playnite = ref<PlayniteStatus | null>(null);
-const libraryApps = ref<LibraryApp[]>([]);
-const libraryAppsLoaded = ref(false);
-const playniteLaunching = ref(false);
 const steam = ref<SteamStatus | null>(null);
 const steamGames = ref<SteamGame[]>([]);
 const steamGamesLoading = ref(false);
@@ -225,10 +193,6 @@ const notice = ref('');
 const confirmOpen = ref(false);
 const pendingAction = ref<PendingAction | null>(null);
 
-const playniteAutoSyncCount = computed(
-  () => libraryApps.value.filter((app) => app['playnite-managed'] === 'auto' && app['remote-monitor-profile'] !== true).length,
-);
-
 const isWindows = computed(() =>
   String(system.metadata?.platform ?? '')
     .toLocaleLowerCase()
@@ -263,16 +227,6 @@ function lutrisGameName(game: LutrisGame): string {
   return (
     String(game.name ?? '').trim() ||
     t('ui.integrations.lutris.unknownGame', { id: lutrisGameId(game) })
-  );
-}
-
-function parseLibraryApps(payload: unknown): LibraryApp[] {
-  const raw =
-    payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (payload as { apps?: unknown }).apps
-      : payload;
-  return (Array.isArray(raw) ? raw : []).filter((app): app is LibraryApp =>
-    Boolean(app && typeof app === 'object' && !Array.isArray(app)),
   );
 }
 
@@ -508,16 +462,13 @@ async function load(preserveNotice = false): Promise<void> {
     : undefined;
   const windowsResults = isWindows.value
     ? await Promise.allSettled([
-        apiGet<PlayniteStatus>('/api/playnite/status'),
         apiGet<RtssStatus>('/api/rtss/status'),
         apiGet<LosslessStatus>('/api/lossless_scaling/status'),
         apiGet<VigemStatus>('/api/vigembus/status'),
         apiGet<VulkanStatus>('/api/health/vulkan-hdr-layer'),
-        apiGet<unknown>('/api/apps'),
       ])
     : [];
-  const [playniteResult, rtssResult, losslessResult, vigemResult, vulkanResult, appsResult] =
-    windowsResults;
+  const [rtssResult, losslessResult, vigemResult, vulkanResult] = windowsResults;
 
   if (steamResult.status === 'fulfilled') steam.value = steamResult.value;
   else nextErrors.steam = message(steamResult.reason, t('ui.integrations.errors.steamStatus'));
@@ -532,13 +483,6 @@ async function load(preserveNotice = false): Promise<void> {
   } else if (mangoResult) {
     nextErrors.mangohud = message(mangoResult.reason, t('ui.integrations.errors.mangohudStatus'));
   }
-
-  if (playniteResult?.status === 'fulfilled') playnite.value = playniteResult.value;
-  else if (playniteResult)
-    nextErrors.playnite = message(
-      playniteResult.reason,
-      t('ui.integrations.errors.playniteStatus'),
-    );
 
   if (rtssResult?.status === 'fulfilled') rtss.value = rtssResult.value;
   else if (rtssResult)
@@ -559,71 +503,12 @@ async function load(preserveNotice = false): Promise<void> {
   else if (vulkanResult)
     nextErrors.vulkan = message(vulkanResult.reason, t('ui.integrations.errors.vulkanStatus'));
 
-  if (appsResult?.status === 'fulfilled') {
-    libraryApps.value = parseLibraryApps(appsResult.value);
-    libraryAppsLoaded.value = true;
-  } else if (appsResult) {
-    libraryAppsLoaded.value = false;
-    nextErrors.playnite = message(appsResult.reason, t('ui.integrations.errors.playniteApps'));
-  }
-
   if (steamResult.status === 'fulfilled') await loadSteamGames();
   if (lutrisResult?.status === 'fulfilled') await loadLutrisGames();
 
   errors.value = nextErrors;
   loading.value = false;
   refreshing.value = false;
-}
-
-function playniteSummary(): IntegrationSummary {
-  const value = playnite.value;
-  const name = t('navbar.playnite');
-  const shortDescription = t('ui.integrations.playnite.shortDescription');
-  if (!isWindows.value) return unavailableSummary('playnite', name, shortDescription);
-  if (!value) return failedSummary('playnite', name, shortDescription);
-  if (value.enabled === false) {
-    return {
-      id: 'playnite',
-      name,
-      description: t('ui.integrations.playnite.description'),
-      status: t('_common.disabled'),
-      tone: 'neutral',
-      details: [],
-    };
-  }
-  const status = value.update_available
-    ? t('ui.integrations.status.updateAvailable')
-    : value.active
-      ? t('playnite.status_connected')
-      : value.installed === true
-        ? t('changelog.installed')
-        : value.installed === false
-          ? t('ui.integrations.status.notInstalled')
-          : t('ui.integrations.status.installationUnknown');
-  const tone: StatusTone = value.update_available
-    ? 'warning'
-    : value.active
-      ? 'success'
-      : value.installed === true
-        ? 'info'
-        : 'neutral';
-  const details = [
-    value.installed_version
-      ? t('ui.integrations.details.installedVersion', { version: value.installed_version })
-      : '',
-    value.packaged_version
-      ? t('ui.integrations.details.bundledVersion', { version: value.packaged_version })
-      : '',
-    value.extensions_dir || '',
-  ].filter(Boolean);
-  return {
-    id: 'playnite',
-    name,
-    description: t('ui.integrations.playnite.description'),
-    status,
-    tone,
-    details,
-  };
 }
 
 function steamSummary(): IntegrationSummary {
@@ -893,7 +778,6 @@ const summaries = computed(() => {
   if (isWindows.value) {
     return [
       steamSummary(),
-      playniteSummary(),
       rtssSummary(),
       losslessSummary(),
       vigemSummary(),
@@ -907,38 +791,6 @@ const errorCount = computed(() => Object.keys(errors.value).length);
 
 const dialogCopy = computed(() => {
   switch (pendingAction.value) {
-    case 'playnite-install':
-      return {
-        title: playnite.value?.installed || playnite.value?.legacy_plugin
-          ? t('ui.integrations.confirm.playniteUpdateTitle')
-          : t('ui.integrations.confirm.playniteInstallTitle'),
-        description: t('ui.integrations.confirm.playniteInstallDescription'),
-        confirm: playnite.value?.installed || playnite.value?.legacy_plugin
-          ? t('ui.integrations.actions.updateExtension')
-          : t('ui.integrations.actions.installExtension'),
-        tone: 'default' as const,
-      };
-    case 'playnite-uninstall':
-      return {
-        title: t('ui.integrations.confirm.playniteRemoveTitle'),
-        description: t('ui.integrations.confirm.playniteRemoveDescription'),
-        confirm: t('ui.integrations.actions.removeExtension'),
-        tone: 'danger' as const,
-      };
-    case 'playnite-purge-autosync': {
-      const count = playniteAutoSyncCount.value;
-      return {
-        title: t('ui.integrations.confirm.playnitePurgeAutosyncTitle'),
-        description: t(
-          count === 1
-            ? 'ui.integrations.confirm.playnitePurgeAutosyncDescriptionOne'
-            : 'ui.integrations.confirm.playnitePurgeAutosyncDescriptionOther',
-          { count },
-        ),
-        confirm: t('ui.integrations.actions.purgeAutosync'),
-        tone: 'danger' as const,
-      };
-    }
     case 'vigem-install':
       return {
         title: vigem.value?.installed
@@ -984,22 +836,7 @@ async function runConfirmedAction(): Promise<void> {
   notice.value = '';
   try {
     let result: MutationResult;
-    if (action === 'playnite-install') {
-      result = await apiPost<MutationResult>('/api/playnite/install', { restart: true });
-      notice.value = t('ui.integrations.notices.playniteInstalled');
-    } else if (action === 'playnite-uninstall') {
-      result = await apiPost<MutationResult>('/api/playnite/uninstall', { restart: false });
-      notice.value = t('ui.integrations.notices.playniteRemoved');
-    } else if (action === 'playnite-purge-autosync') {
-      result = await apiPost<MutationResult>('/api/apps/purge_autosync', {});
-      const removed = result.removed ?? playniteAutoSyncCount.value;
-      notice.value = t(
-        removed === 1
-          ? 'ui.integrations.notices.playniteAutosyncPurgedOne'
-          : 'ui.integrations.notices.playniteAutosyncPurgedOther',
-        { count: removed },
-      );
-    } else if (action === 'vigem-install') {
+    if (action === 'vigem-install') {
       result = await apiPost<MutationResult>('/api/vigembus/install', {});
       notice.value = t('ui.integrations.notices.vigemCompleted');
     } else {
@@ -1014,80 +851,14 @@ async function runConfirmedAction(): Promise<void> {
     notice.value = '';
     errors.value = {
       ...errors.value,
-      [action.startsWith('playnite')
-        ? 'playnite'
-        : action.startsWith('vigem')
-          ? 'vigem'
-          : 'vulkan']: message(
+      [action === 'vigem-install' ? 'vigem' : 'vulkan']: message(
         cause,
-        action === 'playnite-purge-autosync'
-          ? t('ui.integrations.errors.playnitePurgeFailed')
-          : t('ui.integrations.errors.actionFailed'),
+        t('ui.integrations.errors.actionFailed'),
       ),
     };
   } finally {
     actionBusy.value = false;
     pendingAction.value = null;
-  }
-}
-
-async function launchPlaynite(): Promise<void> {
-  const status = playnite.value;
-  if (
-    !isWindows.value ||
-    playniteLaunching.value ||
-    !status ||
-    status.enabled === false ||
-    status.installed !== true ||
-    !status.extensions_dir ||
-    status.active
-  )
-    return;
-  playniteLaunching.value = true;
-  delete errors.value.playnite;
-  notice.value = '';
-  try {
-    const result = await apiPost<MutationResult>('/api/playnite/launch', {});
-    if (result.status === false) {
-      throw new Error(result.error || t('ui.integrations.errors.playniteLaunchRejected'));
-    }
-    notice.value = t('ui.integrations.notices.playniteLaunched');
-    window.setTimeout(() => void load(true), 1000);
-  } catch (cause) {
-    errors.value = {
-      ...errors.value,
-      playnite: message(cause, t('ui.integrations.errors.playniteLaunchFailed')),
-    };
-  } finally {
-    playniteLaunching.value = false;
-  }
-}
-
-function requestPurgeAutoSync(): void {
-  if (!isWindows.value || actionBusy.value || !libraryAppsLoaded.value) return;
-  if (!playniteAutoSyncCount.value) return;
-  pendingAction.value = 'playnite-purge-autosync';
-  confirmOpen.value = true;
-}
-
-async function syncPlaynite(): Promise<void> {
-  if (syncing.value) return;
-  syncing.value = true;
-  notice.value = '';
-  try {
-    const result = await apiPost<MutationResult>('/api/playnite/force_sync', {});
-    if (result.status === false) {
-      throw new Error(result.error || t('ui.integrations.errors.playniteSyncRejected'));
-    }
-    notice.value = t('ui.integrations.notices.playniteSynced');
-    await load(true);
-  } catch (cause) {
-    errors.value = {
-      ...errors.value,
-      playnite: message(cause, t('ui.integrations.errors.playniteSyncFailed')),
-    };
-  } finally {
-    syncing.value = false;
   }
 }
 
@@ -1131,10 +902,7 @@ async function syncLutris(): Promise<void> {
   }
 }
 
-async function setProviderEnabled(
-  provider: 'steam' | 'lutris' | 'playnite',
-  enabled: boolean,
-): Promise<void> {
+async function setProviderEnabled(provider: 'steam' | 'lutris', enabled: boolean): Promise<void> {
   if (provider === 'steam' && steam.value?.forced) return;
   try {
     await apiPatch('/api/config', { [`${provider}_enabled`]: enabled });
@@ -1397,13 +1165,7 @@ function libraryRequest(
       >
         <span class="integration-row__icon" aria-hidden="true">
           <UiIcon
-            :name="
-              summary.id === 'vigem' || summary.id === 'steam'
-                ? 'gamepad'
-                : summary.id === 'playnite'
-                  ? 'library'
-                  : 'integrations'
-            "
+            :name="summary.id === 'vigem' || summary.id === 'steam' ? 'gamepad' : 'integrations'"
             :size="20"
           />
         </span>
@@ -1419,11 +1181,6 @@ function libraryRequest(
             {{ t('ui.integrations.steam.linuxForced') }}
           </p>
           <p class="integration-row__description">{{ summary.description }}</p>
-          <PlaynitePolicySettings
-            v-if="summary.id === 'playnite' && isWindows"
-            :needs-directory="!playnite?.extensions_dir"
-            @saved="load"
-          />
           <section
             v-if="summary.id === 'steam'"
             class="integration-settings"
@@ -2107,75 +1864,6 @@ function libraryRequest(
               @click="syncLutris"
             />
           </template>
-          <template v-else-if="summary.id === 'playnite'">
-            <AppButton
-              v-if="
-                playnite?.enabled !== false &&
-                playnite?.installed === true &&
-                Boolean(playnite?.extensions_dir) &&
-                !playnite?.active
-              "
-              icon="play"
-              :label="t('ui.integrations.actions.launchPlaynite')"
-              variant="primary"
-              size="compact"
-              :busy="playniteLaunching"
-              :busy-label="t('ui.integrations.actions.launchingPlaynite')"
-              @click="launchPlaynite"
-            />
-            <AppButton
-              :label="
-                playnite?.enabled === false
-                  ? t('ui.integrations.actions.enable')
-                  : t('ui.integrations.actions.disable')
-              "
-              variant="tertiary"
-              size="compact"
-              @click="setProviderEnabled('playnite', playnite?.enabled === false)"
-            />
-            <AppButton
-              v-if="
-                playnite?.enabled !== false &&
-                (playnite?.installed !== true || playnite?.update_available)
-              "
-              :label="
-                playnite?.update_available
-                  ? t('ui.integrations.actions.update')
-                  : t('ui.integrations.actions.install')
-              "
-              variant="secondary"
-              size="compact"
-              @click="requestAction('playnite-install')"
-            />
-            <AppButton
-              v-if="playnite?.enabled !== false && playnite?.installed === true"
-              icon="refresh"
-              :label="t('ui.integrations.actions.rescan')"
-              variant="tertiary"
-              size="compact"
-              :disabled="!playnite.active"
-              :busy="syncing"
-              :busy-label="t('ui.integrations.syncing')"
-              @click="syncPlaynite"
-            />
-            <AppButton
-              v-if="playnite?.enabled !== false && playnite?.installed === true"
-              class="integration-action--danger"
-              :label="t('_common.remove')"
-              variant="tertiary"
-              size="compact"
-              @click="requestAction('playnite-uninstall')"
-            />
-            <AppButton
-              v-if="libraryAppsLoaded && playniteAutoSyncCount > 0"
-              class="integration-action--danger"
-              :label="t('ui.integrations.actions.purgeAutosync')"
-              variant="tertiary"
-              size="compact"
-              :disabled="actionBusy"
-              @click="requestPurgeAutoSync"
-            />
-          </template>
           <AppButton
             v-else-if="
               summary.id === 'vigem' &&
@@ -2553,10 +2241,6 @@ function libraryRequest(
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--vs-space-4);
-}
-
-.integration-action--danger {
-  color: var(--vs-color-status-danger);
 }
 
 @media (max-width: 47.999rem) {

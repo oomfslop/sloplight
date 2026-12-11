@@ -74,7 +74,7 @@ int main(void) { return zlib1_fixture() + zero_filled_fixture[0]; }
         shutil.copyfile(payload / "sunshine.exe", payload / "uninstall.exe")
         tools = payload / "tools"
         tools.mkdir()
-        for tool in ("dxgi-info", "audio-info", "playnite-launcher", "sunshine_wgc_capture", "sunshine_display_helper", "vibeshine_dualsense_haptics"):
+        for tool in ("dxgi-info", "audio-info", "sunshine_wgc_capture", "sunshine_display_helper", "vibeshine_dualsense_haptics"):
             shutil.copyfile(payload / "sunshine.exe", tools / f"{tool}.exe")
         shutil.copyfile(payload / "zlib1.dll", tools / "vibeshine_dualsense_audio.dll")
         assets = {
@@ -83,9 +83,6 @@ int main(void) { return zlib1_fixture() + zero_filled_fixture[0]; }
             "assets/steam.png": "fixture image",
             "assets/tray/sunshine.ico": "fixture icon",
             "assets/shaders/directx/cursor_vs.hlsl": "fixture shader",
-            "plugins/playnite/SunshinePlaynite/extension.yaml": "Id: fixture",
-            "plugins/playnite/SunshinePlaynite/VibeshinePlaynite.dll": "fixture managed plugin",
-            "plugins/playnite/SunshinePlaynite/icon.png": "fixture icon",
         }
         for relative, content in assets.items():
             path = payload / relative
@@ -103,7 +100,6 @@ set(BUILD_VERSION 2.0.1-beta.1 CACHE STRING "Explicit version input")
 set(SUNSHINE_ASSETS_DIR assets CACHE STRING "Runtime assets")
 set(CMAKE_OBJDUMP "{cmake_path(args.objdump)}")
 set(SUNSHINE_PORTABLE_REDISTRIBUTABLE_DIRS "{cmake_path(redist)}" CACHE STRING "Fixture release CRT directory")
-set(SUNSHINE_PLAYNITE_PLUGIN_DLL "{cmake_path(payload)}/plugins/playnite/SunshinePlaynite/VibeshinePlaynite.dll")
 set(CPACK_GENERATOR WIX)
 set(CPACK_PACKAGE_NAME Vibeshine)
 set(CPACK_PACKAGE_VERSION 2.0.1)
@@ -112,7 +108,7 @@ set(CPACK_PACKAGE_DIRECTORY "${{CMAKE_BINARY_DIR}}/packages")
 set(CPACK_PROJECT_CONFIG_FILE "{cmake_path(repository)}/packaging/windows/wix/generate_sortable_product_guid.cmake")
 set(ZLIB "{cmake_path(payload)}/zlib1.dll")
 set(SUNSHINE_TRUEHDR_RUNTIME_FILES "{cmake_path(payload)}/vibeshine_truehdr.dll;{cmake_path(payload)}/nvngx_truehdr.dll")
-foreach(tool IN ITEMS playnite-launcher sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
+foreach(tool IN ITEMS sunshine_wgc_capture sunshine_display_helper vibeshine_dualsense_haptics)
     add_custom_target(${{tool}})
 endforeach()
 install(DIRECTORY "{cmake_path(payload)}/" DESTINATION .)
@@ -132,7 +128,7 @@ include(CPack)
                 for required in ("sunshine.exe", "zlib1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
                                  "vibeshine_truehdr.dll", "nvngx_truehdr.dll",
                                  "tools/sunshine_display_helper.exe", "tools/sunshine_wgc_capture.exe",
-                                 "tools/playnite-launcher.exe", "tools/vibeshine_dualsense_haptics.exe",
+                                 "tools/vibeshine_dualsense_haptics.exe",
                                  "tools/vibeshine_dualsense_audio.dll", *assets,
                                  "start-portable.cmd", "README-portable.txt", "config/sunshine.conf"):
                     assert required in contents, required
@@ -357,7 +353,6 @@ include(CPack)
         missing("zlib1.dll", "Required portable runtime file missing: zlib1.dll")
         missing("tools/sunshine_wgc_capture.exe", "Required portable runtime file missing: tools/sunshine_wgc_capture.exe")
         missing("tools/vibeshine_dualsense_audio.dll", "Required portable runtime file missing: tools/vibeshine_dualsense_audio.dll")
-        missing("plugins/playnite/SunshinePlaynite/VibeshinePlaynite.dll", "Required portable runtime file missing")
         crt = redist / "vcruntime140_1.dll"
         crt_backup = crt.read_bytes()
         crt.unlink()

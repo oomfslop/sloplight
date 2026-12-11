@@ -1,4 +1,4 @@
-export type GameProvider = 'playnite' | 'steam' | 'lutris';
+export type GameProvider = 'steam' | 'lutris';
 
 export interface LibraryGame {
   provider: GameProvider;
@@ -7,12 +7,11 @@ export interface LibraryGame {
 }
 
 export const providerLabels: Record<GameProvider, string> = {
-  playnite: 'Playnite',
   steam: 'Steam',
   lutris: 'Lutris',
 };
 
-const priority: Record<GameProvider, number> = { playnite: 0, steam: 1, lutris: 2 };
+const priority: Record<GameProvider, number> = { steam: 0, lutris: 1 };
 
 function titleKey(name: string): string {
   return name.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();

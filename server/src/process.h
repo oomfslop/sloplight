@@ -35,8 +35,8 @@
 #include "utility.h"
 
 #ifdef _WIN32
-  #include "tools/playnite_launcher/lossless_scaling.h"
   #include "platform/windows/dualsense_usbip_gamepad.h"
+  #include "platform/windows/lossless_scaling.h"
 
 namespace VDISPLAY {
   enum class DRIVER_STATUS;
@@ -67,8 +67,6 @@ namespace proc {
 
   struct active_session_guard_t {
     bool has_active_app {false};
-    bool uses_playnite {false};
-    std::string playnite_id;
     std::string client_uuid;
     std::uint64_t normal_vdd_identity_token {0};
     std::chrono::steady_clock::time_point launch_started_at {};
@@ -78,8 +76,6 @@ namespace proc {
   struct running_app_state_t {
     bool has_active_app {false};
     bool trackable {false};
-    bool uses_playnite {false};
-    std::string playnite_id;
     std::string name;
     std::string command;
     std::string working_dir;
@@ -213,7 +209,7 @@ namespace proc {
 #ifdef _WIN32
     std::atomic_bool _deferred_launch {false};
     bool _lossless_should_start_support {false};
-    playnite_launcher::lossless::lossless_scaling_app_metadata _lossless_metadata {};
+    platf::lossless::lossless_scaling_app_metadata _lossless_metadata {};
 #endif
 
     bp::child _process;
@@ -229,14 +225,14 @@ namespace proc {
     std::vector<cmd_t>::const_iterator _app_prep_begin;
 
 #ifdef _WIN32
-    void start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const playnite_launcher::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid);
+    void start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const platf::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid);
     void stop_lossless_scaling_support();
 
     std::thread _lossless_thread;
     std::atomic_bool _lossless_stop_requested {false};
     std::mutex _lossless_mutex;
     bool _lossless_profile_applied {false};
-    playnite_launcher::lossless::lossless_scaling_profile_backup _lossless_backup {};
+    platf::lossless::lossless_scaling_profile_backup _lossless_backup {};
     std::string _lossless_last_install_dir;
     std::string _lossless_last_exe_path;
 #endif

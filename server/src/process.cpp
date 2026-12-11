@@ -63,17 +63,15 @@
 #include "host_stream_control.h"
 #include "platform/common.h"
 #ifdef _WIN32
-  #include "config_playnite.h"
   #include "platform/windows/display.h"
   #include "platform/windows/frame_limiter.h"
+  #include "platform/windows/focus_utils.h"
   #include "platform/windows/ipc/misc_utils.h"
+  #include "platform/windows/lossless_scaling.h"
   #include "platform/windows/lossless_scaling_paths.h"
+  #include "platform/windows/lossless_scaling_policy.h"
   #include "platform/windows/misc.h"
-  #include "platform/windows/playnite_integration.h"
   #include "platform/windows/virtual_display_cleanup.h"
-  #include "tools/playnite_launcher/focus_utils.h"
-  #include "tools/playnite_launcher/lossless_scaling.h"
-  #include "tools/playnite_launcher/lossless_scaling_policy.h"
 
   #include <Psapi.h>
 #elif defined(__linux__)
@@ -692,7 +690,7 @@ namespace proc {
 
     std::optional<std::wstring> query_process_image_path_optional(DWORD pid) {
       std::wstring path;
-      if (playnite_launcher::focus::get_process_image_path(pid, path)) {
+      if (platf::focus::get_process_image_path(pid, path)) {
         return path;
       }
       return std::nullopt;
@@ -1080,7 +1078,7 @@ namespace proc {
   }
 
 #ifdef _WIN32
-  void proc_t::start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const playnite_launcher::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid) {
+  void proc_t::start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const platf::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid) {
     stop_lossless_scaling_support();
     _lossless_stop_requested.store(false, std::memory_order_release);
 
@@ -1119,13 +1117,13 @@ namespace proc {
           }
         }
 
-        auto options = playnite_launcher::lossless::read_lossless_scaling_options(metadata);
+        auto options = platf::lossless::read_lossless_scaling_options(metadata);
         if (!options.enabled) {
           BOOST_LOG(debug) << "Lossless Scaling: disabled by configuration, skipping auto launch";
           return;
         }
 
-        auto runtime = playnite_launcher::lossless::capture_lossless_scaling_state();
+        auto runtime = platf::lossless::capture_lossless_scaling_state();
   #ifdef _WIN32
         if (!runtime.exe_path && metadata.configured_path) {
           try {
@@ -1138,12 +1136,12 @@ namespace proc {
           return;
         }
         if (!runtime.running_pids.empty()) {
-          playnite_launcher::lossless::lossless_scaling_stop_processes(runtime);
+          platf::lossless::lossless_scaling_stop_processes(runtime);
         }
 
-        playnite_launcher::lossless::lossless_scaling_profile_backup backup;
+        platf::lossless::lossless_scaling_profile_backup backup;
         std::string install_dir = install_dir_hint.empty() ? selection->directory_utf8 : install_dir_hint;
-        bool changed = playnite_launcher::lossless::lossless_scaling_apply_global_profile(options, install_dir, selection->path_utf8, backup);
+        bool changed = platf::lossless::lossless_scaling_apply_global_profile(options, install_dir, selection->path_utf8, backup);
 
         {
           std::lock_guard lk(_lossless_mutex);
@@ -1162,7 +1160,7 @@ namespace proc {
           return;
         }
 
-        playnite_launcher::lossless::lossless_scaling_restart_foreground(
+        platf::lossless::lossless_scaling_restart_foreground(
           runtime,
           changed,
           install_dir,
@@ -1187,7 +1185,7 @@ namespace proc {
     _lossless_stop_requested.store(false, std::memory_order_release);
 
     bool restore = false;
-    playnite_launcher::lossless::lossless_scaling_profile_backup backup;
+    platf::lossless::lossless_scaling_profile_backup backup;
     {
       std::lock_guard lk(_lossless_mutex);
       if (_lossless_profile_applied) {
@@ -1200,11 +1198,11 @@ namespace proc {
     }
 
     if (restore) {
-      auto runtime = playnite_launcher::lossless::capture_lossless_scaling_state();
+      auto runtime = platf::lossless::capture_lossless_scaling_state();
       if (!runtime.running_pids.empty()) {
-        playnite_launcher::lossless::lossless_scaling_stop_processes(runtime);
+        platf::lossless::lossless_scaling_stop_processes(runtime);
       }
-      if (playnite_launcher::lossless::lossless_scaling_restore_global_profile(backup)) {
+      if (platf::lossless::lossless_scaling_restore_global_profile(backup)) {
         BOOST_LOG(info) << "Lossless Scaling: restored previous profile";
       }
     }
@@ -1213,24 +1211,12 @@ namespace proc {
 
   class deinit_t: public platf::deinit_t {
   public:
-    deinit_t() {
-#ifdef _WIN32
-      playnite_integration_ = platf::playnite::start();
-      if (!playnite_integration_) {
-        BOOST_LOG(error) << "Playnite integration failed to initialize";
-      }
-#endif
-    }
-
     ~deinit_t() {
       paused_app_monitor_.stop();
       proc.terminate();
     }
 
   private:
-#ifdef _WIN32
-    std::unique_ptr<platf::deinit_t> playnite_integration_;
-#endif
     paused_app_monitor_t paused_app_monitor_ {
       [] {
         try {
@@ -1349,6 +1335,10 @@ namespace proc {
     // before prepare_launch() can terminate a running game or run commands.
     if (const auto selected = resolve_app(app_id); selected && selected->remote_monitor_profile) {
       BOOST_LOG(error) << "Remote Monitor profiles require the paired-client Monitor launch path.";
+      return 400;
+    }
+    if (const auto selected = resolve_app(app_id); selected && selected->unsupported_playnite_entry) {
+      BOOST_LOG(error) << "App '" << selected->name << "' was managed by Playnite, which is no longer supported. Set its command or remove it.";
       return 400;
     }
     // Ensure starting from a clean slate
@@ -1836,7 +1826,7 @@ namespace proc {
     };
 
 #ifdef _WIN32
-    const bool lossless_scaling_enabled = playnite_launcher::lossless::policy::should_enable_runtime(
+    const bool lossless_scaling_enabled = platf::lossless::policy::should_enable_runtime(
       _app.lossless_scaling_enabled,
       _app.lossless_scaling_framegen
     );
@@ -1869,8 +1859,7 @@ namespace proc {
         BOOST_LOG(info) << "Lossless Scaling: disabling HDR support because RTX HDR conversion is active.";
       }
 #ifdef _WIN32
-      bool has_launch_commands = !_app.cmd.empty() || !_app.detached.empty();
-      _lossless_should_start_support = has_launch_commands && _app.playnite_id.empty() && !_app.playnite_fullscreen;
+      _lossless_should_start_support = !_app.cmd.empty() || !_app.detached.empty();
       if (_lossless_should_start_support) {
         _lossless_metadata.enabled = true;
         if (using_lossless_provider) {
@@ -1998,9 +1987,7 @@ namespace proc {
     const auto requires_user_session = [&]() {
       return !_app.prep_cmds.empty() ||
              !_app.detached.empty() ||
-             !_app.cmd.empty() ||
-             !_app.playnite_id.empty() ||
-             _app.playnite_fullscreen;
+             !_app.cmd.empty();
     };
     const auto user_session_ready = [&]() {
       HANDLE user_token = platf::dxgi::retrieve_users_token(false);
@@ -2132,156 +2119,8 @@ namespace proc {
       }
     }
 
-    // Playnite-backed apps: invoke via Playnite and treat as placebo (lifetime managed via Playnite status)
-#ifdef _WIN32
-    if (!_app.playnite_id.empty() && _app.cmd.empty()) {
-      // Auto-update Playnite plugin if an update is available
-      try {
-        std::string installed_ver, packaged_ver;
-        bool have_installed = platf::playnite::get_installed_plugin_version(installed_ver);
-        bool have_packaged = platf::playnite::get_packaged_plugin_version(packaged_ver);
-
-        if (have_installed && have_packaged) {
-          // Simple version comparison: compare as strings (works for semantic versioning)
-          auto normalize_ver = [](std::string s) -> std::string {
-            // Strip leading 'v' if present
-            if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) {
-              s = s.substr(1);
-            }
-            // Remove whitespace
-            s.erase(std::remove_if(s.begin(), s.end(), ::isspace), s.end());
-            return s;
-          };
-
-          std::string installed_normalized = normalize_ver(installed_ver);
-          std::string packaged_normalized = normalize_ver(packaged_ver);
-
-          if (installed_normalized < packaged_normalized) {
-            BOOST_LOG(info) << "Playnite plugin update available (" << installed_ver
-                            << " -> " << packaged_ver << "), auto-updating before launch";
-            std::string install_error;
-            if (platf::playnite::install_plugin(install_error, true)) {
-              BOOST_LOG(info) << "Playnite plugin auto-update succeeded";
-            } else {
-              BOOST_LOG(warning) << "Playnite plugin auto-update failed: " << install_error
-                                 << " (continuing with game launch)";
-            }
-          }
-        }
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Exception during Playnite plugin auto-update check: " << e.what()
-                           << " (continuing with game launch)";
-      } catch (...) {
-        BOOST_LOG(warning) << "Unknown exception during Playnite plugin auto-update check (continuing with game launch)";
-      }
-
-      BOOST_LOG(info) << "Launching Playnite game via helper, id=" << _app.playnite_id;
-      _env["SUNSHINE_PLAYNITE_INSTALL_DIR"] = config::playnite.install_dir;
-      bool launched = false;
-      // Resolve launcher alongside sunshine.exe: tools\\playnite-launcher.exe
-      try {
-        WCHAR exePathW[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exePathW, ARRAYSIZE(exePathW));
-        std::filesystem::path exeDir = std::filesystem::path(exePathW).parent_path();
-        std::filesystem::path launcher = exeDir / L"tools" / L"playnite-launcher.exe";
-        std::string lpath = launcher.string();
-        std::string cmd = std::string("\"") + lpath + "\" --game-id " + _app.playnite_id;
-        // Pass graceful-exit timeout to launcher for cleanup behavior
-        try {
-          int exit_to = (int) std::max<std::int64_t>(0, _app.exit_timeout.count());
-          if (exit_to > 0) {
-            cmd += std::string(" --exit-timeout ") + std::to_string(exit_to);
-          }
-        } catch (...) {}
-        // Pass focus attempts from config so the helper can try to bring Playnite/game to foreground
-        cmd += managed_app_focus::launcher_arguments(managed_app_focus::settings);
-        std::error_code fec;
-        boost::filesystem::path wd;  // empty wd
-        _process = platf::run_command(false, true, cmd, wd, _env, _pipe.get(), fec, &_process_group);
-        if (fec) {
-          BOOST_LOG(warning) << "Playnite helper launch failed: "sv << fec.message() << "; attempting URI fallback"sv;
-        } else {
-          BOOST_LOG(info) << "Playnite helper launched and is being monitored";
-          try {
-            auto pid = static_cast<uint32_t>(_process.id());
-            if (!platf::playnite::announce_launcher(pid, _app.playnite_id)) {
-              BOOST_LOG(debug) << "Playnite helper: announce_launcher reported inactive IPC";
-            }
-          } catch (...) {
-          }
-          launched = true;
-        }
-      } catch (...) {
-        launched = false;
-      }
-      if (!launched) {
-        // Best-effort fallback using Playnite URI protocol
-        std::string uri = std::string("playnite://playnite/start/") + _app.playnite_id;
-        std::error_code fec;
-        boost::filesystem::path wd;  // empty working dir as lvalue
-        auto child = platf::run_command(false, true, std::string("cmd /c start \"\" \"") + uri + "\"", wd, _env, _pipe.get(), fec, nullptr);
-        if (fec) {
-          BOOST_LOG(warning) << "Playnite URI launch failed: "sv << fec.message();
-        } else {
-          BOOST_LOG(info) << "Playnite URI launch started";
-          child.detach();
-          launched = true;
-        }
-      }
-      if (!launched) {
-        BOOST_LOG(error) << "Failed to launch Playnite game."sv;
-        return -1;
-      }
-      // Start Playnite IPC client to receive game events (gameStopped, etc.)
-      platf::playnite::start_client_for_session();
-      // Track the helper process; when it exits, Sunshine will terminate the stream automatically
-      placebo = false;
-    } else
-#endif
-#ifdef _WIN32
-      if (_app.playnite_fullscreen) {
-      BOOST_LOG(info) << "Launching Playnite in fullscreen via helper";
-      _env["SUNSHINE_PLAYNITE_INSTALL_DIR"] = config::playnite.install_dir;
-      bool launched = false;
-      try {
-        WCHAR exePathW[MAX_PATH] = {};
-        GetModuleFileNameW(nullptr, exePathW, ARRAYSIZE(exePathW));
-        std::filesystem::path exeDir = std::filesystem::path(exePathW).parent_path();
-        std::filesystem::path launcher = exeDir / L"tools" / L"playnite-launcher.exe";
-        std::string lpath = launcher.string();
-        std::string cmd = std::string("\"") + lpath + "\" --fullscreen";
-        cmd += managed_app_focus::launcher_arguments(managed_app_focus::settings);
-        std::error_code fec;
-        boost::filesystem::path wd;  // empty wd
-        _process = platf::run_command(false, true, cmd, wd, _env, _pipe.get(), fec, &_process_group);
-        if (fec) {
-          BOOST_LOG(warning) << "Playnite fullscreen helper launch failed: "sv << fec.message();
-        } else {
-          BOOST_LOG(info) << "Playnite fullscreen helper launched";
-          try {
-            auto pid = static_cast<uint32_t>(_process.id());
-            if (!platf::playnite::announce_launcher(pid, std::string())) {
-              BOOST_LOG(debug) << "Playnite helper (fullscreen): announce_launcher reported inactive IPC";
-            }
-          } catch (...) {
-          }
-          launched = true;
-        }
-      } catch (...) {
-        launched = false;
-      }
-      if (!launched) {
-        BOOST_LOG(error) << "Failed to launch Playnite fullscreen."sv;
-        return -1;
-      }
-      // Start Playnite IPC client to receive game events (gameStopped, etc.)
-      platf::playnite::start_client_for_session();
-      placebo = false;
-    } else
-#endif
-      if (_app.cmd.empty()) {
+    if (_app.cmd.empty()) {
       BOOST_LOG(info) << "Executing [Desktop]"sv;
-      BOOST_LOG(info) << "Playnite launch path complete; treating app as placebo (status-driven).";
       placebo = true;
     } else {
       boost::filesystem::path working_dir = _app.working_dir.empty() ?
@@ -2340,7 +2179,7 @@ namespace proc {
           // A launcher hidden in the tray has no window to focus: its command is what shows it.
           launcher_already_running = !game_already_running && _launcher_tracking_active &&
                                      _launcher_tracker.finish().associated() &&
-                                     !playnite_launcher::focus::discover_game_windows(launcher_dir.wstring()).empty();
+                                     !platf::focus::discover_game_windows(launcher_dir.wstring()).empty();
           if (launcher_already_running) {
             app_focus_dirs = {launcher_dir.string()};
           }
@@ -2386,9 +2225,9 @@ namespace proc {
     }
 #endif
 
-    if (_app.playnite_id.empty() && !_app.game_paths.empty()) {
+    if (!_app.game_paths.empty()) {
       _app_focus = managed_app_focus::start({"game", _app.name, app_focus_dirs}, managed_app_focus::settings);
-    } else if (_app.playnite_id.empty() && (!_app.steam_id.empty() || !_app.lutris_id.empty())) {
+    } else if (!_app.steam_id.empty() || !_app.lutris_id.empty()) {
       const bool steam = !_app.steam_id.empty();
       _app_focus = managed_app_focus::start({steam ? "steam" : "lutris",
         steam ? _app.steam_id : _app.lutris_id,
@@ -2591,7 +2430,6 @@ namespace proc {
     } else if (_app.auto_detach && _process.native_exit_code() == 0 && std::chrono::steady_clock::now() - _app_launch_time < 5s) {
       BOOST_LOG(info) << "App exited gracefully within 5 seconds of launch. Treating the app as a detached command."sv;
       BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
-      BOOST_LOG(info) << "Playnite launch path complete; treating app as placebo (status-driven).";
       placebo = true;
       return _app_id;
     }
@@ -2698,8 +2536,6 @@ namespace proc {
     }
 
     state.trackable = !placebo && (_process || _process_group || has_tracked_game());
-    state.uses_playnite = !_app.playnite_id.empty();
-    state.playnite_id = _app.playnite_id;
     state.name = _app.name;
     state.command = _app.cmd;
     state.working_dir = _app.working_dir;
@@ -2770,37 +2606,6 @@ namespace proc {
     _deferred_launch = false;
     _lossless_should_start_support = false;
     stop_lossless_scaling_support();
-#endif
-    // For Playnite-managed apps, request a graceful stop via Playnite first
-#ifdef _WIN32
-    if (had_active_app && !_app.playnite_id.empty()) {
-      bool should_request_playnite_stop = true;
-      try {
-        if (keep_app_running) {
-          should_request_playnite_stop = false;
-        } else if (_process && !_process.running() && _process.native_exit_code() == 0) {
-          // The launcher already exited cleanly (typically after receiving gameStopped).
-          // Avoid sending a redundant stop command that can race into the next launch.
-          should_request_playnite_stop = false;
-          BOOST_LOG(debug) << "Playnite: launcher exited cleanly; skipping redundant stop request";
-        }
-      } catch (...) {}
-      try {
-        if (should_request_playnite_stop) {
-          // Ask Playnite to stop the game; then wait up to exit-timeout to let it close.
-          platf::playnite::stop_game(_app.playnite_id);
-          while (remaining_timeout.count() > 0 && _process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())) {
-            std::this_thread::sleep_for(1s);
-            remaining_timeout -= 1s;
-          }
-        }
-      } catch (...) {}
-      // Stop the IPC client since the Playnite session is ending
-      platf::playnite::stop_client_for_session();
-    } else if (had_active_app && _app.playnite_fullscreen) {
-      // For fullscreen mode, also stop the IPC client
-      platf::playnite::stop_client_for_session();
-    }
 #endif
     // Provider URI launchers are not the game process and their process group
     // does not own the Proton/Wine tree. Stop only identities retained by the
@@ -3015,8 +2820,6 @@ namespace proc {
     std::scoped_lock lk(_apps_mutex);
     active_session_guard_t guard;
     guard.has_active_app = _app_id > 0;
-    guard.playnite_id = guard.has_active_app ? _app.playnite_id : std::string();
-    guard.uses_playnite = guard.has_active_app && !_app.playnite_id.empty();
     guard.client_uuid = guard.has_active_app ? _active_client_uuid : std::string();
     guard.normal_vdd_identity_token = guard.has_active_app ? _active_client_vdd_identity_token : 0;
     guard.launch_started_at = _app_launch_time;
@@ -3158,7 +2961,6 @@ namespace proc {
 
         dollar = std::find(next, std::end(val_raw), '$');
       } else {
-        BOOST_LOG(info) << "Playnite URI launch started";
         dollar = next;
       }
     }
@@ -3758,7 +3560,7 @@ namespace proc {
 
   std::tuple<std::string, std::string> calculate_app_id(const std::string &app_name, const std::string &app_uuid, std::string app_image_path, int index) {
     // Prefer the persistent app UUID for stable client-facing IDs. Artwork can be
-    // refreshed by Playnite sync, so image bytes must not affect launch identity.
+    // refreshed by library sync, so image bytes must not affect launch identity.
     std::vector<std::string> to_hash;
     if (!app_uuid.empty()) {
       to_hash.push_back(app_uuid);
@@ -3853,7 +3655,6 @@ namespace proc {
         auto lutris_id = app_node.get_optional<std::string>("lutris-id"s);
         auto lutris_directory = app_node.get_optional<std::string>("lutris-directory"s);
         auto game_path_node = app_node.get_child_optional("game-path"s);
-        auto playnite_id = app_node.get_optional<std::string>("playnite-id"s);
         auto elevated = app_node.get_optional<bool>("elevated"s);
         auto auto_detach = app_node.get_optional<bool>("auto-detach"s);
         auto wait_all = app_node.get_optional<bool>("wait-all"s);
@@ -4041,6 +3842,8 @@ namespace proc {
         if (cmd) {
           ctx.cmd = parse_env_val(this_env, *cmd);
         }
+        ctx.unsupported_playnite_entry = ctx.cmd.empty() &&
+                                         (!app_node.get("playnite-id", ""s).empty() || app_node.get("playnite-fullscreen", false));
 
         if (working_dir) {
           ctx.working_dir = parse_env_val(this_env, *working_dir);
@@ -4088,17 +3891,6 @@ namespace proc {
 
         ctx.uuid = configured_app_uuid(this_env, app_node);
 
-        if (playnite_id) {
-          ctx.playnite_id = parse_env_val(this_env, *playnite_id);
-        }
-        // Optional Playnite fullscreen launcher flag
-        try {
-          auto pfs = app_node.get_optional<bool>("playnite-fullscreen"s);
-          ctx.playnite_fullscreen = pfs.value_or(false);
-        } catch (...) {
-          ctx.playnite_fullscreen = false;
-        }
-
         try {
           auto fgfix = app_node.get_optional<bool>("frame-gen-limiter-fix"s);
           ctx.frame_gen_limiter_fix = fgfix.value_or(false);
@@ -4134,7 +3926,7 @@ namespace proc {
         }
         ctx.auto_detach = auto_detach.value_or(true);
         ctx.wait_all = wait_all.value_or(true);
-        // Default graceful-exit timeout: 10s (Playnite-managed apps are written with this value)
+        // Default graceful-exit timeout: 10s
         ctx.exit_timeout = std::chrono::seconds {exit_timeout.value_or(10)};
         bool used_pure_framegen_parser = false;
         if (json_tree.is_object() && json_tree.contains("apps") && json_tree["apps"].is_array()) {

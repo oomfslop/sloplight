@@ -257,11 +257,11 @@ Feature: Display engine v2 client integration and stream lifecycle
       And the classification controls whether the non-desktop limited configuration is eligible
 
       Examples:
-        | application evidence                                      | classification |
-        | a resolved app with neither command nor Playnite identity | desktop        |
-        | a resolved app with a command or Playnite identity        | non-desktop    |
-        | no resolved app and a nonpositive app identity            | desktop        |
-        | no resolved app and a positive app identity               | non-desktop    |
+        | application evidence                           | classification |
+        | a resolved app without a command               | desktop        |
+        | a resolved app with a command                  | non-desktop    |
+        | no resolved app and a nonpositive app identity | desktop        |
+        | no resolved app and a positive app identity    | non-desktop    |
 
   Rule: Session topology preserves explicit display relationships safely
 

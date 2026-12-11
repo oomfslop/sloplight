@@ -60,7 +60,6 @@ export interface AppForm {
   cmd: string;
   workingDir: string;
   imagePath: string;
-  playniteIconPath: string;
   excludeGlobalPrepCmd: boolean;
   configOverrides: Record<string, unknown>;
   elevated: boolean;
@@ -89,8 +88,6 @@ export interface AppForm {
   rtxHdrMiddleGray: number;
   rtxHdrContrast: number;
   rtxHdrSaturation: number;
-  playniteId?: string | undefined;
-  playniteManaged?: 'manual' | string | undefined;
   'steam-id'?: string | undefined;
   'steam-managed'?: 'auto' | 'manual' | string | undefined;
   'steam-source'?: string | undefined;
@@ -123,7 +120,6 @@ export interface ServerApp {
   'working-dir'?: string;
   'game-path'?: string | string[];
   'image-path'?: string;
-  'playnite-icon-path'?: string;
   'exclude-global-prep-cmd'?: boolean;
   'config-overrides'?: Record<string, unknown>;
   elevated?: boolean;
@@ -134,8 +130,6 @@ export interface ServerApp {
   'prep-cmd'?: Array<{ do?: string; undo?: string; elevated?: boolean }>;
   detached?: string[];
   'virtual-screen'?: boolean;
-  'playnite-id'?: string | undefined;
-  'playnite-managed'?: 'manual' | string | undefined;
   'gen1-framegen-fix'?: boolean;
   'gen2-framegen-fix'?: boolean;
   'dlss-framegen-capture-fix'?: boolean;

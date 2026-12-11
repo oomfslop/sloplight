@@ -1,7 +1,7 @@
 /** @file src/lutris_auto_sync.h */
 #pragma once
 
-#include "config_playnite.h"
+#include "config_steam.h"
 
 #include <vector>
 

@@ -13,7 +13,6 @@
 #include <memory>
 #include <propvarutil.h>
 #include <string>
-#include <shellapi.h>
 #include <vector>
 
 namespace {
@@ -896,60 +895,6 @@ extern "C" __declspec(dllexport) DWORD WINAPI VibeshineHapticsInitializeLauncher
   }
   launcher_mode = true;
   return prepare_process_hooks() ? 1 : 0;
-}
-
-extern "C" __declspec(dllexport) DWORD WINAPI VibeshineHapticsPreparePlaynite(const wchar_t *mapping, const wchar_t *directory, BOOL steam) {
-  if (!mapping || !directory || wcslen(mapping) >= 128 || wcslen(directory) >= 32768) {
-    return 0;
-  }
-  dualsense_haptics::launcher_config config;
-  wcscpy(config.mapping_name, mapping);
-  wcscpy(config.directory, directory);
-  if (!VibeshineHapticsInitializeLauncher(&config)) {
-    return 0;
-  }
-  if (!steam) {
-    return 1;
-  }
-  const auto deadline = GetTickCount64() + 10000;
-  bool requested_start = false;
-  do {
-    const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (snapshot == INVALID_HANDLE_VALUE) {
-      return 0;
-    }
-    PROCESSENTRY32W process {sizeof(process)};
-    bool found = false, ok = true;
-    if (Process32FirstW(snapshot, &process)) {
-      do {
-        if (_wcsicmp(process.szExeFile, L"steam.exe") == 0) {
-          DWORD session = 0, ours = 0;
-          if (ProcessIdToSessionId(process.th32ProcessID, &session) &&
-              ProcessIdToSessionId(GetCurrentProcessId(), &ours) && session == ours) {
-            found = true;
-            ok = dualsense_haptics::attach_launcher(process.th32ProcessID, hook_path, config) && ok;
-          }
-        }
-      } while (Process32NextW(snapshot, &process));
-    }
-    CloseHandle(snapshot);
-    if (found) {
-      if (ok) {
-        return 1;
-      }
-      if (!requested_start) {
-        return 0;
-      }
-    }
-    if (!requested_start) {
-      if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", L"steam://open/main", nullptr, nullptr, SW_HIDE)) <= 32) {
-        return 0;
-      }
-      requested_start = true;
-    }
-    Sleep(100);
-  } while (GetTickCount64() < deadline);
-  return 0;
 }
 
 extern "C" __declspec(dllexport) DWORD WINAPI VibeshineHapticsInitialize(void *argument) {

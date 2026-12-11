@@ -26,7 +26,7 @@ that connection does not change the wired USB identity exposed to Windows games.
 4. Enable native DualSense support in the game. Game-specific Steam Input settings
    can determine whether the game sees the DualSense or a translated controller.
 
-Direct executables, Steam launches, Playnite launches, and desktop streaming use
+Direct executables, Steam launches, and desktop streaming use
 the same controller audio endpoint. With the per-application option enabled,
 Vibeshine waits up to 30 seconds for a waveform-capable streamed controller and
 its HID and active audio endpoint before running preparation commands or starting

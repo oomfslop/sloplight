@@ -39,7 +39,7 @@ async function setup(page: Page, app: Record<string, unknown>, host: Record<stri
       body = { apps };
     } else if (path === '/api/auth/sessions') {
       body = { sessions: [] };
-    } else if (path === '/api/playnite/status' || path === '/api/steam/status') {
+    } else if (path === '/api/steam/status') {
       body = { installed: false, enabled: false, active: false };
     } else if (path.endsWith('/games') || path === '/api/display-devices') {
       body = [];
