@@ -10,6 +10,7 @@
 #include "src/process.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -342,6 +343,11 @@ namespace VDISPLAY {
   }
 
   std::optional<std::uint32_t> get_primary_display_scale_percent() {
+    static std::atomic<std::uint32_t> last_physical_scale_percent {0};
+    const auto get_last_physical_scale_percent = [] {
+      const auto percent = last_physical_scale_percent.load();
+      return percent ? std::optional {percent} : std::nullopt;
+    };
     UINT32 path_count = 0;
     UINT32 mode_count = 0;
     if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
@@ -373,7 +379,7 @@ namespace VDISPLAY {
       }
     }
     if (!chosen) {
-      return std::nullopt;
+      return get_last_physical_scale_percent();
     }
     const auto &source = chosen->sourceInfo;
     sunshine_displayconfig_get_dpi_scale_t get {};
@@ -382,7 +388,11 @@ namespace VDISPLAY {
       return std::nullopt;
     }
     const auto current = scale_index(-static_cast<std::int64_t>(get.min_scale_relative) + get.current_scale_relative);
-    return current ? std::optional {kWindowsScalePercentages[*current]} : std::nullopt;
+    if (!current) {
+      return get_last_physical_scale_percent();
+    }
+    last_physical_scale_percent.store(kWindowsScalePercentages[*current]);
+    return kWindowsScalePercentages[*current];
   }
 
   display_scale_result_t set_display_scale_percent(
