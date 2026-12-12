@@ -4,7 +4,7 @@
  */
 #include "pairing_recovery.h"
 
-#include "state_storage_policy.h"
+#include "rust.h"
 
 #include <boost/property_tree/json_parser.hpp>
 #include <filesystem>
@@ -298,7 +298,7 @@ namespace pairing_recovery {
         }
       }
       named = std::move(unique);
-      require(statefile::policy::valid_primary_state(property_tree(result.candidate), false), "Snapshot has invalid host identity, credentials or client structure.");
+      require(rust_state_check_primary(result.candidate.dump().c_str()), "Snapshot has invalid host identity, credentials or client structure.");
       std::map<std::string, std::vector<std::size_t>> identities;
       for (std::size_t i = 0; i < named.size(); ++i) {
         const auto identity = certificate_identity(named[i]["cert"].get<std::string>());
@@ -351,8 +351,7 @@ namespace pairing_recovery {
         named.erase(named.begin() + static_cast<json::difference_type>(*it));
       }
       analysis.changed = analysis.changed || !remove.empty();
-      auto validated = property_tree(analysis.candidate);
-      require(statefile::policy::normalize_legacy_pairing_state(validated, certificate_identity) && statefile::policy::valid_primary_state(validated, false), "Candidate still fails durable pairing-state validation; no recovery files were created.");
+      require(rust_state_check_primary(analysis.candidate.dump().c_str()), "Candidate still fails durable pairing-state validation; no recovery files were created.");
       require(analysis.changed, "No duplicate named-client records need reconciliation.");
     }
 

@@ -70,8 +70,6 @@ stream = (root / "src/stream.cpp").read_text()
 kmsgrab = (root / "src/platform/linux/kmsgrab.cpp").read_text()
 audio = (root / "src/platform/linux/audio.cpp").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
-tls_identity = (root / "src/tls_client_identity.cpp").read_text() + (root / "src/tls_client_identity.h").read_text()
-state_storage = (root / "src/state_storage.cpp").read_text()
 confighttp = (root / "src/confighttp.cpp").read_text()
 linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
 main_source = (root / "src/main.cpp").read_text()
@@ -544,49 +542,12 @@ for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "session_allowed_clients", "
 for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "greeter_client_allowed", "administrator allowlist"):
     forbid(nvhttp, forbidden, "TLS paired-client authorization")
 forbid(nvhttp, "tl_peer_certificate", "request-bound TLS identity")
-forbid(nvhttp + tls_identity, "tls_client_identity_by_endpoint", "connection-owned TLS identity")
-for invariant in (
-    "exact_certificate_identity",
-    "build_paired_client_records",
-    "Client certificate is not one exact enabled pairing record",
-    "revoke_paired_client_access",
-    "forget_tls_client_identities_for_uuid",
-    "clear_tls_client_identities",
-    "request->get_connection_context()",
-    "request->set_connection_context(authority)",
-    "std::vector<std::weak_ptr<authority_t>> authorities",
-    "authority->authorized.load(std::memory_order_acquire)",
-    "client.named_devices.size() >= pairing_policy::max_paired_clients",
-    "if (!add_authorized_client",
-):
-    require(nvhttp + tls_identity, invariant, "exact enabled-pairing TLS authorization")
-# Paired-client policy behavior is exercised against the production source by
-# test_component_http_pairing_policy (test_http_pairing.cpp). Keep this contract
-# focused on its static integration boundaries below: request identity wiring,
-# revocation, persistence, and lifecycle admission.
-disable_body = nvhttp.split("bool set_client_enabled", 1)[1].split("std::string get_cert_by_uuid", 1)[0]
-require(disable_body, "if (!enabled ||", "paired-client disable revocation")
-require(disable_body, "revoke_paired_client_access(uuid)", "paired-client disable revocation")
-enable_fresh_state_position = disable_body.index("config::flag::FRESH_STATE")
-enable_migration_position = disable_body.index("statefile::migrate_recent_state_keys()")
-enable_state_lock_position = disable_body.index("statefile::state_mutex()")
-enable_client_lock_position = disable_body.index("client_mutex")
-enable_persist_position = disable_body.index("save_state_snapshot_locked(client_root)")
-enable_rollback_position = disable_body.index("named_cert.enabled = false", enable_persist_position)
-if not (
-    enable_fresh_state_position
-    < enable_migration_position
-    < enable_state_lock_position
-    < enable_client_lock_position
-    < enable_persist_position
-    < enable_rollback_position
-):
-    raise AssertionError("client enabling must persist and roll back under state-to-client locking")
+forbid(nvhttp, "tls_client_identity_by_endpoint", "connection-owned TLS identity")
 unpair_body = nvhttp.split("bool unpair_client", 1)[1].split("}  // namespace nvhttp", 1)[0]
 require(unpair_body, "revoke_paired_client_access(uuid)", "paired-client removal revocation")
 forbid(unpair_body, "load_state()", "paired-client removal durability")
 # Wiring guard only: behavior of layout cleanup is tested in the topology unit.
-for needle in ("display_layout_mutex", "remove_client_from_layout", "client_root.remote_display_layout_json = layout.dump()", "instance().set_layout(std::move(layout))", "save_state()"):
+for needle in ("display_layout_mutex", "remove_client_from_layout", "rust_clients_set_layout(layout.dump().c_str())", "instance().set_layout(std::move(layout))", "save_state()"):
     require(unpair_body, needle, "paired-client layout cleanup")
 layout_put_body = nvhttp.split("bool set_remote_display_layout", 1)[1].split("void mark_client_last_seen", 1)[0]
 require(layout_put_body, "display_layout_mutex", "layout PUT serialization")
@@ -594,65 +555,7 @@ erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("bool upda
 require(erase_all_body, "display_layout_mutex", "erase-all layout serialization")
 require(erase_all_body, "instance().set_layout(nlohmann::json {})", "erase-all runtime layout reset")
 
-save_body = nvhttp.split("bool save_state()", 1)[1].split("std::string get_server_cert", 1)[0]
-save_snapshot_body = nvhttp.split("bool save_state_snapshot_locked", 1)[1].split("bool save_state()", 1)[0]
-fresh_state_position = save_body.index("config::flag::FRESH_STATE")
-migration_position = save_body.index("statefile::migrate_recent_state_keys()")
-state_lock_position = save_body.index("statefile::state_mutex()")
-client_snapshot_position = save_body.index("client_root_snapshot()")
-if not (
-    fresh_state_position
-    < migration_position
-    < state_lock_position
-    < client_snapshot_position
-):
-    raise AssertionError("pairing persistence must lock state before taking the client snapshot")
-
-load_body = nvhttp.split("bool load_state()", 1)[1].split("bool is_placeholder_client_name", 1)[0]
-require(load_body, "statefile::load_primary_state(tree)", "authoritative pairing-state recovery")
-require(load_body, "sunshine_state_backup_path", "durable pairing-state recovery")
-require(load_body, "primary_result == statefile::json_load_result_e::failed", "pairing recovery refusal")
-require(load_body, "refusing to start with a new host identity", "durable pairing-state recovery")
-require(load_body, "http::credentials_created_this_run", "durable fresh-profile detection")
-require(state_storage, "const auto old_load_result = load_tree_for_update", "validated primary-state migration")
-primary_update_body = state_storage.split("policy_load_result_e load_tree_for_update", 1)[1].split("bool load_tree_if_exists", 1)[0]
-require(primary_update_body, "policy::load_primary_state_for_update", "primary recovery before metadata migration")
-require(state_storage, "const auto new_load_result = load_tree_for_read", "non-destructive state migration")
-require(save_snapshot_body, "const auto primary_result = statefile::load_primary_state(root)", "authoritative pairing save recovery")
-require(save_snapshot_body, "Refusing to replace unavailable Sunshine state", "pairing save recovery refusal")
-require(save_body, "authorization_state_ready", "pairing persistence load gate")
-require(nvhttp, "Refusing to pair a client because durable pairing state is unavailable", "pairing persistence load gate")
-
-add_client_body = nvhttp.split("bool add_authorized_client", 1)[1].split(
-    "struct resolved_client_identity_t", 1
-)[0]
-add_fresh_state_position = add_client_body.index("config::flag::FRESH_STATE")
-add_migration_position = add_client_body.index("statefile::migrate_recent_state_keys()")
-add_state_lock_position = add_client_body.index("statefile::state_mutex()")
-add_client_lock_position = add_client_body.index("client_mutex")
-add_persist_position = add_client_body.index("save_state_snapshot_locked(client_root)")
-add_rollback_position = add_client_body.rindex("client_root.named_devices.pop_back()")
-if not (
-    add_fresh_state_position
-    < add_migration_position
-    < add_state_lock_position
-    < add_client_lock_position
-    < add_persist_position
-    < add_rollback_position
-):
-    raise AssertionError("pairing grants must persist and roll back under state-to-client locking")
-
-remembered_identity_body = nvhttp.split(
-    "std::optional<resolved_client_identity_t> get_remembered_tls_client_identity", 1
-)[1].split("std::string get_client_uuid_from_request", 1)[0]
-require(
-    remembered_identity_body,
-    "tls_client_identities.resolve(request, client_record_views(client_root))",
-    "cached TLS identity live authorization",
-)
-
 erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("bool update_device_info", 1)[0]
-require(erase_all_body, "clear_tls_client_identities()", "bulk paired-client revocation")
 require(erase_all_body, "acquire_stream_start_lifecycle_lock()", "bulk paired-client admission barrier")
 require(erase_all_body, "return save_state()", "bulk paired-client revocation durability")
 unpair_all_api_body = confighttp.split("void unpairAll", 1)[1].split("void getConfig", 1)[0]

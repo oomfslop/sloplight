@@ -4,7 +4,9 @@ use std::time::Duration;
 use std::{panic, ptr, slice};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
+use serde::Serialize;
 
+mod clients;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
@@ -12,6 +14,7 @@ mod discovery;
 mod http;
 mod pairing;
 mod port_mapping;
+mod state;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
@@ -293,4 +296,194 @@ unsafe extern "C" fn rust_http_watch(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_http_free(request: *mut http::HttpRequest) {
     drop(unsafe { Box::from_raw(request) });
+}
+
+#[repr(C)]
+pub struct RawPaths {
+    sunshine: *const c_char,
+    vibeshine: *const c_char,
+    credentials: *const c_char,
+}
+
+fn to_paths(paths: *const RawPaths) -> Option<state::Paths> {
+    let paths = unsafe { paths.as_ref() }?;
+    Some(state::Paths {
+        sunshine: to_str(paths.sunshine).into_owned(),
+        vibeshine: to_str(paths.vibeshine).into_owned(),
+        credentials: to_str(paths.credentials).into_owned(),
+    })
+}
+
+fn write_json(value: &impl Serialize, context: *mut c_void, write: WriteBytes) {
+    let json = serde_json::to_vec(value).unwrap();
+    unsafe { write(context, json.as_ptr(), json.len()) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_state_load(
+    paths: *const RawPaths,
+    path: *const c_char,
+    for_update: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> c_int {
+    let (status, tree) = state::load(&to_paths(paths).unwrap(), &to_str(path), for_update);
+    write_json(&tree, context, write);
+    status as c_int
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_state_write(
+    paths: *const RawPaths,
+    path: *const c_char,
+    json: *const c_char,
+) -> *const c_char {
+    let Some(tree) = state::parse_tree(unsafe { CStr::from_ptr(json) }.to_bytes()) else {
+        return c"refusing to write malformed JSON".as_ptr();
+    };
+    match state::write(&to_paths(paths).unwrap(), &to_str(path), &tree) {
+        Ok(()) => ptr::null(),
+        Err(error) => error.as_ptr(),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_state_recover_credentials(paths: *const RawPaths) -> bool {
+    state::recover_credentials(&to_paths(paths).unwrap())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_state_migrate_recent_keys(paths: *const RawPaths) {
+    state::migrate_recent_keys(&to_paths(paths).unwrap());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_state_check_primary(json: *const c_char) -> bool {
+    state::parse_tree(unsafe { CStr::from_ptr(json) }.to_bytes())
+        .is_some_and(|tree| state::is_valid_snapshot(&tree, false))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_load(
+    paths: *const RawPaths,
+    credentials_created: bool,
+    unique_id: *mut c_void,
+    layout: *mut c_void,
+    write: WriteBytes,
+) -> c_int {
+    let Some((id, current_layout, created)) =
+        clients::load(&to_paths(paths).unwrap(), credentials_created)
+    else {
+        return 0;
+    };
+    unsafe {
+        write(unique_id, id.as_ptr(), id.len());
+        write(layout, current_layout.as_ptr(), current_layout.len());
+    }
+    if created { 2 } else { 1 }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_save(paths: *const RawPaths) -> bool {
+    clients::save(&to_paths(paths).unwrap())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_add(
+    paths: *const RawPaths,
+    name: *const c_char,
+    cert: *const c_char,
+) -> bool {
+    clients::add(to_paths(paths).as_ref(), &to_str(name), &to_str(cert))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_set(
+    paths: *const RawPaths,
+    uuid: *const c_char,
+    field: *const c_char,
+    value: bool,
+    previous: *mut bool,
+) -> c_int {
+    match clients::set(
+        to_paths(paths).as_ref(),
+        &to_str(uuid),
+        &to_str(field),
+        value,
+    ) {
+        Some((was, saved)) => {
+            unsafe { *previous = was };
+            saved.into()
+        }
+        None => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_update(uuid: *const c_char, patch: *const c_char) -> bool {
+    serde_json::from_slice(unsafe { CStr::from_ptr(patch) }.to_bytes())
+        .is_ok_and(|patch| clients::update(&to_str(uuid), &patch))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_remove(paths: *const RawPaths, uuid: *const c_char) -> bool {
+    clients::remove(to_paths(paths).as_ref(), &to_str(uuid))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_clear(
+    paths: *const RawPaths,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    clients::clear(to_paths(paths).as_ref())
+        .map(|uuids| write_json(&uuids, context, write))
+        .is_some()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) {
+    write_json(&clients::list(), context, write);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_get_layout(context: *mut c_void, write: WriteBytes) {
+    let layout = clients::get_layout();
+    unsafe { write(context, layout.as_ptr(), layout.len()) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_set_layout(layout: *const c_char) {
+    clients::set_layout(to_str(layout).into_owned());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_authenticate(
+    der: *const u8,
+    length: usize,
+    grant: *mut u64,
+) -> *const c_char {
+    let der = if length == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(der, length) }
+    };
+    match clients::authenticate(der) {
+        Ok(value) => {
+            unsafe { *grant = value };
+            ptr::null()
+        }
+        Err(error) => error.as_ptr(),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_resolve(
+    grant: u64,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    clients::resolve(grant)
+        .map(|client| write_json(&client, context, write))
+        .is_some()
 }

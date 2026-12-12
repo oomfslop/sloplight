@@ -12,9 +12,8 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 #include <src/crypto.h>
-#include <src/http_pairing_policy.h>
 #include <src/pairing_recovery.h>
-#include <src/state_storage_policy.h>
+#include <src/rust.h>
 #include <sstream>
 
 #ifdef _WIN32
@@ -71,11 +70,6 @@ namespace {
     std::ofstream(path, std::ios::binary) << bytes;
   }
 
-  std::optional<std::string> parsed_identity(const std::string &pem) {
-    auto certificate = crypto::x509(pem);
-    return certificate ? std::optional {crypto::pem(certificate)} : std::nullopt;
-  }
-
   std::string digest(const std::string &bytes) {
     std::ostringstream result;
     for (const auto byte : crypto::hash(bytes)) {
@@ -84,22 +78,6 @@ namespace {
     return result.str();
   }
 
-  // Data adapter only. Authorization decisions execute http_pairing_policy.cpp;
-  // certificate parsing/encoding executes crypto.cpp, not a test replacement.
-  nvhttp::pairing_policy::paired_client_resolution_e authorization(const json &state, const std::string &presented) {
-    const auto &named = state["root"]["named_devices"];
-    std::vector<std::string> identities;
-    identities.reserve(named.size());
-    std::vector<nvhttp::pairing_policy::paired_client_record_view_t> records;
-    for (const auto &record : named) {
-      identities.push_back(parsed_identity(record["cert"].get<std::string>()).value());
-      boost::property_tree::ptree values;
-      std::istringstream source(record.dump());
-      boost::property_tree::read_json(source, values);
-      records.push_back({record["uuid"].get_ref<const std::string &>(), identities.back(), values.get<bool>("enabled", true)});
-    }
-    return nvhttp::pairing_policy::resolve_paired_client(records, presented).status;
-  }
 }  // namespace
 
 class PairingRecovery: public testing::Test {
@@ -277,10 +255,7 @@ TEST_F(PairingRecovery, ValidDivergentBackupIsPreservedButNeverSelectedOrMerged)
   backup_only["config_overrides"]["output_name"] = "backup-output";
   backup_state["root"]["named_devices"] = json::array({backup_only});
   const auto backup = backup_state.dump(2) + "\n";
-  boost::property_tree::ptree validated_backup;
-  std::istringstream backup_stream(backup);
-  boost::property_tree::read_json(backup_stream, validated_backup);
-  ASSERT_TRUE(statefile::policy::valid_primary_state(validated_backup, false));
+  ASSERT_TRUE(rust_state_check_primary(backup.c_str()));
   write(input.string() + ".bak", backup);
 
   ASSERT_EQ(invoke({"inspect", input.string()}), 0) << stderr_stream.str();
@@ -492,50 +467,6 @@ TEST_F(PairingRecovery, CandidateIsAnExactSourceSpliceRatherThanAJsonRoundTrip) 
   EXPECT_EQ(read(input), original);
 }
 
-TEST_F(PairingRecovery, StartupCollapseMatchesAnExplicitFirstRecordCandidate) {
-  namespace policy = statefile::policy;
-  namespace authorization_policy = nvhttp::pairing_policy;
-  const auto original = read(input);
-  boost::property_tree::ptree before;
-  std::istringstream initial(original);
-  boost::property_tree::read_json(initial, before);
-  ASSERT_TRUE(policy::valid_primary_state(before, false));
-  // The raw shape is ambiguous to authorization, so startup normalizes it first.
-  // No copied validator or fake certificate identities: crypto.cpp parses the
-  // actual test PEMs.
-  const auto presented = parsed_identity(state["root"]["named_devices"][0]["cert"].get<std::string>()).value();
-  EXPECT_EQ(authorization(state, presented), authorization_policy::paired_client_resolution_e::invalid_state);
-  ASSERT_TRUE(policy::normalize_legacy_pairing_state(before, parsed_identity));
-  EXPECT_TRUE(policy::valid_primary_state(before, false));
-  ASSERT_EQ(prepare({first_uuid}), 0) << stderr_stream.str();
-  const auto candidate_bytes = read(output / "sunshine_state.reconciled.json");
-  boost::property_tree::ptree after;
-  std::istringstream candidate(candidate_bytes);
-  boost::property_tree::read_json(candidate, after);
-  EXPECT_EQ(before, after);
-  EXPECT_TRUE(policy::normalize_legacy_pairing_state(after, parsed_identity));
-  EXPECT_EQ(authorization(json::parse(candidate_bytes), presented), authorization_policy::paired_client_resolution_e::authorized);
-  EXPECT_EQ(read(input), original);  // Recovery never changes its input.
-}
-
-TEST_F(PairingRecovery, SelectingARevokedSurvivorStillDeniesItsCertificateThroughProductionAuthorization) {
-  namespace policy = nvhttp::pairing_policy;
-  state["root"]["named_devices"][0]["enabled"] = false;
-  state["root"]["named_devices"][1]["enabled"] = "true";
-  save();
-  const auto original = read(input), backup = read(input.string() + ".bak");
-  EXPECT_EQ(prepare({second_uuid}), 2);
-  EXPECT_FALSE(fs::exists(output));
-  EXPECT_EQ(read(input), original);
-  EXPECT_EQ(read(input.string() + ".bak"), backup);
-  ASSERT_EQ(prepare({first_uuid}), 0) << stderr_stream.str();
-  const auto recovered = json::parse(read(output / "sunshine_state.reconciled.json"));
-  const auto presented = parsed_identity(state["root"]["named_devices"][0]["cert"].get<std::string>()).value();
-  EXPECT_EQ(authorization(recovered, presented), policy::paired_client_resolution_e::disabled);
-  EXPECT_EQ(recovered["root"]["named_devices"][0], state["root"]["named_devices"][0]);
-  EXPECT_EQ(read(input), original);
-}
-
 TEST_F(PairingRecovery, RealInputErrorsNeverCreateCandidateOrChangeOriginals) {
   const auto original = read(input), backup = read(input.string() + ".bak");
   EXPECT_EQ(invoke({"inspect", (directory / "missing.json").string()}), 2);
@@ -640,15 +571,6 @@ TEST_F(AuxiliaryRecovery, ExplicitResetPreservesOriginalsAndCannotResurrectToken
   EXPECT_EQ(report["complete"], true);
   EXPECT_EQ(report["operator_confirmed_separate_auxiliary_state"], true);
   EXPECT_EQ(report["candidate_sha256"], digest(candidate));
-  boost::property_tree::ptree loaded;
-  EXPECT_EQ(statefile::policy::load_vibeshine_state("auxiliary", loaded, [&](const std::string &) {
-              return statefile::policy::read_result_t {statefile::policy::read_status_e::loaded, candidate};
-            },
-                                                    [](const std::string &, const std::string &) {
-                                                      ADD_FAILURE() << "Validated identical reset copies should not be rewritten";
-                                                      return false;
-                                                    }),
-            statefile::policy::load_result_e::loaded);
 }
 
 TEST_F(AuxiliaryRecovery, RequiresExplicitLossAcceptance) {

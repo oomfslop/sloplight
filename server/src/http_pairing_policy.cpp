@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <unordered_set>
 
 namespace nvhttp::pairing_policy {
 
@@ -35,10 +34,6 @@ namespace nvhttp::pairing_policy {
     }
   }  // namespace
 
-  std::string certificate_subject_name(const std::optional<std::string_view> subject_name) {
-    return subject_name ? std::string {*subject_name} : std::string {};
-  }
-
   bool is_placeholder_client_name(const std::string_view name) {
     return equals_ignore_case(trim(name), "self");
   }
@@ -65,90 +60,6 @@ namespace nvhttp::pairing_policy {
            std::all_of(value.begin(), value.end(), [](const unsigned char character) {
              return std::isxdigit(character) != 0;
            });
-  }
-
-  bool valid_paired_client_uuid(const std::string_view value) {
-    if (value.size() != 36 || value[8] != '-' || value[13] != '-' ||
-        value[18] != '-' || value[23] != '-') {
-      return false;
-    }
-    for (std::size_t index = 0; index < value.size(); ++index) {
-      if (index == 8 || index == 13 || index == 18 || index == 23) {
-        continue;
-      }
-      if (!std::isxdigit(static_cast<unsigned char>(value[index]))) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool paired_client_state_valid(const std::span<const paired_client_record_view_t> clients) {
-    if (clients.size() > max_paired_clients) {
-      return false;
-    }
-
-    std::unordered_set<std::string_view> uuids;
-    std::unordered_set<std::string_view> certificate_identities;
-    uuids.reserve(clients.size());
-    certificate_identities.reserve(clients.size());
-    for (const auto &client : clients) {
-      if (!valid_paired_client_uuid(client.uuid) ||
-          client.certificate_identity.empty() ||
-          client.certificate_identity.size() > max_paired_certificate_length ||
-          !uuids.insert(client.uuid).second ||
-          !certificate_identities.insert(client.certificate_identity).second) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  paired_client_resolution_t resolve_paired_client(
-    const std::span<const paired_client_record_view_t> clients,
-    const std::string_view presented_certificate_identity
-  ) {
-    if (!paired_client_state_valid(clients)) {
-      return {paired_client_resolution_e::invalid_state, 0};
-    }
-    if (presented_certificate_identity.empty() ||
-        presented_certificate_identity.size() > max_paired_certificate_length) {
-      return {paired_client_resolution_e::unknown_certificate, 0};
-    }
-    for (std::size_t index = 0; index < clients.size(); ++index) {
-      if (clients[index].certificate_identity != presented_certificate_identity) {
-        continue;
-      }
-      return {
-        clients[index].enabled ? paired_client_resolution_e::authorized : paired_client_resolution_e::disabled,
-        index,
-      };
-    }
-    return {paired_client_resolution_e::unknown_certificate, 0};
-  }
-
-  paired_client_admission_t admit_paired_client(
-    const std::span<const paired_client_record_view_t> clients,
-    const std::string_view presented_certificate_identity
-  ) {
-    if (!paired_client_state_valid(clients) ||
-        presented_certificate_identity.empty() ||
-        presented_certificate_identity.size() > max_paired_certificate_length) {
-      return {paired_client_admission_e::reject, 0};
-    }
-
-    for (std::size_t index = 0; index < clients.size(); ++index) {
-      if (clients[index].certificate_identity == presented_certificate_identity) {
-        // Re-pairing is an explicit authorization decision. Reuse the existing
-        // record so its UUID and per-client display settings remain stable.
-        return {paired_client_admission_e::reauthorize, index};
-      }
-    }
-
-    if (clients.size() >= max_paired_clients) {
-      return {paired_client_admission_e::reject, 0};
-    }
-    return {paired_client_admission_e::append, 0};
   }
 
   admission_decision_t admit_pending_session(

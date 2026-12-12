@@ -399,7 +399,6 @@ if(SUNSHINE_TEST_ENABLE_COMPONENT)
             "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvhttp_dispatch.cpp"
         PRODUCT_SOURCES
             "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/stream_broadcast_runtime.cpp"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp"
         LINK_LIBRARIES GTest::gtest Threads::Threads Boost::property_tree
     )
     set_tests_properties(test_component_nvhttp_dispatch PROPERTIES TIMEOUT 30)
@@ -651,15 +650,10 @@ sunshine_register_component(NAME test_component_provider_scan_protocol TEST_SOUR
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_file_handler TEST_SOURCE unit/test_file_handler.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/file_handler_core.cpp")
-sunshine_register_component(NAME test_component_state_storage TEST_SOURCE unit/test_state_storage.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/state_storage_policy.cpp"
-    LINK_LIBRARIES Boost::property_tree)
 sunshine_register_component(NAME test_component_shutdown_phase TEST_SOURCE unit/test_shutdown_phase.cpp)
 sunshine_register_component(NAME test_component_pairing_recovery TEST_SOURCE unit/test_pairing_recovery.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/pairing_recovery.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/state_storage_policy.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/crypto.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_pairing_policy.cpp"
     LINK_LIBRARIES Boost::property_tree nlohmann_json::nlohmann_json OpenSSL::Crypto
                    $<$<PLATFORM_ID:Windows>:advapi32> $<$<PLATFORM_ID:Windows>:shell32>)
 sunshine_register_component(NAME test_component_virtual_display_scale TEST_SOURCE unit/test_virtual_display_scale.cpp)
@@ -929,9 +923,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_integration.cpp"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_v2/win_scheduled_task_manager.cpp"
             VERBATIM)
-        add_executable(test_component_display_restore_policy
-            "${_restore_policy_fixture}"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/state_storage_policy.cpp")
+        add_executable(test_component_display_restore_policy "${_restore_policy_fixture}")
         target_include_directories(test_component_display_restore_policy PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
         target_link_libraries(test_component_display_restore_policy PRIVATE Boost::property_tree)
         # The previous direct compiler invocation kept every assert enabled.

@@ -54,7 +54,7 @@
 #include "hardware_metrics.h"
 #include "httpcommon.h"
 #include "http_pairing_policy.h"
-#include "tls_client_identity.h"
+#include "nvhttp_pending_peer.h"
 #include "virtual_display_scale.h"
 #include "hdr_request_policy.h"
 #include "logging.h"
@@ -70,7 +70,6 @@
 #include "state_storage.h"
 #include "session_display_policy.h"
 #include "single_flight.h"
-#include "state_storage_policy.h"
 #ifdef _WIN32
   #include "platform/windows/desk_hold.h"
   #include "platform/windows/display.h"
@@ -271,8 +270,6 @@ namespace nvhttp {
 
   namespace fs = std::filesystem;
   namespace pt = boost::property_tree;
-
-  crypto::cert_chain_t cert_chain;
 
 #ifdef _WIN32
   namespace {
@@ -2083,12 +2080,11 @@ namespace nvhttp {
   struct named_cert_t {
     std::string name;
     std::string uuid;
-    std::string cert;
     std::string hdr_profile;
     std::string display_mode;
     std::string output_name_override;
-    std::string virtual_display_mode_override;
-    std::string virtual_display_layout_override;
+    std::string virtual_display_mode;
+    std::string virtual_display_layout;
     bool always_use_virtual_display = false;
     bool requested_resolution_only = true;
     bool enabled = true;
@@ -2097,9 +2093,11 @@ namespace nvhttp {
     bool allow_windows = false;
     bool allow_admin = false;
     bool prefer_10bit_sdr = false;
-    std::optional<std::int64_t> last_seen;
+    std::int64_t last_seen = 0;
     std::unordered_map<std::string, std::string> config_overrides;
   };
+
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(named_cert_t, name, uuid, hdr_profile, display_mode, output_name_override, virtual_display_mode, virtual_display_layout, always_use_virtual_display, requested_resolution_only, enabled, allow_sleep, allow_clipboard, allow_windows, allow_admin, prefer_10bit_sdr, last_seen, config_overrides)
 
   namespace {
     std::int64_t now_seconds() {
@@ -2108,70 +2106,131 @@ namespace nvhttp {
       )
         .count();
     }
-  }  // namespace
 
-  struct client_t {
-    std::vector<named_cert_t> named_devices;
-    std::string remote_display_layout_json {R"({"version":1,"placements":{}})"};
-  };
+    class request_peer_t final: public pending_peer_t, public std::enable_shared_from_this<request_peer_t> {
+    public:
+      explicit request_peer_t(std::shared_ptr<http_server::request_t> request):
+          request(std::move(request)) {}
+
+      void start(std::chrono::steady_clock::time_point deadline, std::function<void(pending_peer_end_e)> on_end) override {
+        {
+          std::lock_guard lock(mutex);
+          this->deadline = deadline;
+          this->on_end = std::move(on_end);
+        }
+        request->watch(std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()), [weak = weak_from_this()](bool expired) {
+          if (auto self = weak.lock()) {
+            self->end(expired ? pending_peer_end_e::expired : pending_peer_end_e::disconnected);
+          }
+        });
+      }
+
+      void prepare(std::function<void(bool)> on_ready) override {
+        std::function<void(pending_peer_end_e)> ended;
+        auto reason = pending_peer_end_e::disconnected;
+        bool ready = false;
+        {
+          std::lock_guard lock(mutex);
+          if (!stopped && !claimed) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+              reason = pending_peer_end_e::expired;
+              ended = end_locked();
+            } else if (!request->connected()) {
+              ended = end_locked();
+            } else {
+              ready = true;
+            }
+          }
+        }
+        if (ended) ended(reason);
+        on_ready(ready);
+      }
+
+      bool connected() override {
+        std::lock_guard lock(mutex);
+        if (stopped || claimed || std::chrono::steady_clock::now() >= deadline || !request->connected()) return false;
+        claimed = true;
+        return true;
+      }
+
+      void stop() override {
+        std::lock_guard lock(mutex);
+        end_locked();
+      }
+
+    private:
+      void end(pending_peer_end_e reason) {
+        std::function<void(pending_peer_end_e)> ended;
+        {
+          std::lock_guard lock(mutex);
+          if (claimed) return;
+          ended = end_locked();
+        }
+        if (ended) ended(reason);
+      }
+
+      // Invoked after unlocking so the callback cannot invert the admission/transport lock order.
+      std::function<void(pending_peer_end_e)> end_locked() {
+        if (stopped) return {};
+        stopped = true;
+        return std::move(on_end);
+      }
+
+      std::shared_ptr<http_server::request_t> request;
+      std::function<void(pending_peer_end_e)> on_end;
+      std::chrono::steady_clock::time_point deadline;
+      std::mutex mutex;
+      bool stopped = false;
+      bool claimed = false;
+    };
+
+    // Null under FRESH_STATE, which persists nothing. Call before locking the state.
+    const rust_state_paths_t *get_persisted_paths(rust_state_paths_t &paths) {
+      if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+        return nullptr;
+      }
+      statefile::migrate_recent_state_keys();
+      paths = statefile::paths();
+      return &paths;
+    }
+
+    std::vector<named_cert_t> get_clients() {
+      std::string json;
+      rust_clients_list(&json, rust_write_string);
+      auto clients = nlohmann::json::parse(json).get<std::vector<named_cert_t>>();
+      for (auto &client : clients) {
+        std::unordered_map<std::string, std::string> normalized_overrides;
+        config::merge_config_overrides(normalized_overrides, client.config_overrides);
+        client.config_overrides = std::move(normalized_overrides);
+      }
+      return clients;
+    }
+
+    nlohmann::json get_layout() {
+      std::string layout;
+      rust_clients_get_layout(&layout, rust_write_string);
+      try {
+        return nlohmann::json::parse(layout);
+      } catch (...) {
+        return nlohmann::json {};
+      }
+    }
+  }  // namespace
 
   // uniqueID, session
   std::unordered_map<std::string, pair_session_t> map_id_sess;
   std::mutex pairing_sessions_mutex;
   constexpr auto pairing_session_expiry = std::chrono::minutes(10);
-  client_t client_root;
-  std::mutex client_mutex;
   // Serialize layout writes with pairing removal, including the coordinator
   // update, so a validated concurrent PUT cannot resurrect a removed UUID.
   std::mutex display_layout_mutex;
-  // This is deliberately separate from client_root: an unreadable or
-  // semantically invalid state file must never turn into an empty in-memory
-  // database that a later metadata save can persist over the real one.
-  std::atomic_bool authorization_state_ready {false};
   std::atomic<uint32_t> session_id_counter;
 
   using args_t = http_server::headers_t;
   using resp_https_t = std::shared_ptr<http_server::response_t>;
   using req_https_t = std::shared_ptr<http_server::request_t>;
 
-  enum class op_e {
-    ADD,  ///< Add certificate
-    REMOVE  ///< Remove certificate
-  };
-
-  client_t client_root_snapshot() {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    return client_root;
-  }
-
-  std::vector<tls_identity::client_record_view_t> client_record_views(const client_t &client) {
-    std::vector<tls_identity::client_record_view_t> views;
-    views.reserve(client.named_devices.size());
-    for (const auto &record : client.named_devices) {
-      views.push_back({record.uuid, record.name, record.cert, record.enabled, record.allow_sleep, record.allow_clipboard, record.allow_windows, record.allow_admin});
-    }
-    return views;
-  }
-
-  std::optional<std::string> exact_certificate_identity(const crypto::x509_t &certificate) {
-    return tls_identity::exact_certificate_identity(certificate);
-  }
-
-  bool build_paired_client_records(
-    const client_t &client,
-    std::vector<std::string> &certificate_identities,
-    std::vector<pairing_policy::paired_client_record_view_t> &records,
-    std::vector<crypto::x509_t> *parsed_certificates = nullptr
-  ) {
-    return tls_identity::build_paired_client_records(
-      client_record_views(client), certificate_identities, records, parsed_certificates
-    );
-  }
-
-  tls_identity::store_t tls_client_identities;
   remote_session::cached_game_tiles_t cached_running_game_tiles;
-
-  void clear_tls_client_identities();
 
   std::string get_arg(const args_t &args, const char *name, const char *default_value = nullptr) {
     auto it = args.find(name);
@@ -2185,385 +2244,62 @@ namespace nvhttp {
     return it->second;
   }
 
-  bool save_state_snapshot_locked(const client_t &client, const bool allow_missing_state = false) {
-    // The caller owns statefile::state_mutex(). Authorization-expanding
-    // callers also keep client_mutex locked until this write succeeds or their
-    // in-memory mutation is rolled back.
-    if (!authorization_state_ready.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "Refusing to save pairing state because no valid state snapshot is loaded."sv;
-      return false;
-    }
-
-    const auto &sunshine_path = statefile::sunshine_state_path();
-    const auto &vibeshine_path = statefile::vibeshine_state_path();
-
-    pt::ptree root;
-
-    // Startup, metadata writers and pairing saves must use the same selector.
-    // A failed decision is final; retrying the backup here could roll credentials
-    // back after the selector refused an older snapshot for a valid bootstrap.
-    const auto primary_result = statefile::load_primary_state(root);
-    if (primary_result != statefile::json_load_result_e::loaded &&
-        !(allow_missing_state && primary_result == statefile::json_load_result_e::missing)) {
-      BOOST_LOG(error) << "Refusing to replace unavailable Sunshine state while saving pairing data.";
-      return false;
-    }
-
-    pt::ptree root_node;
-    if (auto existing_root = root.get_child_optional("root")) {
-      root_node = *existing_root;
-    }
-
-    root_node.put("uniqueid", http::unique_id);
-    root_node.put("remote_display_layout", client.remote_display_layout_json);
-
-    pt::ptree named_cert_nodes;
-    for (const auto &named_cert : client.named_devices) {
-      pt::ptree named_cert_node;
-      named_cert_node.put("name"s, named_cert.name);
-      named_cert_node.put("cert"s, named_cert.cert);
-      named_cert_node.put("uuid"s, named_cert.uuid);
-      named_cert_node.put("enabled"s, named_cert.enabled);
-      named_cert_node.put("allow_sleep"s, named_cert.allow_sleep);
-      named_cert_node.put("allow_clipboard"s, named_cert.allow_clipboard);
-      named_cert_node.put("allow_windows"s, named_cert.allow_windows);
-      named_cert_node.put("allow_admin"s, named_cert.allow_admin);
-      named_cert_node.put("requested_resolution_only"s, named_cert.requested_resolution_only);
-      if (!named_cert.hdr_profile.empty()) {
-        named_cert_node.put("hdr_profile"s, named_cert.hdr_profile);
-      }
-      if (!named_cert.display_mode.empty()) {
-        named_cert_node.put("display_mode"s, named_cert.display_mode);
-      }
-      if (!named_cert.output_name_override.empty()) {
-        named_cert_node.put("output_name_override"s, named_cert.output_name_override);
-      }
-      if (!named_cert.virtual_display_mode_override.empty()) {
-        named_cert_node.put("virtual_display_mode"s, named_cert.virtual_display_mode_override);
-      }
-      if (!named_cert.virtual_display_layout_override.empty()) {
-        named_cert_node.put("virtual_display_layout"s, named_cert.virtual_display_layout_override);
-      }
-      if (named_cert.always_use_virtual_display) {
-        named_cert_node.put("always_use_virtual_display"s, true);
-      }
-      if (named_cert.prefer_10bit_sdr) {
-        named_cert_node.put("prefer_10bit_sdr"s, true);
-      }
-      if (named_cert.last_seen.has_value()) {
-        named_cert_node.put("last_seen"s, *named_cert.last_seen);
-      }
-      if (!named_cert.config_overrides.empty()) {
-        pt::ptree overrides_node;
-        for (const auto &[k, v] : named_cert.config_overrides) {
-          overrides_node.put(k, v);
-        }
-        named_cert_node.put_child("config_overrides", overrides_node);
-      }
-      named_cert_nodes.push_back(std::make_pair(""s, named_cert_node));
-    }
-    root_node.put_child("named_devices", named_cert_nodes);
-    root_node.erase("devices");  // Legacy certificates now have canonical records.
-    root.put_child("root", root_node);
-
-    try {
-      statefile::write_sunshine_state_atomic(root);
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << "Couldn't write "sv << sunshine_path << ": "sv << e.what();
-      return false;
-    }
-
-    if (!vibeshine_path.empty()) {
-      auto ensure_root = [](pt::ptree &tree) -> pt::ptree & {
-        auto it = tree.find("root");
-        if (it == tree.not_found()) {
-          auto inserted = tree.insert(tree.end(), std::make_pair(std::string("root"), pt::ptree {}));
-          return inserted->second;
-        }
-        return it->second;
-      };
-
-      pt::ptree vibeshine_tree;
-      if (!statefile::load_json_for_update(vibeshine_path, vibeshine_tree)) {
-        return true;
-      }
-
-      auto &vibe_root = ensure_root(vibeshine_tree);
-
-#ifdef _WIN32
-      const auto persisted_shared_guid=http::shared_virtual_display_guid_snapshot();
-      if (!persisted_shared_guid.empty()) {
-        vibe_root.put("shared_virtual_display_guid", persisted_shared_guid);
-      }
-#endif
-      {
-        pt::ptree last_seen_nodes;
-        for (const auto &named_cert : client.named_devices) {
-          if (!named_cert.last_seen.has_value()) {
-            continue;
-          }
-          last_seen_nodes.put(named_cert.uuid, *named_cert.last_seen);
-        }
-        vibe_root.put_child("client_last_seen", last_seen_nodes);
-      }
-
-      try {
-        statefile::write_json_atomic(vibeshine_path, vibeshine_tree);
-      } catch (std::exception &e) {
-        BOOST_LOG(error) << "Couldn't write "sv << vibeshine_path << ": "sv << e.what();
-      }
-    }
-    return true;
-  }
-
   bool save_state() {
-    if (config::sunshine.flags[config::flag::FRESH_STATE]) {
+    rust_state_paths_t storage;
+    const auto paths = get_persisted_paths(storage);
+    if (!paths) {
       return true;
     }
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state) {
-      statefile::migrate_recent_state_keys();
-    }
-    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
     // Keep every persisted snapshot ordered with load_state(): state first,
     // then client. A metadata save that began before a disable/unpair must not
     // write an older authorization snapshot after that revocation is saved.
-    return save_state_snapshot_locked(client_root_snapshot());
+    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
+    if (!rust_clients_save(paths)) {
+      return false;
+    }
+#ifdef _WIN32
+    const auto guid = http::shared_virtual_display_guid_snapshot();
+    const auto &vibeshine_path = statefile::vibeshine_state_path();
+    pt::ptree vibeshine_tree;
+    if (!guid.empty() && statefile::load_json_for_update(vibeshine_path, vibeshine_tree)) {
+      vibeshine_tree.put("root.shared_virtual_display_guid", guid);
+      try {
+        statefile::write_json_atomic(vibeshine_path, vibeshine_tree);
+      } catch (const std::exception &e) {
+        BOOST_LOG(error) << "Couldn't write "sv << vibeshine_path << ": "sv << e.what();
+      }
+    }
+#endif
+    return true;
   }
 
   bool load_state() {
     statefile::migrate_recent_state_keys();
-    const auto &sunshine_path = statefile::sunshine_state_path();
-    const auto &vibeshine_path = statefile::vibeshine_state_path();
-    const auto sunshine_backup_path = statefile::sunshine_state_backup_path();
-
     std::lock_guard layout_lock(display_layout_mutex);
     std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-
-    struct parsed_state_t {
-      std::string unique_id;
-      client_t client;
-      std::vector<crypto::x509_t> certificates;
-      nlohmann::json remote_display_layout;
-      std::vector<statefile::policy::collapsed_pairing_record_t> collapsed;
-    };
-
-    const auto parse_state = [](pt::ptree tree) -> std::optional<parsed_state_t> {
-      try {
-        // Apply the same legacy alias rule as durable snapshot validation.
-        // In particular, an old alias must not re-enable a disabled named client.
-        std::vector<statefile::policy::collapsed_pairing_record_t> collapsed;
-        if (!statefile::policy::normalize_legacy_pairing_state(tree, [](const std::string &pem) {
-              return exact_certificate_identity(crypto::x509(pem));
-            }, nullptr, &collapsed)) {
-          BOOST_LOG(error) << "Pairing state contains invalid client certificates."sv;
-          return std::nullopt;
-        }
-        auto unique_id = tree.get_optional<std::string>("root.uniqueid");
-        if (!unique_id || !pairing_policy::valid_unique_id(*unique_id)) {
-          return std::nullopt;
-        }
-
-        parsed_state_t parsed;
-        parsed.unique_id = std::move(*unique_id);
-        parsed.collapsed = std::move(collapsed);
-        if (auto root = tree.get_child_optional("root")) {
-          // Import from old format.
-          if (auto device_nodes = root->get_child_optional("devices")) {
-            for (auto &[_, device_node] : *device_nodes) {
-              if (device_node.count("certs")) {
-                for (auto &[_, element] : device_node.get_child("certs")) {
-                  if (parsed.client.named_devices.size() >= pairing_policy::max_paired_clients) {
-                    throw std::length_error("too many legacy paired clients");
-                  }
-                  named_cert_t named_cert;
-                  named_cert.name = ""s;
-                  named_cert.cert = element.get_value<std::string>();
-                  named_cert.uuid = uuid_util::uuid_t::generate().string();
-                  parsed.client.named_devices.emplace_back(std::move(named_cert));
-                }
-              }
-            }
-          }
-
-          if (root->count("named_devices")) {
-            for (auto &[_, element] : root->get_child("named_devices")) {
-              if (parsed.client.named_devices.size() >= pairing_policy::max_paired_clients) {
-                throw std::length_error("too many paired clients");
-              }
-              named_cert_t named_cert;
-              named_cert.name = element.get_child("name").get_value<std::string>();
-              named_cert.cert = element.get_child("cert").get_value<std::string>();
-              named_cert.uuid = element.get_child("uuid").get_value<std::string>();
-              named_cert.hdr_profile = element.get<std::string>("hdr_profile", "");
-              named_cert.display_mode = element.get<std::string>("display_mode", "");
-              named_cert.output_name_override = element.get<std::string>("output_name_override", "");
-              named_cert.virtual_display_mode_override = element.get<std::string>("virtual_display_mode", "");
-              named_cert.virtual_display_layout_override = element.get<std::string>("virtual_display_layout", "");
-              named_cert.always_use_virtual_display = element.get<bool>("always_use_virtual_display", false);
-              named_cert.enabled = element.get<bool>("enabled", true);
-              named_cert.allow_sleep = element.get<bool>("allow_sleep", false);
-              named_cert.allow_clipboard = element.get<bool>("allow_clipboard", false);
-              named_cert.allow_windows = element.get<bool>("allow_windows", false);
-              named_cert.allow_admin = element.get<bool>("allow_admin", false);
-              named_cert.requested_resolution_only = element.get<bool>("requested_resolution_only", true);
-              named_cert.prefer_10bit_sdr = element.get<bool>("prefer_10bit_sdr", false);
-              if (auto last_seen = element.get_optional<std::int64_t>("last_seen")) {
-                named_cert.last_seen = *last_seen;
-              } else {
-                named_cert.last_seen.reset();
-              }
-              if (auto overrides_node = element.get_child_optional("config_overrides")) {
-                for (auto &[key, value] : *overrides_node) {
-                  if (!key.empty()) {
-                    named_cert.config_overrides[key] = value.get_value<std::string>();
-                  }
-                }
-              }
-              std::unordered_map<std::string, std::string> normalized_overrides;
-              config::merge_config_overrides(normalized_overrides, named_cert.config_overrides);
-              named_cert.config_overrides = std::move(normalized_overrides);
-              parsed.client.named_devices.emplace_back(std::move(named_cert));
-            }
-          }
-          parsed.client.remote_display_layout_json = root->get<std::string>(
-            "remote_display_layout", parsed.client.remote_display_layout_json
-          );
-        }
-
-        try {
-          parsed.remote_display_layout = remote_display_topology::normalize_layout(
-            nlohmann::json::parse(parsed.client.remote_display_layout_json)
-          );
-        } catch (...) {
-          parsed.remote_display_layout = remote_display_topology::normalize_layout(nlohmann::json {});
-        }
-        parsed.client.remote_display_layout_json = parsed.remote_display_layout.dump();
-
-        std::vector<std::string> certificate_identities;
-        std::vector<pairing_policy::paired_client_record_view_t> paired_client_records;
-        if (!build_paired_client_records(
-              parsed.client,
-              certificate_identities,
-              paired_client_records,
-              &parsed.certificates
-            )) {
-          return std::nullopt;
-        }
-        return parsed;
-      } catch (const std::exception &e) {
-        BOOST_LOG(error) << "Pairing state is malformed: "sv << e.what();
-        return std::nullopt;
-      }
-    };
-
-    pt::ptree tree;
-    const auto primary_result = statefile::load_primary_state(tree);
-    if (primary_result == statefile::json_load_result_e::failed) {
+    const auto paths = statefile::paths();
+    std::string layout;
+    const auto loaded = rust_clients_load(&paths, http::credentials_created_this_run, &http::unique_id, &layout, rust_write_string);
+    if (!loaded) {
       return false;
     }
-    std::optional<parsed_state_t> parsed;
-    if (primary_result == statefile::json_load_result_e::loaded) {
-      parsed = parse_state(tree);
-    }
-
-    if (!parsed) {
-      const auto bootstrap = [](const auto result, const pt::ptree &snapshot) {
-        return result == statefile::json_load_result_e::missing ||
-               (result == statefile::json_load_result_e::loaded &&
-                statefile::policy::valid_primary_state(snapshot, true) &&
-                !statefile::policy::valid_primary_state(snapshot, false));
-      };
-      if (bootstrap(primary_result, tree) &&
-          http::credentials_created_this_run) {
-        // A new profile has no host identity or prior TLS credential material.
-        // Credential-only/metadata bootstrap files may precede host startup.
-        // Establish and persist the identity before opening the network
-        // listeners, so a later restart cannot manufacture a different host
-        // identity. An existing profile with both snapshots missing fails
-        // closed below instead of being mistaken for first run.
-        http::unique_id = uuid_util::uuid_t::generate().string();
-#ifdef _WIN32
-        http::set_shared_virtual_display_guid({});
-#endif
-        {
-          std::lock_guard<std::mutex> lock(client_mutex);
-          cert_chain.clear();
-          client_root = client_t {};
-        }
-        authorization_state_ready.store(true, std::memory_order_release);
-        if (!save_state_snapshot_locked(client_t {}, true)) {
-          authorization_state_ready.store(false, std::memory_order_release);
-          BOOST_LOG(error) << "Could not establish durable Sunshine pairing state at "sv << sunshine_path;
-          return false;
-        }
-        return true;
-      }
-
-      BOOST_LOG(error) << "Could not load a valid Sunshine pairing state from "sv
-                       << sunshine_path << " or its recovery copy " << sunshine_backup_path
-                       << "; refusing to start with a new host identity."sv;
-      return false;
-    }
-
-    http::unique_id = parsed->unique_id;
-
-    if (!parsed->collapsed.empty()) {
-      BOOST_LOG(warning) << "Pairing state had "sv << parsed->collapsed.size()
-                         << " duplicate record(s) for already-paired clients, left behind by Vibeshine 1.x. "
-                            "Keeping the record 1.x used for each client."sv;
-      for (const auto &record : parsed->collapsed) {
-        BOOST_LOG(warning) << "Pairing state: kept client UUID "sv << record.kept_uuid << " (record "sv << record.kept_index
-                           << "), removed duplicate UUID "sv << record.dropped_uuid << " (record "sv << record.dropped_index << ')';
-      }
-      // The next save rewrites the primary and a later startup refreshes the
-      // recovery copy, so keep the first original for administrators.
-      const auto original_path = sunshine_path + ".before-dedupe.bak";
-      std::error_code ec;
-      if (!fs::exists(original_path, ec) && !ec) {
-        try {
-          statefile::write_json_atomic(original_path, tree);
-          BOOST_LOG(info) << "Saved the original pairing state to "sv << original_path;
-        } catch (const std::exception &e) {
-          BOOST_LOG(warning) << "Could not save the original pairing state to "sv << original_path << ": "sv << e.what();
-        }
-      }
-    }
-
-    // Selection already restored a damaged primary. Refresh only the validated
-    // chosen snapshot, without making another independent recovery decision.
-    try {
-      statefile::write_json_atomic(sunshine_backup_path, tree);
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Could not refresh Sunshine state recovery copy: "sv << e.what();
-    }
-
 #ifdef _WIN32
     std::string shared_virtual_display_guid;
-    if (!vibeshine_path.empty()) {
-      try {
-        pt::ptree vibeshine_tree;
-        if (statefile::load_json(vibeshine_path, vibeshine_tree) != statefile::json_load_result_e::loaded) {
-          throw std::runtime_error("state is unavailable");
-        }
+    pt::ptree vibeshine_tree;
+    if (loaded == 1) {
+      if (statefile::load_json(statefile::vibeshine_state_path(), vibeshine_tree) == statefile::json_load_result_e::loaded) {
         shared_virtual_display_guid = vibeshine_tree.get("root.shared_virtual_display_guid", "");
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Couldn't read "sv << vibeshine_path << ": "sv << e.what();
+      } else {
+        BOOST_LOG(warning) << "Couldn't read "sv << statefile::vibeshine_state_path() << ": state is unavailable"sv;
       }
     }
     http::set_shared_virtual_display_guid(shared_virtual_display_guid);
 #endif
-
-    {
-      std::lock_guard<std::mutex> lock(client_mutex);
-      cert_chain.clear();
-      for (auto &certificate : parsed->certificates) {
-        cert_chain.add(std::move(certificate));
-      }
-      client_root = std::move(parsed->client);
+    try {
+      remote_display_topology::instance().set_layout(remote_display_topology::normalize_layout(nlohmann::json::parse(layout)));
+    } catch (...) {
+      remote_display_topology::instance().set_layout(remote_display_topology::normalize_layout(nlohmann::json {}));
     }
-    authorization_state_ready.store(true, std::memory_order_release);
-    remote_display_topology::instance().set_layout(std::move(parsed->remote_display_layout));
     return true;
   }
 
@@ -2575,105 +2311,32 @@ namespace nvhttp {
     return pairing_policy::display_client_name(paired_name, device_name, host_name);
   }
 
-  bool add_authorized_client(const std::string &name, std::string &&cert) {
-    auto candidate_certificate = crypto::x509(cert);
-    auto candidate_identity = exact_certificate_identity(candidate_certificate);
-    if (!candidate_identity) {
-      return false;
-    }
-
-    named_cert_t named_cert;
-    named_cert.name = display_client_name_for_session(name, std::string {}, "Moonlight Client"s);
-    named_cert.cert = std::move(cert);
-    named_cert.uuid = uuid_util::uuid_t::generate().string();
-    named_cert.hdr_profile.clear();
-    named_cert.display_mode.clear();
-    named_cert.output_name_override.clear();
-    named_cert.virtual_display_mode_override.clear();
-    named_cert.virtual_display_layout_override.clear();
-    named_cert.always_use_virtual_display = false;
-    named_cert.enabled = true;
-    named_cert.requested_resolution_only = true;
-    named_cert.prefer_10bit_sdr = false;
-    named_cert.last_seen.reset();
-    named_cert.config_overrides.clear();
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state) {
-      statefile::migrate_recent_state_keys();
-    }
+  bool add_authorized_client(const std::string &name, const std::string &cert) {
+    rust_state_paths_t storage;
+    const auto paths = get_persisted_paths(storage);
     std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-    std::lock_guard<std::mutex> client_lock(client_mutex);
-
-    if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "Refusing to pair a client because durable pairing state is unavailable."sv;
-      return false;
-    }
-
-    std::vector<std::string> certificate_identities;
-    std::vector<pairing_policy::paired_client_record_view_t> records;
-    if (!build_paired_client_records(client_root, certificate_identities, records)) {
-      return false;
-    }
-
-    const auto admission = pairing_policy::admit_paired_client(records, *candidate_identity);
-    if (admission.status == pairing_policy::paired_client_admission_e::reject) {
-      return false;
-    }
-
-    if (admission.status == pairing_policy::paired_client_admission_e::reauthorize) {
-      auto &existing = client_root.named_devices[admission.index];
-      if (existing.enabled) {
-        return true;
-      }
-
-      existing.enabled = true;
-      if (!fresh_state && !save_state_snapshot_locked(client_root)) {
-        existing.enabled = false;
-        return false;
-      }
-      BOOST_LOG(info) << "Re-authorized existing paired client UUID: " << existing.uuid;
-      return true;
-    }
-
-    client_root.named_devices.emplace_back(std::move(named_cert));
-    if (!build_paired_client_records(client_root, certificate_identities, records)) {
-      client_root.named_devices.pop_back();
-      return false;
-    }
-
-    if (!fresh_state && !save_state_snapshot_locked(client_root)) {
-      // Keep the state and client locks through rollback. No request can
-      // observe the new authority, and no concurrent metadata save can persist
-      // it after this pairing attempt reports failure.
-      client_root.named_devices.pop_back();
-      return false;
-    }
-    return true;
+    return rust_clients_add(paths, display_client_name_for_session(name, std::string {}, "Moonlight Client"s).c_str(), cert.c_str());
   }
 
-  using resolved_client_identity_t = tls_identity::identity_t;
-
-  bool paired_client_uuid_enabled_locked(const std::string_view uuid) {
-    return tls_identity::client_enabled(client_record_views(client_root), uuid);
+  std::optional<named_cert_t> get_remembered_tls_client_identity(req_https_t request) {
+    const auto grant = request ? std::static_pointer_cast<std::uint64_t>(request->get_connection_context()) : nullptr;
+    std::string json;
+    if (!grant || !rust_clients_resolve(*grant, &json, rust_write_string)) {
+      return std::nullopt;
+    }
+    return nlohmann::json::parse(json).get<named_cert_t>();
   }
 
-  bool paired_client_uuid_enabled(const std::string_view uuid) {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    return paired_client_uuid_enabled_locked(uuid);
+#if defined(__linux__) && !defined(_WIN32)
+  pending_peer_factory_t pending_peer(const req_https_t &request) {
+    if (!get_remembered_tls_client_identity(request)) {
+      return {};
+    }
+    return [request]() -> std::shared_ptr<pending_peer_t> {
+      return std::make_shared<request_peer_t>(request);
+    };
   }
-
-  void forget_tls_client_identities_for_uuid(const std::string_view uuid) {
-    tls_client_identities.revoke(uuid);
-  }
-
-  void clear_tls_client_identities() {
-    tls_client_identities.clear();
-  }
-
-  std::optional<resolved_client_identity_t> get_remembered_tls_client_identity(req_https_t request) {
-    std::lock_guard<std::mutex> client_lock(client_mutex);
-    return tls_client_identities.resolve(request, client_record_views(client_root));
-  }
+#endif
 
   std::string get_client_uuid_from_request(req_https_t request, std::string *client_name_out = nullptr) {
     if (auto remembered = get_remembered_tls_client_identity(request)) {
@@ -2685,11 +2348,8 @@ namespace nvhttp {
     return {};
   }
 
-  resolved_client_identity_t resolve_client_identity_from_request(req_https_t request) {
-    if (auto remembered = get_remembered_tls_client_identity(request)) {
-      return *remembered;
-    }
-    return {};
+  named_cert_t resolve_client_identity_from_request(req_https_t request) {
+    return get_remembered_tls_client_identity(request).value_or(named_cert_t {});
   }
 
   // Vibeshine grants stream viewing to every enabled paired client. Downstream
@@ -2721,14 +2381,17 @@ namespace nvhttp {
     if (uuid.empty()) {
       return std::nullopt;
     }
-
-    std::lock_guard<std::mutex> lock(client_mutex);
-    for (const auto &named_cert : client_root.named_devices) {
+    for (auto &named_cert : get_clients()) {
       if (named_cert.uuid == uuid) {
-        return named_cert;
+        return std::move(named_cert);
       }
     }
     return std::nullopt;
+  }
+
+  bool paired_client_uuid_enabled(const std::string_view uuid) {
+    const auto client = get_named_cert_by_uuid(std::string {uuid});
+    return client && client->enabled;
   }
 
   std::mutex launch_request_mutex;
@@ -2801,8 +2464,7 @@ namespace nvhttp {
         };
       },
       .suspend_if_authorized = [request] {
-        std::lock_guard lock(client_mutex);
-        const auto identity = tls_client_identities.resolve(request, client_record_views(client_root));
+        const auto identity = get_remembered_tls_client_identity(request);
         if (!identity || !identity->allow_sleep) return false;
         return power_action::native_sleep();
       },
@@ -2923,7 +2585,7 @@ namespace nvhttp {
     if (client) {
       client_requests_virtual = client->always_use_virtual_display;
       if (!client->output_name_override.empty()) output = client->output_name_override;
-      mode = parse_virtual_display_mode_override(client->virtual_display_mode_override);
+      mode = parse_virtual_display_mode_override(client->virtual_display_mode);
     }
     if (app) {
       if (!mode) mode = app->virtual_display_mode_override;
@@ -2989,7 +2651,7 @@ namespace nvhttp {
     const args_t &args,
     req_https_t request = nullptr,
     bool allow_display_changes = true,
-    const resolved_client_identity_t *resolved_client_identity = nullptr,
+    const named_cert_t *resolved_client_identity = nullptr,
     bool use_app_color_preference = true,
     bool include_identity_log_fields = true
   ) {
@@ -3181,13 +2843,13 @@ namespace nvhttp {
       if (!client_settings->output_name_override.empty()) {
         launch_session->output_name_override = client_settings->output_name_override;
       }
-      if (!client_settings->virtual_display_mode_override.empty()) {
-        if (auto parsed_mode = parse_virtual_display_mode_override(client_settings->virtual_display_mode_override)) {
+      if (!client_settings->virtual_display_mode.empty()) {
+        if (auto parsed_mode = parse_virtual_display_mode_override(client_settings->virtual_display_mode)) {
           launch_session->virtual_display_mode_override = *parsed_mode;
         }
       }
-      if (!client_settings->virtual_display_layout_override.empty()) {
-        if (auto parsed_layout = parse_virtual_display_layout_override(client_settings->virtual_display_layout_override)) {
+      if (!client_settings->virtual_display_layout.empty()) {
+        if (auto parsed_layout = parse_virtual_display_layout_override(client_settings->virtual_display_layout)) {
           launch_session->virtual_display_layout_override = *parsed_layout;
         }
       }
@@ -3480,7 +3142,7 @@ namespace nvhttp {
     tree.put("root.<xmlattr>.status_code", 200);
   }
 
-  void clientpairingsecret(pair_session_t &sess, std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, pt::ptree &tree, const std::string &client_pairing_secret) {
+  void clientpairingsecret(pair_session_t &sess, pt::ptree &tree, const std::string &client_pairing_secret) {
     auto &client = sess.client;
     bool paired = false;
     const char *error = sess.pairing ?
@@ -3494,12 +3156,10 @@ namespace nvhttp {
       // The client is now successfully paired and will be authorized to connect
       // in every machine session. Reject a duplicate or over-limit record
       // before it can make the sole shared pairing database ambiguous.
-      auto x509 = crypto::x509(client.cert);
-      if (!add_authorized_client(client.name, std::move(client.cert))) {
+      if (!add_authorized_client(client.name, client.cert)) {
         fail_pair(sess, tree, "Pairing database cannot accept this client");
         return;
       }
-      add_cert->raise(std::move(x509));
     }
     tree.put("root.paired", paired ? 1 : 0);
     tree.put("root.<xmlattr>.status_code", 200);
@@ -3578,7 +3238,7 @@ namespace nvhttp {
   }
 
   template<bool https>
-  void pair(std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, resp_https_t response, req_https_t request) {
+  void pair(resp_https_t response, req_https_t request) {
     print_req<https>(request);
     std::lock_guard pairing_lock {pairing_sessions_mutex};
 
@@ -3708,7 +3368,7 @@ namespace nvhttp {
         return;
       }
       auto pairingsecret = util::from_hex_vec(it->second, true);
-      clientpairingsecret(sess_it->second, add_cert, tree, pairingsecret);
+      clientpairingsecret(sess_it->second, tree, pairingsecret);
     } else {
       tree.put("root.<xmlattr>.status_code", 404);
       tree.put("root.<xmlattr>.status_message", "Invalid pairing request");
@@ -4593,13 +4253,12 @@ namespace nvhttp {
 
   nlohmann::json get_all_clients() {
     nlohmann::json named_cert_nodes = nlohmann::json::array();
-    const client_t client = client_root_snapshot();
 #ifdef _WIN32
     // A temporary control handle queries capability without changing driver state.
     const bool catalog_supported = VDISPLAY::supportsRequestedResolutionCatalog();
 #endif
     std::list<std::string> connected_uuids = rtsp_stream::get_all_session_client_uuids();
-    for (const auto &named_cert : client.named_devices) {
+    for (const auto &named_cert : get_clients()) {
       nlohmann::json named_cert_node;
       named_cert_node["name"] = named_cert.name;
       named_cert_node["uuid"] = named_cert.uuid;
@@ -4611,16 +4270,16 @@ namespace nvhttp {
       named_cert_node["hdr_profile"] = named_cert.hdr_profile;
       named_cert_node["display_mode"] = named_cert.display_mode;
       named_cert_node["output_name_override"] = named_cert.output_name_override;
-      named_cert_node["virtual_display_mode"] = named_cert.virtual_display_mode_override;
-      named_cert_node["virtual_display_layout"] = named_cert.virtual_display_layout_override;
+      named_cert_node["virtual_display_mode"] = named_cert.virtual_display_mode;
+      named_cert_node["virtual_display_layout"] = named_cert.virtual_display_layout;
       named_cert_node["always_use_virtual_display"] = named_cert.always_use_virtual_display;
       named_cert_node["requested_resolution_only"] = named_cert.requested_resolution_only;
 #ifdef _WIN32
       named_cert_node["requested_resolution_catalog_supported"] = catalog_supported;
 #endif
       named_cert_node["prefer_10bit_sdr"] = named_cert.prefer_10bit_sdr;
-      if (named_cert.last_seen.has_value()) {
-        named_cert_node["last_seen"] = *named_cert.last_seen;
+      if (named_cert.last_seen) {
+        named_cert_node["last_seen"] = named_cert.last_seen;
       }
       if (!named_cert.config_overrides.empty()) {
         nlohmann::json overrides = nlohmann::json::object();
@@ -4655,56 +4314,24 @@ namespace nvhttp {
   }
 
   nlohmann::json get_remote_display_layout() {
-    const auto client = client_root_snapshot();
-    try {
-      return remote_display_topology::normalize_layout(nlohmann::json::parse(client.remote_display_layout_json));
-    } catch (...) {
-      return {{"version", remote_display_topology::layout_version}, {"placements", nlohmann::json::object()}};
-    }
+    return remote_display_topology::normalize_layout(get_layout());
   }
 
   bool set_remote_display_layout(const nlohmann::json &layout, std::string &error) {
     std::lock_guard layout_lock(display_layout_mutex);
     const auto physical_ids = remote_display_topology::instance().physical_node_ids();
     std::vector<std::string> known_clients;
-    {
-      std::lock_guard lock(client_mutex);
-      for (const auto &client : client_root.named_devices) known_clients.push_back(client.uuid);
-    }
+    for (const auto &client : get_clients()) known_clients.push_back(client.uuid);
     if (!remote_display_topology::validate_layout(layout, known_clients, physical_ids, error)) return false;
     const auto canonical_layout = remote_display_topology::normalize_layout(layout);
-    {
-      std::lock_guard lock(client_mutex);
-      client_root.remote_display_layout_json = canonical_layout.dump();
-    }
+    rust_clients_set_layout(canonical_layout.dump().c_str());
     save_state();
     remote_display_topology::instance().set_layout(canonical_layout);
     return true;
   }
 
   void mark_client_last_seen(const std::string &uuid) {
-    if (uuid.empty()) {
-      return;
-    }
-
-    bool changed = false;
-    {
-      std::lock_guard<std::mutex> lock(client_mutex);
-      for (auto &named_cert : client_root.named_devices) {
-        if (named_cert.uuid != uuid) {
-          continue;
-        }
-
-        const auto now = now_seconds();
-        if (named_cert.last_seen.has_value() && *named_cert.last_seen == now) {
-          return;
-        }
-        named_cert.last_seen = now;
-        changed = true;
-        break;
-      }
-    }
-    if (changed && !config::sunshine.flags[config::flag::FRESH_STATE]) {
+    if (!uuid.empty() && rust_clients_update(uuid.c_str(), nlohmann::json {{"last_seen", now_seconds()}}.dump().c_str())) {
       save_state();
     }
   }
@@ -4804,7 +4431,7 @@ namespace nvhttp {
   // private display). It never starts or stops an application, never touches
   // display configuration and never joins the shared desktop producer, so any
   // number of them can run next to each other and next to a normal session.
-  bool try_launch_window_session(pt::ptree &tree, const args_t &args, req_https_t request, const resolved_client_identity_t &identity, std::uint64_t trace_id) {
+  bool try_launch_window_session(pt::ptree &tree, const args_t &args, req_https_t request, const named_cert_t &identity, std::uint64_t trace_id) {
     if (get_arg(args, "desk", "0") != "1") return false;
     tree.put("root.resume", 0);
     if (!identity.allow_windows || !host_windows::supported()) {
@@ -6872,17 +6499,11 @@ launch_session->exact_target_hold.reset();
         }
         retry_delay = std::min<std::chrono::seconds>(retry_delay * 2, 5min);
       }
-    } else {
-      // FRESH_STATE is an explicit, non-persistent test/reset mode. It is the
-      // only path allowed to operate without a durable state snapshot.
-      authorization_state_ready.store(true, std::memory_order_release);
     }
 
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     setup(pkey, cert);
-
-    auto add_cert = std::make_shared<safe::queue_t<crypto::x509_t>>(30);
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -6908,28 +6529,18 @@ launch_session->exact_target_hold.reset();
     metrics_route_pool.start(1);
     auto metrics_busy = std::make_shared<std::atomic_bool>(false);
 
-    https_server.admit = [add_cert](const resp_https_t &resp, const req_https_t &req) {
+    https_server.admit = [](const resp_https_t &resp, const req_https_t &req) {
       if (req->get_connection_context()) {
         return true;
       }
-      // The component owns certificate-chain verification, exact pairing
-      // resolution, transport authority and live revocation. The HTTP layer
-      // supplies the locked current registry and drains the pairing queue.
-      tls_identity::authentication_result_t result;
-      {
-        std::lock_guard<std::mutex> lock(client_mutex);
-        while (add_cert->peek()) {
-          auto cert = add_cert->pop();
-          BOOST_LOG(verbose) << "Added pending client certificate.";
-          cert_chain.add(std::move(cert));
-        }
-        result = tls_client_identities.authenticate(req, cert_chain, client_record_views(client_root));
-      }
-      if (result.identity) {
+      std::uint64_t grant = 0;
+      const char *error = rust_clients_authenticate(reinterpret_cast<const std::uint8_t *>(req->peer_certificate.data()), req->peer_certificate.size(), &grant);
+      if (!error) {
+        req->set_connection_context(std::make_shared<std::uint64_t>(grant));
         BOOST_LOG(verbose) << "Authenticated an enabled paired TLS client.";
         return true;
       }
-      BOOST_LOG(warning) << "SSL Verification error :: " << result.error;
+      BOOST_LOG(warning) << "SSL Verification error :: " << error;
       pt::ptree tree;
       tree.put("root.<xmlattr>.status_code"s, 401);
       tree.put("root.<xmlattr>.query"s, req->path);
@@ -7040,11 +6651,11 @@ launch_session->exact_target_hold.reset();
           hardware_metrics_query(metrics_service, std::move(resp), std::move(req));
         });
       };
-    https_server.resource["^/pair/?$"]["GET"] = [&add_cert](auto resp, auto req) {
-      pair<true>(add_cert, resp, req);
+    https_server.resource["^/pair/?$"]["GET"] = [](auto resp, auto req) {
+      pair<true>(resp, req);
     };
-    https_server.resource["^/pair/?$"]["POST"] = [&add_cert](auto resp, auto req) {
-      pair<true>(add_cert, resp, req);
+    https_server.resource["^/pair/?$"]["POST"] = [](auto resp, auto req) {
+      pair<true>(resp, req);
     };
     https_server.resource["^/unpair/?$"]["GET"] = unpair<true>;
     https_server.resource["^/unpair/?$"]["POST"] = unpair<true>;
@@ -7068,7 +6679,7 @@ launch_session->exact_target_hold.reset();
                         << " elapsed_ms=" << elapsed;
       };
 #if defined(__linux__) && !defined(_WIN32)
-      auto peer = tls_client_identities.pending_peer(req);
+      auto peer = pending_peer(req);
 #endif
       auto task = [&host_audio, resp, req = std::move(req), trace_id]() mutable {
         (void) proc::proc.running();
@@ -7104,7 +6715,7 @@ launch_session->exact_target_hold.reset();
                         << " elapsed_ms=" << elapsed;
       };
 #if defined(__linux__) && !defined(_WIN32)
-      auto peer = tls_client_identities.pending_peer(req);
+      auto peer = pending_peer(req);
 #endif
       auto task = [&host_audio, resp, req = std::move(req), trace_id]() mutable {
         (void) proc::proc.running();
@@ -7203,11 +6814,11 @@ launch_session->exact_target_hold.reset();
         serverinfo<false>(std::move(resp), std::move(req));
       });
     };
-    http_server.resource["^/pair/?$"]["GET"] = [&add_cert](auto resp, auto req) {
-      pair<false>(add_cert, resp, req);
+    http_server.resource["^/pair/?$"]["GET"] = [](auto resp, auto req) {
+      pair<false>(resp, req);
     };
-    http_server.resource["^/pair/?$"]["POST"] = [&add_cert](auto resp, auto req) {
-      pair<false>(add_cert, resp, req);
+    http_server.resource["^/pair/?$"]["POST"] = [](auto resp, auto req) {
+      pair<false>(resp, req);
     };
     http_server.resource["^/unpair/?$"]["GET"] = unpair<false>;
     http_server.resource["^/unpair/?$"]["POST"] = unpair<false>;
@@ -7280,24 +6891,18 @@ launch_session->exact_target_hold.reset();
   bool erase_all_clients() {
     host_stream_control::activity_guard_t activity;
     if (!activity) return false;
-    if (!config::sunshine.flags[config::flag::FRESH_STATE] &&
-        !authorization_state_ready.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "Refusing to erase pairing state because durable state is unavailable."sv;
-      return false;
-    }
 
-    std::vector<named_cert_t> clients;
+    std::vector<std::string> uuids;
     {
       std::lock_guard layout_lock(display_layout_mutex);
-      {
-        std::lock_guard<std::mutex> lock(client_mutex);
-        clients = std::move(client_root.named_devices);
-        client_root = client_t {};
-        cert_chain.clear();
+      rust_state_paths_t storage;
+      std::string json;
+      if (!rust_clients_clear(get_persisted_paths(storage), &json, rust_write_string)) {
+        return false;
       }
+      uuids = nlohmann::json::parse(json).get<std::vector<std::string>>();
       remote_display_topology::instance().set_layout(nlohmann::json {});
     }
-    clear_tls_client_identities();
     // Every launch/resume handler holds this gate from before identity lookup
     // through pending RTSP insertion. Clearing the authority first and then
     // crossing the gate is a non-blocking admission barrier: earlier handlers
@@ -7306,10 +6911,10 @@ launch_session->exact_target_hold.reset();
     {
       auto admission_barrier = acquire_stream_start_lifecycle_lock();
     }
-    for (const auto &client : clients) {
-      (void) rtsp_stream::disconnect_client_sessions(client.uuid);
-      remote_session::notify_monitor_unpair(client.uuid);
-      forget_remote_client(client.uuid);
+    for (const auto &uuid : uuids) {
+      (void) rtsp_stream::disconnect_client_sessions(uuid);
+      remote_session::notify_monitor_unpair(uuid);
+      forget_remote_client(uuid);
     }
 #if defined(_WIN32) || defined(__linux__)
     cleanup_virtual_display_if_idle();
@@ -7353,33 +6958,25 @@ launch_session->exact_target_hold.reset();
       config_overrides = std::move(normalized_overrides);
     }
 
-    bool updated = false;
-    {
-      std::lock_guard<std::mutex> lock(client_mutex);
-      for (auto &named_cert : client_root.named_devices) {
-        if (named_cert.uuid != uuid) {
-          continue;
-        }
-
-        named_cert.name = trimmed_name;
-        named_cert.display_mode = trimmed_display_mode;
-        named_cert.always_use_virtual_display = always_use_virtual_display;
-        named_cert.output_name_override = always_use_virtual_display ? "" : trimmed_output_override;
-        named_cert.virtual_display_mode_override = trimmed_vd_mode;
-        named_cert.virtual_display_layout_override = trimmed_vd_layout;
-        named_cert.prefer_10bit_sdr = prefer_10bit_sdr;
-        if (requested_resolution_only) named_cert.requested_resolution_only = *requested_resolution_only;
-        if (config_overrides) {
-          named_cert.config_overrides = std::move(*config_overrides);
-        }
-        if (hdr_profile.has_value()) {
-          named_cert.hdr_profile = boost::algorithm::trim_copy(*hdr_profile);
-        }
-        updated = true;
-        break;
-      }
+    nlohmann::json patch {
+      {"name", trimmed_name},
+      {"display_mode", trimmed_display_mode},
+      {"always_use_virtual_display", always_use_virtual_display},
+      {"output_name_override", always_use_virtual_display ? "" : trimmed_output_override},
+      {"virtual_display_mode", trimmed_vd_mode},
+      {"virtual_display_layout", trimmed_vd_layout},
+      {"prefer_10bit_sdr", prefer_10bit_sdr},
+    };
+    if (requested_resolution_only) {
+      patch["requested_resolution_only"] = *requested_resolution_only;
     }
-
+    if (config_overrides) {
+      patch["config_overrides"] = *config_overrides;
+    }
+    if (hdr_profile) {
+      patch["hdr_profile"] = boost::algorithm::trim_copy(*hdr_profile);
+    }
+    const bool updated = rust_clients_update(uuid.c_str(), patch.dump().c_str());
     if (updated) {
       save_state();
     }
@@ -7387,26 +6984,8 @@ launch_session->exact_target_hold.reset();
   }
 
   bool set_client_hdr_profile(const std::string &uuid, const std::string &hdr_profile) {
-    if (uuid.empty()) {
-      return false;
-    }
-
-    const auto trimmed_hdr_profile = boost::algorithm::trim_copy(hdr_profile);
-
-    bool updated = false;
-    {
-      std::lock_guard<std::mutex> lock(client_mutex);
-      for (auto &named_cert : client_root.named_devices) {
-        if (named_cert.uuid != uuid) {
-          continue;
-        }
-
-        named_cert.hdr_profile = trimmed_hdr_profile;
-        updated = true;
-        break;
-      }
-    }
-
+    const nlohmann::json patch {{"hdr_profile", boost::algorithm::trim_copy(hdr_profile)}};
+    const bool updated = !uuid.empty() && rust_clients_update(uuid.c_str(), patch.dump().c_str());
     if (updated) {
       save_state();
     }
@@ -7414,8 +6993,6 @@ launch_session->exact_target_hold.reset();
   }
 
   void revoke_paired_client_access(const std::string_view uuid) {
-    // Revocation takes effect even if terminal already owns runtime teardown.
-    forget_tls_client_identities_for_uuid(uuid);
     host_stream_control::activity_guard_t activity;
     if (!activity) return;
     // The caller has already disabled or removed the live pairing record.
@@ -7434,96 +7011,49 @@ launch_session->exact_target_hold.reset();
 #endif
   }
 
+  namespace {
+    // -1 if refused or unknown, else whether it was saved. A failed save never expands authority.
+    int set_client_flag(std::string_view uuid, const char *field, bool value, bool &previous) {
+      rust_state_paths_t storage;
+      const auto paths = get_persisted_paths(storage);
+      std::lock_guard state_lock(statefile::state_mutex());
+      return rust_clients_set(paths, std::string {uuid}.c_str(), field, value, &previous);
+    }
+  }  // namespace
+
   bool set_client_enabled(std::string_view uuid, bool enabled) {
     host_stream_control::activity_guard_t activity;
     if (!activity) return false;
-    bool updated = false;
     bool previously_enabled = false;
-    bool persisted = false;
-    const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-    if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "Refusing to change pairing authorization because durable state is unavailable."sv;
+    const auto result = set_client_flag(uuid, "enabled", enabled, previously_enabled);
+    if (result < 0) {
       return false;
     }
-    if (!fresh_state) {
-      statefile::migrate_recent_state_keys();
-    }
-    {
-      std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-      std::lock_guard<std::mutex> client_lock(client_mutex);
-      for (auto &named_cert : client_root.named_devices) {
-        if (named_cert.uuid == uuid) {
-          previously_enabled = named_cert.enabled;
-          named_cert.enabled = enabled;
-          updated = true;
-          break;
-        }
-      }
-      if (!updated) {
-        return false;
-      }
-
-      persisted = fresh_state || save_state_snapshot_locked(client_root);
-      if (!persisted && enabled && !previously_enabled) {
-        for (auto &named_cert : client_root.named_devices) {
-          if (named_cert.uuid == uuid) {
-            named_cert.enabled = false;
-            break;
-          }
-        }
-      }
-    }
+    const bool persisted = result == 1;
     if (!enabled || (!persisted && !previously_enabled)) {
       revoke_paired_client_access(uuid);
     }
     return persisted;
   }
 
-  namespace {
-    bool set_client_grant(std::string_view uuid, bool named_cert_t::*grant, bool allowed) {
-      const bool fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
-      if (!fresh_state && !authorization_state_ready.load(std::memory_order_acquire)) return false;
-      if (!fresh_state) statefile::migrate_recent_state_keys();
-      std::lock_guard state_lock(statefile::state_mutex());
-      std::lock_guard client_lock(client_mutex);
-      for (auto &client : client_root.named_devices) {
-        if (client.uuid != uuid) continue;
-        const bool previous = client.*grant;
-        client.*grant = allowed;
-        const bool saved = fresh_state || save_state_snapshot_locked(client_root);
-        // A failed grant cannot expand authority. A failed revocation remains
-        // denied in this process and is reported as an unsuccessful save.
-        if (!saved && allowed) client.*grant = previous;
-        return saved;
-      }
-      return false;
-    }
-  }  // namespace
-
   bool set_client_sleep_allowed(std::string_view uuid, bool allowed) {
-    return set_client_grant(uuid, &named_cert_t::allow_sleep, allowed);
+    bool previous = false;
+    return set_client_flag(uuid, "allow_sleep", allowed, previous) == 1;
   }
 
   bool set_client_clipboard_allowed(std::string_view uuid, bool allowed) {
-    return set_client_grant(uuid, &named_cert_t::allow_clipboard, allowed);
+    bool previous = false;
+    return set_client_flag(uuid, "allow_clipboard", allowed, previous) == 1;
   }
 
   bool set_client_windows_allowed(std::string_view uuid, bool allowed) {
-    return set_client_grant(uuid, &named_cert_t::allow_windows, allowed);
+    bool previous = false;
+    return set_client_flag(uuid, "allow_windows", allowed, previous) == 1;
   }
 
   bool set_client_admin_allowed(std::string_view uuid, bool allowed) {
-    return set_client_grant(uuid, &named_cert_t::allow_admin, allowed);
-  }
-
-  std::string get_cert_by_uuid(std::string_view uuid) {
-    std::lock_guard<std::mutex> lock(client_mutex);
-    for (const auto &named_cert : client_root.named_devices) {
-      if (named_cert.uuid == uuid) {
-        return named_cert.cert;
-      }
-    }
-    return {};
+    bool previous = false;
+    return set_client_flag(uuid, "allow_admin", allowed, previous) == 1;
   }
 
   bool disconnect_client(const std::string &uuid) {
@@ -7574,54 +7104,18 @@ launch_session->exact_target_hold.reset();
   bool unpair_client(const std::string_view uuid) {
     host_stream_control::activity_guard_t activity;
     if (!activity) return false;
-    if (!config::sunshine.flags[config::flag::FRESH_STATE] &&
-        !authorization_state_ready.load(std::memory_order_acquire)) {
-      BOOST_LOG(error) << "Refusing to remove pairing state because durable state is unavailable."sv;
-      return false;
-    }
 
-    bool removed = false;
     {
       std::lock_guard layout_lock(display_layout_mutex);
-      std::unique_lock<std::mutex> lock(client_mutex);
-      for (auto it = client_root.named_devices.begin(); it != client_root.named_devices.end();) {
-        if ((*it).uuid == uuid) {
-          it = client_root.named_devices.erase(it);
-          removed = true;
-        } else {
-          ++it;
-        }
+      rust_state_paths_t storage;
+      if (!rust_clients_remove(get_persisted_paths(storage), std::string {uuid}.c_str())) {
+        return false;
       }
-      if (removed) {
-        nlohmann::json layout;
-        try {
-          layout = nlohmann::json::parse(client_root.remote_display_layout_json);
-        } catch (...) {
-          layout = nlohmann::json {};
-        }
-        layout = remote_display_topology::remove_client_from_layout(layout, std::string {uuid});
-        client_root.remote_display_layout_json = layout.dump();
-        std::vector<std::string> certificate_identities;
-        std::vector<pairing_policy::paired_client_record_view_t> records;
-        std::vector<crypto::x509_t> parsed_certificates;
-        cert_chain.clear();
-        if (build_paired_client_records(client_root, certificate_identities, records, &parsed_certificates)) {
-          for (auto &certificate : parsed_certificates) {
-            cert_chain.add(std::move(certificate));
-          }
-        } else {
-          BOOST_LOG(error) << "Pairing state became invalid while rebuilding authorization after unpair; denying all TLS clients.";
-        }
-        lock.unlock();
-        remote_display_topology::instance().set_layout(std::move(layout));
-      }
+      auto layout = remote_display_topology::remove_client_from_layout(get_layout(), std::string {uuid});
+      rust_clients_set_layout(layout.dump().c_str());
+      remote_display_topology::instance().set_layout(std::move(layout));
     }
-
-    if (removed) {
-      revoke_paired_client_access(uuid);
-      const bool persisted = config::sunshine.flags[config::flag::FRESH_STATE] || save_state();
-      return persisted;
-    }
-    return false;
+    revoke_paired_client_access(uuid);
+    return save_state();
   }
 }  // namespace nvhttp

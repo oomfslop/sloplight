@@ -2,7 +2,6 @@
  * @brief Linked NVHTTP dispatch/admission tests with real broadcast controls.
  * TLS and route registration are outside this component test.
  */
-#include "src/http_pairing_policy.h"
 #include "src/nvhttp_dispatch.h"
 #include "src/stream_broadcast_runtime.h"
 
@@ -18,15 +17,10 @@
 
 using namespace std::chrono_literals;
 namespace runtime = stream::broadcast_runtime;
-namespace pairing = nvhttp::pairing_policy;
 
 namespace {
   constexpr std::string_view client_a = "11111111-1111-4111-8111-111111111111";
   constexpr std::string_view client_b = "22222222-2222-4222-8222-222222222222";
-  constexpr std::array<pairing::paired_client_record_view_t, 2> paired_clients {{
-    {client_a, "certificate-a", true},
-    {client_b, "certificate-b", true},
-  }};
 
   // Only socket output and executor scheduling are replaced. The response XML,
   // single-flight lease, pairing decision, shared_t and controls are production.
@@ -114,9 +108,7 @@ namespace {
   };
 
   TEST_F(NvhttpDispatch, PairedBitrateReturnsFromDispatchWhileFinalReleaseOwnsLifecycleMutex) {
-    const auto identity = pairing::resolve_paired_client(paired_clients, "certificate-a");
-    ASSERT_EQ(identity.status, pairing::paired_client_resolution_e::authorized);
-    const std::string uuid {paired_clients[identity.index].uuid};
+    const std::string uuid {client_a};
     auto owner = broadcast.ref();
     ASSERT_TRUE(owner);
     transport.pause = true;
@@ -184,9 +176,7 @@ namespace {
   }
 
   TEST_F(NvhttpDispatch, DelayedPairedBitrateHandlerCannotRestartAfterTeardownCompletes) {
-    const auto identity = pairing::resolve_paired_client(paired_clients, "certificate-a");
-    ASSERT_EQ(identity.status, pairing::paired_client_resolution_e::authorized);
-    const std::string uuid {paired_clients[identity.index].uuid};
+    const std::string uuid {client_a};
     auto owner = broadcast.ref();
     ASSERT_TRUE(owner);
 
@@ -226,9 +216,7 @@ namespace {
   }
 
   TEST_F(NvhttpDispatch, PairedClientFilteringAndPolicyRejectionSurviveDispatch) {
-    const auto identity = pairing::resolve_paired_client(paired_clients, "certificate-a");
-    ASSERT_EQ(identity.status, pairing::paired_client_resolution_e::authorized);
-    const std::string uuid {paired_clients[identity.index].uuid};
+    const std::string uuid {client_a};
     auto owner = broadcast.ref();
     ASSERT_TRUE(owner);
     int bitrate_a = 1000, requested_a = 1000, bitrate_b = 2000, requested_b = 2000;

@@ -92,35 +92,27 @@ fixture = r'''#include <cassert>
 #include <string>
 #include <string_view>
 #include "src/platform/windows/display_restore_policy.h"
-#include "src/state_storage_policy.h"
+#include <boost/property_tree/json_parser.hpp>
+#include <filesystem>
+#include <fstream>
 using namespace std::literals;
 namespace fs = std::filesystem;
 namespace pt = boost::property_tree;
-namespace policy = statefile::policy;
 std::string state_path;
 int writes = 0;
 void migrate_recent_state_keys() {}
 const std::string &vibeshine_state_path() { return state_path; }
 std::mutex &state_mutex() { static std::mutex m; return m; }
-policy::load_result_e load_tree_for_update(const fs::path &path, pt::ptree &tree) {
-  if (!fs::exists(path)) return policy::load_result_e::missing;
-  pt::read_json(path.string(), tree);
-  return policy::load_result_e::loaded;
+bool load_json_for_update(const std::string &path, pt::ptree &tree) {
+  if (fs::exists(path)) pt::read_json(path, tree);
+  return true;
 }
 pt::ptree &ensure_root(pt::ptree &tree) {
   if (!tree.get_child_optional("root")) tree.add_child("root", pt::ptree{});
   return tree.get_child("root");
 }
-policy::read_result_t read_file(const std::string &path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return {policy::read_status_e::missing, {}};
-  return {policy::read_status_e::loaded, std::string(std::istreambuf_iterator<char>(in), {})};
-}
-void write_tree(const fs::path &path, const pt::ptree &tree) {
-  policy::write_json_atomic(path.string(), tree,
-    [](const std::string &target, const std::string &contents) {
-      std::ofstream out(target, std::ios::binary); out << contents; return out.good();
-    }, read_file);
+void write_json_atomic(const std::string &path, const pt::ptree &tree) {
+  pt::write_json(path, tree);
   ++writes;
 }
 #define BOOST_LOG(level) std::cerr

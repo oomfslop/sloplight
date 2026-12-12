@@ -71,6 +71,38 @@ extern "C" {
   void rust_http_watch(const rust_http_request_t *request, std::uint64_t timeout_ms, void *context, rust_http_done_t ended);
   // Answers 500 if nothing was written
   void rust_http_free(rust_http_request_t *request);
+
+  struct rust_state_paths_t {
+    const char *sunshine;
+    const char *vibeshine;
+    const char *credentials;
+  };
+
+  // Callers hold statefile::state_mutex() around rust_state_* calls and rust_clients_load, _save, _add and _set.
+  // Returns statefile::json_load_result_e and passes the JSON, an empty object unless loaded.
+  int rust_state_load(const rust_state_paths_t *paths, const char *path, bool for_update, void *context, rust_write_bytes_t write);
+  const char *rust_state_write(const rust_state_paths_t *paths, const char *path, const char *json);
+  bool rust_state_recover_credentials(const rust_state_paths_t *paths);
+  void rust_state_migrate_recent_keys(const rust_state_paths_t *paths);
+  bool rust_state_check_primary(const char *json);
+
+  // Null paths mean FRESH_STATE: nothing is persisted. Clients are JSON records.
+  // 0 if the state is unavailable, 1 if loaded, 2 if a new profile got a new host identity
+  int rust_clients_load(const rust_state_paths_t *paths, bool credentials_created, void *unique_id, void *layout, rust_write_bytes_t write);
+  bool rust_clients_save(const rust_state_paths_t *paths);
+  bool rust_clients_add(const rust_state_paths_t *paths, const char *name, const char *cert);
+  // -1 if refused or unknown, else whether it was saved
+  int rust_clients_set(const rust_state_paths_t *paths, const char *uuid, const char *field, bool value, bool *previous);
+  bool rust_clients_update(const char *uuid, const char *patch);
+  bool rust_clients_remove(const rust_state_paths_t *paths, const char *uuid);
+  // Passes the removed UUIDs
+  bool rust_clients_clear(const rust_state_paths_t *paths, void *context, rust_write_bytes_t write);
+  void rust_clients_list(void *context, rust_write_bytes_t write);
+  void rust_clients_get_layout(void *context, rust_write_bytes_t write);
+  void rust_clients_set_layout(const char *layout);
+  // grant identifies the authorization until the client is disabled or unpaired
+  const char *rust_clients_authenticate(const std::uint8_t *der, std::size_t length, std::uint64_t *grant);
+  bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {

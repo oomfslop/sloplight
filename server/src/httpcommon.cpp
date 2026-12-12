@@ -241,7 +241,7 @@ namespace http {
     }
     // Credential inspection precedes nvhttp pairing-state startup. Restore its
     // snapshot here, before malformed state could abort startup or enable setup.
-    if (!clean_slate && !statefile::recover_credentials(config::sunshine.credentials_file)) {
+    if (!clean_slate && !statefile::recover_credentials()) {
       BOOST_LOG(error) << "Credential state and its recovery copy are unavailable; refusing credential setup.";
       return -1;
     }
