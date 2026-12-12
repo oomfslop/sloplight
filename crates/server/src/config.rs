@@ -759,6 +759,7 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
     }
     let dummy_plug_hdr10 = r.bool("dd_wa_dummy_plug_hdr10", false);
 
+    let vt_software = r.take_nonempty("vt_software").unwrap_or_default();
     let video = json!({
         "qp": r.int("qp").unwrap_or(28),
         "hevc_mode": r.int_between("hevc_mode", 0..=3).unwrap_or(0),
@@ -824,9 +825,8 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
                 "cavlc" | "vlc" => 2,
                 _ => -1,
             }),
-            "vt_allow_sw": r.take_nonempty("vt_software").map_or(0, |value| i32::from(value == "allowed" || value == "forced")),
-            // vt_software was read once for both, so forcing was never applied
-            "vt_require_sw": 0,
+            "vt_allow_sw": i32::from(vt_software == "allowed" || vt_software == "forced"),
+            "vt_require_sw": i32::from(vt_software == "forced"),
             "vt_realtime": r.take_nonempty("vt_realtime").map_or(1, |value| i32::from(!matches!(value.as_str(), "disabled" | "off" | "0"))),
         },
         "vaapi": {"strict_rc_buffer": r.bool("vaapi_strict_rc_buffer", false)},
