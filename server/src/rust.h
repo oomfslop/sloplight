@@ -17,6 +17,7 @@ extern "C" {
   };
 
   void rust_set_logger(void (*write)(int severity, const char *message, std::size_t length));
+  void rust_set_log_level(int min_log_level);
   void *rust_publish_service(const char *name, const char *host_name, std::uint16_t port);
   void *rust_map_ports(const rust_port_mapping_t *mappings, std::size_t count, bool open_ipv6);
   void rust_stop_service(void *service);
@@ -206,8 +207,6 @@ extern "C" {
     request_idr,
     invalidate_ref_frames,  ///< first, last
     loss,  ///< first: the frames lost
-    ping,  ///< data: the payload
-    fec_status,  ///< data: the payload
     input,  ///< data: the decrypted input packet
     ended,  ///< the stopped session left the control stream
     shutdown,  ///< the control stream ended with the session still on it
@@ -228,6 +227,24 @@ extern "C" {
     void (*event)(void *context, void *session, const rust_stream_event_t *event);
   };
 
+  struct rust_stream_video_config_t {
+    int packet_size;
+    int min_required_fec_packets;
+    int framerate;
+    bool pyrowave;
+    int fec_percentage;
+    int pyrowave_critical_fec_percentage;
+    int max_batch_size_kb;
+    bool pacing_batch_demand_limit;
+    bool adaptive_pacing;
+    std::uint64_t pyrowave_peer_link_bps;
+    std::uint64_t pyrowave_peer_pace_bps;
+    // Called on the video broadcast thread: the speed of the wired link the video goes out on, or 0
+    std::uint64_t (*route)(void *session, std::uint64_t *interface_id, void *context, rust_write_bytes_t write_alias);
+    // Writes a record to the DRM timing trace, null for none
+    void (*trace)(const char *record, std::size_t length);
+  };
+
   struct rust_stream_session_config_t {
     const std::uint8_t *key;  ///< 16 bytes
     const std::uint8_t *iv;  ///< 16 bytes
@@ -240,6 +257,40 @@ extern "C" {
     std::uint32_t audio_packet_duration;
     std::uint32_t ping_timeout_ms;
     std::uint32_t peer_timeout_ms;
+    rust_stream_video_config_t video;
+  };
+
+  struct rust_video_replacement_t {
+    rust_str_t old;
+    rust_str_t replacement;
+  };
+
+  // Times are steady_clock nanoseconds since its epoch, 0 for none
+  struct rust_video_frame_t {
+    const std::uint8_t *data;
+    std::size_t length;
+    const rust_video_replacement_t *replacements;  ///< applied to IDR frames
+    std::size_t replacement_count;
+    std::int64_t index;
+    bool idr;
+    bool after_ref_frame_invalidation;
+    int bitrate_kbps;
+    std::size_t pyrowave_critical_bytes;
+    int pyrowave_detail_fec_percentage;
+    std::size_t pyrowave_frame_wire_budget;
+    std::int64_t now;
+    std::int64_t epoch;  ///< RTP timestamp 0
+    std::int64_t enqueued;
+    std::int64_t captured;
+    std::int64_t processed;
+  };
+
+  struct rust_stream_video_stats_t {
+    std::uint64_t frames_sent;
+    std::uint64_t packets_sent;
+    std::uint64_t bytes_sent;
+    std::uint32_t encode_latency_us10;
+    std::int64_t last_frame_index;
   };
 
   // Binds the control, video and audio ports; null on failure
@@ -258,6 +309,9 @@ extern "C" {
   bool rust_stream_wait_ping(const rust_stream_session_t *session, bool video, std::uint32_t timeout_ms, void *context, rust_write_bytes_t write_address, std::uint16_t *port);
   bool rust_stream_control_send(const rust_stream_session_t *session, const std::uint8_t *plaintext, std::size_t length, bool haptics);
   std::uint32_t rust_stream_control_rtt(const rust_stream_session_t *session);
+  // Packetizes, protects, encrypts and paces the frame out; data is borrowed for the call only
+  void rust_stream_send_video(const rust_stream_session_t *session, const rust_video_frame_t *frame);
+  void rust_stream_video_stats(const rust_stream_session_t *session, rust_stream_video_stats_t *stats);
   bool rust_stream_send_audio(const rust_stream_session_t *session, const std::uint8_t *data, std::size_t length);
 }
 

@@ -24,16 +24,6 @@ namespace pyrowave::policy {
   /// Codec budget leaving enough space for compatibility packet length prefixes.
   std::size_t max_bitstream_bytes(int packetsize, bool length_prefixed, bool critical_fec = false);
 
-  /// Packets per pacing quantum, using the routed link speed or stream bitrate.
-  /// A client-calibrated pace replaces the default 80% link headroom; neither
-  /// paces below the stream's own demand or above the link.
-  std::size_t pacing_packets_per_ms(
-    std::uint64_t link_bps, int bitrate_kbps,
-    std::size_t payload_bytes, std::size_t wire_bytes,
-    std::size_t frame_bytes = 0, int framerate = 0,
-    std::uint64_t calibrated_pace_bps = 0
-  );
-
   enum class framing_e {
     records,  ///< Concatenated PyroWave records with padding records aligned to RTP shards.
     length_prefixed,  ///< `[u32 count] { [u32 size] [packet] }`, for the azafrob/dimizago clients.
@@ -144,57 +134,13 @@ namespace pyrowave::policy {
   };
 
   /**
-   * @brief Which shards of a record-framed frame start with a record.
-   *
-   * Shard 0 holds the frame from its first byte (after the frame header) and so starts
-   * with the sequence header; shard s > 0 starts at frame byte s * shard_payload -
-   * FRAME_HEADER_BYTES. A record here is a sequence header, block or padding record.
-   * @return One entry per shard, or empty when the frame cannot be walked.
-   */
-  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload);
-
-  /**
    * @brief Parse a record-framed frame the way a receiver does.
    * @param shard_payload Shard size used for the alignment statistics; 0 skips them.
    */
   record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload);
 
-  /// One FEC block of a PyroWave frame.
-  struct fec_block_t {
-    std::size_t data_shards;
-    int fec_percentage;
-  };
-
-  /// stream.cpp sends a frame in at most this many FEC blocks (2 bits in the header).
-  constexpr std::size_t MAX_FEC_BLOCKS = 4;
-  /// Data shards one FEC block can index (10 bits in the header).
-  constexpr std::size_t MAX_FEC_BLOCK_SHARDS = 1023;
-  /// Data plus parity shards one Reed-Solomon block (GF(2^8)) can hold.
-  constexpr std::size_t MAX_REED_SOLOMON_SHARDS = 255;
   /// Stop buying detail protection once parity costs half the protected data.
   constexpr int MAX_DETAIL_FEC_PERCENTAGE = 50;
-
-  /**
-   * @brief Split a PyroWave frame into FEC blocks.
-   *
-   * By default, only the frame's first `critical_shards` (the sequence header and the coarsest
-   * wavelet level) get parity, as block 0 at `critical_fec_percentage` with at least
-   * `min_parity_shards` parity shards. Losing any of them costs the whole frame,
-   * while a lost finer record only blurs its area. The rest is split evenly into up
-   * to three blocks without FEC. Parity is skipped when the percentage is 0, there is
-   * nothing critical, or block 0 would exceed a Reed-Solomon block; the frame is then
-   * split as before, into up to four blocks without FEC. Optional detail protection
-   * spends at most `extra_parity_budget` additional shards. Large frames receive
-   * partial coverage within the same four blocks.
-   *
-   * Blocks are listed in order and their shards add up to `total_shards`. A frame
-   * too large for the blocks gets blocks over MAX_FEC_BLOCK_SHARDS, which the caller
-   * reports; the encoder's frame budget keeps that from happening.
-   */
-  std::vector<fec_block_t> plan_fec_blocks(std::size_t total_shards, std::size_t critical_shards, int critical_fec_percentage, std::size_t min_parity_shards, int detail_fec_percentage = 0, std::size_t extra_parity_budget = 0);
-
-  /// Parity shards stream.cpp's FEC encoder adds to a block of `data_shards`.
-  std::size_t parity_shards(std::size_t data_shards, int fec_percentage, std::size_t min_parity_shards);
 
   struct detail_fec_t {
     int percentage = 0;
@@ -220,9 +166,6 @@ namespace pyrowave::policy {
     double interval = 0.0;
     double stable_seconds = 0.0;
   };
-
-  /// RTP extension, Ethernet framing, IPv6, UDP, and AES-GCM prefix.
-  constexpr std::size_t MAX_PACKET_WIRE_OVERHEAD_BYTES = 16 + 38 + 40 + 8 + 32;
 
   struct wire_budget_t {
     int packetsize;

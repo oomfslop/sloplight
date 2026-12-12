@@ -368,6 +368,7 @@ int main(int argc, char *argv[]) {
   }
 
   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
+  rust_set_log_level(config::sunshine.min_log_level);
   if (!log_deinit_guard) {
     BOOST_LOG(error) << "Logging failed to initialize"sv;
   }

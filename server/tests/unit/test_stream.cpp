@@ -8,8 +8,6 @@
 #include "src/haptics_gain.h"
 #include "src/send_result_observation.h"
 #include "src/stream_protocol.h"
-#include "src/video_pacing_policy.h"
-#include "src/video_send.h"
 
 namespace {
   using haptics_packet_t = std::array<std::uint8_t, 960>;
@@ -357,161 +355,6 @@ TEST(DeferredStreamStartPolicy, ReadyWorkRunsWhileHoldingTheLifecycleGate) {
   EXPECT_FALSE(lifecycle_gate.locked);
 }
 
-TEST(VideoSendBatchTests, OrdinaryVideoPacesByBitrateAndFecExpandedFrameDemand) {
-  constexpr std::size_t payload_bytes = 1376;
-  constexpr std::size_t wire_bytes = 1474;
-  constexpr std::size_t block_size = 1408;
-  constexpr std::size_t prefix_size = 32;
-  constexpr std::size_t datagram_bytes = block_size + prefix_size;
-  constexpr std::size_t max_batch = 64 * 1024;
-
-  // A small frame follows encoder bitrate; an FEC-expanded keyframe retains
-  // enough allowance to carry its actual packets at 120 FPS.
-  const auto small_frame = stream::pacing::packets_per_ms(0, 200000, payload_bytes, wire_bytes, 5, 120, 0);
-  const auto keyframe_packets = stream::pacing::fec_expanded_packets(161, 20, 2);
-  EXPECT_EQ(keyframe_packets, 194u);
-  EXPECT_EQ(stream::pacing::fec_expanded_packets(3, 20, 4), 7u);
-  const auto keyframe_with_fec = stream::pacing::packets_per_ms(0, 170000, payload_bytes, wire_bytes, keyframe_packets, 120, 0);
-  EXPECT_EQ(small_frame, 19u);
-  EXPECT_EQ(keyframe_with_fec, 24u);
-  EXPECT_GT(keyframe_with_fec, small_frame);
-
-  // Negative control: the former 80%-of-1-Gbps quantum ignores video bitrate.
-  const auto legacy_fixed_quantum = std::size_t(1000000000ULL * 80 / 100 / 1000 / block_size / 8);
-  EXPECT_EQ(legacy_fixed_quantum, 71u);
-  EXPECT_LT(keyframe_with_fec, legacy_fixed_quantum);
-
-  const auto batch_budget = stream::pacing::max_batch_bytes(max_batch, keyframe_with_fec, datagram_bytes);
-  EXPECT_EQ(batch_budget, 24u * datagram_bytes);
-  EXPECT_LT(batch_budget, max_batch);
-  const auto batch_packets = stream::video_send_batch_size(block_size, prefix_size, batch_budget);
-  EXPECT_EQ(batch_packets, 24u);
-  EXPECT_LE(batch_packets * datagram_bytes, batch_budget);
-
-  // The existing 16-KiB setting remains the tighter cap when configured.
-  const auto configured_budget = stream::pacing::max_batch_bytes(16 * 1024, keyframe_with_fec, datagram_bytes);
-  EXPECT_EQ(configured_budget, 16 * 1024);
-  EXPECT_EQ(stream::video_send_batch_size(block_size, prefix_size, configured_budget), 11u);
-
-  // A high encoder bitrate remains the dominant demand for a small frame.
-  EXPECT_EQ(stream::pacing::packets_per_ms(0, 800000, payload_bytes, wire_bytes, 5, 120, 0), 73u);
-}
-
-TEST(VideoSendBatchTests, EncryptedDefaultPacketsStayWithinWindowsBufferingLimit) {
-  // packetSize=1392 plus the 16-byte RTP allowance, then a 32-byte GCM prefix.
-  // The old calculation selected 46 packets: 66,240 bytes instead of <=65,536.
-  EXPECT_EQ(stream::video_send_batch_size(1408, 0, 65536), 46u);
-  const auto encrypted_count = stream::video_send_batch_size(1408, 32, 65536);
-  EXPECT_EQ(encrypted_count, 45u);
-  EXPECT_LE(encrypted_count * (1408 + 32), 65536u);
-}
-
-TEST(VideoSendBatchTests, HonorsConfiguredByteBudgetAndSegmentationLimit) {
-  EXPECT_EQ(stream::video_send_batch_size(1408, 32, 16 * 1024), 11u);
-  EXPECT_EQ(stream::video_send_batch_size(1408, 32, 128 * 1024), 45u);
-  EXPECT_EQ(stream::video_send_batch_size(64, 32, 65536), 64u);
-  EXPECT_EQ(stream::video_send_batch_size(1408, 32, 0), 1u);
-  EXPECT_EQ(stream::video_send_batch_size(1408, 32, 1000), 1u);
-}
-
-TEST(VideoSendBatchTests, EncryptionPrefixNeverPushesABatchPastTheByteLimit) {
-  for (std::size_t block_size = 64; block_size <= 9000; ++block_size) {
-    for (const std::size_t prefix_size : {0u, 32u}) {
-      for (const std::size_t budget : {16u * 1024, 64u * 1024}) {
-        const auto count = stream::video_send_batch_size(block_size, prefix_size, budget);
-        ASSERT_LE(count * (block_size + prefix_size), budget);
-        ASSERT_GE(count, 1u);
-        ASSERT_LE(count, 64u);
-      }
-    }
-  }
-}
-
-TEST(VideoSendBatchTests, SuccessfulBatchDoesNotSendDuplicatePackets) {
-  bool allow_fallback = true;
-  unsigned individual_calls = 0;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [] { return true; },
-    [&](std::size_t) { ++individual_calls; return true; },
-    [] { return false; });
-  EXPECT_TRUE(result.sent);
-  EXPECT_FALSE(result.used_fallback);
-  EXPECT_EQ(result.packets_accepted, 46u);
-  EXPECT_EQ(individual_calls, 0u);
-}
-
-TEST(VideoSendBatchTests, ExhaustedSocketPressureDoesNotFanOutIntoIndividualSends) {
-  bool allow_fallback = true;
-  unsigned individual_calls = 0;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [&] { allow_fallback = false; return false; },
-    [&](std::size_t) { ++individual_calls; return true; },
-    [] { return false; });
-  EXPECT_FALSE(result.sent);
-  EXPECT_FALSE(result.cancelled);
-  EXPECT_FALSE(result.used_fallback);
-  EXPECT_EQ(result.packets_accepted, 0u);
-  EXPECT_EQ(individual_calls, 0u);
-}
-
-TEST(VideoSendBatchTests, UnsupportedBatchingDeliversEveryPacketInOrder) {
-  bool allow_fallback = true;
-  std::vector<std::size_t> accepted;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [] { return false; },
-    [&](std::size_t i) { accepted.push_back(i); return true; },
-    [] { return false; });
-  EXPECT_TRUE(result.sent);
-  EXPECT_TRUE(result.used_fallback);
-  EXPECT_EQ(result.packets_accepted, 46u);
-  ASSERT_EQ(accepted.size(), 46u);
-  for (std::size_t i = 0; i < accepted.size(); ++i) {
-    EXPECT_EQ(accepted[i], i);
-  }
-}
-
-TEST(VideoSendBatchTests, FailedFallbackPacketStopsTheFrameInsteadOfLeavingTwelveHoles) {
-  bool allow_fallback = true;
-  std::vector<std::size_t> attempted;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [] { return false; },
-    [&](std::size_t i) { attempted.push_back(i); return i < 34; },
-    [] { return false; });
-  // The old loop attempted all 46, ignored 12 failures and counted a sent frame.
-  EXPECT_FALSE(result.sent);
-  EXPECT_FALSE(result.cancelled);
-  EXPECT_TRUE(result.used_fallback);
-  EXPECT_EQ(result.packets_accepted, 34u);
-  ASSERT_EQ(attempted.size(), 35u);
-  EXPECT_EQ(attempted.back(), 34u);
-}
-
-TEST(VideoSendBatchTests, ShutdownStopsFallbackWithoutStartingAnotherPacket) {
-  bool allow_fallback = true;
-  unsigned individual_calls = 0;
-  bool cancelled = false;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [] { return false; },
-    [&](std::size_t) { cancelled = ++individual_calls == 3; return true; },
-    [&] { return cancelled; });
-  EXPECT_FALSE(result.sent);
-  EXPECT_TRUE(result.cancelled);
-  EXPECT_EQ(result.packets_accepted, 3u);
-  EXPECT_EQ(individual_calls, 3u);
-}
-
-TEST(VideoSendBatchTests, ShutdownBeforeBatchSkipsSocketCalls) {
-  bool allow_fallback = true;
-  unsigned send_calls = 0;
-  const auto result = stream::send_video_batch(46, allow_fallback,
-    [&] { ++send_calls; return true; },
-    [&](std::size_t) { ++send_calls; return true; },
-    [] { return true; });
-  EXPECT_FALSE(result.sent);
-  EXPECT_TRUE(result.cancelled);
-  EXPECT_EQ(send_calls, 0u);
-}
-
 TEST(VideoFormatNameTests, CanonicalCodecNameNormalizesKnownAliases) {
   EXPECT_EQ(stream::canonical_codec_name("h264"), "H.264");
   EXPECT_EQ(stream::canonical_codec_name("H.264"), "H.264");
@@ -523,30 +366,6 @@ TEST(VideoFormatNameTests, CanonicalCodecNameNormalizesKnownAliases) {
 TEST(VideoFormatNameTests, CanonicalCodecNamePreservesUnknownValues) {
   EXPECT_EQ(stream::canonical_codec_name("vp9"), "vp9");
   EXPECT_TRUE(stream::canonical_codec_name({}).empty());
-}
-
-TEST(ConcatAndInsertTests, ConcatNoInsertionTest) {
-  char b1[] = {'a', 'b'};
-  char b2[] = {'c', 'd', 'e'};
-  auto res = stream::concat_and_insert(0, 2, std::string_view {b1, sizeof(b1)}, std::string_view {b2, sizeof(b2)});
-  auto expected = std::vector<uint8_t> {'a', 'b', 'c', 'd', 'e'};
-  ASSERT_EQ(res, expected);
-}
-
-TEST(ConcatAndInsertTests, ConcatLargeStrideTest) {
-  char b1[] = {'a', 'b'};
-  char b2[] = {'c', 'd', 'e'};
-  auto res = stream::concat_and_insert(1, sizeof(b1) + sizeof(b2) + 1, std::string_view {b1, sizeof(b1)}, std::string_view {b2, sizeof(b2)});
-  auto expected = std::vector<uint8_t> {0, 'a', 'b', 'c', 'd', 'e'};
-  ASSERT_EQ(res, expected);
-}
-
-TEST(ConcatAndInsertTests, ConcatSmallStrideTest) {
-  char b1[] = {'a', 'b'};
-  char b2[] = {'c', 'd', 'e'};
-  auto res = stream::concat_and_insert(1, 1, std::string_view {b1, sizeof(b1)}, std::string_view {b2, sizeof(b2)});
-  auto expected = std::vector<uint8_t> {0, 'a', 0, 'b', 0, 'c', 0, 'd', 0, 'e'};
-  ASSERT_EQ(res, expected);
 }
 
 TEST(SendResultObservation, ReportsSuccessfulSendReturnAfterSendCompletes) {

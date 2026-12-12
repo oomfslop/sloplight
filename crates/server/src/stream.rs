@@ -19,6 +19,11 @@ use tokio::sync::Notify;
 
 use crate::http::RawStr;
 
+mod video;
+
+use video::{Pacer, RawVideoConfig, Sender, Video, VideoStats};
+pub use video::{RawFrame, RawVideoStats};
+
 const VIDEO: usize = 0;
 const AUDIO: usize = 1;
 
@@ -36,6 +41,7 @@ const FRAME_FEC_STATUS: u16 = 0x5502;
 
 const ML_FF_SESSION_ID_V1: c_int = 0x02;
 const SS_ENC_CONTROL_V2: u32 = 0x01;
+const SS_ENC_VIDEO: u32 = 0x02;
 const SS_ENC_AUDIO: u32 = 0x04;
 const HAPTICS_CHANNEL: u8 = 0x08;
 
@@ -78,8 +84,6 @@ enum EventKind {
     RequestIdr,
     InvalidateRefFrames,
     Loss,
-    Ping,
-    FecStatus,
     Input,
     Ended,
     Shutdown,
@@ -117,6 +121,7 @@ pub struct RawSessionConfig {
     audio_packet_duration: u32,
     ping_timeout_ms: u32,
     peer_timeout_ms: u32,
+    video: RawVideoConfig,
 }
 
 pub struct Stream {
@@ -127,6 +132,8 @@ pub struct Stream {
     leftover_peers: Mutex<Vec<usize>>,
     received: [AtomicU64; 2],
     stop_receiving: Notify,
+    stopping: AtomicBool,
+    sender: Mutex<Sender>,
 }
 
 // The ENet host is only used by the control thread, and dropped after it ended
@@ -162,12 +169,16 @@ pub struct Session {
     pinged: Condvar,
     control: Mutex<Control>,
     audio: Mutex<Audio>,
+    video_config: RawVideoConfig,
+    video: Mutex<Video>,
+    pacer: Mutex<Option<Pacer>>,
+    video_stats: VideoStats,
 }
 
 unsafe impl Send for Session {}
 unsafe impl Sync for Session {}
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Addresses {
     peers: [Option<SocketAddr>; 2],
     local: Option<IpAddr>,
@@ -297,6 +308,8 @@ pub fn bind(
         leftover_peers: Mutex::default(),
         received: Default::default(),
         stop_receiving: Notify::new(),
+        stopping: AtomicBool::new(false),
+        sender: Mutex::new(Sender::new()),
     }))
 }
 
@@ -367,6 +380,12 @@ impl Stream {
                     rs
                 },
             }),
+            video_config: config.video,
+            video: Mutex::new(Video::new(
+                (config.encryption_flags & SS_ENC_VIDEO != 0).then(|| Aes128Gcm::new(&key.into())),
+            )),
+            pacer: Mutex::new(config.video.adaptive_pacing.then(Pacer::new)),
+            video_stats: VideoStats::default(),
         });
         debug!(
             "Expecting incoming session connections from {}",
@@ -384,6 +403,7 @@ impl Stream {
     }
 
     pub fn stop_receiving(&self) {
+        self.stopping.store(true, Ordering::Release);
         self.stop_receiving.notify_one();
     }
 
@@ -470,6 +490,9 @@ impl Stream {
                 if timed_out {
                     callbacks.emit(session, EventKind::Disconnected, 0, 0, &[]);
                 }
+                if !session.control.lock().unwrap().peer.is_null() {
+                    session.tick_pacing(now);
+                }
                 let stop = session.stop.load(Ordering::Acquire);
                 if stop != 0 {
                     self.remove_session(session);
@@ -514,6 +537,7 @@ impl Stream {
             if !peer.is_null() {
                 send_termination(session, peer);
             }
+            session.request_stop(false);
             callbacks.emit(session, EventKind::Shutdown, 0, 0, &[]);
         }
         unsafe { enet_host_flush(self.host) };
@@ -871,9 +895,9 @@ impl Session {
         match packet_type {
             PERIODIC_PING => {
                 trace!("type [IDX_PERIODIC_PING]");
-                callbacks.emit(self, EventKind::Ping, 0, 0, payload);
+                self.observe_ping(payload);
             }
-            FRAME_FEC_STATUS => callbacks.emit(self, EventKind::FecStatus, 0, 0, payload),
+            FRAME_FEC_STATUS => self.observe_fec_status(payload),
             START_A => debug!("type [IDX_START_A]"),
             START_B => debug!("type [IDX_START_B]"),
             TERMINATION | LEGACY_TERMINATION => {
@@ -1073,65 +1097,109 @@ impl Session {
 struct ControlBuffer([u8; 64]);
 
 #[cfg(unix)]
-fn write_source(control: &mut ControlBuffer, source: IpAddr) -> usize {
+fn push_control<T>(
+    control: &mut ControlBuffer,
+    offset: usize,
+    level: c_int,
+    kind: c_int,
+    data: T,
+) -> usize {
     unsafe {
-        let mut msg: libc::msghdr = mem::zeroed();
-        msg.msg_control = control.0.as_mut_ptr().cast();
-        msg.msg_controllen = control.0.len() as _;
-        let cmsg = libc::CMSG_FIRSTHDR(&msg);
-        match source {
-            IpAddr::V4(ip) => {
-                let mut info: libc::in_pktinfo = mem::zeroed();
-                info.ipi_spec_dst.s_addr = u32::from_ne_bytes(ip.octets());
-                (*cmsg).cmsg_level = libc::IPPROTO_IP;
-                (*cmsg).cmsg_type = libc::IP_PKTINFO;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of_val(&info) as _) as _;
-                ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast(), info);
-                libc::CMSG_SPACE(mem::size_of_val(&info) as _) as usize
-            }
-            IpAddr::V6(ip) => {
-                let mut info: libc::in6_pktinfo = mem::zeroed();
-                info.ipi6_addr.s6_addr = ip.octets();
-                (*cmsg).cmsg_level = libc::IPPROTO_IPV6;
-                (*cmsg).cmsg_type = libc::IPV6_PKTINFO;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of_val(&info) as _) as _;
-                ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast(), info);
-                libc::CMSG_SPACE(mem::size_of_val(&info) as _) as usize
-            }
-        }
+        let cmsg = control.0.as_mut_ptr().add(offset).cast::<libc::cmsghdr>();
+        let mut header: libc::cmsghdr = mem::zeroed();
+        header.cmsg_len = libc::CMSG_LEN(mem::size_of::<T>() as _) as _;
+        header.cmsg_level = level;
+        header.cmsg_type = kind;
+        ptr::write_unaligned(cmsg, header);
+        ptr::write_unaligned(libc::CMSG_DATA(cmsg).cast(), data);
+        offset + libc::CMSG_SPACE(mem::size_of::<T>() as _) as usize
     }
 }
 
 #[cfg(windows)]
-fn write_source(control: &mut ControlBuffer, source: IpAddr) -> usize {
-    use windows::Win32::Networking::WinSock::{
-        CMSGHDR, IN_PKTINFO, IN6_PKTINFO, IP_PKTINFO, IPPROTO_IP, IPPROTO_IPV6, IPV6_PKTINFO,
-    };
+fn push_control<T>(
+    control: &mut ControlBuffer,
+    offset: usize,
+    level: i32,
+    kind: i32,
+    data: T,
+) -> usize {
+    use windows::Win32::Networking::WinSock::CMSGHDR;
     let header = mem::size_of::<CMSGHDR>().next_multiple_of(mem::align_of::<usize>());
-    let (level, kind, length) = unsafe {
-        let data = control.0.as_mut_ptr().add(header);
-        match source {
-            IpAddr::V4(ip) => {
-                let mut info: IN_PKTINFO = mem::zeroed();
-                info.ipi_addr.S_un.S_addr = u32::from_ne_bytes(ip.octets());
-                ptr::write_unaligned(data.cast(), info);
-                (IPPROTO_IP.0, IP_PKTINFO, mem::size_of_val(&info))
-            }
-            IpAddr::V6(ip) => {
-                let mut info: IN6_PKTINFO = mem::zeroed();
-                info.ipi6_addr.u.Byte = ip.octets();
-                ptr::write_unaligned(data.cast(), info);
-                (IPPROTO_IPV6.0, IPV6_PKTINFO, mem::size_of_val(&info))
-            }
-        }
-    };
     let cmsg = CMSGHDR {
-        cmsg_len: header + length,
+        cmsg_len: header + mem::size_of::<T>(),
         cmsg_level: level,
         cmsg_type: kind,
     };
-    unsafe { ptr::write_unaligned(control.0.as_mut_ptr().cast(), cmsg) };
-    header + length.next_multiple_of(mem::align_of::<usize>())
+    unsafe {
+        let start = control.0.as_mut_ptr().add(offset);
+        ptr::write_unaligned(start.cast(), cmsg);
+        ptr::write_unaligned(start.add(header).cast(), data);
+    }
+    offset + header + mem::size_of::<T>().next_multiple_of(mem::align_of::<usize>())
+}
+
+#[cfg(unix)]
+fn write_control(
+    control: &mut ControlBuffer,
+    source: Option<IpAddr>,
+    segment: Option<u16>,
+) -> usize {
+    let length = match source {
+        Some(IpAddr::V4(ip)) => {
+            let mut info: libc::in_pktinfo = unsafe { mem::zeroed() };
+            info.ipi_spec_dst.s_addr = u32::from_ne_bytes(ip.octets());
+            push_control(control, 0, libc::IPPROTO_IP, libc::IP_PKTINFO, info)
+        }
+        Some(IpAddr::V6(ip)) => {
+            let mut info: libc::in6_pktinfo = unsafe { mem::zeroed() };
+            info.ipi6_addr.s6_addr = ip.octets();
+            push_control(control, 0, libc::IPPROTO_IPV6, libc::IPV6_PKTINFO, info)
+        }
+        None => 0,
+    };
+    #[cfg(target_os = "linux")]
+    if let Some(size) = segment {
+        return push_control(control, length, libc::SOL_UDP, libc::UDP_SEGMENT, size);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = segment;
+    length
+}
+
+#[cfg(windows)]
+fn write_control(
+    control: &mut ControlBuffer,
+    source: Option<IpAddr>,
+    segment: Option<u16>,
+) -> usize {
+    use windows::Win32::Networking::WinSock::{
+        IN_PKTINFO, IN6_PKTINFO, IP_PKTINFO, IPPROTO_IP, IPPROTO_IPV6, IPPROTO_UDP, IPV6_PKTINFO,
+        UDP_SEND_MSG_SIZE,
+    };
+    let length = match source {
+        Some(IpAddr::V4(ip)) => {
+            let mut info: IN_PKTINFO = unsafe { mem::zeroed() };
+            info.ipi_addr.S_un.S_addr = u32::from_ne_bytes(ip.octets());
+            push_control(control, 0, IPPROTO_IP.0, IP_PKTINFO, info)
+        }
+        Some(IpAddr::V6(ip)) => {
+            let mut info: IN6_PKTINFO = unsafe { mem::zeroed() };
+            info.ipi6_addr.u.Byte = ip.octets();
+            push_control(control, 0, IPPROTO_IPV6.0, IPV6_PKTINFO, info)
+        }
+        None => 0,
+    };
+    match segment {
+        Some(size) => push_control(
+            control,
+            length,
+            IPPROTO_UDP.0,
+            UDP_SEND_MSG_SIZE,
+            u32::from(size),
+        ),
+        None => length,
+    }
 }
 
 fn send_from(
@@ -1143,11 +1211,11 @@ fn send_from(
 ) {
     let buffers = [IoSlice::new(header), IoSlice::new(payload)];
     let mut control = ControlBuffer([0; 64]);
-    let mut message = MsgHdr::new().with_addr(to).with_buffers(&buffers);
-    if let Some(source) = source {
-        let length = write_source(&mut control, source);
-        message = message.with_control(&control.0[..length]);
-    }
+    let length = write_control(&mut control, source, None);
+    let message = MsgHdr::new()
+        .with_addr(to)
+        .with_buffers(&buffers)
+        .with_control(&control.0[..length]);
     #[cfg(unix)]
     const ENOBUFS: i32 = libc::ENOBUFS;
     #[cfg(windows)]

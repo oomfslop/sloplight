@@ -1,16 +1,9 @@
 #pragma once
 
-#include <cstddef>
-#include <cstdint>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace stream {
-  // Count the complete UDP payload, including the optional encryption prefix,
-  // against the 64 KiB Windows buffering limit and 64-segment Linux GSO limit.
-  std::size_t video_send_batch_size(std::size_t block_size, std::size_t prefix_size, std::size_t max_batch_bytes);
-
   inline std::string canonical_codec_name(std::string_view codec) {
     if (codec.empty()) {
       return {};
@@ -26,11 +19,4 @@ namespace stream {
     if (lowered == "av1") return "AV1";
     return std::string(codec);
   }
-
-  std::vector<std::uint8_t> concat_and_insert(
-    std::uint64_t insert_size,
-    std::uint64_t slice_size,
-    std::string_view data1,
-    std::string_view data2
-  );
 }  // namespace stream

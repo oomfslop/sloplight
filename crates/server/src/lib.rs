@@ -54,6 +54,18 @@ impl Log for Logger {
     fn flush(&self) {}
 }
 
+#[unsafe(no_mangle)]
+extern "C" fn rust_set_log_level(min_log_level: c_int) {
+    log::set_max_level(match min_log_level {
+        ..=0 => LevelFilter::Trace,
+        1 => LevelFilter::Debug,
+        2 => LevelFilter::Info,
+        3 => LevelFilter::Warn,
+        4 | 5 => LevelFilter::Error,
+        _ => LevelFilter::Off,
+    });
+}
+
 pub struct Service(#[allow(dead_code)] Box<dyn Any>);
 
 fn into_handle(service: impl Any) -> *mut Service {
@@ -698,6 +710,22 @@ unsafe extern "C" fn rust_stream_control_send(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_stream_control_rtt(session: *const stream::Session) -> u32 {
     unsafe { &*session }.round_trip_time()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_send_video(
+    session: *const stream::Session,
+    frame: *const stream::RawFrame,
+) {
+    unsafe { &*session }.send_video(unsafe { &*frame });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_video_stats(
+    session: *const stream::Session,
+    stats: *mut stream::RawVideoStats,
+) {
+    unsafe { *stats = (*session).video_stats() };
 }
 
 #[unsafe(no_mangle)]

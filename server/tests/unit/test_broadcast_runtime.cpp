@@ -2,7 +2,6 @@
  * @brief Directly linked broadcast lifecycle/control regression tests.
  */
 #include "src/stream_broadcast_runtime.h"
-#include "src/video_pacing_policy.h"
 
 #include <array>
 #include <atomic>
@@ -299,7 +298,6 @@ namespace {
     EXPECT_EQ(a.bitrate, 12000);
     EXPECT_EQ(a.requested, 12000);
     EXPECT_EQ(a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 12000);
-    EXPECT_EQ(stream::pacing::packets_per_ms(0, a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 1376, 1474, 5, 120, 0), 2u);
     EXPECT_EQ(a.bitrate_event->pop(0ms), 12000);
     EXPECT_EQ(b.bitrate, 1000);
     EXPECT_EQ(b.pacing_bitrate_kbps.load(std::memory_order_relaxed), 1000);
@@ -312,7 +310,6 @@ namespace {
     EXPECT_EQ(b.bitrate_event->pop(0ms), 24000);
     EXPECT_EQ(a.bitrate, 24000);
     EXPECT_EQ(a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 24000);
-    EXPECT_EQ(stream::pacing::packets_per_ms(0, a.pacing_bitrate_kbps.load(std::memory_order_relaxed), 1376, 1474, 5, 120, 0), 3u);
     EXPECT_EQ(b.requested, 24000);
     EXPECT_EQ(starts, 1);
     close(owner);

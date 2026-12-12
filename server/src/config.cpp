@@ -1229,6 +1229,7 @@ namespace config {
         // If only the log level changed, we can reconfigure sinks in place.
         if (sunshine.min_log_level != old_min_level && sunshine.log_file == old_log_file) {
           logging::reconfigure_min_log_level(sunshine.min_log_level);
+          rust_set_log_level(sunshine.min_log_level);
         }
 
 #ifdef _WIN32

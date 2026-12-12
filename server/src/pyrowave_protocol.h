@@ -29,15 +29,11 @@ namespace pyrowave::protocol {
   constexpr std::size_t LENGTH_PREFIXED_PACKET_BOUNDARY = 1024;
 
   /// Video payload bytes per RTP shard are `packetSize - SHARD_OVERHEAD_BYTES`
-  /// (stream.cpp: blocksize = packetSize + MAX_RTP_HEADER_SIZE, minus the 32-byte
-  /// video_packet_raw_t header). stream.cpp static_asserts this.
+  /// (packetSize plus the 16-byte RTP header, minus the 32-byte packet header).
   constexpr int SHARD_OVERHEAD_BYTES = 16;
   /// The short frame header occupies the start of the first shard's payload.
   constexpr std::size_t FRAME_HEADER_BYTES = 8;
 
-  /// `NV_VIDEO_PACKET::extraFlags` bit set on a record-framed shard whose frame data
-  /// starts with a record, where a client that lost a record header resumes parsing.
-  constexpr std::uint8_t EXTRA_FLAG_RECORD_START = 0x80;
   /// The video header has two bits for the block count and ten for data shards.
   constexpr std::size_t MAX_FEC_BLOCKS = 1u << 2;
   constexpr std::size_t MAX_DATA_SHARDS_PER_BLOCK = (1u << 10) - 1;

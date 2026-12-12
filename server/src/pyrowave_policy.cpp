@@ -3,7 +3,6 @@
  * @brief Pure PyroWave host policy: frame framing and the per-frame byte budget.
  */
 #include "pyrowave_policy.h"
-#include "video_pacing_policy.h"
 #include "pyrowave_bandwidth.h"
 
 #include "pyrowave_protocol.h"
@@ -457,144 +456,6 @@ namespace pyrowave::policy {
     return info;
   }
 
-  std::vector<bool> record_start_shards(std::span<const std::uint8_t> frame, std::size_t shard_payload) {
-    if (!shard_payload || frame.empty()) {
-      return {};
-    }
-    std::vector<bool> starts((frame.size() + FRAME_HEADER_BYTES + shard_payload - 1) / shard_payload, false);
-    for (std::size_t position = 0; position < frame.size();) {
-      if (frame.size() - position < 8) {
-        return {};
-      }
-      if ((position + FRAME_HEADER_BYTES) % shard_payload == 0 || position == 0) {
-        starts[(position + FRAME_HEADER_BYTES) / shard_payload] = true;
-      }
-      const std::uint32_t word0 = read_u32(frame.data() + position);
-      std::size_t bytes;
-      if (word0 == PADDING_MAGIC) {
-        bytes = PADDING_RECORD_MIN_BYTES + std::size_t(read_u32(frame.data() + position + 4)) * 4;
-      } else if ((word0 >> 31) != 0) {
-        bytes = 8;
-      } else {
-        bytes = std::size_t((word0 >> 16) & 0xfff) * 4;
-        if (bytes < 8) {
-          return {};
-        }
-      }
-      if (bytes > frame.size() - position) {
-        return {};
-      }
-      position += bytes;
-    }
-    return starts;
-  }
-
-  std::size_t parity_shards(std::size_t data_shards, int fec_percentage, std::size_t min_parity_shards) {
-    if (fec_percentage <= 0) {
-      return 0;
-    }
-    return std::max((data_shards * std::size_t(fec_percentage) + 99) / 100, min_parity_shards);
-  }
-
-  std::vector<fec_block_t> plan_fec_blocks(std::size_t total_shards, std::size_t critical_shards, int critical_fec_percentage, std::size_t min_parity_shards, int detail_fec_percentage, std::size_t extra_parity_budget) {
-    std::vector<fec_block_t> blocks;
-    if (total_shards == 0) {
-      return blocks;
-    }
-
-    // Blocks without FEC are kept to Reed-Solomon size too, as for the other codecs,
-    // so a block that stops arriving is delivered without waiting for a huge one.
-    const auto split = [&](std::size_t shards, std::size_t max_blocks) {
-      const std::size_t count = std::clamp<std::size_t>((shards + MAX_REED_SOLOMON_SHARDS - 1) / MAX_REED_SOLOMON_SHARDS, 1, max_blocks);
-      const std::size_t per_block = (shards + count - 1) / count;
-      for (std::size_t i = 0; i < count; i++) {
-        blocks.push_back({i + 1 < count ? per_block : shards - per_block * (count - 1), 0});
-      }
-    };
-
-    const std::size_t critical = std::min(critical_shards, total_shards);
-    const bool protect = critical != 0 && critical_fec_percentage > 0 &&
-                         critical + parity_shards(critical, critical_fec_percentage, min_parity_shards) <= MAX_REED_SOLOMON_SHARDS;
-    if (!protect) {
-      split(total_shards, MAX_FEC_BLOCKS);
-      return blocks;
-    }
-
-    blocks.push_back({critical, critical_fec_percentage});
-    detail_fec_percentage = std::clamp(detail_fec_percentage, 0, MAX_DETAIL_FEC_PERCENTAGE);
-    if (detail_fec_percentage > 0 && extra_parity_budget > 0 && total_shards > critical) {
-      const auto fine = total_shards - critical;
-      // Bound the total extra overhead even when only part of a large frame can
-      // be protected. Never spend credit accumulated across an idle period.
-      auto budget = std::min(extra_parity_budget, parity_shards(fine, detail_fec_percentage, 0));
-      const auto capacity = [&](int percentage) {
-        std::size_t data = MAX_REED_SOLOMON_SHARDS;
-        while (data && data + parity_shards(data, percentage, min_parity_shards) > MAX_REED_SOLOMON_SHARDS) {
-          --data;
-        }
-        return data;
-      };
-
-      // Prefer covering all detail, reducing the rate if needed. Even splitting
-      // avoids leaving the last block with a disproportionately high minimum FEC.
-      for (int percentage = detail_fec_percentage; percentage > 0; --percentage) {
-        const auto cap = capacity(percentage);
-        if (!cap) {
-          continue;
-        }
-        const auto count = (fine + cap - 1) / cap;
-        if (count > MAX_FEC_BLOCKS - 1) {
-          continue;
-        }
-        std::vector<fec_block_t> candidate = blocks;
-        std::size_t parity = 0;
-        for (std::size_t i = 0; i < count; ++i) {
-          const auto data = fine / count + (i < fine % count ? 1 : 0);
-          candidate.push_back({data, percentage});
-          parity += parity_shards(data, percentage, min_parity_shards);
-        }
-        if (parity <= budget) {
-          return candidate;
-        }
-      }
-
-      // Large frames cannot fit entirely in Reed-Solomon blocks. Extend the
-      // critical block first, then protect additional prefixes only when enough
-      // block slots remain to carry every unprotected shard.
-      const auto base_parity = parity_shards(critical, critical_fec_percentage, min_parity_shards);
-      auto leading = critical;
-      const auto leading_cap = std::min(total_shards, capacity(critical_fec_percentage));
-      while (leading < leading_cap && parity_shards(leading + 1, critical_fec_percentage, min_parity_shards) - base_parity <= budget) {
-        ++leading;
-      }
-      blocks.front().data_shards = leading;
-      budget -= parity_shards(leading, critical_fec_percentage, min_parity_shards) - base_parity;
-      auto remaining = total_shards - leading;
-      const auto cap = capacity(detail_fec_percentage);
-      while (remaining && blocks.size() < MAX_FEC_BLOCKS && cap) {
-        auto data = std::min(remaining, cap);
-        while (data && parity_shards(data, detail_fec_percentage, min_parity_shards) > budget) {
-          --data;
-        }
-        const auto slots_after = MAX_FEC_BLOCKS - blocks.size() - 1;
-        if (!data || remaining - data > slots_after * MAX_FEC_BLOCK_SHARDS) {
-          break;
-        }
-        blocks.push_back({data, detail_fec_percentage});
-        budget -= parity_shards(data, detail_fec_percentage, min_parity_shards);
-        remaining -= data;
-      }
-      if (remaining) {
-        split(remaining, MAX_FEC_BLOCKS - blocks.size());
-      }
-      return blocks;
-    }
-    if (total_shards > critical) {
-      split(total_shards - critical, MAX_FEC_BLOCKS - 1);
-    }
-    return blocks;
-  }
-
   detail_fec_controller_t::detail_fec_controller_t(int framerate):
       nominal_interval {framerate > 0 ? 1.0 / framerate : 0.0} {
     if (framerate <= 0) {
@@ -722,24 +583,6 @@ namespace pyrowave::policy {
                  (BLOCK_HEADER_BYTES + sizeof(std::uint32_t)) * BLOCK_HEADER_BYTES;
     }
     return capacity & ~std::size_t(3);
-  }
-
-  std::size_t pacing_packets_per_ms(
-    std::uint64_t link_bps, int bitrate_kbps,
-    std::size_t payload_bytes, std::size_t wire_bytes,
-    std::size_t frame_bytes, int framerate,
-    std::uint64_t calibrated_pace_bps
-  ) {
-    const auto frame_packets = payload_bytes ? (frame_bytes + payload_bytes - 1) / payload_bytes : 0;
-    return stream::pacing::packets_per_ms(
-      link_bps,
-      bitrate_kbps,
-      payload_bytes,
-      wire_bytes,
-      frame_packets,
-      framerate,
-      calibrated_pace_bps
-    );
   }
 
   std::size_t frame_payload_budget(std::size_t wire_bytes, const wire_budget_t &transport) {
