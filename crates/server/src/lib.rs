@@ -17,6 +17,7 @@ mod discovery;
 mod http;
 mod pairing;
 mod port_mapping;
+mod rtsp;
 mod state;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
@@ -241,6 +242,46 @@ unsafe extern "C" fn rust_http_serve(
             ptr::null_mut()
         }
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_rtsp_serve(
+    address: *const c_char,
+    port: u16,
+    video_port: u16,
+    audio_port: u16,
+    control_port: u16,
+    callbacks: rtsp::Callbacks,
+) -> *mut Service {
+    match rtsp::serve(
+        &to_str(address),
+        port,
+        video_port,
+        audio_port,
+        control_port,
+        callbacks,
+    ) {
+        Ok(server) => into_handle(server),
+        Err(e) => {
+            error!("Couldn't listen on port {port}: {e}");
+            ptr::null_mut()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_rtsp_reply(
+    reply: *mut rtsp::Reply,
+    status: u16,
+    audio_codec: *const c_char,
+) {
+    let audio_codec = (!audio_codec.is_null()).then(|| to_str(audio_codec).into_owned());
+    unsafe { &mut *reply }.send(status, audio_codec);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_rtsp_reply_free(reply: *mut rtsp::Reply) {
+    drop(unsafe { Box::from_raw(reply) });
 }
 
 #[unsafe(no_mangle)]

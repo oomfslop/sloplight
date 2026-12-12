@@ -27,7 +27,7 @@ use rustls::{
     CertificateError, DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureScheme,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::runtime::{self, Handle};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_rustls::TlsAcceptor;
@@ -55,7 +55,7 @@ impl From<&str> for RawStr {
 }
 
 impl RawStr {
-    unsafe fn as_bytes<'a>(&self) -> &'a [u8] {
+    pub unsafe fn as_bytes<'a>(&self) -> &'a [u8] {
         if self.length == 0 {
             return &[];
         }
@@ -383,14 +383,11 @@ impl Drop for CloseGuard {
     }
 }
 
-pub fn serve(
+pub fn listen(
     address: &str,
     port: u16,
-    tls: Option<TlsAcceptor>,
-    max_body: usize,
-    context: *mut c_void,
-    handle: HandleRequest,
-    closed: CloseConnection,
+    name: String,
+    mut accepted: impl FnMut(TcpStream, SocketAddr) + Send + 'static,
 ) -> io::Result<Server> {
     let runtime = runtime::Builder::new_current_thread()
         .enable_all()
@@ -406,51 +403,60 @@ pub fn serve(
         socket.bind(address)?;
         socket.listen(1024)
     })?;
-    let callbacks = Arc::new(Callbacks {
-        context,
-        handle,
-        closed,
-    });
-    let (shutdown, stopped) = oneshot::channel();
-    let thread = thread::Builder::new()
-        .name(format!("http:{port}"))
-        .spawn(move || runtime.block_on(accept(listener, tls, max_body, callbacks, stopped)))?;
+    let (shutdown, mut stopped) = oneshot::channel();
+    let thread = thread::Builder::new().name(name).spawn(move || {
+        runtime.block_on(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut stopped => return,
+                    result = listener.accept() => match result {
+                        Ok((stream, remote)) => accepted(stream, remote),
+                        Err(e) => {
+                            warn!("Couldn't accept a connection: {e}");
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    },
+                }
+            }
+        })
+    })?;
     Ok(Server {
         shutdown: Some(shutdown),
         thread: Some(thread),
     })
 }
 
-async fn accept(
-    listener: TcpListener,
+pub fn serve(
+    address: &str,
+    port: u16,
     tls: Option<TlsAcceptor>,
     max_body: usize,
-    callbacks: Arc<Callbacks>,
-    mut stopped: oneshot::Receiver<()>,
-) {
+    context: *mut c_void,
+    handle: HandleRequest,
+    closed: CloseConnection,
+) -> io::Result<Server> {
+    let callbacks = Arc::new(Callbacks {
+        context,
+        handle,
+        closed,
+    });
     let mut next_id = 0;
-    loop {
-        let (stream, remote) = tokio::select! {
-            _ = &mut stopped => return,
-            accepted = listener.accept() => match accepted {
-                Ok(accepted) => accepted,
-                Err(e) => {
-                    warn!("Couldn't accept a connection: {e}");
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
-                }
-            },
-        };
-        next_id += 1;
-        tokio::spawn(serve_connection(
-            stream,
-            remote,
-            next_id,
-            tls.clone(),
-            max_body,
-            callbacks.clone(),
-        ));
-    }
+    listen(
+        address,
+        port,
+        format!("http:{port}"),
+        move |stream, remote| {
+            next_id += 1;
+            tokio::spawn(serve_connection(
+                stream,
+                remote,
+                next_id,
+                tls.clone(),
+                max_body,
+                callbacks.clone(),
+            ));
+        },
+    )
 }
 
 async fn serve_connection(

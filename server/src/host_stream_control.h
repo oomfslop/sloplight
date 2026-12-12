@@ -133,14 +133,13 @@ namespace host_stream_control {
     });
   }
 
-  // Queued RTSP workers keep the server alive for shutdown, but only workers
-  // from the current open epoch own capture runtime. Terminal exclusivity has
-  // drained executing workers before it invalidates the older queued owners.
+  // Only queued RTSP workers from the current open epoch own capture runtime.
+  // Terminal exclusivity has drained executing workers before it invalidates
+  // the older queued owners.
   class startup_dispatch_t {
     struct state_t {
       std::mutex mutex;
       std::map<ticket_t, int> pending;
-      int responses = 0;
     };
 
     std::shared_ptr<state_t> state = std::make_shared<state_t>();
@@ -149,18 +148,12 @@ namespace host_stream_control {
       std::shared_ptr<state_t> state;
       ticket_t ticket;
       bool pending = false;
-      bool runtime;
 
-      reservation_t(std::shared_ptr<state_t> state, ticket_t ticket, bool runtime = true):
+      reservation_t(std::shared_ptr<state_t> state, ticket_t ticket):
           state(std::move(state)),
-          ticket(ticket),
-          runtime(runtime) {
+          ticket(ticket) {
         std::lock_guard lock {this->state->mutex};
-        if (runtime) {
-          ++this->state->pending[ticket];
-        } else {
-          ++this->state->responses;
-        }
+        ++this->state->pending[ticket];
         pending = true;
       }
 
@@ -169,13 +162,9 @@ namespace host_stream_control {
         if (!std::exchange(pending, false)) {
           return false;
         }
-        if (runtime) {
-          const auto it = state->pending.find(ticket);
-          if (--it->second == 0) {
-            state->pending.erase(it);
-          }
-        } else {
-          --state->responses;
+        const auto it = state->pending.find(ticket);
+        if (--it->second == 0) {
+          state->pending.erase(it);
         }
         return true;
       }
@@ -194,36 +183,6 @@ namespace host_stream_control {
       }
       const auto it = state->pending.find(current);
       return it == state->pending.end() ? 0 : it->second;
-    }
-
-    int total_count() const {
-      std::lock_guard lock {state->mutex};
-      int total = state->responses;
-      for (const auto &[ticket, count] : state->pending) {
-        total += count;
-      }
-      return total;
-    }
-
-    // Socket completions still keep the I/O loop alive during server shutdown,
-    // but cannot defer runtime cleanup and carry no runtime finalizer callback.
-    template<class Post, class Response>
-    void post_response(Post &&post, Response &&response) {
-      auto completion = std::make_shared<reservation_t>(state, 0, false);
-      try {
-        std::forward<Post>(post)([completion, response = std::forward<Response>(response)]() mutable {
-          try {
-            response();
-          } catch (...) {
-            completion->retire();
-            throw;
-          }
-          completion->retire();
-        });
-      } catch (...) {
-        completion->retire();
-        throw;
-      }
     }
 
     template<class Submit, class Task, class Finalize>

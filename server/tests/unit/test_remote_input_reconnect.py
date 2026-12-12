@@ -77,7 +77,7 @@ std::unordered_map<std::string, remote_role_owner_t> remote_role_owners;\n'''
         'bool uuid_match(', 'bool remote_role_match(',
     ))
     start = rtsp.index('        std::shared_ptr<stream::session_t> stream_session;')
-    startup_gate = rtsp[start:rtsp.index('        server->post([server, socket', start)]
+    startup_gate = rtsp[start:rtsp.index('        if (startup_failed) {', start)]
     return (template.replace('/* @OWNERS@ */', owners).replace('/* @RTSP_METHODS@ */', methods)
             .replace('/* @DISPATCH@ */', dispatch).replace('/* @REPLACEMENT@ */', replacement)
             .replace('/* @RUNTIME_IDLE@ */', runtime_idle).replace('/* @RUNTIME_APPLY@ */', runtime_apply)

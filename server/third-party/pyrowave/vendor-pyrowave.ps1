@@ -134,7 +134,7 @@ vulkan-headers:  $(& git -C $graniteSrc rev-parse HEAD:third_party/khronos/vulka
 
 The PyroWave bitstream carries no version field. The host and the client must be
 built from the same pyrowave commit; the RTSP handshake advertises it as
-PYROWAVE_BITSTREAM_ID in pyrowave_protocol.h.
+PYROWAVE_BITSTREAM_ID in crates/server/src/rtsp.rs.
 
 Local patch 0010-deterministic-record-padding.patch zeroes decoder-ignored
 sign bits and word-alignment tails on the GPU so identical coefficients produce

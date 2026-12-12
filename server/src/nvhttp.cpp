@@ -3025,15 +3025,8 @@ namespace nvhttp {
 #endif
 
     // Encrypted RTSP is enabled with client reported corever >= 1
-    auto corever = util::from_view(get_arg(args, "corever", "0"));
-    if (corever >= 1) {
-      launch_session->rtsp_cipher = crypto::cipher::gcm_t {
-        launch_session->gcm_key,
-        false
-      };
-      launch_session->rtsp_iv_counter = 0;
-    }
-    launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
+    launch_session->rtsp_encrypted = util::from_view(get_arg(args, "corever", "0")) >= 1;
+    launch_session->rtsp_url_scheme = launch_session->rtsp_encrypted ? "rtspenc://"s : "rtsp://"s;
     if (request) {
       launch_session->rtsp_source_address = request->remote_endpoint().address().to_string();
     }
@@ -5386,7 +5379,7 @@ launch_session->exact_target_hold.reset();
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+    if (!launch_session->rtsp_encrypted && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
       tree.put("root.<xmlattr>.status_code", 403);
@@ -6048,7 +6041,7 @@ launch_session->exact_target_hold.reset();
     }
 
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+    if (!launch_session->rtsp_encrypted && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
 
       tree.put("root.<xmlattr>.status_code", 403);

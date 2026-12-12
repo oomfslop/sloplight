@@ -133,27 +133,20 @@ TEST(StreamStartDispatch, RejectedTerminalAuthorizationPreservesAcceptedWork) {
 
 TEST(StreamStartupDispatch, TerminalRetiresQueuedRuntimeOwnersBeforeFinalRestore) {
   host_stream_control::startup_dispatch_t startup;
-  std::function<void()> worker, response;
-  bool started = false, canceled = false, armed = true, final_restore = false;
+  std::function<void()> worker;
+  bool started = false, armed = true, final_restore = false;
   int ordinary_finalizers = 0;
   startup.submit([&](auto task) {
     worker = std::move(task);
   },
                  [&](bool admitted) {
                    started = admitted;
-                   startup.post_response([&](auto task) {
-                     response = std::move(task);
-                   },
-                                         [&] {
-                                           canceled = !started;
-                                         });
                  },
                  [&] {
                    ++ordinary_finalizers;
                    armed = false;
                  });
   ASSERT_EQ(startup.count(), 1);
-  ASSERT_EQ(startup.total_count(), 1);
   ASSERT_TRUE(host_stream_control::terminate([] {
     return true;
   },
@@ -169,61 +162,9 @@ TEST(StreamStartupDispatch, TerminalRetiresQueuedRuntimeOwnersBeforeFinalRestore
                                              }));
   ASSERT_TRUE(final_restore);
   worker();
-  EXPECT_EQ(startup.total_count(), 1);  // socket response keeps shutdown alive
-  EXPECT_EQ(startup.count(), 0);  // but cannot retain runtime ownership
-  response();
-  EXPECT_FALSE(started);
-  EXPECT_TRUE(canceled);
-  EXPECT_EQ(ordinary_finalizers, 0);
-  EXPECT_EQ(startup.total_count(), 0);
-}
-
-TEST(StreamStartupDispatch, DelayedSocketCompletionCannotFinalizeAfterRestoreOrFreshStart) {
-  host_stream_control::startup_dispatch_t startup;
-  std::function<void()> response;
-  int finalizers = 0, responses = 0;
-  startup.submit([](auto worker) {
-    worker();
-  },
-                 [&](bool admitted) {
-                   ASSERT_TRUE(admitted);
-                   startup.post_response([&](auto task) {
-                     response = std::move(task);
-                   },
-                                         [&] {
-                                           ++responses;
-                                         });
-                 },
-                 [&] {
-                   EXPECT_EQ(startup.count(), 0);
-                   ++finalizers;
-                 });
-  EXPECT_EQ(finalizers, 1);
-  EXPECT_EQ(responses, 0);
   EXPECT_EQ(startup.count(), 0);
-  EXPECT_EQ(startup.total_count(), 1);
-  bool restored = false;
-  ASSERT_TRUE(host_stream_control::terminate([] {
-    return true;
-  },
-                                             [&] {
-                                               restored = true;
-                                             }));
-  bool fresh_started = false;
-  host_stream_control::submit_start([](auto task) {
-    task();
-  },
-                                    [&] {
-                                      fresh_started = true;
-                                    },
-                                    [] {
-                                      ADD_FAILURE();
-                                    });
-  response();
-  EXPECT_TRUE(restored);
-  EXPECT_TRUE(fresh_started);
-  EXPECT_EQ(finalizers, 1);
-  EXPECT_EQ(responses, 1);
+  EXPECT_FALSE(started);
+  EXPECT_EQ(ordinary_finalizers, 0);
 }
 
 TEST(StreamStartupDispatch, TerminalWaitsForWorkerFinalizerWithoutWaitingForIoCompletion) {
@@ -276,7 +217,7 @@ TEST(StreamStartupDispatch, WorkerAndSubmissionExceptionsRetireExactlyOnceAndReo
                                 ++finalizers;
                               }),
                std::runtime_error);
-  EXPECT_EQ(startup.total_count(), 0);
+  EXPECT_EQ(startup.count(), 0);
   EXPECT_EQ(finalizers, 1);
   EXPECT_THROW(startup.submit([](auto) {
     throw std::runtime_error("queue");
@@ -287,7 +228,7 @@ TEST(StreamStartupDispatch, WorkerAndSubmissionExceptionsRetireExactlyOnceAndReo
                                 ++finalizers;
                               }),
                std::runtime_error);
-  EXPECT_EQ(startup.total_count(), 0);
+  EXPECT_EQ(startup.count(), 0);
   EXPECT_EQ(finalizers, 2);
   EXPECT_THROW(host_stream_control::terminate([] {
                  return true;

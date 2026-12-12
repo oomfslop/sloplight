@@ -10,25 +10,10 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <string_view>
 
 namespace pyrowave::protocol {
   /// `x-nv-vqos[0].bitStreamFormat` value selecting PyroWave (0/1/2 are H.264/HEVC/AV1).
   constexpr int BITSTREAM_FORMAT = 3;
-
-  /// First eight hex digits of the vendored pyrowave commit (third-party/pyrowave/VENDOR.txt).
-  /// The PyroWave bitstream carries no version field, so both ends must match.
-  constexpr std::string_view BITSTREAM_ID = "186f0393";
-
-  /// RTSP DESCRIBE capability marker. No RTP payload type 99 is ever sent.
-  constexpr std::string_view DESCRIBE_RTPMAP = "a=rtpmap:99 PYROWAVE/90000";
-  /// RTSP DESCRIBE attribute carrying BITSTREAM_ID.
-  constexpr std::string_view DESCRIBE_BITSTREAM_ATTRIBUTE = "a=x-ss-pyrowave.bitstream:";
-
-  // RTSP ANNOUNCE attributes sent by PyroWave clients.
-  constexpr std::string_view ANNOUNCE_ADAPTIVE_FEC = "x-ss-video[0].pyrowaveAdaptiveFec";  ///< Aurora; presence selects record framing
-  constexpr std::string_view ANNOUNCE_ADAPTIVE_BITRATE = "x-ss-video[0].pyrowaveAdaptiveBitrate";  ///< Aurora
-  constexpr std::string_view ANNOUNCE_FEATURES = "x-ss-video[0].pyrowaveFeatures";  ///< Bitmask of FEATURE_*
 
   /// Client parses record framing with padding records. Record-framed frames are
   /// always laid out for partial decoding, so no bit asks for that (0x2, once

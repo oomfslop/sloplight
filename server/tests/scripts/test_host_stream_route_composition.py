@@ -36,10 +36,8 @@ def method(text, start):
     return text[begin:end]
 
 
-rtsp_methods = [method(rtsp, '    template<class Function>\n    void post('),
-                method(rtsp, '    template<class Function>\n    void run_startup('),
-                method(rtsp, '    int startup_count() const'),
-                method(rtsp, '    int total_startup_count() const')] if not args.without_rtsp else []
+rtsp_methods = [method(rtsp, '    template<class Function>\n    void run_startup('),
+                method(rtsp, '    int startup_count() const')] if not args.without_rtsp else []
 
 nv_parts = [statement(nv, '    auto run_on_blocking_pool ='),
             statement(nv, '    auto run_blocking_nvhttp ='),
@@ -142,11 +140,8 @@ nv_checks = r'''
 }
 '''
 rtsp_support = r'''
-namespace boost::asio {
-  template<class Task> void post(thread_pool_util::ThreadPool &queue, Task task) { queue.push(std::move(task)); }
-}
 struct RtspAdapter {
-  thread_pool_util::ThreadPool startup_pool, io_context;
+  thread_pool_util::ThreadPool startup_pool;
   host_stream_control::startup_dispatch_t startup_tasks;
   std::atomic_bool stopping {false};
   int finalizers = 0;
@@ -156,10 +151,9 @@ rtsp_checks = r'''
 };
 void rtsp_routes() {
   RtspAdapter server;
-  int starts = 0, responses = 0;
+  int starts = 0;
   server.run_startup([&](bool admitted) {
     if (admitted) ++starts;
-    server.post([&] { ++responses; });
   });
   check(server.startup_count() == 1, "actual RTSP run_startup publishes queued runtime owner");
   host_stream_control::terminate([] { return true; }, [&] {
@@ -167,18 +161,13 @@ void rtsp_routes() {
   });
   server.startup_pool.run();
   check(starts == 0 && server.finalizers == 0, "actual RTSP adapter rejects canceled worker without late ordinary finalizer");
-  check(server.total_startup_count() == 1, "actual RTSP socket completion preserves shutdown draining");
-  server.io_context.run();
-  check(responses == 1 && server.total_startup_count() == 0, "actual RTSP canceled socket completion drains without runtime work");
   server.run_startup([&](bool admitted) {
     if (admitted) ++starts;
-    server.post([&] { ++responses; });
   });
   server.startup_pool.run();
-  check(starts == 1 && server.finalizers == 1 && responses == 1, "actual RTSP successful worker finalizes before delayed socket completion");
+  check(starts == 1 && server.finalizers == 1, "actual RTSP successful worker finalizes");
   host_stream_control::terminate([] { return true; }, [] {});
-  server.io_context.run();
-  check(server.finalizers == 1 && responses == 2, "actual RTSP delayed socket callback cannot finalize after terminal restore");
+  check(server.finalizers == 1, "actual RTSP worker cannot finalize after terminal restore");
 }
 '''
 translation = support + checks + '\n'.join(nv_parts) + nv_checks

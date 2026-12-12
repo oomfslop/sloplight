@@ -72,6 +72,86 @@ extern "C" {
   // Answers 500 if nothing was written
   void rust_http_free(rust_http_request_t *request);
 
+  struct rust_rtsp_launch_t {
+    void *handle;  ///< passed back to the callbacks until released
+    const std::uint8_t *key;  ///< 16 bytes, null for plaintext RTSP
+    rust_str_t ping_payload;
+    std::uint32_t connect_data;
+  };
+
+  struct rust_rtsp_audio_config_t {
+    int channels;
+    int streams;
+    int coupled_streams;
+    const std::uint8_t *mapping;
+  };
+
+  struct rust_rtsp_description_t {
+    rust_str_t audio_codec_offer;
+    std::uint32_t feature_flags;
+    int encryption_mode;
+    bool ref_frame_invalidation;
+    int hevc_mode;
+    int av1_mode;
+    int pyrowave_mode;
+    rust_str_t surround_params;
+    rust_rtsp_audio_config_t audio_configs[6];
+  };
+
+  struct rust_rtsp_announce_t {
+    int audio_channels;
+    int audio_mask;
+    int audio_packet_duration;
+    bool audio_high_quality;
+    int control_protocol_type;
+    int packet_size;
+    int min_required_fec_packets;
+    int ml_feature_flags;
+    int audio_qos_type;
+    int video_qos_type;
+    std::uint32_t encryption_flags_enabled;
+    int width;
+    int height;
+    int framerate;
+    int encoding_framerate;
+    int framerate_x100;
+    int bitrate;
+    int slices_per_frame;
+    int num_ref_frames;
+    int encoder_csc_mode;
+    int video_format;
+    int dynamic_range;
+    int chroma_sampling_type;
+    int enable_intra_refresh;
+    std::int64_t configured_bitrate_kbps;
+    rust_str_t audio_codec_accept;
+    bool pyrowave_has_features;
+    std::uint32_t pyrowave_features;
+    bool pyrowave_adaptive_fec;
+    std::uint64_t pyrowave_peer_link_bps;
+    std::uint64_t pyrowave_peer_pace_bps;
+  };
+
+  struct rust_rtsp_reply_t;
+
+  // Called on the RTSP thread. Strings passed in are valid during the call, the ones passed
+  // back must stay valid until the launch is released.
+  struct rust_rtsp_callbacks_t {
+    void *context;
+    // Passes the pending launches a connection from address may belong to
+    void (*route)(void *context, rust_str_t address, void *candidates, void (*add)(void *candidates, const rust_rtsp_launch_t *launch));
+    void (*release)(void *context, void *launch);
+    rust_rtsp_description_t (*describe)(void *context, void *launch, rust_str_t address);
+    // Takes reply and answers it from any thread
+    void (*announce)(void *context, void *launch, const rust_rtsp_announce_t *request, rust_str_t remote_address, rust_str_t local_address, rust_rtsp_reply_t *reply);
+  };
+
+  void *rust_rtsp_serve(const char *address, std::uint16_t port, std::uint16_t video_port, std::uint16_t audio_port, std::uint16_t control_port, rust_rtsp_callbacks_t callbacks);
+  // Only the first reply is sent. audio_codec is the X-SS-Audio-Codec header, or null for none.
+  void rust_rtsp_reply(rust_rtsp_reply_t *reply, std::uint16_t status, const char *audio_codec);
+  // Closes the connection if it wasn't answered
+  void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
+
   struct rust_state_paths_t {
     const char *sunshine;
     const char *vibeshine;

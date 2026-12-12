@@ -173,9 +173,8 @@ namespace rtsp_stream {
     std::optional<int> lossless_scaling_target_fps;
     std::optional<int> lossless_scaling_rtss_limit;
 
-    std::optional<crypto::cipher::gcm_t> rtsp_cipher;
+    bool rtsp_encrypted = false;
     std::string rtsp_url_scheme;
-    uint32_t rtsp_iv_counter;
     std::string client_cert;
   };
 
