@@ -32,10 +32,10 @@ pub struct Settings {
 }
 
 #[derive(Serialize, Deserialize, Clone)]
-struct PrepCmd {
-    do_cmd: String,
-    undo_cmd: String,
-    elevated: bool,
+pub struct PrepCmd {
+    pub do_cmd: String,
+    pub undo_cmd: String,
+    pub elevated: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -786,20 +786,21 @@ fn save_aliases(paths: &Paths, mut tree: Value, persisted: &BTreeMap<String, Ali
     }
 }
 
-fn get_string(
+pub unsafe extern "C" fn write_string(context: *mut c_void, data: *const u8, length: usize) {
+    let bytes = if length == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(data, length) }
+    };
+    *unsafe { &mut *context.cast::<String>() } = String::from_utf8_lossy(bytes).into_owned();
+}
+
+pub fn get_string(
     call: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes) -> bool,
     path: &str,
 ) -> Option<String> {
-    unsafe extern "C" fn write(context: *mut c_void, data: *const u8, length: usize) {
-        let bytes = if length == 0 {
-            &[]
-        } else {
-            unsafe { slice::from_raw_parts(data, length) }
-        };
-        *unsafe { &mut *context.cast::<String>() } = String::from_utf8_lossy(bytes).into_owned();
-    }
     let mut result = String::new();
-    unsafe { call(path.into(), (&raw mut result).cast(), write) }.then_some(result)
+    unsafe { call(path.into(), (&raw mut result).cast(), write_string) }.then_some(result)
 }
 
 /// Callers hold statefile::state_mutex() after migrating the recent state keys

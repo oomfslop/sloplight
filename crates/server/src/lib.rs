@@ -22,6 +22,7 @@ mod http;
 mod input;
 mod pairing;
 mod port_mapping;
+mod process;
 mod rtsp;
 mod state;
 mod stream;
@@ -813,6 +814,39 @@ extern "C" fn rust_audio_handle_app_start() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_audio_handle_app_termination() {
     audio::handle_app_termination();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_init(platform: *const process::Platform) {
+    process::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_prepare(app: *const c_char) {
+    match serde_json::from_slice(unsafe { CStr::from_ptr(app) }.to_bytes()) {
+        Ok(app) => process::prepare(app),
+        Err(e) => error!("Invalid app: {e}"),
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_launch() -> bool {
+    process::launch()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_poll(app_id: c_int) -> c_int {
+    process::poll(app_id)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_terminate(keep_app_running: bool) {
+    process::terminate(keep_app_running);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_get_state() -> process::State {
+    process::get_state()
 }
 
 #[unsafe(no_mangle)]

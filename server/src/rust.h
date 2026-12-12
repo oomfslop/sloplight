@@ -373,6 +373,58 @@ extern "C" {
   // Restores the audio state retained for the app
   void rust_audio_handle_app_termination();
 
+  struct rust_process_stop_t {
+    std::size_t terminate_sent;
+    std::size_t kill_sent;
+    std::size_t skipped;
+    bool complete;
+  };
+  struct rust_process_state_t {
+    bool placebo;
+    bool tracked;  ///< the game's processes were found
+    std::uint32_t pid;  ///< of the app's command, 0 for none
+  };
+  // Called with the stream lifecycle lock held. A child is a bp::child the platform made.
+  struct rust_process_platform_t {
+    bool (*find_working_directory)(rust_str_t cmd, void *context, rust_write_bytes_t write);
+    // Returns the child also when it couldn't start: then error is 1 for a denied permission, else 2
+    void *(*spawn)(rust_str_t cmd, rust_str_t working_dir, bool elevated, bool app, int *error, void *context, rust_write_bytes_t write_error);
+    bool (*wait)(void *child, int *exit_code, void *context, rust_write_bytes_t write_error);
+    bool (*running)(void *child);
+    std::int64_t (*native_exit_code)(void *child);
+    // 0 for a child that didn't start
+    std::uint32_t (*pid)(void *child);
+    void (*release)(void *child, bool detach);
+    bool (*group_running)();
+    bool (*request_group_exit)();
+    void (*terminate_group)();
+    void (*reset_group)(bool keep_processes);
+    // launcher picks the launcher tracker instead of the game one
+    bool (*begin_tracking)(bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing);
+    // 0 if associated, 2 if not because the processes were unavailable, else 1
+    int (*finish_tracking)(bool launcher, std::size_t *processes);
+    bool (*tracked_alive)(bool launcher);
+    void (*clear_tracking)(bool launcher);
+    // False if no game process is tracked
+    bool (*stop_tracked)(std::uint64_t grace_ms, rust_process_stop_t *result);
+    bool (*path_is_within)(rust_str_t path, rust_str_t directory);
+    bool (*shows_windows)(rust_str_t directory);
+    void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
+    void (*capture_lossless_baseline)();
+    void (*start_lossless)(rust_str_t install_dir, std::uint32_t pid);
+    bool (*shutdown_requested)();
+  };
+  void rust_process_init(const rust_process_platform_t *platform);
+  // Takes the app to launch as JSON: {name, cmd, working_dir, elevated, auto_detach, wait_all, exit_timeout,
+  // prep_cmds, detached, game_paths, steam_id, steam_install_dir, lutris_id, lutris_directory, lossless}
+  void rust_process_prepare(const char *app);
+  // Runs the prep commands, then the detached ones and the app's
+  bool rust_process_launch();
+  // 0 while the app runs, 1 if it ended and needs terminating, 2 if nothing runs
+  int rust_process_poll(int app_id);
+  // Ends the app's processes unless kept running, then undoes the prep commands
+  void rust_process_terminate(bool keep_app_running);
+  rust_process_state_t rust_process_get_state();
   struct rust_input_t;
 
   struct rust_input_viewport_t {

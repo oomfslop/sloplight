@@ -120,8 +120,6 @@ namespace proc {
      */
     int current_app_id() const;
 
-    ~proc_t();
-
     // Return a snapshot copy to avoid concurrent access races
     active_session_guard_t active_session_guard() const;
     std::vector<ctx_t> get_apps() const;
@@ -162,6 +160,8 @@ namespace proc {
     std::vector<ctx_t> release_apps();
     bp::environment release_env();
 
+    static void init_lifecycle();
+
   private:
     int observe_app(bool paused_only);
     int running_locked();
@@ -185,34 +185,23 @@ namespace proc {
 
     mutable std::mutex _apps_mutex;
 
-    // If no command associated with _app_id, yet it's still running
-    bool placebo {};
-
     std::unique_ptr<managed_app_focus::session> _app_focus;
     platf::steam::lifecycle::tracker _steam_tracker;
-    std::shared_ptr<platf::steam::lifecycle::process_controller> _steam_process_controller;
-    bool _steam_tracking_active {false};
-    bool _steam_tracking_associated {false};
-    std::chrono::steady_clock::time_point _steam_tracking_deadline {};
-    std::chrono::steady_clock::time_point _steam_last_tracking_poll {};
     platf::steam::lifecycle::tracker _launcher_tracker;
-    bool _launcher_tracking_active {false};
-    bool _launcher_tracking_associated {false};
     // Read by the foreground-window classifier thread.
     mutable std::mutex _tracked_game_pids_mutex;
     std::set<std::uint32_t> _tracked_game_pids;
     void publish_tracked_game_pids();
     bool tracked_game_contains_pid(std::uint32_t pid) const;
     bool has_tracked_game() const;
-    std::string tracked_app_label() const;
 
 #ifdef _WIN32
     std::atomic_bool _deferred_launch {false};
     bool _lossless_should_start_support {false};
     platf::lossless::lossless_scaling_app_metadata _lossless_metadata {};
+    std::unordered_set<DWORD> _lossless_baseline;
 #endif
 
-    bp::child _process;
     bp::group _process_group;
 
 #ifdef _WIN32
@@ -221,8 +210,6 @@ namespace proc {
 #endif
 
     file_t _pipe;
-    std::vector<cmd_t>::const_iterator _app_prep_it;
-    std::vector<cmd_t>::const_iterator _app_prep_begin;
 
 #ifdef _WIN32
     void start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const platf::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid);
@@ -250,14 +237,6 @@ namespace proc {
    * @return Unique pointer to `deinit_t` to manage cleanup
    */
   std::unique_ptr<platf::deinit_t> init();
-
-  /**
-   * @brief Terminates all child processes in a process group.
-   * @param proc The child process itself.
-   * @param group The group of all children in the process tree.
-   * @param exit_timeout The timeout to wait for the process group to gracefully exit.
-   */
-  void terminate_process_group(bp::child &proc, bp::group &group, std::chrono::seconds exit_timeout);
 
 #ifdef _WIN32
   /** Mark an app-triggered display revert to run after the final stream ends. */

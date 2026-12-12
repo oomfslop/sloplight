@@ -107,6 +107,10 @@
   #include <share.h>
 #endif
 
+namespace config {
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(prep_cmd_t, do_cmd, undo_cmd, elevated)
+}
+
 namespace proc {
   using namespace std::literals;
 
@@ -890,27 +894,16 @@ namespace proc {
       _app_launch_time(other._app_launch_time),
       _active_client_uuid(std::move(other._active_client_uuid)),
       _active_client_vdd_identity_token(other._active_client_vdd_identity_token),
-      placebo(other.placebo),
       _app_focus(std::move(other._app_focus)),
       _steam_tracker(std::move(other._steam_tracker)),
-      _steam_process_controller(std::move(other._steam_process_controller)),
-      _steam_tracking_active(other._steam_tracking_active),
-      _steam_tracking_associated(other._steam_tracking_associated),
-      _steam_tracking_deadline(other._steam_tracking_deadline),
-      _steam_last_tracking_poll(other._steam_last_tracking_poll),
       _launcher_tracker(std::move(other._launcher_tracker)),
-      _launcher_tracking_active(other._launcher_tracking_active),
-      _launcher_tracking_associated(other._launcher_tracking_associated),
       _tracked_game_pids(other._tracked_game_pids),
-      _process(std::move(other._process)),
       _process_group(std::move(other._process_group)),
 #ifdef _WIN32
       _virtual_display_guid(other._virtual_display_guid),
       _virtual_display_active(other._virtual_display_active),
 #endif
-      _pipe(std::move(other._pipe)),
-      _app_prep_it(other._app_prep_it),
-      _app_prep_begin(other._app_prep_begin)
+      _pipe(std::move(other._pipe))
 #ifdef _WIN32
       ,
       _lossless_thread(std::move(other._lossless_thread)),
@@ -937,26 +930,15 @@ namespace proc {
       _app_launch_time = other._app_launch_time;
       _active_client_uuid = std::move(other._active_client_uuid);
       _active_client_vdd_identity_token = other._active_client_vdd_identity_token;
-      placebo = other.placebo;
       _app_focus = std::move(other._app_focus);
       _steam_tracker = std::move(other._steam_tracker);
-      _steam_process_controller = std::move(other._steam_process_controller);
-      _steam_tracking_active = other._steam_tracking_active;
-      _steam_tracking_associated = other._steam_tracking_associated;
-      _steam_tracking_deadline = other._steam_tracking_deadline;
-      _steam_last_tracking_poll = other._steam_last_tracking_poll;
       _launcher_tracker = std::move(other._launcher_tracker);
-      _launcher_tracking_active = other._launcher_tracking_active;
-      _launcher_tracking_associated = other._launcher_tracking_associated;
       {
         std::scoped_lock lock(_tracked_game_pids_mutex, other._tracked_game_pids_mutex);
         _tracked_game_pids = other._tracked_game_pids;
       }
-      _process = std::move(other._process);
       _process_group = std::move(other._process_group);
       _pipe = std::move(other._pipe);
-      _app_prep_it = other._app_prep_it;
-      _app_prep_begin = other._app_prep_begin;
 #ifdef _WIN32
       _deferred_launch = other._deferred_launch.load(std::memory_order_acquire);
       _lossless_thread = std::move(other._lossless_thread);
@@ -1128,45 +1110,8 @@ namespace proc {
   };
 
   std::unique_ptr<platf::deinit_t> init() {
+    proc_t::init_lifecycle();
     return std::make_unique<deinit_t>();
-  }
-
-  void terminate_process_group(bp::child &proc, bp::group &group, std::chrono::seconds exit_timeout) {
-    if (group.valid() && platf::process_group_running((std::uintptr_t) group.native_handle())) {
-      if (exit_timeout.count() > 0) {
-        // Request processes in the group to exit gracefully
-        if (platf::request_process_group_exit((std::uintptr_t) group.native_handle())) {
-          // If the request was successful, wait for a little while for them to exit.
-          BOOST_LOG(info) << "Successfully requested the app to exit. Waiting up to "sv << exit_timeout.count() << " seconds for it to close."sv;
-
-          // group::wait_for() and similar functions are broken and deprecated, so we use a simple polling loop
-          while (platf::process_group_running((std::uintptr_t) group.native_handle()) && (--exit_timeout).count() >= 0) {
-            std::this_thread::sleep_for(1s);
-          }
-
-          if (exit_timeout.count() < 0) {
-            BOOST_LOG(warning) << "App did not fully exit within the timeout. Terminating the app's remaining processes."sv;
-          } else {
-            BOOST_LOG(info) << "All app processes have successfully exited."sv;
-          }
-        } else {
-          BOOST_LOG(info) << "App did not respond to a graceful termination request. Forcefully terminating the app's processes."sv;
-        }
-      } else {
-        BOOST_LOG(info) << "No graceful exit timeout was specified for this app. Forcefully terminating the app's processes."sv;
-      }
-
-      // We always call terminate() even if we waited successfully for all processes above.
-      // This ensures the process group state is consistent with the OS in boost.
-      std::error_code ec;
-      group.terminate(ec);
-      group.detach();
-    }
-
-    if (proc.valid()) {
-      // avoid zombie process
-      proc.detach();
-    }
   }
 
   boost::filesystem::path find_working_directory(const std::string &cmd, bp::environment &env) {
@@ -1311,9 +1256,6 @@ namespace proc {
       }
     }
     launch_session->lossless_scaling_rtss_limit = effective_lossless_rtss;
-
-    _app_prep_begin = std::begin(_app.prep_cmds);
-    _app_prep_it = _app_prep_begin;
 
     // Add Stream-specific environment variables
     const auto render_width = launch_session->resolution_override ? launch_session->resolution_override->width : launch_session->width;
@@ -1879,6 +1821,27 @@ namespace proc {
 #endif
     }
 
+    nlohmann::json app {
+      {"name", _app.name},
+      {"cmd", _app.cmd},
+      {"working_dir", _app.working_dir},
+      {"elevated", _app.elevated},
+      {"auto_detach", _app.auto_detach},
+      {"wait_all", _app.wait_all},
+      {"exit_timeout", _app.exit_timeout.count()},
+      {"prep_cmds", _app.prep_cmds},
+      {"detached", _app.detached},
+      {"game_paths", _app.game_paths},
+      {"steam_id", _app.steam_id},
+      {"steam_install_dir", _app.steam_install_dir},
+      {"lutris_id", _app.lutris_id},
+      {"lutris_directory", _app.lutris_directory},
+    };
+#ifdef _WIN32
+    app["lossless"] = _lossless_should_start_support;
+#endif
+    rust_process_prepare(app.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+
 #ifdef _WIN32
     const auto requires_user_session = [&]() {
       return !_app.prep_cmds.empty() ||
@@ -1922,219 +1885,154 @@ namespace proc {
   }
 
   int proc_t::launch_app_commands(bool stream_lifecycle_lock_held, bool config_read_gate_held) {
-    std::error_code ec;
-    std::vector<std::filesystem::path> app_focus_dirs(_app.game_paths.begin(), _app.game_paths.end());
-    // Executed when returning from function
-    auto fg = util::fail_guard([&]() {
+    if (!rust_process_launch()) {
       terminate(false, stream_lifecycle_lock_held, config_read_gate_held);
-    });
-
-#ifdef _WIN32
-    std::unordered_set<DWORD> lossless_baseline_pids;
-    bool lossless_monitor_started = false;
-    std::string lossless_install_dir_hint;
-#endif
-
-    for (; _app_prep_it != std::end(_app.prep_cmds); ++_app_prep_it) {
-      auto &cmd = *_app_prep_it;
-
-      // Skip empty commands
-      if (cmd.do_cmd.empty()) {
-        continue;
-      }
-
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(cmd.do_cmd, _env) :
-                                              boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Do Cmd: ["sv << cmd.do_cmd << ']';
-      auto child = platf::run_command(cmd.elevated, true, cmd.do_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
-
-      if (ec) {
-        BOOST_LOG(error) << "Couldn't run ["sv << cmd.do_cmd << "]: System: "sv << ec.message();
-        // We don't want any prep commands failing launch of the desktop.
-        // This is to prevent the issue where users reboot their PC and need to log in with Sunshine.
-        // permission_denied is typically returned when the user impersonation fails, which can happen when user is not signed in yet.
-        if (!(_app.cmd.empty() && ec == std::errc::permission_denied)) {
-          return -1;
-        }
-      }
-
-      child.wait(ec);
-      if (ec) {
-        BOOST_LOG(error) << '[' << cmd.do_cmd << "] wait failed with error code ["sv << ec << ']';
-        return -1;
-      }
-      auto ret = child.exit_code();
-      if (ret != 0) {
-        BOOST_LOG(error) << '[' << cmd.do_cmd << "] exited with code ["sv << ret << ']';
-        return -1;
-      }
+      return -1;
     }
-
-    for (auto &cmd : _app.detached) {
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(cmd, _env) :
-                                              boost::filesystem::path(_app.working_dir);
-#ifdef _WIN32
-      if (_lossless_should_start_support && !lossless_monitor_started && lossless_baseline_pids.empty()) {
-        lossless_baseline_pids = capture_process_baseline_for_lossless();
-      }
-      if (_lossless_should_start_support && !lossless_monitor_started && lossless_install_dir_hint.empty()) {
-        try {
-          lossless_install_dir_hint = platf::dxgi::wide_to_utf8(working_dir.wstring());
-        } catch (...) {
-          lossless_install_dir_hint.clear();
-        }
-      }
-#endif
-      BOOST_LOG(info) << "Spawning ["sv << cmd << "] in ["sv << working_dir << ']';
-      auto child = platf::run_command(_app.elevated, true, cmd, working_dir, _env, _pipe.get(), ec, nullptr);
-#ifdef _WIN32
-      DWORD detached_pid = 0;
-      if (!ec) {
-        try {
-          detached_pid = static_cast<DWORD>(child.id());
-        } catch (...) {
-          detached_pid = 0;
-        }
-      }
-#endif
-      if (ec) {
-        BOOST_LOG(warning) << "Couldn't spawn ["sv << cmd << "]: System: "sv << ec.message();
-      } else {
-        child.detach();
-#ifdef _WIN32
-        if (_lossless_should_start_support && !lossless_monitor_started) {
-          if (lossless_baseline_pids.empty()) {
-            lossless_baseline_pids = capture_process_baseline_for_lossless();
-          }
-          start_lossless_scaling_support(std::move(lossless_baseline_pids), _lossless_metadata, std::move(lossless_install_dir_hint), detached_pid);
-          lossless_monitor_started = true;
-        }
-#endif
-      }
-    }
-
-    if (_app.cmd.empty()) {
-      BOOST_LOG(info) << "Executing [Desktop]"sv;
-      placebo = true;
-    } else {
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(_app.cmd, _env) :
-                                              boost::filesystem::path(_app.working_dir);
-#ifdef _WIN32
-      if (_lossless_should_start_support && !lossless_monitor_started && lossless_baseline_pids.empty()) {
-        lossless_baseline_pids = capture_process_baseline_for_lossless();
-      }
-      if (_lossless_should_start_support && !lossless_monitor_started && lossless_install_dir_hint.empty()) {
-        try {
-          lossless_install_dir_hint = platf::dxgi::wide_to_utf8(working_dir.wstring());
-        } catch (...) {
-          lossless_install_dir_hint.clear();
-        }
-      }
-#endif
-      // Steam's xdg-open/cmd URI launcher is intentionally short-lived. Take
-      // the process baseline immediately before handing the URI to Steam so
-      // the game can be owned independently of that launcher process.
-      const auto provider_id = !_app.steam_id.empty() ? _app.steam_id : _app.lutris_id;
-      const bool has_game_paths = !_app.game_paths.empty();
-      const auto provider_directory = !_app.steam_install_dir.empty() ? _app.steam_install_dir : _app.lutris_directory;
-      bool game_already_running = false;
-      if (has_game_paths || (!provider_id.empty() && !provider_directory.empty())) {
-        const auto tracked_directories = has_game_paths ? std::vector<std::filesystem::path>(_app.game_paths.begin(), _app.game_paths.end()) :
-                                                          std::vector<std::filesystem::path> {provider_directory};
-        _steam_tracker.clear();
-        _steam_tracking_active = _steam_tracker.begin(tracked_directories, {.adopt_existing = has_game_paths});
-        _steam_tracking_associated = false;
-        _steam_tracking_deadline = std::chrono::steady_clock::now() + 15s;
-        _steam_last_tracking_poll = {};
-        if (!_steam_tracking_active) {
-          BOOST_LOG(warning) << tracked_app_label()
-                             << " could not capture a process baseline; continuing with untrackable detached behavior.";
-        } else {
-          BOOST_LOG(debug) << tracked_app_label() << " process baseline captured";
-          game_already_running = has_game_paths && _steam_tracker.finish().associated();
-          publish_tracked_game_pids();
-        }
-      }
-      _launcher_tracker.clear();
-      _launcher_tracking_active = false;
-      _launcher_tracking_associated = false;
-      bool launcher_already_running = false;
-      if (has_game_paths) {
-        // Only a launcher that installs the game is tracked: a shared directory
-        // such as System32 or a drive root would adopt unrelated processes.
-        const auto launcher_dir = find_working_directory(_app.cmd, _env);
-        if (launcher_dir.has_relative_path() &&
-            std::any_of(_app.game_paths.begin(), _app.game_paths.end(), [&](const auto &game_path) {
-              return platf::steam::lifecycle::path_is_within(game_path, launcher_dir.string());
-            })) {
-          _launcher_tracking_active = _launcher_tracker.begin({launcher_dir.string()}, {.adopt_existing = true});
-#ifdef _WIN32
-          // A launcher hidden in the tray has no window to focus: its command is what shows it.
-          launcher_already_running = !game_already_running && _launcher_tracking_active &&
-                                     _launcher_tracker.finish().associated() &&
-                                     !platf::focus::discover_game_windows(launcher_dir.wstring()).empty();
-          if (launcher_already_running) {
-            app_focus_dirs = {launcher_dir.string()};
-          }
-#endif
-        }
-      }
-      if (game_already_running) {
-        BOOST_LOG(info) << tracked_app_label() << " is already running; taking it over instead of executing [" << _app.cmd << ']';
-      } else if (launcher_already_running) {
-        BOOST_LOG(info) << "App '" << _app.name << "' launcher is already open; taking it over instead of executing [" << _app.cmd << ']';
-      } else {
-        BOOST_LOG(info) << "Executing: ["sv << _app.cmd << "] in ["sv << working_dir << ']';
-        std::string launch_command = _app.cmd;
-        _process = platf::run_command(_app.elevated, true, launch_command, working_dir, _env, _pipe.get(), ec, &_process_group);
-        if (ec) {
-          BOOST_LOG(warning) << "Couldn't run ["sv << _app.cmd << "]: System: "sv << ec.message();
-          return -1;
-        }
-      }
-    }
-
-#ifdef _WIN32
-    if (_lossless_should_start_support && !lossless_monitor_started) {
-      if (lossless_baseline_pids.empty()) {
-        lossless_baseline_pids = capture_process_baseline_for_lossless();
-      }
-      if (lossless_install_dir_hint.empty() && !_app.working_dir.empty()) {
-        lossless_install_dir_hint = _app.working_dir;
-      }
-      if (lossless_baseline_pids.empty()) {
-        // still proceed; detection handles empty baseline
-      }
-      DWORD candidate_pid = 0;
-      if (_process) {
-        try {
-          candidate_pid = static_cast<DWORD>(_process.id());
-        } catch (...) {
-          candidate_pid = 0;
-        }
-      }
-      start_lossless_scaling_support(std::move(lossless_baseline_pids), _lossless_metadata, std::move(lossless_install_dir_hint), candidate_pid);
-      lossless_monitor_started = true;
-    }
-#endif
-
-    if (!_app.game_paths.empty()) {
-      _app_focus = managed_app_focus::start({"game", _app.name, app_focus_dirs}, managed_app_focus::settings);
-    } else if (!_app.steam_id.empty() || !_app.lutris_id.empty()) {
-      const bool steam = !_app.steam_id.empty();
-      _app_focus = managed_app_focus::start({steam ? "steam" : "lutris",
-        steam ? _app.steam_id : _app.lutris_id,
-        {steam ? _app.steam_install_dir : _app.lutris_directory}}, managed_app_focus::settings);
-    }
-
     _app_launch_time = std::chrono::steady_clock::now();
-
-    fg.disable();
-
     return 0;
+  }
+
+  void proc_t::init_lifecycle() {
+    static constexpr auto to_string = [](rust_str_t value) {
+      return std::string {value.data, value.length};
+    };
+    static constexpr auto to_paths = [](const rust_str_t *dirs, std::size_t count) {
+      std::vector<std::filesystem::path> paths;
+      for (std::size_t i = 0; i < count; ++i) paths.emplace_back(to_string(dirs[i]));
+      return paths;
+    };
+    static constexpr auto get_tracker = [](bool launcher) -> platf::steam::lifecycle::tracker & {
+      return launcher ? proc._launcher_tracker : proc._steam_tracker;
+    };
+    static constexpr auto write_string = [](const std::string &value, void *context, rust_write_bytes_t write) {
+      write(context, reinterpret_cast<const std::uint8_t *>(value.data()), value.size());
+    };
+    static const rust_process_platform_t platform {
+      .find_working_directory = [](rust_str_t cmd, void *context, rust_write_bytes_t write) {
+        write_string(find_working_directory(to_string(cmd), proc._env).string(), context, write);
+        return true;
+      },
+      .spawn = [](rust_str_t cmd, rust_str_t working_dir, bool elevated, bool app, int *error, void *context, rust_write_bytes_t write_error) -> void * {
+        std::error_code ec;
+        boost::filesystem::path directory {to_string(working_dir)};
+        auto child = new bp::child(platf::run_command(elevated, true, to_string(cmd), directory, proc._env, proc._pipe.get(), ec, app ? &proc._process_group : nullptr));
+        *error = !ec ? 0 : ec == std::errc::permission_denied ? 1 : 2;
+        write_string(ec.message(), context, write_error);
+        return child;
+      },
+      .wait = [](void *child, int *exit_code, void *context, rust_write_bytes_t write_error) {
+        std::error_code ec;
+        static_cast<bp::child *>(child)->wait(ec);
+        if (ec) {
+          std::ostringstream message;
+          message << ec;
+          write_string(message.str(), context, write_error);
+          return false;
+        }
+        *exit_code = static_cast<bp::child *>(child)->exit_code();
+        return true;
+      },
+      .running = [](void *child) {
+        std::error_code ec;
+        return static_cast<bp::child *>(child)->running(ec);
+      },
+      .native_exit_code = [](void *child) {
+        return static_cast<std::int64_t>(static_cast<bp::child *>(child)->native_exit_code());
+      },
+      .pid = [](void *child) {
+        const auto process = static_cast<bp::child *>(child);
+        return process->valid() ? static_cast<std::uint32_t>(process->id()) : 0;
+      },
+      .release = [](void *child, bool detach) {
+        const auto process = static_cast<bp::child *>(child);
+        if (detach) {
+          try {
+            process->detach();
+          } catch (...) {
+          }
+        }
+        delete process;
+      },
+      .group_running = [] {
+        return proc._process_group.valid() && platf::process_group_running((std::uintptr_t) proc._process_group.native_handle());
+      },
+      .request_group_exit = [] {
+        return platf::request_process_group_exit((std::uintptr_t) proc._process_group.native_handle());
+      },
+      .terminate_group = [] {
+        // We always call terminate() even if we waited successfully for all processes.
+        // This ensures the process group state is consistent with the OS in boost.
+        std::error_code ec;
+        proc._process_group.terminate(ec);
+        proc._process_group.detach();
+      },
+      .reset_group = [](bool keep_processes) {
+        if (keep_processes) {
+          proc._process_group.detach_keeping_processes();
+        }
+        proc._process_group = bp::group();
+      },
+      .begin_tracking = [](bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing) {
+        return get_tracker(launcher).begin(to_paths(dirs, count), {.adopt_existing = adopt_existing});
+      },
+      .finish_tracking = [](bool launcher, std::size_t *processes) {
+        const auto result = get_tracker(launcher).finish();
+        if (!launcher) {
+          proc.publish_tracked_game_pids();
+        }
+        *processes = result.tree.processes.size();
+        return result.associated() ? 0 : result.reason.find("unavailable") == std::string::npos ? 1 : 2;
+      },
+      .tracked_alive = [](bool launcher) {
+        return get_tracker(launcher).retained_processes_alive();
+      },
+      .clear_tracking = [](bool launcher) {
+        get_tracker(launcher).clear();
+        if (!launcher) {
+          proc.publish_tracked_game_pids();
+        }
+      },
+      .stop_tracked = [](std::uint64_t grace_ms, rust_process_stop_t *result) {
+        if (proc._steam_tracker.tree().empty()) {
+          return false;
+        }
+        const auto stopped = platf::steam::lifecycle::stop_tree(
+          proc._steam_tracker.tree(),
+          *platf::steam::lifecycle::native_process_controller(),
+          {.grace_period = std::chrono::milliseconds(grace_ms)}
+        );
+        *result = {stopped.terminate_sent, stopped.kill_sent, stopped.skipped, stopped.complete};
+        return true;
+      },
+      .path_is_within = [](rust_str_t path, rust_str_t directory) {
+        return platf::steam::lifecycle::path_is_within(to_string(path), to_string(directory));
+      },
+      .shows_windows = []([[maybe_unused]] rust_str_t directory) {
+#ifdef _WIN32
+        return !platf::focus::discover_game_windows(boost::filesystem::path(to_string(directory)).wstring()).empty();
+#else
+        return false;
+#endif
+      },
+      .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
+        proc._app_focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, managed_app_focus::settings);
+      },
+      .capture_lossless_baseline = [] {
+#ifdef _WIN32
+        proc._lossless_baseline = capture_process_baseline_for_lossless();
+#endif
+      },
+      .start_lossless = []([[maybe_unused]] rust_str_t install_dir, [[maybe_unused]] std::uint32_t pid) {
+#ifdef _WIN32
+        proc.start_lossless_scaling_support(std::move(proc._lossless_baseline), proc._lossless_metadata, to_string(install_dir), pid);
+#endif
+      },
+      .shutdown_requested = [] {
+        return mail::man && mail::man->event<bool>(mail::shutdown)->peek();
+      },
+    };
+    rust_process_init(&platform);
   }
 
   int proc_t::running() {
@@ -2247,103 +2145,13 @@ namespace proc {
     }
 #endif
 
-    bool tracked_game_exited = false;
-    bool tracked_launcher_exited = false;
-    if (_steam_tracking_active) {
-      const auto now = std::chrono::steady_clock::now();
-      // A snapshot finds new processes; exits of known ones are seen through
-      // their handles on every call, so snapshots can be rare once associated.
-      const auto snapshot_interval = _steam_tracking_associated ? 5s : 1s;
-      const bool retained_exited =
-        _steam_tracking_associated ? !_steam_tracker.retained_processes_alive() :
-                                     _launcher_tracking_associated && !_launcher_tracker.retained_processes_alive();
-      if (_steam_last_tracking_poll.time_since_epoch().count() == 0 ||
-          now - _steam_last_tracking_poll >= (retained_exited ? 100ms : snapshot_interval)) {
-        _steam_last_tracking_poll = now;
-        const auto tracking = _steam_tracker.finish();
-        publish_tracked_game_pids();
-        if (tracking.associated()) {
-          if (!_steam_tracking_associated) {
-            BOOST_LOG(info) << tracked_app_label()
-                            << " associated with " << tracking.tree.processes.size()
-                            << " tracked process(es).";
-          }
-          _steam_tracking_associated = true;
-          placebo = false;
-        } else if (_steam_tracking_associated && tracking.reason.find("unavailable") == std::string::npos) {
-          // A complete snapshot with no retained PID means the tracked game
-          // tree has exited. Let the normal cleanup path run below.
-          _steam_tracking_associated = false;
-          _steam_tracking_active = false;
-          tracked_game_exited = true;
-        }
-        if (!_steam_tracking_associated && _launcher_tracking_active) {
-          const auto launcher = _launcher_tracker.finish();
-          if (launcher.associated()) {
-            _launcher_tracking_associated = true;
-          } else if (_launcher_tracking_associated && launcher.reason.find("unavailable") == std::string::npos) {
-            _launcher_tracking_associated = false;
-            _launcher_tracking_active = false;
-            _steam_tracking_active = false;
-            tracked_launcher_exited = !tracked_game_exited;
-          }
-        }
-      }
-
-      if (_steam_tracking_associated) {
+    switch (rust_process_poll(_app_id)) {
+      case 0:
         return _app_id;
-      }
-      if (_steam_tracking_active && (!_app.game_paths.empty() || now < _steam_tracking_deadline)) {
-        // Keep the stream alive while Steam is still starting the game. This
-        // preserves the existing detached/placebo behavior if association
-        // eventually fails, without turning polling into a blocking wait.
-        return _app_id;
-      }
-
-      if (_steam_tracking_active) {
-        BOOST_LOG(warning) << tracked_app_label()
-                           << " process tree remained untrackable after the 15 second launch window;"
-                              " retaining detached streaming behavior.";
-        _steam_tracking_active = false;
-        placebo = true;
-        return _app_id;
-      }
+      case 1:
+        terminate(false, true);
     }
-
-    if (tracked_game_exited) {
-      BOOST_LOG(info) << tracked_app_label() << " exited; ending the app even if its launcher is still running.";
-    } else if (tracked_launcher_exited) {
-      BOOST_LOG(info) << "App '" << _app.name << "' launcher exited before its game started; ending the app.";
-    } else if (placebo) {
-      return _app_id;
-    } else if (_process.running()) {
-      // Checking the owned child is cheap and collects its exact exit status.
-      // Only inspect the rest of the group after this child has exited.
-      return _app_id;
-    } else if (_app.wait_all && _process_group && platf::process_group_running((std::uintptr_t) _process_group.native_handle())) {
-      // A launcher may exit before the game processes in its group.
-      return _app_id;
-    } else if (_app.auto_detach && _process.native_exit_code() == 0 && std::chrono::steady_clock::now() - _app_launch_time < 5s) {
-      BOOST_LOG(info) << "App exited gracefully within 5 seconds of launch. Treating the app as a detached command."sv;
-      BOOST_LOG(info) << "Adjust this behavior in the Applications tab or apps.json if this is not what you want."sv;
-      placebo = true;
-      return _app_id;
-    }
-
-    // Perform cleanup actions now if needed
-    if (_process || tracked_game_exited || tracked_launcher_exited) {
-      if (_process) {
-        BOOST_LOG(info) << "[running] _process.running() is false; calling terminate(). App exited with code ["sv << _process.native_exit_code() << "] for app '" << _app.name << "' (id=" << _app_id << ")";
-      }
-      terminate(false, true);
-    }
-
     return 0;
-  }
-
-  std::string proc_t::tracked_app_label() const {
-    if (!_app.game_paths.empty()) return "App '" + _app.name + "' game [" + boost::algorithm::join(_app.game_paths, ", ") + "]";
-    return !_app.steam_id.empty() ? "Steam app " + _app.steam_id : "Lutris app " + _app.lutris_id;
   }
 
   void proc_t::publish_tracked_game_pids() {
@@ -2371,30 +2179,8 @@ namespace proc {
 
   bool proc_t::foreground_window_matches_running_app() {
 #ifdef _WIN32
-    if (!has_trackable_running_app()) {
-      return false;
-    }
-
     const auto foreground_pid = foreground_window_process_id();
-    if (!foreground_pid) {
-      return false;
-    }
-    if (tracked_game_contains_pid(*foreground_pid)) {
-      return true;
-    }
-
-    try {
-      if (_process && static_cast<DWORD>(_process.id()) == *foreground_pid) {
-        return true;
-      }
-    } catch (...) {
-    }
-
-    try {
-      return process_group_contains_pid(_process_group, *foreground_pid);
-    } catch (...) {
-      return false;
-    }
+    return foreground_pid && running_app_contains_pid(*foreground_pid);
 #else
     return false;
 #endif
@@ -2405,20 +2191,11 @@ namespace proc {
     if (!has_trackable_running_app() || pid == 0) {
       return false;
     }
-
-    if (tracked_game_contains_pid(pid)) {
+    if (tracked_game_contains_pid(pid) || rust_process_get_state().pid == pid) {
       return true;
     }
-    const auto win_pid = static_cast<DWORD>(pid);
     try {
-      if (_process && static_cast<DWORD>(_process.id()) == win_pid) {
-        return true;
-      }
-    } catch (...) {
-    }
-
-    try {
-      return process_group_contains_pid(_process_group, win_pid);
+      return process_group_contains_pid(_process_group, static_cast<DWORD>(pid));
     } catch (...) {
       return false;
     }
@@ -2431,28 +2208,21 @@ namespace proc {
       return state;
     }
 
-    state.trackable = !placebo && (_process || _process_group || has_tracked_game());
+    state.trackable = has_trackable_running_app();
     state.name = _app.name;
     state.command = _app.cmd;
     state.working_dir = _app.working_dir;
-
-    try {
-      if (_process) {
-        state.root_pid = static_cast<uint32_t>(_process.id());
-      }
-    } catch (...) {
-      state.root_pid = 0;
-    }
-
+    state.root_pid = rust_process_get_state().pid;
     return state;
   }
 #endif
 
   bool proc_t::has_trackable_running_app() const {
+    const auto state = rust_process_get_state();
 #ifdef _WIN32
-    return _app_id > 0 && !placebo && (_process || _process_group || has_tracked_game());
+    return _app_id > 0 && !state.placebo && (state.pid != 0 || _process_group || has_tracked_game());
 #else
-    return _app_id > 0 && !placebo && (_steam_tracking_associated || static_cast<bool>(_process));
+    return _app_id > 0 && !state.placebo && (state.tracked || state.pid != 0);
 #endif
   }
 
@@ -2487,15 +2257,12 @@ namespace proc {
     // Keep HTTP encoder probing out of that entire tail.
     stream::session::cleanup_reservation_t cleanup_reservation;
 
-    std::error_code ec;
     const bool had_active_app = _app_id > 0;
 #ifdef __linux__
     if (!_app.steam_id.empty()) {
       platf::mangohud::remove_state(_app.steam_id);
     }
 #endif
-    placebo = false;
-    std::chrono::seconds remaining_timeout = _app.exit_timeout;
 #ifdef _WIN32
     _env["VIBESHINE_DUALSENSE_HAPTICS_MAPPING"] = "";
     _env["VIBESHINE_DUALSENSE_HAPTICS_DLL"] = "";
@@ -2503,115 +2270,10 @@ namespace proc {
     _lossless_should_start_support = false;
     stop_lossless_scaling_support();
 #endif
-    // Provider URI launchers are not the game process and their process group
-    // does not own the Proton/Wine tree. Stop only identities retained by the
-    // tracker; Steam/Lutris client and runtime PIDs are never inserted.
-    if (_steam_tracking_associated && !keep_app_running) {
-      // Children started since the last snapshot must be stopped with the tree.
-      (void) _steam_tracker.finish();
-    }
-    if (!_steam_tracker.tree().empty() && !keep_app_running) {
-      if (!_steam_process_controller) {
-        _steam_process_controller = platf::steam::lifecycle::native_process_controller();
-      }
-      platf::steam::lifecycle::stop_options steam_stop_options;
-      steam_stop_options.grace_period = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::max(remaining_timeout, 0s)
-      );
-      const auto stopped = platf::steam::lifecycle::stop_tree(
-        _steam_tracker.tree(),
-        *_steam_process_controller,
-        steam_stop_options
-      );
-      BOOST_LOG(info) << tracked_app_label() << " tracked tree termination requested: TERM=" << stopped.terminate_sent
-                      << ", KILL=" << stopped.kill_sent << ", skipped=" << stopped.skipped
-                      << ", complete=" << (stopped.complete ? "yes" : "no");
-      // The app timeout has been consumed by the Steam-owned tree. The URI
-      // launcher/group cleanup below remains best effort and must not extend
-      // the configured Steam app timeout a second time.
-      remaining_timeout = 0s;
-    }
-    _steam_tracker.clear();
-    _steam_tracking_active = false;
-    _steam_tracking_associated = false;
-    _steam_tracking_deadline = {};
-    _steam_last_tracking_poll = {};
-    _launcher_tracker.clear();
-    _launcher_tracking_active = false;
-    _launcher_tracking_associated = false;
-    publish_tracked_game_pids();
-
-    if (keep_app_running) {
-      BOOST_LOG(info) << tracked_app_label() << " keeps running: only the session ends";
-      _process_group.detach_keeping_processes();
-      if (_process.valid()) {
-        _process.detach();
-      }
-    } else {
-      // Regardless, ensure process group is terminated (graceful then forceful with remaining timeout)
-      terminate_process_group(_process, _process_group, remaining_timeout);
-    }
-    _process = bp::child();
-    _process_group = bp::group();
+    rust_process_terminate(keep_app_running);
 
     const bool has_run = had_active_app;
     const bool should_dispatch_revert = has_run && !proc::proc.get_last_run_app_name().empty();
-    const auto undo_timeout = std::max(_app.exit_timeout, std::chrono::seconds(15));
-    const auto shutdown_event = mail::man ? mail::man->event<bool>(mail::shutdown) : nullptr;
-
-    for (; _app_prep_it != _app_prep_begin; --_app_prep_it) {
-      auto &cmd = *(_app_prep_it - 1);
-
-      if (cmd.undo_cmd.empty()) {
-        continue;
-      }
-
-      boost::filesystem::path working_dir = _app.working_dir.empty() ?
-                                              find_working_directory(cmd.undo_cmd, _env) :
-                                              boost::filesystem::path(_app.working_dir);
-      BOOST_LOG(info) << "Executing Undo Cmd: ["sv << cmd.undo_cmd << ']';
-      auto child = platf::run_command(cmd.elevated, true, cmd.undo_cmd, working_dir, _env, _pipe.get(), ec, nullptr);
-
-      if (ec) {
-        BOOST_LOG(warning) << "System: "sv << ec.message();
-        ec.clear();
-        continue;
-      }
-
-      const auto deadline = std::chrono::steady_clock::now() + undo_timeout;
-      // Undo commands still run during shutdown, but their normal app-stop
-      // timeout can outlast the process shutdown watchdog. Leave a running
-      // command independent so display/audio teardown can finish in time.
-      while (child.running() && !(shutdown_event && shutdown_event->peek()) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(100ms);
-      }
-
-      if (child.running()) {
-        if (shutdown_event && shutdown_event->peek()) {
-          BOOST_LOG(info) << "Process shutdown requested; continuing teardown without waiting for undo command completion.";
-        } else {
-          BOOST_LOG(warning) << "Undo command timed out after " << undo_timeout.count()
-                             << " seconds; continuing teardown without waiting for completion.";
-        }
-        try {
-          child.detach();
-        } catch (...) {
-        }
-        continue;
-      }
-
-      child.wait(ec);
-      if (ec) {
-        BOOST_LOG(warning) << '[' << cmd.undo_cmd << "] wait failed with error code ["sv << ec << ']';
-        ec.clear();
-        continue;
-      }
-      auto ret = child.exit_code();
-
-      if (ret != 0) {
-        BOOST_LOG(warning) << "Return code ["sv << ret << ']';
-      }
-    }
 
     _pipe.reset();
 
@@ -2779,15 +2441,6 @@ namespace proc {
 #else
     return false;
 #endif
-  }
-
-  proc_t::~proc_t() {
-    // It's not safe to call terminate() here because our proc_t is a static variable
-    // that may be destroyed after the Boost loggers have been destroyed. Instead,
-    // we return a deinit_t to main() to handle termination when we're exiting.
-    // Once we reach this point here, termination must have already happened.
-    assert(!placebo);
-    assert(!_process.running());
   }
 
   std::vector<std::string> configured_app_uuids(const std::string &content) {
@@ -3138,13 +2791,9 @@ namespace proc {
       },
     };
 
-    nlohmann::json prep_cmds = nlohmann::json::array();
-    for (const auto &cmd : config::sunshine.prep_cmds) {
-      prep_cmds.push_back({{"do_cmd", cmd.do_cmd}, {"undo_cmd", cmd.undo_cmd}, {"elevated", cmd.elevated}});
-    }
     const nlohmann::json settings {
       {"path", file_name},
-      {"prep_cmds", std::move(prep_cmds)},
+      {"prep_cmds", config::sunshine.prep_cmds},
       {"legacy_auto_detect", config::lossless_scaling.legacy_auto_detect},
     };
     statefile::migrate_recent_state_keys();
