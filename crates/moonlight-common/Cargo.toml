@@ -16,6 +16,7 @@ cc = "1"
 aes = "0.8"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 cbc = "0.1"
+enet = { path = "../enet" }
 getrandom = "0.2"
 libc = "0.2"
 

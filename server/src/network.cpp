@@ -141,45 +141,6 @@ namespace net {
     }
   }
 
-  host_t host_create(af_e af, ENetAddress &addr, std::uint16_t port) {
-    static std::once_flag enet_init_flag;
-    std::call_once(enet_init_flag, []() {
-      enet_initialize();
-    });
-
-    const auto bind_addr = net::get_bind_address(af);
-    enet_address_set_host(&addr, bind_addr.c_str());
-    enet_address_set_port(&addr, port);
-
-    // The socket family must match the bind address: an AF_INET6 socket cannot
-    // bind an IPv4 bind_address even when address_family is set to "both".
-    boost::system::error_code ec;
-    const auto parsed_bind_addr = boost::asio::ip::make_address(bind_addr, ec);
-    const bool use_ipv4 = ec ? af == IPV4 : parsed_bind_addr.is_v4();
-
-    // Maximum of 128 clients, which should be enough for anyone
-    auto host = host_t {enet_host_create(use_ipv4 ? AF_INET : AF_INET6, &addr, 128, 0, 0, 0)};
-
-    if (host) {
-      // Enable opportunistic QoS tagging (automatically disables if the network appears to drop tagged packets)
-      enet_socket_set_option(host->socket, ENET_SOCKOPT_QOS, 1);
-    }
-
-    return host;
-  }
-
-  void free_host(ENetHost *host) {
-    std::for_each(host->peers, host->peers + host->peerCount, [](ENetPeer &peer_ref) {
-      ENetPeer *peer = &peer_ref;
-
-      if (peer) {
-        enet_peer_disconnect_now(peer, 0);
-      }
-    });
-
-    enet_host_destroy(host);
-  }
-
   std::uint16_t map_port(int port) {
     // calculate the port from the config port
     auto mapped_port = (std::uint16_t) ((int) config::sunshine.port + port);

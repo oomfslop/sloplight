@@ -209,7 +209,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/stat_trackers.h"
         "${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp"
         "${CMAKE_SOURCE_DIR}/src/rswrapper.h"
-        "${CMAKE_SOURCE_DIR}/src/rswrapper.c"
         "${CMAKE_SOURCE_DIR}/src/http_auth.cpp"
         "${CMAKE_SOURCE_DIR}/src/http_auth_request_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/state_storage.cpp"
@@ -309,8 +308,6 @@ include_directories(
         "${CMAKE_SOURCE_DIR}/third-party"
         "${CMAKE_SOURCE_DIR}/.."
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/enet/include"
-        "${CMAKE_SOURCE_DIR}/third-party/nanors"
-        "${CMAKE_SOURCE_DIR}/third-party/nanors/deps/obl"
         ${SQLITE3_INCLUDE_DIRS}
         ${SUNSHINE_FFMPEG_INCLUDE_DIRS}
         ${OPENSSL_INCLUDE_DIR}
@@ -327,7 +324,6 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         rust_server
         ${CMAKE_THREAD_LIBS_INIT}
         ${SQLITE3_LIBRARIES}
-        enet
         libdisplaydevice::display_device
         libvirtualdisplay::driver
         nlohmann_json::nlohmann_json

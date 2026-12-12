@@ -58,9 +58,6 @@ namespace {
       void stop_receiving() override {
       }
 
-      void close_sockets() override {
-      }
-
       void join(runtime::worker_e worker) override {
         if (pause && worker == runtime::worker_e::receive) {
           entered.set_value();

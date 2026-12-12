@@ -26,7 +26,6 @@ namespace stream::broadcast_runtime {
   public:
     virtual ~transport_t() = default;
     virtual void stop_receiving() = 0;
-    virtual void close_sockets() = 0;
     virtual void join(worker_e worker) = 0;
   };
 

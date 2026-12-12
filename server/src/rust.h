@@ -195,6 +195,70 @@ extern "C" {
   const char *rust_config_save(const char *path, const char *body, bool patch);
   int rust_config_parse_int(const char *value);
   bool rust_config_parse_bool(const char *value);
+
+  struct rust_stream_t;
+  struct rust_stream_session_t;
+
+  enum class rust_stream_event_e : int {
+    connected,  ///< data: the local address of the control connection
+    disconnected,
+    stop,
+    request_idr,
+    invalidate_ref_frames,  ///< first, last
+    loss,  ///< first: the frames lost
+    ping,  ///< data: the payload
+    fec_status,  ///< data: the payload
+    input,  ///< data: the decrypted input packet
+    ended,  ///< the stopped session left the control stream
+    shutdown,  ///< the control stream ended with the session still on it
+  };
+
+  struct rust_stream_event_t {
+    rust_stream_event_e type;
+    std::int64_t first;
+    std::int64_t last;
+    rust_str_t data;
+  };
+
+  // Called on the control thread, which alone may call rust_stream_control_*.
+  struct rust_stream_callbacks_t {
+    void *context;
+    // Returns how long to wait for control traffic in ms, or -1 to end the control stream
+    int (*tick)(void *context, bool peers_disconnecting);
+    void (*event)(void *context, void *session, const rust_stream_event_t *event);
+  };
+
+  struct rust_stream_session_config_t {
+    const std::uint8_t *key;  ///< 16 bytes
+    const std::uint8_t *iv;  ///< 16 bytes
+    rust_str_t ping_payload;
+    rust_str_t peer_address;
+    std::uint32_t connect_data;
+    int control_protocol_type;
+    std::uint32_t encryption_flags;
+    int ml_feature_flags;
+    std::uint32_t audio_packet_duration;
+    std::uint32_t ping_timeout_ms;
+    std::uint32_t peer_timeout_ms;
+  };
+
+  // Binds the control, video and audio ports; null on failure
+  rust_stream_t *rust_stream_bind(const char *address, std::uint16_t control_port, std::uint16_t video_port, std::uint16_t audio_port);
+  void rust_stream_free(rust_stream_t *stream);
+  std::uintptr_t rust_stream_socket(const rust_stream_t *stream, bool video);
+  void rust_stream_run_control(const rust_stream_t *stream, rust_stream_callbacks_t callbacks);
+  // Matches video and audio pings to sessions until rust_stream_stop_receiving
+  void rust_stream_receive(const rust_stream_t *stream);
+  void rust_stream_stop_receiving(const rust_stream_t *stream);
+  rust_stream_session_t *rust_stream_session_new(const rust_stream_t *stream, const rust_stream_session_config_t *config, void *session);
+  void rust_stream_session_free(rust_stream_session_t *session);
+  // The control thread sends graceful stops a termination before it disconnects
+  void rust_stream_session_stop(const rust_stream_session_t *session, bool graceful);
+  // Passes the address the first ping came from
+  bool rust_stream_wait_ping(const rust_stream_session_t *session, bool video, std::uint32_t timeout_ms, void *context, rust_write_bytes_t write_address, std::uint16_t *port);
+  bool rust_stream_control_send(const rust_stream_session_t *session, const std::uint8_t *plaintext, std::size_t length, bool haptics);
+  std::uint32_t rust_stream_control_rtt(const rust_stream_session_t *session);
+  bool rust_stream_send_audio(const rust_stream_session_t *session, const std::uint8_t *data, std::size_t length);
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {
@@ -212,5 +276,11 @@ using rust_service_t = std::unique_ptr<void, rust_service_deleter_t>;
 struct rust_pairing_deleter_t {
   void operator()(rust_pairing_t *pairing) const {
     rust_pairing_free(pairing);
+  }
+};
+
+struct rust_stream_session_deleter_t {
+  void operator()(rust_stream_session_t *session) const {
+    rust_stream_session_free(session);
   }
 };

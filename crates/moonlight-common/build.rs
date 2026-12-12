@@ -5,12 +5,6 @@ fn main() {
     println!("cargo:rerun-if-changed={}", c.display());
 
     let mut build = cc::Build::new();
-    for entry in std::fs::read_dir(c.join("enet")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "c") {
-            build.file(path);
-        }
-    }
     build
         .files(
             [

@@ -549,33 +549,6 @@ TEST(ConcatAndInsertTests, ConcatSmallStrideTest) {
   ASSERT_EQ(res, expected);
 }
 
-TEST(ControlPacketParsing, RejectsRuntPacketsBeforeReadingType) {
-  EXPECT_FALSE(stream::decode_control_packet({}));
-
-  const char one_byte[] = {'\x34'};
-  EXPECT_FALSE(stream::decode_control_packet(std::string_view {one_byte, sizeof(one_byte)}));
-}
-
-TEST(ControlPacketParsing, DecodesTypeAndPayloadSafely) {
-  const char packet[] = {'\x34', '\x12', 'a', 'b'};
-
-  const auto decoded = stream::decode_control_packet(std::string_view {packet, sizeof(packet)});
-
-  ASSERT_TRUE(decoded);
-  EXPECT_EQ(decoded->type, 0x1234);
-  EXPECT_EQ(decoded->payload, "ab");
-}
-
-TEST(ControlPacketParsing, AllowsTypeOnlyPacketWithoutPayloadUnderflow) {
-  const char packet[] = {'\x34', '\x12'};
-
-  const auto decoded = stream::decode_control_packet(std::string_view {packet, sizeof(packet)});
-
-  ASSERT_TRUE(decoded);
-  EXPECT_EQ(decoded->type, 0x1234);
-  EXPECT_TRUE(decoded->payload.empty());
-}
-
 TEST(SendResultObservation, ReportsSuccessfulSendReturnAfterSendCompletes) {
   std::vector<std::string> events;
 

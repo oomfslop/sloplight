@@ -2,6 +2,8 @@
 
 use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::mem::ManuallyDrop;
+use std::sync::Arc;
 use std::time::Duration;
 use std::{panic, ptr, slice};
 
@@ -19,6 +21,7 @@ mod pairing;
 mod port_mapping;
 mod rtsp;
 mod state;
+mod stream;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
@@ -589,4 +592,119 @@ unsafe extern "C" fn rust_config_parse_int(value: *const c_char) -> c_int {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
     config::parse_bool(&to_str(value))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_bind(
+    address: *const c_char,
+    control_port: u16,
+    video_port: u16,
+    audio_port: u16,
+) -> *const stream::Stream {
+    match stream::bind(&to_str(address), control_port, video_port, audio_port) {
+        Ok(stream) => Arc::into_raw(stream),
+        Err(e) => {
+            error!("{e}");
+            ptr::null()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_free(stream: *const stream::Stream) {
+    drop(unsafe { Arc::from_raw(stream) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_socket(stream: *const stream::Stream, video: bool) -> usize {
+    let socket = unsafe { &*stream }.socket(video);
+    #[cfg(unix)]
+    return std::os::fd::AsRawFd::as_raw_fd(socket) as usize;
+    #[cfg(windows)]
+    return std::os::windows::io::AsRawSocket::as_raw_socket(socket) as usize;
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_run_control(
+    stream: *const stream::Stream,
+    callbacks: stream::Callbacks,
+) {
+    unsafe { &*stream }.run_control(&callbacks);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_receive(stream: *const stream::Stream) {
+    unsafe { &*stream }.receive();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_stop_receiving(stream: *const stream::Stream) {
+    unsafe { &*stream }.stop_receiving();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_session_new(
+    stream: *const stream::Stream,
+    config: *const stream::RawSessionConfig,
+    context: *mut c_void,
+) -> *const stream::Session {
+    let stream = ManuallyDrop::new(unsafe { Arc::from_raw(stream) });
+    Arc::into_raw(stream.add_session(unsafe { &*config }, context))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_session_free(session: *const stream::Session) {
+    let session = unsafe { Arc::from_raw(session) };
+    session.stream().remove_session(&session);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_session_stop(session: *const stream::Session, graceful: bool) {
+    unsafe { &*session }.request_stop(graceful);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_wait_ping(
+    session: *const stream::Session,
+    video: bool,
+    timeout_ms: u32,
+    context: *mut c_void,
+    write_address: WriteBytes,
+    port: *mut u16,
+) -> bool {
+    let Some(peer) =
+        unsafe { &*session }.wait_ping(video, Duration::from_millis(timeout_ms.into()))
+    else {
+        return false;
+    };
+    let address = peer.ip().to_string();
+    unsafe {
+        write_address(context, address.as_ptr(), address.len());
+        *port = peer.port();
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_control_send(
+    session: *const stream::Session,
+    data: *const u8,
+    length: usize,
+    haptics: bool,
+) -> bool {
+    unsafe { &*session }.send_control(unsafe { slice::from_raw_parts(data, length) }, haptics)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_control_rtt(session: *const stream::Session) -> u32 {
+    unsafe { &*session }.round_trip_time()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_stream_send_audio(
+    session: *const stream::Session,
+    data: *const u8,
+    length: usize,
+) -> bool {
+    unsafe { &*session }.send_audio(unsafe { slice::from_raw_parts(data, length) })
 }

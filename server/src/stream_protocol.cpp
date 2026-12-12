@@ -13,16 +13,6 @@ namespace stream {
     return std::clamp<std::size_t>(byte_limit / (block_size + prefix_size), 1, 64);
   }
 
-  std::optional<control_packet_view_t> decode_control_packet(std::string_view packet_bytes) {
-    if (packet_bytes.size() < sizeof(std::uint16_t)) {
-      return std::nullopt;
-    }
-    const auto lo = static_cast<std::uint8_t>(packet_bytes[0]);
-    const auto hi = static_cast<std::uint8_t>(packet_bytes[1]);
-    const auto type = static_cast<std::uint16_t>(lo | (static_cast<std::uint16_t>(hi) << 8));
-    return control_packet_view_t {type, packet_bytes.substr(sizeof(type))};
-  }
-
   std::vector<std::uint8_t> concat_and_insert(
     std::uint64_t insert_size,
     std::uint64_t slice_size,

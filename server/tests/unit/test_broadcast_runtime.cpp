@@ -38,7 +38,6 @@ namespace {
     std::array<std::weak_ptr<void>, 2> stopped;
     std::vector<runtime::worker_e> joins;
     bool receiving_stopped = false;
-    bool sockets_closed = false;
   };
 
   // Only the socket/thread boundary is replaced. Workers call the real mail
@@ -63,10 +62,6 @@ namespace {
 
     void stop_receiving() override {
       _schedule->receiving_stopped = true;
-    }
-
-    void close_sockets() override {
-      _schedule->sockets_closed = true;
       for (int index = 0; index < 2; ++index) {
         _schedule->stopped[index] = _mail->queue<int>(queue_ids[index]);
       }
@@ -183,7 +178,6 @@ namespace {
       caller.join();
       EXPECT_EQ(completed, std::future_status::ready) << "broadcast teardown blocked in a worker join";
       EXPECT_TRUE(schedule->receiving_stopped);
-      EXPECT_TRUE(schedule->sockets_closed);
       EXPECT_EQ(schedule->joins, (std::vector {runtime::worker_e::receive, runtime::worker_e::video, runtime::worker_e::audio, runtime::worker_e::control}));
     }
 

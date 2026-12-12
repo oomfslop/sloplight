@@ -1,8 +1,22 @@
 use std::ffi::{c_int, c_void};
 
-use crate::platform_sockets::{SockaddrLen, Socket, sockaddr_storage};
+#[cfg(not(windows))]
+pub use libc::{sockaddr_storage, socklen_t as SockaddrLen};
+#[cfg(windows)]
+pub use windows_sys::Win32::Networking::WinSock::{
+    SOCKADDR_STORAGE as sockaddr_storage, SOCKET as Socket,
+};
+
+#[cfg(not(windows))]
+pub type Socket = c_int;
+#[cfg(windows)]
+pub type SockaddrLen = c_int;
 
 pub const ENET_PEER_STATE_CONNECTED: c_int = 5;
+pub const ENET_PEER_STATE_DISCONNECT_LATER: c_int = 6;
+pub const ENET_PEER_STATE_ACKNOWLEDGING_DISCONNECT: c_int = 8;
+
+pub const ENET_PEER_TIMEOUT_LIMIT: u32 = 32;
 
 pub const ENET_PACKET_FLAG_RELIABLE: u32 = 1;
 pub const ENET_PACKET_FLAG_UNSEQUENCED: u32 = 1 << 1;

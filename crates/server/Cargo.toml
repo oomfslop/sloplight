@@ -10,8 +10,15 @@ publish = false
 name = "sloplight_server"
 crate-type = ["staticlib"]
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
+aes = "0.8"
+aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
 bytes = "1"
+cbc = "0.1"
+enet = { path = "../enet" }
 gamestream = { path = "../gamestream" }
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
@@ -23,6 +30,7 @@ percent-encoding = "2.3.2"
 rand = "0.8"
 ring = "0.17"
 rsa = { version = "0.9.10", features = ["sha2"] }
+socket2 = "0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
@@ -34,7 +42,7 @@ webpki = { package = "rustls-webpki", version = "0.103", default-features = fals
 x509-parser = "0.18.1"
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_NetworkManagement_Dns", "Win32_Networking_WinSock"] }
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
 zbus = "5.19"

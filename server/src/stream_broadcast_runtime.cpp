@@ -34,7 +34,6 @@ namespace stream::broadcast_runtime {
     video->stop();
     audio->stop();
     transport.stop_receiving();
-    transport.close_sockets();
     transport.join(worker_e::receive);
     transport.join(worker_e::video);
     transport.join(worker_e::audio);

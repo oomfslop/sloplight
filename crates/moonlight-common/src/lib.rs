@@ -4,7 +4,7 @@ mod connection;
 mod connection_tester;
 mod control_stream;
 mod controller_haptics;
-mod enet;
+use ::enet;
 mod fake_callbacks;
 mod input;
 mod input_stream;

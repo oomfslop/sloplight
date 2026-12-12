@@ -9,15 +9,12 @@
 #include <utility>
 
 // lib includes
-#include <enet/enet.h>
 
 // local includes
 #include "network_policy.h"
 #include "utility.h"
 
 namespace net {
-  void free_host(ENetHost *host);
-
   /**
    * @brief Map a specified port based on the base port.
    * @param port The port to map as a difference from the base port.
@@ -29,10 +26,6 @@ namespace net {
    */
   std::uint16_t map_port(int port);
 
-  using host_t = util::safe_ptr<ENetHost, free_host>;
-  using peer_t = ENetPeer *;
-  using packet_t = util::safe_ptr<ENetPacket, enet_packet_destroy>;
-
   enum net_e : int {
     PC,  ///< PC
     LAN,  ///< LAN
@@ -43,8 +36,6 @@ namespace net {
   std::string_view to_enum_string(net_e net);
 
   net_e from_address(const std::string_view &view);
-
-  host_t host_create(af_e af, ENetAddress &addr, std::uint16_t port);
 
   /**
    * @brief Get the binding address to use based on config.

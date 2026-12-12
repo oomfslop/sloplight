@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,12 +27,6 @@ namespace stream {
     return std::string(codec);
   }
 
-  struct control_packet_view_t {
-    std::uint16_t type = 0;
-    std::string_view payload;
-  };
-
-  std::optional<control_packet_view_t> decode_control_packet(std::string_view packet_bytes);
   std::vector<std::uint8_t> concat_and_insert(
     std::uint64_t insert_size,
     std::uint64_t slice_size,
