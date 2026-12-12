@@ -87,6 +87,35 @@ pub struct RawRequest {
     connection: u64,
 }
 
+impl RawRequest {
+    pub fn method(&self) -> &str {
+        unsafe { std::str::from_utf8_unchecked(self.method.as_bytes()) }
+    }
+
+    pub fn path(&self) -> &str {
+        unsafe { std::str::from_utf8_unchecked(self.path.as_bytes()) }
+    }
+
+    pub fn body(&self) -> &[u8] {
+        unsafe { self.body.as_bytes() }
+    }
+
+    pub fn local_port(&self) -> u16 {
+        self.local_port
+    }
+
+    pub fn get_query(&self, name: &str) -> Option<&[u8]> {
+        let pairs = unsafe { std::slice::from_raw_parts(self.query_pairs, self.query_pair_count) };
+        pairs
+            .iter()
+            .find(|pair| unsafe { pair.name.as_bytes() } == name.as_bytes())
+            .map(|pair| unsafe { pair.value.as_bytes() })
+    }
+}
+
+/// Answers the request and returns true if it's one of its routes, taking the request
+pub type Route = unsafe extern "C" fn(info: *const RawRequest, request: *mut HttpRequest) -> bool;
+
 pub type HandleRequest =
     unsafe extern "C" fn(context: *mut c_void, request: *mut HttpRequest, info: *const RawRequest);
 pub type CloseConnection = unsafe extern "C" fn(context: *mut c_void, connection: u64);
@@ -94,6 +123,7 @@ pub type Done = unsafe extern "C" fn(context: *mut c_void, ok: bool);
 
 struct Callbacks {
     context: *mut c_void,
+    route: Option<Route>,
     handle: HandleRequest,
     closed: CloseConnection,
 }
@@ -243,6 +273,24 @@ impl HttpRequest {
         if last {
             self.body = None;
         }
+    }
+
+    pub fn respond(&mut self, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+        let headers: Vec<_> = headers
+            .iter()
+            .map(|(name, value)| RawHeader {
+                name: (*name).into(),
+                value: (*value).into(),
+            })
+            .collect();
+        self.write(
+            status,
+            &headers,
+            false,
+            body,
+            true,
+            Callback::new(std::ptr::null_mut(), None),
+        );
     }
 
     pub fn connected(&self) -> bool {
@@ -426,17 +474,20 @@ pub fn listen(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn serve(
     address: &str,
     port: u16,
     tls: Option<TlsAcceptor>,
     max_body: usize,
     context: *mut c_void,
+    route: Option<Route>,
     handle: HandleRequest,
     closed: CloseConnection,
 ) -> io::Result<Server> {
     let callbacks = Arc::new(Callbacks {
         context,
+        route,
         handle,
         closed,
     });
@@ -600,5 +651,10 @@ fn call_handler(
         peer_certificate: connection.peer_certificate.as_slice().into(),
         connection: connection.id,
     };
+    if let Some(route) = callbacks.route
+        && unsafe { route(&info, request) }
+    {
+        return;
+    }
     unsafe { (callbacks.handle)(callbacks.context, request, &info) };
 }

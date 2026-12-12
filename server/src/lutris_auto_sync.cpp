@@ -78,13 +78,12 @@ namespace platf::lutris::autosync {
                   auto root = nlohmann::json::parse(contents);
                   const auto changed = sync::policy::reconcile(
                     root, games, settings.remove_uninstalled, settings.exclusions, settings.include_steam);
-                  if (changed && !confighttp::refresh_client_apps_cache(root)) {
-                    BOOST_LOG(warning) << "Lutris auto-sync could not save applications";
-                  } else {
-                    previous_fingerprint = fingerprint;
-                    have_fingerprint = true;
-                    next_artwork_retry = std::chrono::steady_clock::now() + std::chrono::minutes {5};
+                  if (changed) {
+                    confighttp::refresh_client_apps_cache(root);
                   }
+                  previous_fingerprint = fingerprint;
+                  have_fingerprint = true;
+                  next_artwork_retry = std::chrono::steady_clock::now() + std::chrono::minutes {5};
                 }
               }
             } catch (const std::exception &error) {

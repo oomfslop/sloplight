@@ -11,6 +11,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
 mod apps;
+mod apps_api;
 mod audio;
 mod clients;
 mod config;
@@ -232,6 +233,7 @@ unsafe extern "C" fn rust_http_serve(
     client_certificates: bool,
     max_body: usize,
     context: *mut c_void,
+    route: Option<http::Route>,
     handle: http::HandleRequest,
     closed: http::CloseConnection,
 ) -> *mut Service {
@@ -252,6 +254,7 @@ unsafe extern "C" fn rust_http_serve(
         tls,
         max_body,
         context,
+        route,
         handle,
         closed,
     ) {
@@ -611,21 +614,23 @@ unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rust_apps_init(platform: *const apps::Platform) {
+    apps::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_apps_load(
     paths: *const RawPaths,
     settings: *const c_char,
-    platform: *const apps::Platform,
     context: *mut c_void,
     write: WriteBytes,
 ) -> bool {
     let result = serde_json::from_slice(unsafe { CStr::from_ptr(settings) }.to_bytes())
         .map_err(|e| e.to_string())
-        .and_then(|settings| {
-            apps::load(&to_paths(paths).unwrap(), &settings, unsafe { &*platform })
-        });
+        .and_then(|settings| apps::load(&to_paths(paths).unwrap(), &settings));
     match result {
         Ok(catalog) => {
-            write_json(&catalog, context, write);
+            unsafe { write(context, catalog.as_ptr(), catalog.len()) };
             true
         }
         Err(e) => {
@@ -636,18 +641,18 @@ unsafe extern "C" fn rust_apps_load(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_get_uuids(
-    content: *const c_char,
+unsafe extern "C" fn rust_apps_save(
+    apps: *const c_char,
     context: *mut c_void,
-    write: WriteBytes,
+    write_error: WriteBytes,
 ) -> bool {
-    match apps::get_uuids(&to_str(content)) {
-        Ok(uuids) => {
-            write_json(&uuids, context, write);
-            true
-        }
+    let result = serde_json::from_slice(unsafe { CStr::from_ptr(apps) }.to_bytes())
+        .map_err(|e| e.to_string())
+        .and_then(|mut tree| apps_api::save(&mut tree));
+    match result {
+        Ok(()) => true,
         Err(e) => {
-            error!("Couldn't read the app UUIDs: {e}");
+            unsafe { write_error(context, e.as_ptr(), e.len()) };
             false
         }
     }
@@ -890,4 +895,12 @@ unsafe extern "C" fn rust_input_has_gamepad(input: *const input::Input) -> bool 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_input_free(input: *const input::Input) {
     unsafe { Arc::from_raw(input) }.reset();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_apps_route(
+    info: *const http::RawRequest,
+    request: *mut http::HttpRequest,
+) -> bool {
+    apps_api::route(unsafe { &*info }, request)
 }

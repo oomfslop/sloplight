@@ -62,9 +62,12 @@ extern "C" {
 
   struct rust_http_request_t;
   using rust_http_done_t = void (*)(void *context, bool ok);
+  // Answers the request and returns true if it's one of its routes, taking the request
+  using rust_http_route_t = bool (*)(const rust_http_request_info_t *info, rust_http_request_t *request);
   // Returns null if the server can't start. Without a certificate it serves plain HTTP.
-  // handle owns the request until rust_http_free; info is valid during the call only.
-  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info), void (*closed)(void *context, std::uint64_t connection));
+  // Requests the route, if any, doesn't take go to handle, which owns them until rust_http_free;
+  // info is valid during the call only.
+  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, rust_http_route_t route, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info), void (*closed)(void *context, std::uint64_t connection));
   // The status, headers and close are used by the first call only. sent gets whether the data reached the connection.
   void rust_http_write(rust_http_request_t *request, std::uint16_t status, const rust_http_header_t *headers, std::size_t header_count, bool close, const char *data, std::size_t length, bool last, void *context, rust_http_done_t sent);
   bool rust_http_connected(const rust_http_request_t *request);
@@ -145,15 +148,23 @@ extern "C" {
   // Closes the connection if it wasn't answered
   void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
 
-  // Called on the thread loading the apps
   struct rust_apps_platform_t {
     // Passes the path a configured image is served from, false for the default image
     bool (*validate_image)(rust_str_t path, void *context, rust_write_bytes_t write);
     // Passes the SHA-256 of an image file in hex
     bool (*hash_image)(rust_str_t path, void *context, rust_write_bytes_t write);
-    bool (*allows_app_id)(std::int32_t id);
-    // The error of a marked Remote Monitor profile among the configured UUIDs (a JSON array), or null
-    const char *(*monitor_profile_error)(rust_str_t app, rust_str_t uuids);
+    // Passes the key the web UI caches a configured image under
+    void (*version_image)(rust_str_t path, rust_str_t art_version, void *context, rust_write_bytes_t write);
+    // Passes a configured image, false if it isn't a readable PNG
+    bool (*read_image)(rust_str_t path, void *context, rust_write_bytes_t write);
+    // Checks the CSRF token if asked, the content type if given, then the credentials, and answers the request if it's refused
+    bool (*authorize)(const rust_http_request_info_t *info, rust_http_request_t *request, bool csrf, rust_str_t content_type);
+    // Locks or unlocks the apps file for this thread, recursively
+    void (*lock_file)(bool lock);
+    // Reloads the apps file, now or once the stream lifecycle allows it
+    void (*refresh)();
+    // Applies the saved app's live overrides to the session running it
+    void (*apply_live_overrides)(rust_str_t uuid);
   };
 
   struct rust_state_paths_t {
@@ -188,11 +199,14 @@ extern "C" {
   const char *rust_clients_authenticate(const std::uint8_t *der, std::size_t length, std::uint64_t *grant);
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 
+  void rust_apps_init(const rust_apps_platform_t *platform);
   // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). settings is
-  // {path, prep_cmds, legacy_auto_detect}; passes {env, apps}, the apps shaped like proc::ctx_t.
-  bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, const rust_apps_platform_t *platform, void *context, rust_write_bytes_t write);
-  // Passes the UUIDs the apps of an apps.json are configured with, as a JSON array
-  bool rust_apps_get_uuids(const char *content, void *context, rust_write_bytes_t write);
+  // {path, prep_cmds, legacy_auto_detect}. Publishes the apps and passes {env, apps}, the apps shaped like proc::ctx_t.
+  bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, void *context, rust_write_bytes_t write);
+  // Sorts the apps of an apps.json by name, then writes and reloads it. Passes why it's refused.
+  bool rust_apps_save(const char *apps, void *context, rust_write_bytes_t write_error);
+  // The web UI's app endpoints
+  bool rust_apps_route(const rust_http_request_info_t *info, rust_http_request_t *request);
 
   // Passes the settings of sunshine.conf text as a JSON object
   void rust_config_parse(const std::uint8_t *text, std::size_t length, void *context, rust_write_bytes_t write);

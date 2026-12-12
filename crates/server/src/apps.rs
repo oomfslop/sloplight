@@ -1,16 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::slice;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
-use log::warn;
+use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::WriteBytes;
-use crate::http::RawStr;
+use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
-/// Called on the thread loading the catalog
 #[repr(C)]
 pub struct Platform {
     /// Writes the path a configured image is served from, false for the default image
@@ -18,11 +18,86 @@ pub struct Platform {
         unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
     /// Writes the SHA-256 of an image file in hex
     hash_image: unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// Whether a configured app may use the numeric ID, which builtin controls reserve
-    allows_app_id: unsafe extern "C" fn(id: i32) -> bool,
-    /// The error of a marked Remote Monitor profile among the configured UUIDs (a JSON array), or null
-    monitor_profile_error: unsafe extern "C" fn(app: RawStr, uuids: RawStr) -> *const c_char,
+    /// Writes the key the web UI caches a configured image under
+    pub version_image: unsafe extern "C" fn(
+        path: RawStr,
+        art_version: RawStr,
+        context: *mut c_void,
+        write: WriteBytes,
+    ),
+    /// Writes a configured image, false if it isn't a readable PNG
+    pub read_image:
+        unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
+    /// Checks the CSRF token if asked, the content type if given, then the credentials, and
+    /// answers the request if it's refused
+    pub authorize: unsafe extern "C" fn(
+        info: *const RawRequest,
+        request: *mut HttpRequest,
+        csrf: bool,
+        content_type: RawStr,
+    ) -> bool,
+    /// Locks or unlocks the apps file for this thread, recursively
+    pub lock_file: unsafe extern "C" fn(lock: bool),
+    /// Reloads the apps file, now or once the stream lifecycle allows it
+    pub refresh: unsafe extern "C" fn(),
+    /// Applies the saved app's live overrides to the session running it
+    pub apply_live_overrides: unsafe extern "C" fn(uuid: RawStr),
 }
+
+static PLATFORM: OnceLock<Platform> = OnceLock::new();
+
+pub fn init(platform: Platform) {
+    let _ = PLATFORM.set(platform);
+}
+
+pub fn platform() -> &'static Platform {
+    PLATFORM.get().expect("rust_apps_init wasn't called")
+}
+
+#[derive(Default)]
+struct Published {
+    path: String,
+    apps: Arc<Vec<App>>,
+}
+
+static PUBLISHED: LazyLock<Mutex<Published>> = LazyLock::new(Default::default);
+
+pub fn get_path() -> String {
+    PUBLISHED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .path
+        .clone()
+}
+
+pub fn get_published() -> Arc<Vec<App>> {
+    PUBLISHED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .apps
+        .clone()
+}
+
+pub const INPUT_UUID: &str = "9a1c5a25-58fe-40e0-b9aa-7d3f00000006";
+pub const MONITOR_UUID: &str = "9a1c5a25-58fe-40e0-b9aa-7d3f00000005";
+
+/// Of resume, disconnect monitor, disconnect input, terminate, monitor, input and running game
+const CONTROL_UUIDS: [&str; 7] = [
+    "9a1c5a25-58fe-40e0-b9aa-7d3f00000001",
+    "9a1c5a25-58fe-40e0-b9aa-7d3f00000002",
+    "9a1c5a25-58fe-40e0-b9aa-7d3f00000003",
+    "9a1c5a25-58fe-40e0-b9aa-7d3f00000004",
+    MONITOR_UUID,
+    INPUT_UUID,
+    "9a1c5a25-58fe-40e0-b9aa-7d3f00000007",
+];
+
+/// The current, secondary and legacy numeric IDs of the builtin controls
+const CONTROL_IDS: [i32; 17] = [
+    2147483501, 2147483502, 2147483503, 2147483504, 2147483505, 2147483506, 2147483507, 2147483511,
+    2147483514, 2147483515, 2147483516, 2147483601, 2147483602, 2147483603, 2147483604, 2147483605,
+    2147483606,
+];
 
 #[derive(Deserialize)]
 pub struct Settings {
@@ -51,17 +126,17 @@ struct LosslessOverrides {
 
 /// Shaped like proc::ctx_t; enums are their C++ values
 #[derive(Serialize)]
-struct App {
-    configured_index: usize,
-    uuid: String,
+pub struct App {
+    pub configured_index: usize,
+    pub uuid: String,
     name: String,
     cmd: String,
     working_dir: String,
     output: String,
     output_name_override: Option<String>,
-    image_path: String,
-    id: String,
-    art_version: String,
+    pub image_path: String,
+    pub id: String,
+    pub art_version: String,
     id_aliases: Vec<String>,
     prep_cmds: Vec<PrepCmd>,
     detached: Vec<String>,
@@ -74,7 +149,7 @@ struct App {
     frame_gen_limiter_fix: bool,
     elevated: bool,
     virtual_screen: bool,
-    remote_monitor_profile: bool,
+    pub remote_monitor_profile: bool,
     #[serde(
         rename = "remote-monitor-target",
         skip_serializing_if = "Option::is_none"
@@ -104,9 +179,9 @@ struct App {
 }
 
 #[derive(Serialize)]
-pub struct Catalog {
-    env: Vec<(String, String)>,
-    apps: Vec<App>,
+struct Catalog<'a> {
+    env: &'a [(String, String)],
+    apps: &'a [App],
 }
 
 /// The environment apps start with, kept in the order of the process environment
@@ -216,11 +291,62 @@ impl Env {
     }
 }
 
-fn is_monitor_profile(app: &Value) -> bool {
+pub fn is_monitor_profile(app: &Value) -> bool {
     app.get("remote-monitor-profile") == Some(&Value::Bool(true))
 }
 
-fn parse_file(content: &str) -> Result<Value, String> {
+fn is_monitor_target(target: &Value) -> bool {
+    let Some(target) = target.as_object().filter(|target| target.len() == 3) else {
+        return false;
+    };
+    let field = |key| target.get(key).and_then(Value::as_str);
+    matches!(field("platform"), Some("linux-drm" | "windows-device"))
+        && matches!(field("kind"), Some("physical" | "shared-virtual"))
+        && field("id").is_some_and(|id| {
+            !id.is_empty() && id.len() <= 4096 && !id.contains(['\r', '\n', '\0'])
+        })
+}
+
+/// Why a marked Remote Monitor profile is invalid among the configured UUIDs
+pub fn get_monitor_profile_error(app: &Value, uuids: &[String]) -> Option<&'static str> {
+    if !is_monitor_profile(app) {
+        return None;
+    }
+    if app
+        .get("remote-monitor-target")
+        .is_some_and(|target| !is_monitor_target(target))
+    {
+        return Some("Remote Monitor target requires literal platform, kind, and exact id fields.");
+    }
+    let Some(uuid) = app.get("uuid").and_then(Value::as_str) else {
+        return Some("Remote Monitor profile requires a valid literal UUID.");
+    };
+    match uuid::Uuid::try_parse(uuid) {
+        Ok(parsed) if uuid.len() == 36 && parsed.is_nil() => {
+            Some("Remote Monitor profile requires a non-nil UUID.")
+        }
+        Ok(_) if uuid.len() == 36 => {
+            if CONTROL_UUIDS
+                .iter()
+                .any(|control| control.eq_ignore_ascii_case(uuid))
+            {
+                Some("Remote Monitor profile UUID is reserved for a builtin control.")
+            } else if uuids
+                .iter()
+                .filter(|other| other.eq_ignore_ascii_case(uuid))
+                .count()
+                > 1
+            {
+                Some("Remote Monitor profile UUID conflicts with another configured application.")
+            } else {
+                None
+            }
+        }
+        _ => Some("Remote Monitor profile requires a valid literal UUID."),
+    }
+}
+
+pub fn parse_file(content: &str) -> Result<Value, String> {
     serde_json::from_str(content.strip_prefix('\u{feff}').unwrap_or(content))
         .map_err(|e| e.to_string())
 }
@@ -242,14 +368,17 @@ fn get_configured_uuids(env: &mut Env, apps: &[&Value]) -> Result<Vec<String>, S
         .collect()
 }
 
-pub fn get_uuids(content: &str) -> Result<Vec<String>, String> {
-    let tree = parse_file(content)?;
-    let mut env = Env::create(&tree)?;
+pub fn get_uuids(tree: &Value) -> Result<Vec<String>, String> {
     let apps: Vec<_> = get_children(tree.get("apps"))
         .into_iter()
         .map(|(_, app)| app)
         .collect();
-    get_configured_uuids(&mut env, &apps)
+    Env::create(tree)
+        .and_then(|mut env| get_configured_uuids(&mut env, &apps))
+        .map_err(|e| {
+            error!("Couldn't read the app UUIDs: {e}");
+            "Unable to read the configured app UUIDs".into()
+        })
 }
 
 fn get_int(app: &Value, key: &str) -> Option<i32> {
@@ -258,10 +387,12 @@ fn get_int(app: &Value, key: &str) -> Option<i32> {
         .and_then(|value| value.try_into().ok())
 }
 
-/// Like std::stoi: leading whitespace, a sign and digits, ignoring what follows
 fn get_lenient_int(node: &Value, key: &str) -> Option<i32> {
-    let value = node.get(key)?;
-    let text = text(value);
+    parse_int_prefix(&text(node.get(key)?))
+}
+
+/// Like std::stoi: leading whitespace, a sign and digits, ignoring what follows
+pub fn parse_int_prefix(text: &str) -> Option<i32> {
     let text = text.trim_start();
     let digits = text
         .char_indices()
@@ -587,18 +718,17 @@ fn calculate_versioned_ids(identity: &Identity, index: usize) -> (String, String
     (hash_id(&parts, None), hash_id(&parts, Some(index)))
 }
 
-struct Ids<'a> {
-    platform: &'a Platform,
+struct Ids {
     occupied: HashSet<String>,
     persisted: BTreeMap<String, AliasState>,
     active_uuids: HashSet<String>,
     changed: bool,
 }
 
-impl Ids<'_> {
+impl Ids {
     fn is_usable(&self, id: &str) -> bool {
         id.parse::<i32>().is_ok_and(|value| {
-            value > 0 && value.to_string() == id && unsafe { (self.platform.allows_app_id)(value) }
+            value > 0 && value.to_string() == id && !CONTROL_IDS.contains(&value)
         })
     }
 
@@ -803,8 +933,14 @@ pub fn get_string(
     unsafe { call(path.into(), (&raw mut result).cast(), write_string) }.then_some(result)
 }
 
-/// Callers hold statefile::state_mutex() after migrating the recent state keys
-pub fn load(paths: &Paths, settings: &Settings, platform: &Platform) -> Result<Catalog, String> {
+/// Publishes the apps and passes them, as JSON, to the C++ catalog. Callers hold
+/// statefile::state_mutex() after migrating the recent state keys.
+pub fn load(paths: &Paths, settings: &Settings) -> Result<Vec<u8>, String> {
+    let platform = platform();
+    PUBLISHED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .path = settings.path.clone();
     let content = std::fs::read_to_string(&settings.path)
         .map_err(|e| format!("Unable to open apps file: {}: {e}", settings.path))?;
     let tree = parse_file(&content)?;
@@ -816,7 +952,6 @@ pub fn load(paths: &Paths, settings: &Settings, platform: &Platform) -> Result<C
         .map(|(_, app)| app)
         .collect();
     let uuids = get_configured_uuids(&mut env, &apps)?;
-    let uuids_json = serde_json::to_string(&uuids).unwrap();
 
     let (status, state_tree) = if paths.vibeshine.is_empty() {
         (Load::Failed, Value::Null)
@@ -829,7 +964,6 @@ pub fn load(paths: &Paths, settings: &Settings, platform: &Platform) -> Result<C
         );
     }
     let mut ids = Ids {
-        platform,
         occupied: HashSet::new(),
         persisted: if status == Load::Failed {
             BTreeMap::new()
@@ -842,21 +976,9 @@ pub fn load(paths: &Paths, settings: &Settings, platform: &Platform) -> Result<C
 
     let mut parsed = Vec::new();
     for (index, app) in apps.into_iter().enumerate() {
-        if is_monitor_profile(app) {
-            let app_json = app.to_string();
-            let error = unsafe {
-                (platform.monitor_profile_error)(
-                    app_json.as_str().into(),
-                    uuids_json.as_str().into(),
-                )
-            };
-            if !error.is_null() {
-                warn!(
-                    "Skipping configured Remote Monitor profile at JSON index {index}: {}",
-                    unsafe { CStr::from_ptr(error) }.to_string_lossy()
-                );
-                continue;
-            }
+        if let Some(error) = get_monitor_profile_error(app, &uuids) {
+            warn!("Skipping configured Remote Monitor profile at JSON index {index}: {error}");
+            continue;
         }
         let mut app = parse_app(app, index, &mut env, settings)?;
         let validated = get_string(platform.validate_image, &app.image_path);
@@ -895,10 +1017,16 @@ pub fn load(paths: &Paths, settings: &Settings, platform: &Platform) -> Result<C
     } else if ids.changed && !paths.vibeshine.is_empty() {
         warn!("Unable to update state file with app ID aliases.");
     }
-    Ok(Catalog {
-        env: env.0,
-        apps: parsed,
+    let catalog = serde_json::to_vec(&Catalog {
+        env: &env.0,
+        apps: &parsed,
     })
+    .unwrap();
+    PUBLISHED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .apps = Arc::new(parsed);
+    Ok(catalog)
 }
 
 #[cfg(test)]

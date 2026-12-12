@@ -2443,53 +2443,6 @@ namespace proc {
 #endif
   }
 
-  std::vector<std::string> configured_app_uuids(const std::string &content) {
-    std::string output;
-    if (!rust_apps_get_uuids(content.c_str(), &output, rust_write_string)) {
-      throw std::invalid_argument("Unable to read the configured app UUIDs");
-    }
-    return nlohmann::json::parse(output).get<std::vector<std::string>>();
-  }
-
-  std::string_view configured_monitor_profile_error_from_file(const nlohmann::json &app, const std::string_view content) {
-    if (!remote_session::marked_monitor_profile(app)) return {};
-    const auto identities = configured_app_uuids(std::string {content});
-    std::vector<std::string_view> views;
-    for (const auto &uuid : identities) views.push_back(uuid);
-    return remote_session::monitor_profile_json_error(app, views);
-  }
-
-  std::string_view configured_monitor_profile_error(const nlohmann::json &app, const nlohmann::json &file_tree) {
-    if (!remote_session::marked_monitor_profile(app)) return {};
-    return configured_monitor_profile_error_from_file(app, file_tree.dump());
-  }
-
-  std::string_view monitor_profile_changes_error(const nlohmann::json &before, const nlohmann::json &after, const std::string_view before_file) {
-    if (!after.contains("apps") || !after["apps"].is_array()) return {};
-    if (std::none_of(after["apps"].begin(), after["apps"].end(), remote_session::marked_monitor_profile)) return {};
-    const auto before_ids = configured_app_uuids(before_file.empty() ? before.dump() : std::string {before_file});
-    std::vector<std::string_view> before_views;
-    for (const auto &uuid : before_ids) before_views.push_back(uuid);
-    for (const auto &app : after["apps"]) {
-      const auto error = configured_monitor_profile_error(app, after);
-      if (error.empty()) continue;
-      // Existing invalid marked rows stay available for explicit repair.
-      // An unrelated ordinary edit may preserve them, but cannot invalidate
-      // a previously valid profile by changing an effective ordinary UUID.
-      bool unchanged_invalid = false;
-      if (before.contains("apps") && before["apps"].is_array()) {
-        for (const auto &old : before["apps"]) {
-          if (old == app && remote_session::monitor_profile_json_error(old, before_views) == error) {
-            unchanged_invalid = true;
-            break;
-          }
-        }
-      }
-      if (!unchanged_invalid) return error;
-    }
-    return {};
-  }
-
   namespace {
     constexpr std::size_t maximum_machine_cover_bytes = catalog::maximum_image_bytes;
 
@@ -2688,9 +2641,9 @@ namespace proc {
       image_path, SUNSHINE_ASSETS_DIR, read_image_for_validation, read_validated_app_image);
   }
 
-  std::string configured_app_image_version(const ctx_t &app) {
+  std::string configured_app_image_version(const std::string &image_path, const std::string &art_version) {
     return catalog::configured_image_version(
-      app.image_path, SUNSHINE_ASSETS_DIR, app.art_version, read_image_for_validation,
+      image_path, SUNSHINE_ASSETS_DIR, art_version, read_image_for_validation,
       [](const std::string &path) -> std::optional<std::string> {
         std::error_code ec;
         const auto modified = std::filesystem::last_write_time(path, ec);
@@ -2766,31 +2719,6 @@ namespace proc {
   }
 
   std::optional<proc::proc_t> parse(const std::string &file_name) {
-    static constexpr rust_apps_platform_t platform {
-      [](rust_str_t path, void *context, rust_write_bytes_t write) {
-        const auto validated = validate_app_image_path({path.data, path.length});
-        if (validated == DEFAULT_APP_IMAGE_PATH) {
-          return false;
-        }
-        write(context, reinterpret_cast<const std::uint8_t *>(validated.data()), validated.size());
-        return true;
-      },
-      [](rust_str_t path, void *context, rust_write_bytes_t write) {
-        const auto hash = calculate_sha256({path.data, path.length});
-        if (hash) {
-          write(context, reinterpret_cast<const std::uint8_t *>(hash->data()), hash->size());
-        }
-        return hash.has_value();
-      },
-      remote_session::configured_app_id,
-      [](rust_str_t app, rust_str_t uuids) -> const char * {
-        const auto configured = nlohmann::json::parse(std::string_view {uuids.data, uuids.length}).get<std::vector<std::string>>();
-        const std::vector<std::string_view> views(configured.begin(), configured.end());
-        const auto error = remote_session::monitor_profile_json_error(nlohmann::json::parse(std::string_view {app.data, app.length}), views);
-        return error.empty() ? nullptr : error.data();
-      },
-    };
-
     const nlohmann::json settings {
       {"path", file_name},
       {"prep_cmds", config::sunshine.prep_cmds},
@@ -2801,7 +2729,7 @@ namespace proc {
     {
       std::lock_guard lock {statefile::state_mutex()};
       const auto paths = statefile::paths();
-      if (!rust_apps_load(&paths, settings.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str(), &platform, &output, rust_write_string)) {
+      if (!rust_apps_load(&paths, settings.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str(), &output, rust_write_string)) {
         return std::nullopt;
       }
     }

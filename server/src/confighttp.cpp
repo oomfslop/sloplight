@@ -58,8 +58,6 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "remote_display_topology.h"
-#include "remote_session.h"
-#include "remote_monitor_profile_policy.h"
 #include "platform/common.h"
 #include "rtsp.h"
 #include "session_history.h"
@@ -96,7 +94,6 @@
 #include "display_helper_integration.h"
 #include "process.h"
 #include "utility.h"
-#include "uuid.h"
 
 // libdisplaydevice JSON usage is encapsulated in display_helper_integration
 
@@ -125,210 +122,19 @@ namespace confighttp {
     {"xml", "text/xml"},
   };
 
-  // Helper: sort apps by their 'name' field, if present
-  static void sort_apps_by_name(nlohmann::json &file_tree) {
-    try {
-      if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-        return;
-      }
-      auto &apps_node = file_tree["apps"];
-      std::sort(apps_node.begin(), apps_node.end(), [](const nlohmann::json &a, const nlohmann::json &b) {
-        try {
-          return a.at("name").get<std::string>() < b.at("name").get<std::string>();
-        } catch (...) {
-          return false;
-        }
-      });
-    } catch (...) {}
-  }
-
-  std::optional<size_t> find_app_index_by_uuid(const nlohmann::json &apps_node, const std::string &uuid, bool include_marked_profiles = true) {
-    if (uuid.empty() || !apps_node.is_array()) {
-      return std::nullopt;
-    }
-    for (size_t i = 0; i < apps_node.size(); ++i) {
-      const auto &app = apps_node[i];
-      if (app.is_object() && (include_marked_profiles || !remote_session::marked_monitor_profile(app)) &&
-          app.contains("uuid") && app["uuid"].is_string() && app["uuid"].get<std::string>() == uuid) {
-        return i;
-      }
-    }
-    return std::nullopt;
-  }
-
-  remote_session::control_e configurable_remote_session(std::string_view uuid) {
-    const auto control = remote_session::identify(0, uuid);
-    return control == remote_session::control_e::input || control == remote_session::control_e::monitor
-             ? control
-             : remote_session::control_e::none;
-  }
-
-  bool ensure_remote_session_apps(nlohmann::json &file_tree) {
-    if (!file_tree.contains("apps") || !file_tree["apps"].is_array()) {
-      file_tree["apps"] = nlohmann::json::array();
-    }
-
-    bool changed = false;
-    for (const auto control : {remote_session::control_e::input, remote_session::control_e::monitor}) {
-      const auto synthetic = remote_session::synthetic(control);
-      const auto key = control == remote_session::control_e::input ? "input" : "monitor";
-      if (file_tree.contains("removed-system-apps") && file_tree["removed-system-apps"].is_object() &&
-          file_tree["removed-system-apps"].contains(key)) continue;
-      const auto artwork = remote_session::synthetic_artwork_filename(control);
-      if (!artwork) {
-        continue;
-      }
-
-      const auto default_image = std::string {"remote-session/"} + std::string {*artwork};
-      const auto configured_name = control == remote_session::control_e::input ? "Remote Input" : "Remote Monitor";
-      const auto index = find_app_index_by_uuid(file_tree["apps"], synthetic.uuid, false);
-      if (!index) {
-        file_tree["apps"].push_back({
-          {"name", configured_name},
-          {"uuid", synthetic.uuid},
-          {"image-path", default_image},
-        });
-        changed = true;
-        continue;
-      }
-
-      auto &app = file_tree["apps"][*index];
-      if (app.value("name", std::string {}) != configured_name) {
-        app["name"] = configured_name;
-        changed = true;
-      }
-      if (!app.contains("image-path") || !app["image-path"].is_string() || app["image-path"].get<std::string>().empty()) {
-        app["image-path"] = default_image;
-        changed = true;
-      }
-    }
-    return changed;
-  }
-
-  std::optional<size_t> resolve_app_index_token(const nlohmann::json &apps_node, const std::string &token) {
-    if (auto uuid_index = find_app_index_by_uuid(apps_node, token)) {
-      return uuid_index;
-    }
-    if (token.empty() || !std::ranges::all_of(token, [](unsigned char ch) {
-          return std::isdigit(ch) != 0;
-        })) {
-      return std::nullopt;
-    }
-    try {
-      const auto index = static_cast<size_t>(std::stoull(token));
-      if (apps_node.is_array() && index < apps_node.size()) {
-        return index;
-      }
-    } catch (...) {
-    }
-    return std::nullopt;
-  }
-
   std::recursive_mutex &apps_file_mutex() {
     static std::recursive_mutex mutex;
     return mutex;
   }
 
-  bool refresh_client_apps_cache(nlohmann::json &file_tree) {
-    std::lock_guard lock {apps_file_mutex()};
-    // Validate the exact normalized output against the original file order.
-    // Provider sync must not newly invalidate a retained Monitor profile.
-    if (file_tree.contains("apps") && file_tree["apps"].is_array() &&
-        std::any_of(file_tree["apps"].begin(), file_tree["apps"].end(), remote_session::marked_monitor_profile)) {
-      auto published = file_tree;
-      sort_apps_by_name(published);
-      const auto previous_file = file_handler::read_file(config::stream.file_apps.c_str());
-      const auto previous = nlohmann::json::parse(previous_file);
-      if (const auto error = proc::monitor_profile_changes_error(previous, published, previous_file); !error.empty()) {
-        BOOST_LOG(warning) << "refresh_client_apps_cache: " << error;
-        throw std::invalid_argument(std::string {error});
-      }
+  void refresh_client_apps_cache(const nlohmann::json &file_tree) {
+    std::string error;
+    if (!rust_apps_save(file_tree.dump().c_str(), &error, rust_write_string)) {
+      throw std::invalid_argument(error);
     }
-    try {
-      sort_apps_by_name(file_tree);
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-      proc::refresh(config::stream.file_apps);
-      return true;
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "refresh_client_apps_cache: failed: " << e.what();
-    } catch (...) {
-      BOOST_LOG(warning) << "refresh_client_apps_cache: failed (unknown)";
-    }
-    return false;
   }
+
   namespace fs = std::filesystem;
-
-  static std::optional<proc::ctx_t> resolve_cover_app_for_uuid(const std::string &uuid) {
-    if (uuid.empty()) return std::nullopt;
-    try {
-      return proc::proc.resolve_app("", uuid);
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "resolve_cover_app_for_uuid: failed for uuid '" << uuid << "': " << e.what();
-    } catch (...) {
-      BOOST_LOG(warning) << "resolve_cover_app_for_uuid: failed for uuid '" << uuid << "': unknown error";
-    }
-    return std::nullopt;
-  }
-
-  static void attach_configured_cover_versions(nlohmann::json &apps) {
-    const auto snapshot = proc::proc.get_apps();
-    std::unordered_map<std::string, const proc::ctx_t *> by_uuid;
-    for (const auto &app : snapshot) by_uuid.emplace(app.uuid, &app);
-    for (auto &app : apps) {
-      if (!app.is_object()) continue;
-      app.erase("image-version");
-      if (!app.contains("uuid") || !app["uuid"].is_string()) continue;
-      const auto found = by_uuid.find(app["uuid"].get<std::string>());
-      if (found != by_uuid.end()) {
-        try {
-          app["image-version"] = proc::configured_app_image_version(*found->second);
-        } catch (const std::exception &) {
-          // Artwork metadata is best-effort; preserve the rest of the app list.
-        }
-      }
-    }
-  }
-
-  struct configured_cover_reply_t {
-    int code;
-    std::string body;
-    http_server::headers_t headers;
-  };
-
-  // Authentication and UUID syntax checks stay at the route boundary. This
-  // operation owns the response/cache decision for one copied runtime app.
-  static configured_cover_reply_t configured_cover_reply(const std::string &uuid, const std::string &expected_version) {
-    configured_cover_reply_t reply {404, {}, {
-      {"Cache-Control", "private, no-store"},
-      {"X-Frame-Options", "DENY"},
-      {"Content-Security-Policy", "frame-ancestors 'none';"}}};
-    const auto fail = [&](int code, const std::string &message) {
-      reply.code = code;
-      reply.headers.emplace("Content-Type", "application/json");
-      reply.body = nlohmann::json {{"status_code", code}, {"error", message}}.dump();
-      return reply;
-    };
-    try {
-      const auto app = resolve_cover_app_for_uuid(uuid);
-      if (!app) return fail(404, "Configured cover unavailable. Moonlight may use its default image.");
-      const auto version = proc::configured_app_image_version(*app);
-      if (!expected_version.empty() && expected_version != version) {
-        return fail(409, "Cover changed. Refresh the application list and try again.");
-      }
-      const auto image = proc::read_configured_app_image(app->image_path);
-      if (!image) return fail(404, "Configured cover unavailable. Moonlight may use its default image. Use a readable PNG file no larger than 16 MiB.");
-      if (proc::configured_app_image_version(*app) != version) {
-        return fail(409, "Cover changed. Refresh the application list and try again.");
-      }
-      reply.code = 200;
-      reply.body = *image;
-      reply.headers.emplace("Content-Type", "image/png");
-      return reply;
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Configured cover read failed: " << e.what();
-      return fail(404, "Configured cover unavailable. Moonlight may use its default image.");
-    }
-  }
 
   using args_t = http_server::headers_t;
 
@@ -1371,402 +1177,8 @@ namespace confighttp {
     serve_web_file(std::move(response), std::move(request), "index.html");
   }
 
-  /**
-   * @brief Get the list of available applications.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/apps| GET| null}
-   */
-  void getApps(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
 
-    print_req(request);
 
-    try {
-      std::lock_guard apps_lock {apps_file_mutex()};
-      std::string content = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(content);
-      const auto original_file_tree = file_tree;
-
-      // Legacy versions of Sunshine used strings for boolean and integers, let's convert them
-      // List of keys to convert to boolean
-      std::vector<std::string> boolean_keys = {
-        "exclude-global-prep-cmd",
-        "elevated",
-        "auto-detach",
-        "wait-all",
-        "prefer-10bit-sdr",
-        "gen1-framegen-fix",
-        "gen2-framegen-fix",
-        "dlss-framegen-capture-fix",  // backward compatibility
-        "lossless-scaling-enabled",
-        "lossless-scaling-framegen",
-        "lossless-scaling-legacy-auto-detect"
-      };
-
-      // List of keys to convert to integers
-      std::vector<std::string> integer_keys = {
-        "exit-timeout",
-        "lossless-scaling-target-fps",
-        "lossless-scaling-rtss-limit",
-        "lossless-scaling-launch-delay"
-      };
-
-      bool mutated = ensure_remote_session_apps(file_tree);
-      auto normalize_lossless_profile_overrides = [](nlohmann::json &node) -> bool {
-        if (!node.is_object()) {
-          return false;
-        }
-        bool changed = false;
-        auto convert_int = [&](const char *key) {
-          if (!node.contains(key)) {
-            return;
-          }
-          auto &value = node[key];
-          if (value.is_string()) {
-            try {
-              value = std::stoi(value.get<std::string>());
-              changed = true;
-            } catch (...) {
-            }
-          }
-        };
-        auto convert_bool = [&](const char *key) {
-          if (!node.contains(key)) {
-            return;
-          }
-          auto &value = node[key];
-          if (value.is_string()) {
-            auto text = value.get<std::string>();
-            if (text == "true" || text == "false") {
-              value = (text == "true");
-              changed = true;
-            } else if (text == "1" || text == "0") {
-              value = (text == "1");
-              changed = true;
-            }
-          }
-        };
-        convert_bool("performance-mode");
-        convert_int("flow-scale");
-        convert_int("resolution-scale");
-        convert_int("sharpening");
-        convert_bool("anime4k-vrs");
-        if (node.contains("scaling-type") && node["scaling-type"].is_string()) {
-          auto text = node["scaling-type"].get<std::string>();
-          boost::algorithm::to_lower(text);
-          node["scaling-type"] = text;
-          changed = true;
-        }
-        if (node.contains("anime4k-size") && node["anime4k-size"].is_string()) {
-          auto text = node["anime4k-size"].get<std::string>();
-          boost::algorithm::to_upper(text);
-          node["anime4k-size"] = text;
-          changed = true;
-        }
-        return changed;
-      };
-      // Walk fileTree and convert true/false strings to boolean or integer values
-      for (auto &app : file_tree["apps"]) {
-        // Keep invalid marked records exactly as loaded so GET can expose them
-        // for explicit repair without rewriting their identity or legacy fields.
-        if (!proc::configured_monitor_profile_error_from_file(app, content).empty()) {
-          continue;
-        }
-        for (const auto &key : boolean_keys) {
-          if (app.contains(key) && app[key].is_string()) {
-            app[key] = app[key] == "true";
-            mutated = true;
-          }
-        }
-        for (const auto &key : integer_keys) {
-          if (app.contains(key) && app[key].is_string()) {
-            app[key] = std::stoi(app[key].get<std::string>());
-            mutated = true;
-          }
-        }
-        if (app.contains("lossless-scaling-recommended")) {
-          mutated = normalize_lossless_profile_overrides(app["lossless-scaling-recommended"]) || mutated;
-        }
-        if (app.contains("lossless-scaling-custom")) {
-          mutated = normalize_lossless_profile_overrides(app["lossless-scaling-custom"]) || mutated;
-        }
-        if (app.contains("prep-cmd")) {
-          for (auto &prep : app["prep-cmd"]) {
-            if (prep.contains("elevated") && prep["elevated"].is_string()) {
-              prep["elevated"] = prep["elevated"] == "true";
-              mutated = true;
-            }
-          }
-        }
-        // Ensure each app has a UUID (auto-insert if missing/empty)
-        if (!remote_session::marked_monitor_profile(app) &&
-            (!app.contains("uuid") || app["uuid"].is_null() || (app["uuid"].is_string() && app["uuid"].get<std::string>().empty()))) {
-          app["uuid"] = uuid_util::uuid_t::generate().string();
-          mutated = true;
-        }
-      }
-
-      // If any normalization occurred, persist back to disk
-      if (mutated) {
-        if (const auto error = proc::monitor_profile_changes_error(original_file_tree, file_tree, content); !error.empty()) {
-          bad_request(response, request, std::string {error});
-          return;
-        }
-        try {
-          file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-          proc::refresh(config::stream.file_apps);
-        } catch (std::exception &e) {
-          BOOST_LOG(warning) << "GetApps persist normalization failed: "sv << e.what();
-        }
-      }
-
-      // Add computed app ids for UI clients (best-effort, do not persist).
-      if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
-        try {
-          const auto apps_snapshot = proc::proc.get_apps();
-          for (size_t idx = 0; idx < file_tree["apps"].size(); ++idx) {
-            auto &app = file_tree["apps"][idx];
-            app["index"] = static_cast<int>(idx);
-            app.erase("id");
-            if (!proc::configured_monitor_profile_error_from_file(app, content).empty()) continue;
-            const auto runtime = std::find_if(apps_snapshot.begin(), apps_snapshot.end(), [&](const auto &configured) {
-              return configured.configured_index == idx &&
-                     (!remote_session::marked_monitor_profile(app) ||
-                      (configured.remote_monitor_profile && configured.uuid == app.value("uuid", std::string {})));
-            });
-            if (runtime != apps_snapshot.end()) app["id"] = runtime->id;
-          }
-        } catch (...) {
-        }
-      }
-
-      // Attach cache-busting stamps for artwork so the UI re-fetches when an icon/cover is
-      // regenerated (the icon/cover URLs are otherwise stable and get cached by the browser).
-      // Added after persistence so these transient fields never get written to apps.json.
-      if (file_tree.contains("apps") && file_tree["apps"].is_array()) {
-        attach_configured_cover_versions(file_tree["apps"]);
-        for (auto &app : file_tree["apps"]) {
-          try {
-            const auto control = configurable_remote_session(app.value("uuid", ""));
-            if (control != remote_session::control_e::none) {
-              app["remote-session"] = control == remote_session::control_e::input ? "input" : "monitor";
-            }
-          } catch (...) {
-          }
-        }
-      }
-
-      nlohmann::json restorable = nlohmann::json::array();
-      const auto &apps = file_tree["apps"];
-      for (const auto &[key, name] : std::array<std::pair<const char *, const char *>, 3> {{{"desktop", "Desktop"}, {"monitor", "Remote Monitor"}, {"input", "Remote Input"}}}) {
-        bool present = std::any_of(apps.begin(), apps.end(), [&](const auto &app) {
-          if (!app.is_object()) return false;
-          if (std::string_view {key} == "desktop") return app.value("name", std::string {}) == "Desktop";
-          const auto control = std::string_view {key} == "input" ? remote_session::control_e::input : remote_session::control_e::monitor;
-          return app.value("uuid", std::string {}) == remote_session::synthetic_uuid(control);
-        });
-        if (!present) restorable.push_back({{"id", key}, {"name", name}});
-      }
-      file_tree["restorable-system-apps"] = std::move(restorable);
-      send_response(response, file_tree, "no-store");
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "GetApps: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Preview the configured artwork that Moonlight can receive.
-   * @api_examples{/api/apps/@c uuid/cover| GET| null}
-   */
-  void getAppCover(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    const std::string uuid = request->path_match.size() > 1 ? request->path_match[1].str() : "";
-    if (uuid.empty()) {
-      bad_request(response, request, "Missing application uuid");
-      return;
-    }
-
-    const auto query = request->parse_query_string();
-    const auto version = query.find("v");
-    auto reply = configured_cover_reply(uuid, version == query.end() ? "" : version->second);
-    if (reply.code != 200) {
-      reply.headers.emplace("Access-Control-Allow-Origin", get_cors_origin());
-    }
-    response->write(reply.code, reply.body, reply.headers);
-  }
-
-  /**
-   * @brief Save an application. Existing applications are matched by UUID when present, with index retained as a legacy fallback.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the post request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *   "name": "Application Name",
-   *   "output": "Log Output Path",
-   *   "cmd": "Command to run the application",
-   *   "index": -1,
-   *   "exclude-global-prep-cmd": false,
-   *   "elevated": false,
-   *   "auto-detach": true,
-   *   "wait-all": true,
-   *   "exit-timeout": 5,
-   *   "prep-cmd": [
-   *     {
-   *       "do": "Command to prepare",
-   *       "undo": "Command to undo preparation",
-   *       "elevated": false
-   *     }
-   *   ],
-   *   "detached": [
-   *     "Detached command"
-   *   ],
-   *   "image-path": "Full path to the application image. Must be a png file."
-   * }
-   * @endcode
-   *
-   * @api_examples{/api/apps| POST| {"name":"Hello, World!"}}
-   */
-  void saveApp(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      std::lock_guard apps_lock {apps_file_mutex()};
-      // TODO: Input Validation
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      BOOST_LOG(info) << file;
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-
-      const auto original_file_tree = file_tree;
-
-      if (const auto error = proc::configured_monitor_profile_error(input_tree, file_tree); !error.empty()) {
-        bad_request(response, request, std::string {error});
-        return;
-      }
-
-      if (input_tree["prep-cmd"].empty()) {
-        input_tree.erase("prep-cmd");
-      }
-
-      if (input_tree["detached"].empty()) {
-        input_tree.erase("detached");
-      }
-
-      if (input_tree.contains("config-overrides") && input_tree["config-overrides"].is_object()) {
-        auto &overrides = input_tree["config-overrides"];
-        if (overrides.contains("nvenc_force_split_encode") && !overrides.contains("nvenc_split_encode")) {
-          overrides["nvenc_split_encode"] = overrides["nvenc_force_split_encode"];
-        }
-        overrides.erase("nvenc_force_split_encode");
-        normalize_adapter_config_pair(overrides);
-      }
-
-#ifndef _WIN32
-      if ((input_tree.contains("gen1-framegen-fix") && input_tree["gen1-framegen-fix"].is_boolean() && input_tree["gen1-framegen-fix"].get<bool>()) ||
-          (input_tree.contains("dlss-framegen-capture-fix") && input_tree["dlss-framegen-capture-fix"].is_boolean() && input_tree["dlss-framegen-capture-fix"].get<bool>())) {
-        bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
-        return;
-      }
-      if (input_tree.contains("gen2-framegen-fix") && input_tree["gen2-framegen-fix"].is_boolean() && input_tree["gen2-framegen-fix"].get<bool>()) {
-        bad_request(response, request, "Frame generation capture fixes are only supported on Windows hosts.");
-        return;
-      }
-#else
-      // Migrate old field name to new for backward compatibility
-      if (input_tree.contains("dlss-framegen-capture-fix") && !input_tree.contains("gen1-framegen-fix")) {
-        input_tree["gen1-framegen-fix"] = input_tree["dlss-framegen-capture-fix"];
-      }
-      // Remove old field to avoid duplication
-      input_tree.erase("dlss-framegen-capture-fix");
-#endif
-
-      const auto remote_control = configurable_remote_session(input_tree.value("uuid", ""));
-      input_tree.erase("remote-session");
-      if (remote_control != remote_session::control_e::none) {
-        const auto synthetic = remote_session::synthetic(remote_control);
-        input_tree["uuid"] = synthetic.uuid;
-        input_tree["name"] = synthetic.title;
-      }
-
-      auto &apps_node = file_tree["apps"];
-      int index = input_tree.value("index", -1);
-      input_tree.erase("index");
-      const auto input_uuid = input_tree.value("uuid", ""s);
-
-      if (auto uuid_index = find_app_index_by_uuid(apps_node, input_uuid, remote_control == remote_session::control_e::none)) {
-        index = static_cast<int>(*uuid_index);
-      }
-
-      if (index == -1) {
-        // New app: generate a UUID if not provided
-        if (!input_tree.contains("uuid") || input_tree["uuid"].is_null() || (input_tree["uuid"].is_string() && input_tree["uuid"].get<std::string>().empty())) {
-          input_tree["uuid"] = uuid_util::uuid_t::generate().string();
-        }
-        apps_node.push_back(input_tree);
-      } else {
-        nlohmann::json newApps = nlohmann::json::array();
-        for (size_t i = 0; i < apps_node.size(); ++i) {
-          if (i == index) {
-            // Preserve existing UUID if present
-            try {
-              if ((!input_tree.contains("uuid") || input_tree["uuid"].is_null() || (input_tree["uuid"].is_string() && input_tree["uuid"].get<std::string>().empty())) &&
-                  apps_node[i].contains("uuid") && apps_node[i]["uuid"].is_string()) {
-                input_tree["uuid"] = apps_node[i]["uuid"].get<std::string>();
-              }
-            } catch (...) {}
-            newApps.push_back(input_tree);
-          } else {
-            newApps.push_back(apps_node[i]);
-          }
-        }
-        file_tree["apps"] = newApps;
-      }
-
-      if (const auto error = proc::configured_monitor_profile_error(input_tree, file_tree); !error.empty()) {
-        bad_request(response, request, std::string {error});
-        return;
-      }
-
-      if (const auto error = proc::monitor_profile_changes_error(original_file_tree, file_tree, file); !error.empty()) {
-        bad_request(response, request, std::string {error});
-        return;
-      }
-
-      // Update apps file and refresh client cache
-      confighttp::refresh_client_apps_cache(file_tree);
-#if defined(_WIN32) || defined(__linux__)
-      const auto edited_uuid = input_tree.value("uuid", ""s);
-      if (!edited_uuid.empty()) {
-        (void) proc::proc.update_active_app_live_rtx_hdr_overrides(edited_uuid);
-      }
-#endif
-
-      output_tree["status"] = true;
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SaveApp: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
 
 #if defined(_WIN32) || defined(__linux__)
   void updateAppRtxHdrLive(resp_https_t response, req_https_t request) {
@@ -1822,18 +1234,6 @@ namespace confighttp {
   }
 #endif
 
-  /**
-   * @brief Serve a specific application's cover image by UUID.
-   *        Looks for files named @c uuid with a supported image extension in the covers directory.
-   * @api_examples{/api/apps/@c uuid/cover| GET| null}
-   */
-
-  /**
-   * @brief Upload or set a specific application's cover image by UUID.
-   *        Accepts either a JSON body with {"url": "..."} (restricted to images.igdb.com) or {"data": base64}.
-   *        Saves to appdata/covers/@c uuid.@c ext where ext is derived from URL or defaults to .png for data.
-   * @api_examples{/api/apps/@c uuid/cover| POST| {"url":"https://images.igdb.com/.../abc.png"}}
-   */
 
   /**
    * @brief Close the currently running application.
@@ -1859,95 +1259,7 @@ namespace confighttp {
     send_response(response, output_tree);
   }
 
-  /**
-   * @brief Delete an application.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/apps/@c uuid| DELETE| null}
-   */
-  void deleteApp(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
 
-    print_req(request);
-
-    try {
-      std::lock_guard apps_lock {apps_file_mutex()};
-      nlohmann::json output_tree;
-      std::string file = file_handler::read_file(config::stream.file_apps.c_str());
-      nlohmann::json file_tree = nlohmann::json::parse(file);
-      const auto original_file_tree = file_tree;
-      auto &apps_node = file_tree["apps"];
-      const std::string target = request->path_match[1];
-      const auto index = resolve_app_index_token(apps_node, target);
-      if (!index) {
-        bad_request(response, request, std::format("Application '{}' not found", target));
-        return;
-      }
-
-      const auto &app = apps_node[*index];
-      const auto control = configurable_remote_session(app.value("uuid", std::string {}));
-      const char *key = control == remote_session::control_e::input ? "input" :
-                        control == remote_session::control_e::monitor ? "monitor" :
-                        app.value("name", std::string {}) == "Desktop" ? "desktop" : nullptr;
-      if (key) {
-        if (!file_tree.contains("removed-system-apps") || !file_tree["removed-system-apps"].is_object())
-          file_tree["removed-system-apps"] = nlohmann::json::object();
-        file_tree["removed-system-apps"][key] = app;
-      }
-
-      apps_node.erase(*index);
-      if (const auto error = proc::monitor_profile_changes_error(original_file_tree, file_tree, file); !error.empty()) {
-        bad_request(response, request, std::string {error});
-        return;
-      }
-      file_handler::write_file(config::stream.file_apps.c_str(), file_tree.dump(4));
-      proc::refresh(config::stream.file_apps);
-
-      output_tree["status"] = true;
-      output_tree["result"] = std::format("application {} deleted", *index);
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "DeleteApp: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  void restoreSystemApp(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) return;
-    try {
-      std::lock_guard lock {apps_file_mutex()};
-      const auto key = request->path_match[1].str();
-      auto file_tree = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
-      auto &apps = file_tree["apps"];
-      if (!apps.is_array()) throw std::invalid_argument("Apps configuration missing or invalid");
-      const auto control = key == "input" ? remote_session::control_e::input : remote_session::control_e::monitor;
-      const auto uuid = key == "desktop" ? std::string {} : remote_session::synthetic_uuid(control);
-      for (const auto &app : apps) {
-        if (app.is_object() && (key == "desktop" ? app.value("name", std::string {}) == "Desktop" : app.value("uuid", std::string {}) == uuid)) {
-          bad_request(response, request, "System application already exists");
-          return;
-        }
-      }
-      nlohmann::json restored;
-      if (file_tree.contains("removed-system-apps") && file_tree["removed-system-apps"].is_object() && file_tree["removed-system-apps"].contains(key)) {
-        restored = file_tree["removed-system-apps"][key];
-        file_tree["removed-system-apps"].erase(key);
-      } else if (key == "desktop") {
-        restored = {{"name", "Desktop"}, {"image-path", "desktop.png"}, {"uuid", uuid_util::uuid_t::generate().string()}};
-      } else {
-        restored = {{"name", key == "input" ? "Remote Input" : "Remote Monitor"}, {"uuid", uuid},
-                    {"image-path", std::string {"remote-session/"} + std::string {*remote_session::synthetic_artwork_filename(control)}}};
-      }
-      apps.push_back(std::move(restored));
-      if (!refresh_client_apps_cache(file_tree)) throw std::runtime_error("Could not restore system application");
-      send_response(response, nlohmann::json {{"status", true}});
-    } catch (const std::exception &e) {
-      bad_request(response, request, e.what());
-    }
-  }
 
   /**
    * @brief Get the list of paired clients.
@@ -4782,6 +4094,67 @@ namespace confighttp {
     return out;
   }
 
+  void init_apps() {
+    static constexpr auto pass_string = [](void *context, rust_write_bytes_t write, const std::string &value) {
+      write(context, reinterpret_cast<const std::uint8_t *>(value.data()), value.size());
+    };
+    static constexpr rust_apps_platform_t platform {
+      .validate_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
+        const auto validated = proc::validate_app_image_path({path.data, path.length});
+        if (validated == DEFAULT_APP_IMAGE_PATH) {
+          return false;
+        }
+        pass_string(context, write, validated);
+        return true;
+      },
+      .hash_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
+        const auto hash = proc::calculate_sha256({path.data, path.length});
+        if (hash) {
+          pass_string(context, write, *hash);
+        }
+        return hash.has_value();
+      },
+      .version_image = [](rust_str_t path, rust_str_t art_version, void *context, rust_write_bytes_t write) {
+        pass_string(context, write, proc::configured_app_image_version({path.data, path.length}, {art_version.data, art_version.length}));
+      },
+      .read_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
+        const auto image = proc::read_configured_app_image({path.data, path.length});
+        if (image) {
+          pass_string(context, write, *image);
+        }
+        return image.has_value();
+      },
+      .authorize = [](const rust_http_request_info_t *info, rust_http_request_t *raw, bool csrf, rust_str_t content_type) {
+        const http_server::request_handle_t handle {raw, [](rust_http_request_t *) {}};
+        const auto request = std::make_shared<http_server::request_t>(handle, *info, nullptr);
+        const auto response = std::make_shared<http_server::response_t>(handle);
+        if ((csrf && !validate_csrf_token(response, request, get_client_id(request))) ||
+            (content_type.length && !check_content_type(response, request, {content_type.data, content_type.length})) ||
+            !authenticate(response, request)) {
+          return false;
+        }
+        print_req(request);
+        return true;
+      },
+      .lock_file = [](bool lock) {
+        if (lock) {
+          apps_file_mutex().lock();
+        } else {
+          apps_file_mutex().unlock();
+        }
+      },
+      .refresh = [] {
+        proc::refresh(config::stream.file_apps);
+      },
+      .apply_live_overrides = []([[maybe_unused]] rust_str_t uuid) {
+#if defined(_WIN32) || defined(__linux__)
+        (void) proc::proc.update_active_app_live_rtx_hdr_overrides({uuid.data, uuid.length});
+#endif
+      },
+    };
+    rust_apps_init(&platform);
+  }
+
   void start() {
     platf::set_thread_name("confighttp");
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
@@ -4847,12 +4220,19 @@ namespace confighttp {
     };
 
     register_api_route("^/api/pin$", "POST", savePin);
-    register_api_route("^/api/apps$", "GET", getApps);
+    for (const auto &[pattern, method] : {
+           std::pair {"/api/apps", "GET"},
+           std::pair {"/api/apps", "POST"},
+           std::pair {"/api/apps/system/(desktop|monitor|input)/restore", "POST"},
+           std::pair {"/api/apps/([A-Fa-f0-9-]+)/cover", "GET"},
+           std::pair {"/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})", "DELETE"},
+           std::pair {"/api/apps/([0-9]+)", "DELETE"},
+         }) {
+      record_token_route(pattern, method);
+    }
     register_api_route("^/api/logs$", "GET", getLogs);
     register_api_route("^/api/browse$", "GET", browseDirectory);
     register_api_route("^/api/csrf-token$", "GET", getCSRFToken);
-    register_api_route("^/api/apps$", "POST", saveApp);
-    register_api_route("^/api/apps/system/(desktop|monitor|input)/restore$", "POST", restoreSystemApp);
 #if defined(_WIN32) || defined(__linux__)
     register_api_route("^/api/apps/rtx_hdr/live$", "POST", updateAppRtxHdrLive);
 #endif
@@ -4892,9 +4272,6 @@ namespace confighttp {
     register_api_route("^/api/health/crashdump$", "GET", getCrashDumpStatus);
     register_api_route("^/api/health/crashdump/dismiss$", "POST", postCrashDumpDismiss);
 #endif
-    register_api_route("^/api/apps/([A-Fa-f0-9-]+)/cover$", "GET", getAppCover);
-    register_api_route("^/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})$", "DELETE", deleteApp);
-    register_api_route("^/api/apps/([0-9]+)$", "DELETE", deleteApp);
     register_api_route("^/api/clients/unpair-all$", "POST", unpairAll);
     register_api_route("^/api/clients/list$", "GET", getClients);
     register_blocking_api_route("^/api/clients/display-layout$", "GET", getClientDisplayLayout);
@@ -4959,7 +4336,7 @@ namespace confighttp {
     // Bound unauthenticated body buffering before route dispatch. Configuration
     // payloads may include base64 artwork, so keep a generous ceiling while
     // preventing request-driven memory exhaustion.
-    if (server.start(net::get_bind_address(address_family), port_https, 16U * 1024U * 1024U, cert.c_str(), pkey.c_str())) {
+    if (server.start(net::get_bind_address(address_family), port_https, 16U * 1024U * 1024U, cert.c_str(), pkey.c_str(), false, rust_apps_route)) {
       BOOST_LOG(info) << "Configuration UI available at ["sv << get_web_ui_url() << "]";
     } else {
       BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << ']';

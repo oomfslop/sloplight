@@ -109,9 +109,8 @@ namespace confighttp {
       const bool changed = platf::lutris::sync::policy::reconcile(
         root, found, config::lutris.autosync_remove_uninstalled,
         config::lutris.exclude_games_meta, config::lutris.include_steam);
-      if (changed && !refresh_client_apps_cache(root)) {
-        bad_request(response, request, "Unable to save applications");
-        return;
+      if (changed) {
+        refresh_client_apps_cache(root);
       }
       const auto filtered = platf::lutris::sync::policy::filter_games(
         found, config::lutris.exclude_games_meta, config::lutris.include_steam);
