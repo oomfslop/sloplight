@@ -24,6 +24,7 @@ const MOUSE_BUTTON_DOWN: u32 = 0x08;
 const MOUSE_BUTTON_UP: u32 = 0x09;
 const SCROLL: u32 = 0x0A;
 const MULTI_CONTROLLER: u32 = 0x0C;
+const ENABLE_HAPTICS: u32 = 0x0D;
 const UTF8_TEXT: u32 = 0x17;
 const HSCROLL: u32 = 0x5500_0001;
 const TOUCH: u32 = 0x5500_0002;
@@ -389,6 +390,7 @@ fn parse(data: &[u8]) -> Option<Packet> {
         CONTROLLER_BATTERY => (12, 12),
         TRACKPAD => (80, 84),
         STEAM_ATTRIBUTES => (84, 84),
+        ENABLE_HAPTICS => return None,
         _ => {
             warn!("Ignoring unknown input packet magic 0x{magic:08x}");
             return None;
