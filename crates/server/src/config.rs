@@ -1150,6 +1150,7 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         "high_resolution_scrolling": r.bool("high_resolution_scrolling", true),
         "native_pen_touch": r.bool("native_pen_touch", true),
     });
+    crate::input::configure(&input);
 
     let system_tray = r.bool("system_tray", true);
     let port = r.int_between("port", 1019..=65514).unwrap_or(47989);

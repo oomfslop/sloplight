@@ -6,7 +6,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = r'''
 #include "src/platform/windows/vhf_keyboard_mouse_policy.h"
-#include "src/input_scroll_policy.h"
 #include <cassert>
 #include <vector>
 using namespace platf::vhf_keyboard_mouse;
@@ -93,15 +92,6 @@ int main() {
                                   [&] { ++waits; }, busy) == busy);
   assert(calls == 20 && waits == 19);
 
-  std::int32_t first_client = 0, second_client = 0;
-  assert(input::scroll_policy::accumulate(first_client, 60) == 0);
-  assert(input::scroll_policy::accumulate(second_client, 60) == 0);
-  assert(first_client == 60 && second_client == 60);
-  assert(input::scroll_policy::accumulate(first_client, 60) == 120);
-  assert(first_client == 0 && second_client == 60);
-  second_client = 0; // Disconnect discards this client's partial detent.
-  assert(input::scroll_policy::accumulate(second_client, -60) == 0);
-  assert(input::scroll_policy::accumulate(second_client, -60) == -120);
   std::vector<relative_fragment> sent;
   auto push = [&](relative_fragment part) { sent.push_back(part); return true; };
   assert(send_relative(40000, -40000, 1, -1, push));

@@ -284,15 +284,6 @@ namespace config {
   };
 
   struct input_t {
-    std::unordered_map<int, int> keybindings;
-
-    // Raw client virtual key (0 disables) and client-relative controller slot.
-    int guide_button_key;
-    int guide_button_controller;
-    std::chrono::milliseconds back_button_timeout;
-    std::chrono::milliseconds key_repeat_delay;
-    std::chrono::duration<double> key_repeat_period;
-
     std::string gamepad;
     bool ds4_back_as_touchpad_click;
     bool motion_as_ds4;
@@ -305,14 +296,10 @@ namespace config {
     // Strength lift for streamed native actuator waveforms; 1.0 is unchanged.
     double dualsense_haptics_gain;
 
-    bool keyboard;
-    bool mouse;
     std::string keyboard_mouse_backend;
-    bool controller;
 
     bool always_send_scancodes;
 
-    bool high_resolution_scrolling;
     bool native_pen_touch;
   };
 

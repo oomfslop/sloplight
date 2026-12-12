@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Compile the production Steam Controller attribute relay with fake driver and slot boundaries.
 
-The client reads the real controller's firmware attributes at link setup and sends them after
-the arrival event. input.cpp decodes the packet, gates it on that arrival (LI_CTYPE_STEAM with
-LI_CCAP_STEAM_ATTRIBUTES) and hands it to the platform; the VHF backend maps it to the driver
-call, treats ERROR_REVISION_MISMATCH as an old driver and logs the rest. The decode, the gate,
-the relay and the policy are the production functions; only the driver client, the slot table
-and the log are faked. Requires the moonlight-common-c and libvirtualgamepad submodules.
---baseline reads HEAD.
+The input handling hands decoded, sanitised attributes of a controller announced as LI_CTYPE_STEAM
+with LI_CCAP_STEAM_ATTRIBUTES to the platform; the VHF backend maps them to the driver call, treats
+ERROR_REVISION_MISMATCH as an old driver and logs the rest. The relay and the policy are the
+production functions; only the driver client, the slot table and the log are faked. Requires the
+moonlight-common-c and libvirtualgamepad submodules. --baseline reads HEAD.
 """
 import os
 from pathlib import Path
@@ -40,7 +38,6 @@ def struct(text, name):
     return block(text, f'  struct {name} {{') + ';\n'
 
 
-inp = read('src/input.cpp')
 common = read('src/platform/common.h')
 vhf = read('src/platform/windows/vhf_gamepad.cpp')
 client_h = (DRIVER / 'include/libvirtualgamepad/client.h').read_text(encoding='utf-8')
@@ -48,20 +45,6 @@ client_h = (DRIVER / 'include/libvirtualgamepad/client.h').read_text(encoding='u
 platf_types = ''.join(struct(common, n) for n in ('gamepad_id_t', 'gamepad_arrival_t', 'steam_controller_attributes_t'))
 lvg_attrs = block(client_h, 'struct steam_controller_attributes {') + ';\n'
 relay = block(vhf, '  void vhf_gamepad_t::attributes(').replace('vhf_gamepad_t::', '')
-decode = '\n'.join(block(inp, m) for m in (
-    '  void copy_steam_attribute_string(',
-    '  void forward_steam_attributes(',
-    '  void passthrough(std::shared_ptr<input_t> &input, PSS_CONTROLLER_ARRIVAL_PACKET packet)',
-    '  void passthrough(std::shared_ptr<input_t> &input, PSS_STEAM_CONTROLLER_ATTRIBUTES_PACKET packet)',
-))
-validation = read('src/input_validation_policy.cpp')
-validation_h = read('src/input_validation_policy.h')
-size_types = struct(validation_h, 'packet_size_bounds_t')
-size_bounds = block(validation, '    std::optional<packet_size_bounds_t> packet_size_bounds(')
-# The size table belongs to Shine's portable policy, not its input dispatcher.
-size_bounds = size_bounds.replace('        case controller_speaker_pcm::binding_magic:\n          return packet_size_bounds_t {controller_speaker_pcm::binding_size, controller_speaker_pcm::binding_size};\n', '')
-decode = size_bounds + '\n' + decode
-
 code = r'''
 #include <algorithm>
 #include <array>
@@ -123,56 +106,16 @@ namespace platf {
   };
   impl_t impl_storage; impl_t *impl = &impl_storage;
 @RELAY@
-  // The platform boundary input.cpp calls; the Windows backend routes it to the VHF slot.
-  std::vector<steam_controller_attributes_t> forwarded;
-  void gamepad_attributes(int, const steam_controller_attributes_t &a) { forwarded.push_back(a); attributes(a.id.globalIndex, a); }
-  int alloc_result = 0, alloc_calls = 0;
-  int alloc_gamepad(int, gamepad_id_t id, const gamepad_arrival_t &arrival, int) {
-    ++alloc_calls;
-    if (alloc_result) return alloc_result;
-    auto &slot = impl->slots[id.globalIndex];
-    slot.active = true;
-    slot.profile = arrival.type == LI_CTYPE_STEAM ? lvg::profile::steam_controller : lvg::profile::xbox_series;
-    slot.client_capabilities = arrival.capabilities;
-    return 0;
-  }
 }
-int platf_input;
-std::bitset<MAX_GAMEPADS> gamepadMask;
-int alloc_id(std::bitset<MAX_GAMEPADS> &mask) { for (int i = 0; i < MAX_GAMEPADS; ++i) if (!mask[i]) { mask[i] = true; return i; } return -1; }
-void free_id(std::bitset<MAX_GAMEPADS> &mask, int id) { mask[id] = false; }
-struct gamepad_t {
-  int id = -1;
-  bool alloc_failed {};
-  std::uint8_t arrival_type {};
-  std::uint16_t arrival_capabilities {};
-  std::optional<platf::steam_controller_attributes_t> pending_steam_attributes;
-};
-struct input_t {
-  std::vector<gamepad_t> gamepads {MAX_GAMEPADS};
-  std::atomic_uint32_t allocated_gamepads {0};
-  // Stands in for controller_speaker_pcm::owner_bindings: no speaker binding is ever queued here.
-  struct { std::uint64_t take(std::uint8_t) { return 0; } } speaker_bindings;
-  bool persist_gamepads = false;
-  int feedback_queue = 0;
-};
-@SIZE_TYPES@
-@DECODE@
-
-SS_CONTROLLER_ARRIVAL_PACKET arrival_packet(std::uint8_t n, std::uint8_t type, std::uint16_t caps) {
-  SS_CONTROLLER_ARRIVAL_PACKET p {}; p.controllerNumber = n; p.type = type; p.capabilities = caps; p.supportedButtonFlags = 0xFFFF; return p;
-}
-SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET attributes_packet(std::uint8_t n, std::uint8_t transport = LI_SCATTR_TRANSPORT_BLE, std::uint8_t mask = 0xFF) {
-  SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET p {};
-  p.header.magic = SS_STEAM_CONTROLLER_ATTRIBUTES_MAGIC;
-  p.controllerNumber = n; p.transport = transport; p.validMask = mask;
-  p.firmwareBuildTime = 0x6A4D85E3; p.bootloaderBuildTime = 0x68D2F92E; p.boardRevision = 0x4A; p.capabilities = 3;
-  p.radioFirmwareBuildTime = 0x6A4D0000; p.dongleFirmwareBuildTime = 0;
-  std::memcpy(p.buildId, "26e1f7ef1955", 13);
-  const char odd[16] = {'F', 'X', 'A', '\t', 'Q', static_cast<char>(0xC3), '7', '\0', 'x', 'x', 'x', 'x', 'x', 'x', 'x', 'x'};
-  std::memcpy(p.unitSerial, odd, 16);
-  std::memcpy(p.boardSerial, "MXA0123456789ABC", 16);  // no terminator anywhere in the field
-  return p;
+platf::steam_controller_attributes_t attributes(int id) {
+  platf::steam_controller_attributes_t a {};
+  a.id = {id, static_cast<std::uint8_t>(id)}; a.transport = LI_SCATTR_TRANSPORT_BLE; a.valid_mask = 0xFF;
+  a.firmware_build_time = 0x6A4D85E3; a.bootloader_build_time = 0x68D2F92E; a.board_revision = 0x4A; a.capabilities = 3;
+  a.radio_firmware_build_time = 0x6A4D0000;
+  std::memcpy(a.build_id.data(), "26e1f7ef1955", 13);
+  std::memcpy(a.unit_serial.data(), "FXA?Q?7", 8);
+  std::memcpy(a.board_serial.data(), "MXA0123456789AB", 16);
+  return a;
 }
 int main() {
   int failures = 0;
@@ -180,31 +123,13 @@ int main() {
   auto count_logs = [&](const char *level, const char *needle) {
     int n = 0; for (auto &l : logs) if (l.level == level && l.text.find(needle) != std::string::npos) ++n; return n;
   };
-  auto reset = [&] { logs.clear(); platf::forwarded.clear(); platf::impl->client.calls.clear(); platf::impl->client.status = ERROR_SUCCESS;
-                     for (auto &s : platf::impl->slots) s = {}; gamepadMask.reset(); platf::alloc_result = 0; platf::alloc_calls = 0; };
+  auto reset = [&] { logs.clear(); platf::impl->client.calls.clear(); platf::impl->client.status = ERROR_SUCCESS;
+                     for (auto &s : platf::impl->slots) s = {}; };
 
-  const auto bounds = packet_size_bounds(SS_STEAM_CONTROLLER_ATTRIBUTES_MAGIC);
-  check(bounds && bounds->min_total_size == 84 && bounds->max_total_size == 84 && sizeof(SS_STEAM_CONTROLLER_ATTRIBUTES_PACKET) == 84,
-        "the size table admits exactly the 84-byte attributes packet");
-
-  // The normal order: arrival, then attributes, for a Steam Controller client that reads them.
   reset();
-  auto input = std::make_shared<input_t>();
-  auto arrival = arrival_packet(2, LI_CTYPE_STEAM, LI_CCAP_STEAM_ATTRIBUTES | LI_CCAP_STEAM_SETTINGS);
-  passthrough(input, &arrival);
-  auto attrs = attributes_packet(2);
-  passthrough(input, &attrs);
-  bool decoded = platf::forwarded.size() == 1 && platf::forwarded[0].id.globalIndex == input->gamepads[2].id &&
-                 platf::forwarded[0].id.clientRelativeIndex == 2 && platf::forwarded[0].transport == LI_SCATTR_TRANSPORT_BLE &&
-                 platf::forwarded[0].valid_mask == 0xFF && platf::forwarded[0].firmware_build_time == 0x6A4D85E3 &&
-                 platf::forwarded[0].bootloader_build_time == 0x68D2F92E && platf::forwarded[0].board_revision == 0x4A &&
-                 platf::forwarded[0].capabilities == 3 && platf::forwarded[0].radio_firmware_build_time == 0x6A4D0000;
-  check(decoded, "a packet after a Steam arrival with LI_CCAP_STEAM_ATTRIBUTES reaches the platform with its fields decoded");
-  bool sanitised = decoded && std::string(platf::forwarded[0].build_id.data()) == "26e1f7ef1955" &&
-                   std::string(platf::forwarded[0].unit_serial.data()) == "FXA?Q?7" &&
-                   std::string(platf::forwarded[0].board_serial.data()) == "MXA0123456789AB" && platf::forwarded[0].board_serial[15] == '\0';
-  check(sanitised, "strings keep at most 15 printable ASCII characters and are NUL terminated");
-  bool relayed = platf::impl->client.calls.size() == 1 && platf::impl->client.calls[0].controller_id == (unsigned) input->gamepads[2].id &&
+  platf::impl->slots[2] = {true, lvg::profile::steam_controller, LI_CCAP_STEAM_ATTRIBUTES};
+  platf::attributes(2, attributes(2));
+  bool relayed = platf::impl->client.calls.size() == 1 && platf::impl->client.calls[0].controller_id == 2 &&
                  platf::impl->client.calls[0].attributes.flags == 0xCF && platf::impl->client.calls[0].attributes.firmware_build_time == 0x6A4D85E3 &&
                  platf::impl->client.calls[0].attributes.board_revision == 0x4A &&
                  std::string(platf::impl->client.calls[0].attributes.build_id) == "26e1f7ef1955" &&
@@ -214,36 +139,19 @@ int main() {
   check(count_logs("info", "real controller firmware build 2026-07-07 23:04:03 UTC (0x6a4d85e3), bootloader 2025-09-23 19:46:54 UTC (0x68d2f92e), board rev 74, build id 26e1f7ef1955, serial FXA?Q?7, via ble, radio firmware build") == 1,
         "one info line names the real controller's firmware build, bootloader, board, build id, serial and transport");
   check(count_logs("warning", "") == 0, "a successful apply warns about nothing");
-
-  // Steam re-polls; a later packet for the same live slot is applied again.
-  passthrough(input, &attrs);
+  platf::attributes(2, attributes(2));
   check(platf::impl->client.calls.size() == 2, "a repeated packet for a live slot is relayed again");
 
   // Old driver: one info line, no warning, nothing else changes.
-  reset(); logs.clear();
-  input = std::make_shared<input_t>();
-  passthrough(input, &arrival);
+  reset();
+  platf::impl->slots[2] = {true, lvg::profile::steam_controller, LI_CCAP_STEAM_ATTRIBUTES};
   platf::impl->client.status = ERROR_REVISION_MISMATCH;
-  passthrough(input, &attrs);
+  platf::attributes(2, attributes(2));
   check(platf::impl->client.calls.size() == 1 && count_logs("info", "driver predates firmware attributes") == 1 && count_logs("warning", "") == 0,
         "ERROR_REVISION_MISMATCH is one info line (the driver predates the call) and no warning");
   platf::impl->client.status = ERROR_NOT_FOUND;
-  passthrough(input, &attrs);
+  platf::attributes(2, attributes(2));
   check(count_logs("warning", "couldn't apply the real controller's firmware attributes") == 1, "any other driver error is a warning");
-
-  // The gate: not a Steam Controller, or a Steam client that never said it sends attributes.
-  reset();
-  input = std::make_shared<input_t>();
-  auto xbox = arrival_packet(0, LI_CTYPE_XBOX, LI_CCAP_STEAM_ATTRIBUTES);
-  passthrough(input, &xbox);
-  auto attrs0 = attributes_packet(0);
-  passthrough(input, &attrs0);
-  check(platf::forwarded.empty() && platf::impl->client.calls.empty(), "a packet for a controller not announced as LI_CTYPE_STEAM is dropped");
-  auto quiet = arrival_packet(1, LI_CTYPE_STEAM, LI_CCAP_STEAM_SETTINGS | LI_CCAP_STEAM_HAPTIC);
-  passthrough(input, &quiet);
-  auto attrs1 = attributes_packet(1);
-  passthrough(input, &attrs1);
-  check(platf::forwarded.empty() && platf::impl->client.calls.empty(), "a packet from a Steam client without LI_CCAP_STEAM_ATTRIBUTES is dropped");
 
   // The VHF layer gates on its own slot state too (a slot can change hands between threads).
   reset();
@@ -256,77 +164,9 @@ int main() {
   platf::attributes(5, direct);
   platf::attributes(-1, direct); platf::attributes(MAX_GAMEPADS, direct);
   check(platf::impl->client.calls.empty(), "the VHF slot never calls the driver for another profile, a client without the capability, an inactive slot or a bad index");
-
-  // Early packet: held until the arrival says what the controller is.
-  reset();
-  input = std::make_shared<input_t>();
-  auto attrs3 = attributes_packet(3);
-  passthrough(input, &attrs3);
-  check(platf::forwarded.empty() && input->gamepads[3].pending_steam_attributes.has_value(), "a packet before the arrival is held, not forwarded");
-  auto arrival3 = arrival_packet(3, LI_CTYPE_STEAM, LI_CCAP_STEAM_ATTRIBUTES);
-  passthrough(input, &arrival3);
-  check(platf::forwarded.size() == 1 && platf::impl->client.calls.size() == 1 && !input->gamepads[3].pending_steam_attributes &&
-        platf::forwarded[0].id.globalIndex == input->gamepads[3].id, "the held packet is applied once the Steam arrival allocates the slot");
-  auto attrs4 = attributes_packet(4);
-  passthrough(input, &attrs4);
-  auto arrival4 = arrival_packet(4, LI_CTYPE_PS, LI_CCAP_STEAM_ATTRIBUTES);
-  passthrough(input, &arrival4);
-  check(platf::forwarded.size() == 1 && !input->gamepads[4].pending_steam_attributes, "a held packet is dropped when the arrival is not a Steam Controller");
-
-  // A failed arrival ends the lifetime of any attributes held before it. Retrying
-  // that controller number must not identify the new virtual device as the old one.
-  reset();
-  input = std::make_shared<input_t>();
-  auto arrival6 = arrival_packet(6, LI_CTYPE_STEAM, LI_CCAP_STEAM_ATTRIBUTES);
-  auto attrs6 = attributes_packet(6);
-  passthrough(input, &attrs6);
-  platf::alloc_result = -1;
-  passthrough(input, &arrival6);
-  check(input->gamepads[6].alloc_failed && !input->gamepads[6].pending_steam_attributes,
-        "a platform allocation failure discards attributes held before arrival");
-  platf::alloc_result = 0;
-  passthrough(input, &arrival6);
-  check(input->gamepads[6].id >= 0 && platf::forwarded.empty(),
-        "retrying after platform allocation failure cannot replay the failed arrival's attributes");
-  const auto before_retry_attributes = platf::forwarded.size();
-  passthrough(input, &attrs6);
-  check(platf::forwarded.size() == before_retry_attributes + 1, "the successful retry accepts its own attribute reading");
-
-  // Global controller IDs can be occupied by other streaming sessions. This is
-  // an allocation failure too, rather than an arrival that has not happened yet.
-  reset();
-  input = std::make_shared<input_t>();
-  passthrough(input, &attrs6);
-  gamepadMask.set();
-  passthrough(input, &arrival6);
-  check(input->gamepads[6].alloc_failed && !input->gamepads[6].pending_steam_attributes && platf::alloc_calls == 0,
-        "exhausting global controller IDs discards pre-arrival attributes and records failure");
-  passthrough(input, &attrs6);
-  check(!input->gamepads[6].pending_steam_attributes && platf::forwarded.empty(),
-        "attributes following an arrival rejected for exhausted IDs are dropped");
-  gamepadMask.reset(9);
-  passthrough(input, &arrival6);
-  check(input->gamepads[6].id == 9 && !input->gamepads[6].alloc_failed && platf::forwarded.empty(),
-        "a later arrival after capacity returns cannot inherit the failed controller's attributes");
-
-  // Nothing to hold for a slot whose allocation failed; nothing at all when controllers are off or the number is out of range.
-  reset();
-  input = std::make_shared<input_t>();
-  platf::alloc_result = -1;
-  passthrough(input, &arrival6);
-  passthrough(input, &attrs6);
-  check(input->gamepads[6].alloc_failed && !input->gamepads[6].pending_steam_attributes && platf::forwarded.empty(), "a packet for a slot whose allocation failed is dropped, not held");
-  platf::alloc_result = 0;
-  auto far = attributes_packet(MAX_GAMEPADS);
-  passthrough(input, &far);
-  check(platf::forwarded.empty() && count_logs("warning", "out of range") == 1, "an out-of-range controller number is refused");
-  config::input.controller = false;
-  passthrough(input, &arrival6);
-  passthrough(input, &attrs6);
-  check(platf::forwarded.empty() && platf::alloc_calls == 1, "nothing is decoded while controller input is disabled");
   return failures != 0;
 }
-'''.replace('@PLATF_TYPES@', platf_types).replace('@RELAY@', relay).replace('@SIZE_TYPES@', size_types).replace('@DECODE@', decode)
+'''.replace('@PLATF_TYPES@', platf_types).replace('@RELAY@', relay)
 code = code.replace('@LVG_ATTRS@', 'namespace lvg {\n' + lvg_attrs + '}\n')
 
 # The user-facing warning is one sentence everywhere it appears.

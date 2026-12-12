@@ -11,10 +11,10 @@ sys.dont_write_bytecode=True
 
 def fixture(root):
  sys.path.insert(0,str(root/'tests/input'))
- for n in ['test_monitor_profile_provider_identity','test_monitor_profile_json_identity','test_monitor_profile_catalog_identity','test_delayed_mouse_release']:
+ for n in ['test_monitor_profile_provider_identity','test_monitor_profile_json_identity','test_monitor_profile_catalog_identity']:
   sys.modules.pop(n,None)
  import test_monitor_profile_provider_identity as provider
- from test_delayed_mouse_release import function
+ from test_monitor_profile_catalog_identity import function
  code=provider.fixture(root).replace('int main(int argc,char**argv) {','int original_provider_main(int argc,char**argv) {',1)
  code=code.replace('struct request_t { std::stringstream content; };','struct request_t { std::stringstream content; std::vector<std::string> path_match; std::string method="DELETE"; };')
  http=(root/'src/confighttp.cpp').read_text();process=(root/'src/process.cpp').read_text()

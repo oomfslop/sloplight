@@ -140,7 +140,7 @@ namespace config {
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(audio_t, sink, virtual_sink, stream, install_steam_drivers, sink_capture_only, format, high_quality_audio)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(stream_t, ping_timeout, file_apps, fec_percentage, video_max_batch_size_kb, pacing_batch_demand_limit, host_adaptive_pacing, pyrowave_critical_fec_percentage, lan_encryption_mode, wan_encryption_mode)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(nvhttp_t, origin_web_ui_allowed, pkey, cert, sunshine_name, file_state, vibeshine_file_state, external_ip)
-  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(input_t, keybindings, guide_button_key, guide_button_controller, back_button_timeout, key_repeat_delay, key_repeat_period, gamepad, ds4_back_as_touchpad_click, motion_as_ds4, touchpad_as_ds4, ds5_inputtino_randomize_mac, proton_dualsense_compatibility, dualsense_haptics_gain, keyboard, mouse, keyboard_mouse_backend, controller, always_send_scancodes, high_resolution_scrolling, native_pen_touch)
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(input_t, gamepad, ds4_back_as_touchpad_click, motion_as_ds4, touchpad_as_ds4, ds5_inputtino_randomize_mac, proton_dualsense_compatibility, dualsense_haptics_gain, keyboard_mouse_backend, always_send_scancodes, native_pen_touch)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(frame_limiter_t, enable, provider, fps_limit_millihz, mangohud_preset, mangohud_always_show_graph, mangohud_limiter_method, disable_vsync, virtual_display_capture_mode)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(rtss_t, install_path, frame_limit_type, allow_virtual_display_override)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(lossless_scaling_t, exe_path, legacy_auto_detect)

@@ -263,7 +263,7 @@ int main(int argc,char**argv){
 
 def fixture(root, http_source=None):
     sys.path.insert(0,str(root/'tests/input'))
-    from test_delayed_mouse_release import function
+    from test_monitor_profile_catalog_identity import function
     source=(http_source or root/'src/confighttp.cpp').read_text()
     process=(root/'src/process.cpp').read_text()
     signatures=[

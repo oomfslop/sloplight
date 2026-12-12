@@ -17,6 +17,7 @@ mod config;
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
 mod discovery;
 mod http;
+mod input;
 mod pairing;
 mod port_mapping;
 mod rtsp;
@@ -735,4 +736,47 @@ unsafe extern "C" fn rust_stream_send_audio(
     length: usize,
 ) -> bool {
     unsafe { &*session }.send_audio(unsafe { slice::from_raw_parts(data, length) })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_input_init(platform: *const input::Platform) {
+    input::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_input_new(
+    context: *mut c_void,
+    guide_key: c_int,
+    guide_controller: c_int,
+    persist_gamepads: bool,
+) -> *const input::Input {
+    Arc::into_raw(input::Input::new(
+        context,
+        guide_key,
+        guide_controller,
+        persist_gamepads,
+    ))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_input_queue(input: *const input::Input, data: *const u8, length: usize) {
+    ManuallyDrop::new(unsafe { Arc::from_raw(input) })
+        .queue(unsafe { slice::from_raw_parts(data, length) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_input_reset(input: *const input::Input) {
+    if !input.is_null() {
+        ManuallyDrop::new(unsafe { Arc::from_raw(input) }).reset();
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_input_has_gamepad(input: *const input::Input) -> bool {
+    unsafe { input.as_ref() }.is_some_and(input::Input::has_gamepad)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_input_free(input: *const input::Input) {
+    unsafe { Arc::from_raw(input) }.reset();
 }

@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_delayed_mouse_release import ROOT, function
+from test_monitor_profile_catalog_identity import ROOT, function
 
 
 def main():

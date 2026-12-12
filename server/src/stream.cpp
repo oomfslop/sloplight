@@ -430,7 +430,7 @@ namespace stream {
 
     safe::mail_t mail;
 
-    std::shared_ptr<input::input_t> input;
+    input::input_t input;
 
     std::thread audioThread;
     std::thread videoThread;
@@ -1047,7 +1047,7 @@ namespace stream {
         // session with a controller attached needs the short wait too: a Steam
         // haptic click or a rumble stop must not sit for up to 150 ms.
         haptics_client |= (session->config.mlFeatureFlags & ML_FF_HAPTICS_PCM) != 0 ||
-                          input::has_gamepad(session->input);
+                          rust_input_has_gamepad(session->input.get());
 
         // App-window sessions are not tied to the configured application.
         const bool game_session_requires_shutdown =
@@ -1203,13 +1203,13 @@ namespace stream {
         saturating_add_relaxed(session->stats.client_reported_losses, event->first);
         break;
       case rust_stream_event_e::input:
-        input::passthrough(session->input, std::vector<std::uint8_t>(data.begin(), data.end()));
+        rust_input_queue(session->input.get(), reinterpret_cast<const std::uint8_t *>(data.data()), data.size());
         break;
       case rust_stream_event_e::ended:
         leave();
         break;
       case rust_stream_event_e::shutdown:
-        input::reset(session->input);
+        rust_input_reset(session->input.get());
         session->shutdown_event->raise(true);
         leave();
         break;
@@ -1800,7 +1800,7 @@ namespace stream {
 
       // Publish shutdown effects before STOPPING lets the control owner detach
       // this session. The first cancellation keeps its original reason.
-      input::reset(session.input);
+      rust_input_reset(session.input.get());
       session.shutdown_event->raise(true);
       session.state.store(state_e::STOPPING, std::memory_order_release);
       rust_stream_session_stop(session.rust.get(), reason == stop_reason_e::graceful);
@@ -1825,7 +1825,7 @@ namespace stream {
       });
 
       // Release input before any potentially hung capture joins.
-      input::reset(session.input);
+      rust_input_reset(session.input.get());
       keyboard_language::clear();
       if (session.hide_cursor) {
         session.hide_cursor = false;

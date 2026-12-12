@@ -13,10 +13,10 @@ sys.dont_write_bytecode=True
 
 def fixture(root):
  sys.path.insert(0,str(root/'tests/input'))
- for name in ['test_monitor_profile_json_identity','test_monitor_profile_catalog_identity','test_delayed_mouse_release']:
+ for name in ['test_monitor_profile_json_identity','test_monitor_profile_catalog_identity']:
   sys.modules.pop(name,None)
  import test_monitor_profile_json_identity as api
- from test_delayed_mouse_release import function
+ from test_monitor_profile_catalog_identity import function
  code=api.fixture(root).replace('int main(int argc,char**argv)','int original_json_main(int argc,char**argv)',1)
  code=code.replace('json fixture_disk; int fixture_writes=0;', 'std::string fixture_raw; int fixture_refreshes=0; json fixture_disk; int fixture_writes=0;')
  code=code.replace('namespace file_handler {std::string read_file(const char*) {return fixture_disk.dump();}}',r'''namespace file_handler {std::string read_file(const char*) {return fixture_raw.empty()?fixture_disk.dump():fixture_raw;}

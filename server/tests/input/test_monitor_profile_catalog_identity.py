@@ -5,7 +5,20 @@ Deterministic app/config adapters; no server, TLS, RTSP or physical display.
 """
 from pathlib import Path
 import argparse, subprocess, tempfile
-from test_delayed_mouse_release import function
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def function(source, signature):
+    start = source.index(signature)
+    brace = source.index('{', start)
+    depth = 1
+    end = brace + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end]
+
+
 PREAMBLE = r"""
 #include "src/remote_session.h"
 #include "src/app_catalog_policy.h"

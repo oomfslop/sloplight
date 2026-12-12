@@ -313,6 +313,126 @@ extern "C" {
   void rust_stream_send_video(const rust_stream_session_t *session, const rust_video_frame_t *frame);
   void rust_stream_video_stats(const rust_stream_session_t *session, rust_stream_video_stats_t *stats);
   bool rust_stream_send_audio(const rust_stream_session_t *session, const std::uint8_t *data, std::size_t length);
+
+  struct rust_input_t;
+
+  struct rust_input_viewport_t {
+    int offset_x;
+    int offset_y;
+    int width;
+    int height;
+    rust_str_t output_name;
+  };
+
+  struct rust_gamepad_state_t {
+    std::uint32_t buttons;
+    std::uint8_t left_trigger;
+    std::uint8_t right_trigger;
+    std::int16_t left_stick_x;
+    std::int16_t left_stick_y;
+    std::int16_t right_stick_x;
+    std::int16_t right_stick_y;
+  };
+
+  // A touch, or a pen without pointer_id
+  struct rust_input_contact_t {
+    std::uint8_t event_type;
+    std::uint8_t tool_type;
+    std::uint8_t pen_buttons;
+    std::uint8_t tilt;
+    std::uint16_t rotation;
+    std::uint32_t pointer_id;
+    float x;
+    float y;
+    float pressure;
+    float contact_area_major;
+    float contact_area_minor;
+  };
+
+  struct rust_trackpad_t {
+    std::uint8_t count;
+    struct {
+      std::uint32_t id;
+      float x;
+      float y;
+    } contacts[5];
+    float width;
+    float height;
+    std::uint32_t timestamp;
+  };
+
+  struct rust_steam_attributes_t {
+    int id;
+    std::uint8_t controller;
+    std::uint8_t transport;
+    std::uint8_t valid_mask;
+    std::uint32_t firmware_build_time;
+    std::uint32_t bootloader_build_time;
+    std::uint32_t board_revision;
+    std::uint32_t capabilities;
+    std::uint32_t radio_firmware_build_time;
+    std::uint32_t dongle_firmware_build_time;
+    char build_id[16];
+    char unit_serial[16];
+    char board_serial[16];
+  };
+
+  // input::touch_port_t
+  struct rust_input_geometry_t {
+    int offset_x;
+    int offset_y;
+    int width;
+    int height;
+    int env_width;
+    int env_height;
+    int env_logical_width;
+    int env_logical_height;
+    float client_offset_x;
+    float client_offset_y;
+    float scalar_inv;
+    float scalar_tpcoords;
+    std::uint64_t capture_generation;
+    std::uint64_t geometry_sequence;
+    bool valid;
+    rust_str_t output_name;
+  };
+
+  // Called on the task pool thread, except run. context is the one given to rust_input_new.
+  struct rust_input_platform_t {
+    void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);
+    void (*move_mouse)(int delta_x, int delta_y);
+    void (*move_mouse_to)(const rust_input_viewport_t *viewport, float x, float y);
+    void (*press_mouse)(int button, bool release);
+    void (*scroll)(int distance, bool horizontal);
+    bool (*requires_scroll_ticks)();
+    void (*press_key)(std::uint16_t key, bool release, std::uint8_t flags);
+    bool (*repeats_key_natively)(std::uint16_t key);
+    void (*type_text)(const std::uint8_t *text, std::size_t length);
+    void (*switch_display)(int index);
+    void (*toggle_cursor)();
+    bool (*create_gamepad)(void *context, int id, std::uint8_t controller, std::uint8_t type, std::uint16_t capabilities, std::uint32_t supported_buttons, bool persist, std::uint64_t speaker_owner);
+    void (*update_gamepad)(int id, const rust_gamepad_state_t *state);
+    void (*remove_gamepad)(int id);
+    void (*touch_gamepad)(int id, std::uint8_t controller, std::uint8_t event_type, std::uint32_t pointer_id, float x, float y, float pressure, std::uint8_t touchpad);
+    void (*move_gamepad)(int id, std::uint8_t controller, std::uint8_t motion_type, float x, float y, float z);
+    void (*report_gamepad_battery)(int id, std::uint8_t controller, std::uint8_t state, std::uint8_t percentage);
+    void (*set_gamepad_attributes)(const rust_steam_attributes_t *attributes);
+    void (*touch)(void *context, bool pen, const rust_input_viewport_t *viewport, const rust_input_contact_t *contact);
+    void (*trackpad)(void *context, const rust_trackpad_t *trackpad);
+    // The geometry published since generation, valid until the next call; null if none
+    const rust_input_geometry_t *(*view_geometry)(void *context, std::uint64_t *generation);
+    void (*free_context)(void *context);
+  };
+
+  void rust_input_init(const rust_input_platform_t *platform);
+  // Takes context and frees it on the task pool thread once reset
+  rust_input_t *rust_input_new(void *context, int guide_key, int guide_controller, bool persist_gamepads);
+  // Called on the control thread with a decrypted input packet
+  void rust_input_queue(const rust_input_t *input, const std::uint8_t *data, std::size_t length);
+  // Stops taking packets and releases the session's keys, buttons, controllers and contacts
+  void rust_input_reset(const rust_input_t *input);
+  bool rust_input_has_gamepad(const rust_input_t *input);
+  void rust_input_free(rust_input_t *input);
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {
@@ -336,5 +456,11 @@ struct rust_pairing_deleter_t {
 struct rust_stream_session_deleter_t {
   void operator()(rust_stream_session_t *session) const {
     rust_stream_session_free(session);
+  }
+};
+
+struct rust_input_deleter_t {
+  void operator()(rust_input_t *input) const {
+    rust_input_free(input);
   }
 };

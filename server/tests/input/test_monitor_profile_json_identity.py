@@ -10,7 +10,7 @@ a TLS handler, full process parser, native host or device integration test.
 from pathlib import Path
 import argparse, subprocess, tempfile
 from test_monitor_profile_catalog_identity import fixture as catalog_fixture
-from test_delayed_mouse_release import function
+from test_monitor_profile_catalog_identity import function
 
 ADAPTERS=r"""
 #include "src/boost_process_shim.h"
