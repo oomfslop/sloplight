@@ -1473,7 +1473,7 @@ namespace confighttp {
       for (auto &app : file_tree["apps"]) {
         // Keep invalid marked records exactly as loaded so GET can expose them
         // for explicit repair without rewriting their identity or legacy fields.
-        if (!proc::configured_monitor_profile_error_from_file(app, original_file_tree, content).empty()) {
+        if (!proc::configured_monitor_profile_error_from_file(app, content).empty()) {
           continue;
         }
         for (const auto &key : boolean_keys) {
@@ -1532,7 +1532,7 @@ namespace confighttp {
             auto &app = file_tree["apps"][idx];
             app["index"] = static_cast<int>(idx);
             app.erase("id");
-            if (!proc::configured_monitor_profile_error_from_file(app, original_file_tree, content).empty()) continue;
+            if (!proc::configured_monitor_profile_error_from_file(app, content).empty()) continue;
             const auto runtime = std::find_if(apps_snapshot.begin(), apps_snapshot.end(), [&](const auto &configured) {
               return configured.configured_index == idx &&
                      (!remote_session::marked_monitor_profile(app) ||

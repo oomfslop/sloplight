@@ -145,6 +145,17 @@ extern "C" {
   // Closes the connection if it wasn't answered
   void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
 
+  // Called on the thread loading the apps
+  struct rust_apps_platform_t {
+    // Passes the path a configured image is served from, false for the default image
+    bool (*validate_image)(rust_str_t path, void *context, rust_write_bytes_t write);
+    // Passes the SHA-256 of an image file in hex
+    bool (*hash_image)(rust_str_t path, void *context, rust_write_bytes_t write);
+    bool (*allows_app_id)(std::int32_t id);
+    // The error of a marked Remote Monitor profile among the configured UUIDs (a JSON array), or null
+    const char *(*monitor_profile_error)(rust_str_t app, rust_str_t uuids);
+  };
+
   struct rust_state_paths_t {
     const char *sunshine;
     const char *vibeshine;
@@ -176,6 +187,12 @@ extern "C" {
   // grant identifies the authorization until the client is disabled or unpaired
   const char *rust_clients_authenticate(const std::uint8_t *der, std::size_t length, std::uint64_t *grant);
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
+
+  // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). settings is
+  // {path, prep_cmds, legacy_auto_detect}; passes {env, apps}, the apps shaped like proc::ctx_t.
+  bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, const rust_apps_platform_t *platform, void *context, rust_write_bytes_t write);
+  // Passes the UUIDs the apps of an apps.json are configured with, as a JSON array
+  bool rust_apps_get_uuids(const char *content, void *context, rust_write_bytes_t write);
 
   // Passes the settings of sunshine.conf text as a JSON object
   void rust_config_parse(const std::uint8_t *text, std::size_t length, void *context, rust_write_bytes_t write);

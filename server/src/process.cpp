@@ -35,18 +35,14 @@
 
 // lib includes
 #include <boost/algorithm/string.hpp>
-#include <boost/crc.hpp>
 #include <boost/filesystem.hpp>
 #include <boost/program_options/parsers.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 
 // local includes
 #include "app_catalog_policy.h"
-#include "app_framegen_config.h"
 #include "rust.h"
 #include "config.h"
 #include "confighttp.h"
@@ -113,7 +109,6 @@
 
 namespace proc {
   using namespace std::literals;
-  namespace pt = boost::property_tree;
 
   std::optional<ctx_t> resolve_app_from_snapshot(const std::vector<ctx_t> &apps, const std::string &appid, const std::string &appuuid);
 
@@ -221,26 +216,6 @@ namespace proc {
     }
 #endif
 
-    std::string normalize_frame_generation_provider(const std::string &value) {
-      std::string normalized;
-      normalized.reserve(value.size());
-      for (char ch : value) {
-        if (std::isalnum(static_cast<unsigned char>(ch))) {
-          normalized.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
-        }
-      }
-      if (normalized == "nvidia" || normalized == "smoothmotion" || normalized == "nvidiasmoothmotion") {
-        return "nvidia-smooth-motion";
-      }
-      if (normalized == "game" || normalized == "gameprovided" || normalized == "gameprovider") {
-        return "game-provided";
-      }
-      if (normalized == "lossless" || normalized == "losslessscaling") {
-        return "lossless-scaling";
-      }
-      return "lossless-scaling";
-    }
-
 #ifdef __linux__
     bool nvidia_present_layer_installed() {
       static const bool installed = []() {
@@ -333,13 +308,6 @@ namespace proc {
       return std::nullopt;
     }
 
-    bool is_valid_env_key(const std::string &name) {
-      if (name.empty()) {
-        return false;
-      }
-      return name.find('=') == std::string::npos;
-    }
-
     bool scaling_mode_requires_sharpening(const std::string &mode) {
       static const std::array<std::string, 4> sharpening_modes {"ls1", "fsr", "nis", "sgsr"};
       return std::find(sharpening_modes.begin(), sharpening_modes.end(), mode) != sharpening_modes.end();
@@ -406,78 +374,6 @@ namespace proc {
       std::optional<std::string> anime4k_type;
       std::optional<bool> anime4k_vrs;
     };
-
-    std::optional<bool> pt_get_optional_bool(const pt::ptree &node, const std::string &key) {
-      auto child = node.get_child_optional(key);
-      if (!child) {
-        return std::nullopt;
-      }
-      try {
-        return child->get_value<bool>();
-      } catch (...) {
-      }
-      try {
-        auto text = child->get_value<std::string>();
-        if (text.empty()) {
-          return std::nullopt;
-        }
-        if (boost::iequals(text, "true") || text == "1") {
-          return true;
-        }
-        if (boost::iequals(text, "false") || text == "0") {
-          return false;
-        }
-      } catch (...) {
-      }
-      return std::nullopt;
-    }
-
-    std::optional<int> pt_get_optional_int(const pt::ptree &node, const std::string &key) {
-      auto child = node.get_child_optional(key);
-      if (!child) {
-        return std::nullopt;
-      }
-      try {
-        return child->get_value<int>();
-      } catch (...) {
-      }
-      try {
-        auto text = child->get_value<std::string>();
-        if (text.empty()) {
-          return std::nullopt;
-        }
-        return std::stoi(text);
-      } catch (...) {
-      }
-      return std::nullopt;
-    }
-
-    void populate_lossless_overrides(const pt::ptree &node, lossless_scaling_profile_overrides_t &target) {
-      if (auto perf = pt_get_optional_bool(node, "performance-mode")) {
-        target.performance_mode = *perf;
-      }
-      if (auto flow = pt_get_optional_int(node, "flow-scale")) {
-        target.flow_scale = *flow;
-      }
-      if (auto res = pt_get_optional_int(node, "resolution-scale")) {
-        target.resolution_scale = *res;
-      }
-      if (auto scaling = node.get_optional<std::string>("scaling-type")) {
-        if (auto normalized = normalize_scaling_mode(*scaling)) {
-          target.scaling_type = *normalized;
-        }
-      }
-      if (auto sharp = pt_get_optional_int(node, "sharpening")) {
-        target.sharpening = clamp_sharpness(*sharp);
-      }
-      if (auto anime = node.get_optional<std::string>("anime4k-size")) {
-        std::string value = boost::algorithm::to_upper_copy(*anime);
-        target.anime4k_size = std::move(value);
-      }
-      if (auto vrs = pt_get_optional_bool(node, "anime4k-vrs")) {
-        target.anime4k_vrs = *vrs;
-      }
-    }
 
     lossless_runtime_values_t compute_lossless_runtime(const ctx_t &ctx, bool frame_gen_enabled) {
       lossless_runtime_values_t result;
@@ -2894,152 +2790,17 @@ namespace proc {
     assert(!_process.running());
   }
 
-  std::string_view::iterator find_match(std::string_view::iterator begin, std::string_view::iterator end) {
-    int stack = 0;
-
-    --begin;
-    do {
-      ++begin;
-      switch (*begin) {
-        case '(':
-          ++stack;
-          break;
-        case ')':
-          --stack;
-      }
-    } while (begin != end && stack != 0);
-
-    if (begin == end) {
-      throw std::out_of_range("Missing closing bracket \')\'");
+  std::vector<std::string> configured_app_uuids(const std::string &content) {
+    std::string output;
+    if (!rust_apps_get_uuids(content.c_str(), &output, rust_write_string)) {
+      throw std::invalid_argument("Unable to read the configured app UUIDs");
     }
-    return begin;
+    return nlohmann::json::parse(output).get<std::vector<std::string>>();
   }
 
-  std::string parse_env_val(bp::native_environment &env, const std::string_view &val_raw) {
-    auto pos = std::begin(val_raw);
-    auto dollar = std::find(pos, std::end(val_raw), '$');
-
-    std::stringstream ss;
-
-    while (dollar != std::end(val_raw)) {
-      auto next = dollar + 1;
-      if (next != std::end(val_raw)) {
-        switch (*next) {
-          case '(':
-            {
-              ss.write(pos, (dollar - pos));
-              auto var_begin = next + 1;
-              auto var_end = find_match(next, std::end(val_raw));
-              auto var_name = std::string {var_begin, var_end};
-
-#ifdef _WIN32
-              // Windows treats environment variable names in a case-insensitive manner,
-              // so we look for a case-insensitive match here. This is critical for
-              // correctly appending to PATH on Windows.
-              auto itr = std::find_if(env.cbegin(), env.cend(), [&](const auto &e) {
-                return boost::iequals(e.get_name(), var_name);
-              });
-              if (itr != env.cend()) {
-                // Use an existing case-insensitive match
-                var_name = itr->get_name();
-              }
-#endif
-
-              ss << env[var_name].to_string();
-
-              pos = var_end + 1;
-              next = var_end;
-
-              break;
-            }
-          case '$':
-            ss.write(pos, (next - pos));
-            pos = next + 1;
-            ++next;
-            break;
-        }
-
-        dollar = std::find(next, std::end(val_raw), '$');
-      } else {
-        dollar = next;
-      }
-    }
-
-    ss.write(pos, (dollar - pos));
-
-    return ss.str();
-  }
-
-  bp::native_environment configured_app_environment(const pt::ptree &env_vars) {
-      auto this_env = bp::this_process::env();
-#if defined(__linux__)
-      // Keep the daemon's own HOME pointed at the machine-owned profile while
-      // giving desktop applications the environment of the session account
-      // that the capability helper will actually enter.
-      if (std::getenv("VIBESHINE_MACHINE_HOST")) {
-        const auto *session_home = std::getenv("VIBESHINE_SESSION_HOME");
-        const auto *session_user = std::getenv("VIBESHINE_SESSION_USER");
-        if (session_home && *session_home && session_user && *session_user) {
-          this_env["HOME"] = session_home;
-          this_env["USER"] = session_user;
-          this_env["LOGNAME"] = session_user;
-          this_env["XDG_CONFIG_HOME"] = std::string {session_home} + "/.config";
-          this_env["XDG_DATA_HOME"] = std::string {session_home} + "/.local/share";
-        }
-      }
-#endif
-
-      for (auto &[name, val] : env_vars) {
-        if (!is_valid_env_key(name)) {
-          BOOST_LOG(warning) << "Skipping invalid environment variable name ["sv << name << ']';
-          continue;
-        }
-        this_env[name] = parse_env_val(this_env, val.get_value<std::string>());
-      }
-
-      return this_env;
-  }
-
-  std::string configured_app_uuid(bp::native_environment &env, const pt::ptree &app) {
-    const auto uuid = app.get_optional<std::string>("uuid");
-    return uuid ? parse_env_val(env, *uuid) : std::string {};
-  }
-
-  std::vector<std::string> configured_app_uuids(bp::native_environment &env, const pt::ptree &apps, const nlohmann::json &json_apps) {
-    std::vector<std::string> result;
-    std::size_t index = 0;
-    for (const auto &[_, app] : apps) {
-      // Marked UUIDs are literal input. Invalid marked expressions are omitted
-      // by admission and must never execute expansion before that rejection.
-      if (json_apps.is_array() && index < json_apps.size() && remote_session::marked_monitor_profile(json_apps[index])) {
-        const auto value = json_apps[index].find("uuid");
-        result.push_back(value != json_apps[index].end() && value->is_string() ? value->get<std::string>() : std::string {});
-      } else {
-        result.push_back(configured_app_uuid(env, app));
-      }
-      ++index;
-    }
-    return result;
-  }
-
-  std::vector<std::string> configured_app_uuids_from_text(const std::string &content, const nlohmann::json &json_apps) {
-    // Decode through property_tree exactly as parse() does. The JSON object
-    // order here is the order that saveApp will persist and refresh.
-    pt::ptree tree;
-    std::istringstream input(content);
-    pt::read_json(input, tree);
-    const pt::ptree empty;
-    auto env = configured_app_environment(tree.get_child("env", empty));
-    return configured_app_uuids(env, tree.get_child("apps", empty), json_apps);
-  }
-
-  std::vector<std::string> configured_app_uuids(const nlohmann::json &file_tree) {
-    return configured_app_uuids_from_text(file_tree.dump(), file_tree.value("apps", nlohmann::json::array()));
-  }
-
-  std::string_view configured_monitor_profile_error_from_file(const nlohmann::json &app, const nlohmann::json &file_tree, const std::string_view content) {
+  std::string_view configured_monitor_profile_error_from_file(const nlohmann::json &app, const std::string_view content) {
     if (!remote_session::marked_monitor_profile(app)) return {};
-    const auto identities = configured_app_uuids_from_text(std::string {content}, file_tree.value("apps", nlohmann::json::array()));
+    const auto identities = configured_app_uuids(std::string {content});
     std::vector<std::string_view> views;
     for (const auto &uuid : identities) views.push_back(uuid);
     return remote_session::monitor_profile_json_error(app, views);
@@ -3047,13 +2808,13 @@ namespace proc {
 
   std::string_view configured_monitor_profile_error(const nlohmann::json &app, const nlohmann::json &file_tree) {
     if (!remote_session::marked_monitor_profile(app)) return {};
-    return configured_monitor_profile_error_from_file(app, file_tree, file_tree.dump());
+    return configured_monitor_profile_error_from_file(app, file_tree.dump());
   }
 
   std::string_view monitor_profile_changes_error(const nlohmann::json &before, const nlohmann::json &after, const std::string_view before_file) {
     if (!after.contains("apps") || !after["apps"].is_array()) return {};
     if (std::none_of(after["apps"].begin(), after["apps"].end(), remote_session::marked_monitor_profile)) return {};
-    const auto before_ids = before_file.empty() ? configured_app_uuids(before) : configured_app_uuids_from_text(std::string {before_file}, before.value("apps", nlohmann::json::array()));
+    const auto before_ids = configured_app_uuids(before_file.empty() ? before.dump() : std::string {before_file});
     std::vector<std::string_view> before_views;
     for (const auto &uuid : before_ids) before_views.push_back(uuid);
     for (const auto &app : after["apps"]) {
@@ -3074,21 +2835,6 @@ namespace proc {
       if (!unchanged_invalid) return error;
     }
     return {};
-  }
-
-  /**
-   * @brief Validates a path whether it is a valid PNG.
-   * @param path The path to the PNG file.
-   * @return true if the file has a valid PNG signature, false otherwise.
-   */
-  bool check_valid_png(const std::filesystem::path &path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) {
-      return false;
-    }
-    std::array<std::uint8_t, 8> header {};
-    file.read(reinterpret_cast<char *>(header.data()), static_cast<std::streamsize>(header.size()));
-    return file.gcount() == static_cast<std::streamsize>(header.size()) && catalog::has_png_signature(header);
   }
 
   namespace {
@@ -3356,622 +3102,109 @@ namespace proc {
     return ss.str();
   }
 
-  uint32_t calculate_crc32(const std::string &input) {
-    boost::crc_32_type result;
-    result.process_bytes(input.data(), input.length());
-    return result.checksum();
-  }
-
-  using app_id_alias_state_t = catalog::alias_state_t;
-
-  std::string calculate_numeric_id_from_parts(const std::vector<std::string> &parts, int index) {
-    std::stringstream ss;
-    for (const auto &part : parts) {
-      ss << part;
-    }
-    ss << index;
-    return std::to_string(abs((int32_t) calculate_crc32(ss.str())));
-  }
-
-  std::string calculate_numeric_id_from_parts(const std::vector<std::string> &parts) {
-    std::stringstream ss;
-    for (const auto &part : parts) {
-      ss << part;
-    }
-    return std::to_string(abs((int32_t) calculate_crc32(ss.str())));
-  }
-
-  std::tuple<std::string, std::string> calculate_cover_versioned_app_id(const std::string &app_uuid, const std::string &cover_fingerprint, int index) {
-    return catalog::calculate_versioned_ids(app_uuid, cover_fingerprint, index);
-  }
-
-  std::string calculate_app_cover_fingerprint(std::string app_image_path) {
-    const auto file_path = validate_app_image_path(std::move(app_image_path));
-    if (file_path == DEFAULT_APP_IMAGE_PATH) {
-      return "default";
-    }
-
-    auto file_hash = calculate_sha256(file_path);
-    if (file_hash) {
-      return "sha256:" + file_hash.value();
-    }
-
-    BOOST_LOG(warning) << "Failed to compute SHA256 for image ["sv << file_path << "], falling back to path for app art version";
-    return "path:" + file_path;
-  }
-
-  std::map<std::string, app_id_alias_state_t> load_app_id_alias_state() {
-    std::map<std::string, app_id_alias_state_t> result;
-
-    statefile::migrate_recent_state_keys();
-    const auto &path = statefile::vibeshine_state_path();
-    if (path.empty()) {
-      return result;
-    }
-
-    std::lock_guard<std::mutex> lock(statefile::state_mutex());
-    pt::ptree tree;
-    if (!statefile::load_json_for_update(path, tree)) {
-      BOOST_LOG(warning) << "Unable to load state file for app ID aliases; using in-memory app IDs for this refresh.";
-      return result;
-    }
-
-    const auto aliases_root = tree.get_child_optional("root.app_id_aliases");
-    if (!aliases_root) {
-      return result;
-    }
-
-    for (const auto &app_node : *aliases_root) {
-      const auto &app_uuid = app_node.first;
-      if (app_uuid.empty()) {
-        continue;
-      }
-
-      app_id_alias_state_t state;
-      state.current_id = app_node.second.get<std::string>("current_id", "");
-      state.cover_fingerprint = app_node.second.get<std::string>("cover_fingerprint", "");
-      if (const auto aliases = app_node.second.get_child_optional("aliases")) {
-        for (const auto &alias_node : *aliases) {
-          auto alias = alias_node.second.get_value<std::string>("");
-          boost::algorithm::trim(alias);
-          if (!alias.empty()) {
-            state.aliases.insert(std::move(alias));
-          }
-        }
-      }
-
-      if (!state.current_id.empty()) {
-        result.emplace(app_uuid, std::move(state));
-      }
-    }
-
-    return result;
-  }
-
-  bool save_app_id_alias_state(const std::map<std::string, app_id_alias_state_t> &state) {
-    statefile::migrate_recent_state_keys();
-    const auto &path = statefile::vibeshine_state_path();
-    if (path.empty()) {
-      return false;
-    }
-
-    std::lock_guard<std::mutex> lock(statefile::state_mutex());
-    pt::ptree tree;
-    if (!statefile::load_json_for_update(path, tree)) {
-      BOOST_LOG(warning) << "Unable to update state file with app ID aliases.";
-      return false;
-    }
-
-    pt::ptree aliases_root;
-    for (const auto &[app_uuid, entry] : state) {
-      if (app_uuid.empty() || entry.current_id.empty()) {
-        continue;
-      }
-
-      pt::ptree app_node;
-      app_node.put("current_id", entry.current_id);
-      app_node.put("cover_fingerprint", entry.cover_fingerprint);
-
-      pt::ptree aliases_node;
-      for (const auto &alias : entry.aliases) {
-        if (alias.empty() || alias == entry.current_id) {
-          continue;
-        }
-        pt::ptree alias_node;
-        alias_node.put_value(alias);
-        aliases_node.push_back(std::make_pair("", std::move(alias_node)));
-      }
-      app_node.put_child("aliases", aliases_node);
-      aliases_root.push_back(std::make_pair(app_uuid, std::move(app_node)));
-    }
-
-    pt::ptree empty_root;
-    pt::ptree root = tree.get_child("root", empty_root);
-    root.put_child("app_id_aliases", std::move(aliases_root));
-    tree.put_child("root", std::move(root));
-
-    try {
-      statefile::write_json_atomic(path, tree);
-      return true;
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Failed to persist app ID aliases: " << e.what();
-      return false;
-    }
-  }
-
-  void remember_alias(app_id_alias_state_t &state, const std::string &alias) {
-    if (!alias.empty() && alias != state.current_id) {
-      state.aliases.insert(alias);
-    }
-  }
-
-  void assign_compatible_app_id(
-    ctx_t &ctx,
-    const std::string &app_name,
-    int index,
-    std::set<std::string> &ids,
-    std::map<std::string, app_id_alias_state_t> &alias_state,
-    std::set<std::string> &active_uuids,
-    bool &alias_state_changed
-  ) {
-    catalog::app_identity_t identity;
-    identity.name = app_name;
-    identity.uuid = ctx.uuid;
-    if (ctx.uuid.empty()) {
-      const auto validated = validate_app_image_path(ctx.image_path);
-      if (validated != DEFAULT_APP_IMAGE_PATH) {
-        identity.legacy_image_identity = calculate_sha256(validated).value_or(validated);
-      }
-    } else {
-      identity.art_version = calculate_app_cover_fingerprint(ctx.image_path);
-    }
-    catalog::assign_compatible_id(identity, index, ids, alias_state, active_uuids, alias_state_changed);
-    ctx.id = std::move(identity.id);
-    ctx.art_version = std::move(identity.art_version);
-    ctx.id_aliases = std::move(identity.aliases);
-  }
-
-  void prune_and_filter_app_id_alias_state(
-    std::vector<ctx_t> &apps,
-    std::map<std::string, app_id_alias_state_t> &alias_state,
-    const std::set<std::string> &active_uuids,
-    bool &alias_state_changed
-  ) {
-    std::vector<catalog::app_identity_t> identities;
-    identities.reserve(apps.size());
-    for (const auto &app : apps) {
-      identities.push_back({app.name, app.uuid, {}, app.art_version, app.id, app.id_aliases});
-    }
-    catalog::prune_and_filter_aliases(identities, alias_state, active_uuids, alias_state_changed);
-    for (std::size_t i = 0; i < apps.size(); ++i) {
-      apps[i].id_aliases = std::move(identities[i].aliases);
-    }
-  }
-
   std::optional<ctx_t> resolve_app_from_snapshot(const std::vector<ctx_t> &apps, const std::string &appid, const std::string &appuuid) {
     std::vector<catalog::app_identity_t> identities;
     identities.reserve(apps.size());
     for (const auto &app : apps) {
-      identities.push_back({app.name, app.uuid, {}, app.art_version, app.id, app.id_aliases});
+      identities.push_back({app.uuid, app.id, app.id_aliases});
     }
     const auto resolved = catalog::resolve_app(identities, appid, appuuid);
     return resolved ? std::optional<ctx_t> {apps[*resolved]} : std::nullopt;
   }
 
-  std::tuple<std::string, std::string> calculate_app_id(const std::string &app_name, const std::string &app_uuid, std::string app_image_path, int index) {
-    // Prefer the persistent app UUID for stable client-facing IDs. Artwork can be
-    // refreshed by library sync, so image bytes must not affect launch identity.
-    std::vector<std::string> to_hash;
-    if (!app_uuid.empty()) {
-      to_hash.push_back(app_uuid);
-    } else {
-      // Legacy fallback for app entries that predate UUID normalization.
-      to_hash.push_back(app_name);
-      auto file_path = validate_app_image_path(app_image_path);
-      if (file_path != DEFAULT_APP_IMAGE_PATH) {
-        auto file_hash = calculate_sha256(file_path);
-        if (file_hash) {
-          to_hash.push_back(file_hash.value());
-        } else {
-          BOOST_LOG(warning) << "Failed to compute SHA256 for image ["sv << file_path << "], falling back to path for app ID hash";
-          // Fallback to just hashing image path
-          to_hash.push_back(file_path);
-        }
-      }
-    }
-
-    const std::string legacy_image_identity = to_hash.size() > 1 ? to_hash[1] : std::string {};
-    return catalog::calculate_ids(app_name, app_uuid, legacy_image_identity, index);
-  }
-
   std::optional<proc::proc_t> parse(const std::string &file_name) {
-    pt::ptree tree;
-    nlohmann::json json_tree;
-    std::string file_content;
-
-    try {
-      {
-        std::ifstream in(file_name, std::ios::binary);
-        if (!in) {
-          BOOST_LOG(error) << "Unable to open apps file: "sv << file_name;
-          return std::nullopt;
+    static constexpr rust_apps_platform_t platform {
+      [](rust_str_t path, void *context, rust_write_bytes_t write) {
+        const auto validated = validate_app_image_path({path.data, path.length});
+        if (validated == DEFAULT_APP_IMAGE_PATH) {
+          return false;
         }
-        std::ostringstream ss;
-        ss << in.rdbuf();
-        file_content = ss.str();
+        write(context, reinterpret_cast<const std::uint8_t *>(validated.data()), validated.size());
+        return true;
+      },
+      [](rust_str_t path, void *context, rust_write_bytes_t write) {
+        const auto hash = calculate_sha256({path.data, path.length});
+        if (hash) {
+          write(context, reinterpret_cast<const std::uint8_t *>(hash->data()), hash->size());
+        }
+        return hash.has_value();
+      },
+      remote_session::configured_app_id,
+      [](rust_str_t app, rust_str_t uuids) -> const char * {
+        const auto configured = nlohmann::json::parse(std::string_view {uuids.data, uuids.length}).get<std::vector<std::string>>();
+        const std::vector<std::string_view> views(configured.begin(), configured.end());
+        const auto error = remote_session::monitor_profile_json_error(nlohmann::json::parse(std::string_view {app.data, app.length}), views);
+        return error.empty() ? nullptr : error.data();
+      },
+    };
+
+    nlohmann::json prep_cmds = nlohmann::json::array();
+    for (const auto &cmd : config::sunshine.prep_cmds) {
+      prep_cmds.push_back({{"do_cmd", cmd.do_cmd}, {"undo_cmd", cmd.undo_cmd}, {"elevated", cmd.elevated}});
+    }
+    const nlohmann::json settings {
+      {"path", file_name},
+      {"prep_cmds", std::move(prep_cmds)},
+      {"legacy_auto_detect", config::lossless_scaling.legacy_auto_detect},
+    };
+    statefile::migrate_recent_state_keys();
+    std::string output;
+    {
+      std::lock_guard lock {statefile::state_mutex()};
+      const auto paths = statefile::paths();
+      if (!rust_apps_load(&paths, settings.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str(), &platform, &output, rust_write_string)) {
+        return std::nullopt;
       }
-
-      try {
-        json_tree = nlohmann::json::parse(file_content);
-      } catch (...) {
-        // Ignore JSON parsing failures for the supplemental view; property_tree parse below is authoritative.
-        json_tree = nlohmann::json();
-      }
-
-      {
-        std::istringstream in(file_content);
-        pt::read_json(in, tree);
-      }
-
-      auto &apps_node = tree.get_child("apps"s);
-      auto &env_vars = tree.get_child("env"s);
-
-      auto this_env = configured_app_environment(env_vars);
-      const auto configured_uuids = configured_app_uuids(this_env, apps_node, json_tree.is_object() ? json_tree.value("apps", nlohmann::json::array()) : nlohmann::json::array());
-      std::vector<std::string_view> configured_uuid_views;
-      for (const auto &uuid : configured_uuids) configured_uuid_views.push_back(uuid);
-
-      std::set<std::string> ids;
-      std::vector<proc::ctx_t> apps;
-      auto app_id_alias_state = load_app_id_alias_state();
-      std::set<std::string> active_app_uuids;
-      bool app_id_alias_state_changed = false;
-      int i = 0;
-      for (auto &[_, app_node] : apps_node) {
-        const int json_index = i++;
-        if (json_tree.is_object() && json_tree.contains("apps") && json_tree["apps"].is_array() &&
-            json_index < static_cast<int>(json_tree["apps"].size())) {
-          const auto &json_apps = json_tree["apps"];
-          const auto error = remote_session::monitor_profile_json_error(json_apps[json_index], configured_uuid_views);
-          if (!error.empty()) {
-            BOOST_LOG(warning) << "Skipping configured Remote Monitor profile at JSON index " << json_index << ": " << error;
-            continue;
-          }
-        }
-        proc::ctx_t ctx;
-        ctx.configured_index = static_cast<std::size_t>(json_index);
-
-        auto prep_nodes_opt = app_node.get_child_optional("prep-cmd"s);
-        auto detached_nodes_opt = app_node.get_child_optional("detached"s);
-        auto exclude_global_prep = app_node.get_optional<bool>("exclude-global-prep-cmd"s);
-        auto output = app_node.get_optional<std::string>("output"s);
-        auto display_output = app_node.get_optional<std::string>("display-output"s);
-        auto name = parse_env_val(this_env, app_node.get<std::string>("name"s));
-        auto cmd = app_node.get_optional<std::string>("cmd"s);
-        auto image_path = app_node.get_optional<std::string>("image-path"s);
-        auto working_dir = app_node.get_optional<std::string>("working-dir"s);
-        auto steam_id = app_node.get_optional<std::string>("steam-id"s);
-        auto steam_install_dir = app_node.get_optional<std::string>("steam-install-dir"s);
-        auto lutris_id = app_node.get_optional<std::string>("lutris-id"s);
-        auto lutris_directory = app_node.get_optional<std::string>("lutris-directory"s);
-        auto game_path_node = app_node.get_child_optional("game-path"s);
-        auto elevated = app_node.get_optional<bool>("elevated"s);
-        auto auto_detach = app_node.get_optional<bool>("auto-detach"s);
-        auto wait_all = app_node.get_optional<bool>("wait-all"s);
-        auto exit_timeout = app_node.get_optional<int>("exit-timeout"s);
-        auto gen1_framegen_fix = app_node.get_optional<bool>("gen1-framegen-fix"s);
-        auto gen2_framegen_fix = app_node.get_optional<bool>("gen2-framegen-fix"s);
-        // Backward compatibility: check old field name if new one not present
-        if (!gen1_framegen_fix) {
-          gen1_framegen_fix = app_node.get_optional<bool>("dlss-framegen-capture-fix"s);
-        }
-        auto lossless_scaling_enabled = app_node.get_optional<bool>("lossless-scaling-enabled"s);
-        auto lossless_scaling_framegen = app_node.get_optional<bool>("lossless-scaling-framegen"s);
-        auto lossless_scaling_launch_delay = app_node.get_optional<int>("lossless-scaling-launch-delay"s);
-        auto frame_generation_provider = app_node.get_optional<std::string>("frame-generation-provider"s);
-        auto frame_generation_mode = app_node.get_optional<std::string>("frame-generation-mode"s);
-        auto virtual_display_mode = app_node.get_optional<std::string>("virtual-display-mode"s);
-        auto virtual_display_layout = app_node.get_optional<std::string>("virtual-display-layout"s);
-        auto dd_config_override = app_node.get_optional<std::string>("dd-configuration-option"s);
-        if (const auto prefer_10bit_sdr = app_node.get_optional<bool>("prefer-10bit-sdr"s)) {
-          ctx.prefer_10bit_sdr = *prefer_10bit_sdr;
-        }
-
-        // Parse per-app global config overrides from the JSON view (preserves types for nested values).
-        // We keep values in the raw config-file representation (strings are raw, non-strings use JSON dump).
-        try {
-          if (json_tree.is_object() && json_tree.contains("apps") && json_tree["apps"].is_array()) {
-            const auto &japps = json_tree["apps"];
-            if (json_index >= 0 && json_index < static_cast<int>(japps.size()) && japps[json_index].is_object()) {
-              const auto &japp = japps[json_index];
-              ctx.remote_monitor_profile = japp.contains("remote-monitor-profile") &&
-                japp["remote-monitor-profile"].is_boolean() && japp["remote-monitor-profile"].get<bool>();
-              if (ctx.remote_monitor_profile) ctx.monitor_target = remote_session::monitor_target_from_json(japp);
-              if (japp.contains("config-overrides") && japp["config-overrides"].is_object()) {
-                for (const auto &item : japp["config-overrides"].items()) {
-                  const std::string &key = item.key();
-                  const auto &val = item.value();
-                  if (val.is_null()) {
-                    continue;
-                  }
-                  std::string encoded;
-                  if (val.is_string()) {
-                    encoded = parse_env_val(this_env, val.get<std::string>());
-                  } else {
-                    encoded = val.dump();
-                  }
-                  if (!encoded.empty()) {
-                    ctx.config_overrides.emplace(key, std::move(encoded));
-                  }
-                }
-              }
-            }
-          }
-          std::unordered_map<std::string, std::string> normalized_overrides;
-          config::merge_config_overrides(normalized_overrides, ctx.config_overrides);
-          ctx.config_overrides = std::move(normalized_overrides);
-        } catch (...) {
-          // ignore overrides parse errors; continue without them
-        }
-
-        ctx.lossless_scaling_enabled = lossless_scaling_enabled.value_or(false);
-        ctx.lossless_scaling_framegen = lossless_scaling_framegen.value_or(false);
-        if (!lossless_scaling_enabled) {
-          ctx.lossless_scaling_enabled = ctx.lossless_scaling_framegen;
-        }
-        ctx.frame_generation_provider = frame_generation_provider ? normalize_frame_generation_provider(*frame_generation_provider) : "lossless-scaling";
-        bool frame_generation_explicitly_off = false;
-        if (frame_generation_mode) {
-          const auto trimmed_mode = boost::algorithm::trim_copy(*frame_generation_mode);
-          if (boost::iequals(trimmed_mode, "off") || boost::iequals(trimmed_mode, "none") || boost::iequals(trimmed_mode, "disabled")) {
-            ctx.frame_generation_enabled = false;
-            ctx.lossless_scaling_framegen = false;
-            ctx.frame_generation_provider = "lossless-scaling";
-            frame_generation_explicitly_off = true;
-          } else {
-            ctx.frame_generation_provider = normalize_frame_generation_provider(trimmed_mode);
-            ctx.frame_generation_enabled = true;
-            ctx.lossless_scaling_framegen = ctx.frame_generation_provider == "lossless-scaling";
-          }
-        } else {
-          ctx.frame_generation_enabled =
-            ctx.lossless_scaling_framegen ||
-            ctx.frame_generation_provider == "game-provided" ||
-            ctx.frame_generation_provider == "nvidia-smooth-motion" ||
-            gen1_framegen_fix.value_or(false) ||
-            gen2_framegen_fix.value_or(false);
-        }
-        ctx.lossless_scaling_target_fps.reset();
-        ctx.lossless_scaling_rtss_limit.reset();
-        if (auto ls_target = app_node.get_optional<int>("lossless-scaling-target-fps"s)) {
-          if (*ls_target > 0) {
-            ctx.lossless_scaling_target_fps = *ls_target;
-          }
-        }
-        if (auto ls_rtss = app_node.get_optional<int>("lossless-scaling-rtss-limit"s)) {
-          if (*ls_rtss > 0) {
-            ctx.lossless_scaling_rtss_limit = *ls_rtss;
-          }
-        }
-
-        ctx.lossless_scaling_profile = LOSSLESS_PROFILE_CUSTOM;
-        if (auto profile = app_node.get_optional<std::string>("lossless-scaling-profile"s)) {
-          if (boost::iequals(*profile, LOSSLESS_PROFILE_RECOMMENDED)) {
-            ctx.lossless_scaling_profile = LOSSLESS_PROFILE_RECOMMENDED;
-          }
-        }
-        if (auto recommended_node = app_node.get_child_optional("lossless-scaling-recommended"s)) {
-          populate_lossless_overrides(*recommended_node, ctx.lossless_scaling_recommended);
-        }
-        if (auto custom_node = app_node.get_child_optional("lossless-scaling-custom"s)) {
-          populate_lossless_overrides(*custom_node, ctx.lossless_scaling_custom);
-        }
-        ctx.lossless_scaling_launch_delay_seconds =
-          std::max(0, lossless_scaling_launch_delay.value_or(kLosslessScalingDefaultLaunchDelaySeconds));
-        const auto legacy_override = app_node.get_optional<bool>("lossless-scaling-legacy-auto-detect"s);
-        ctx.lossless_scaling_legacy_auto_detect = legacy_override.value_or(config::lossless_scaling.legacy_auto_detect);
-        if (dd_config_override && !dd_config_override->empty()) {
-          const auto trimmed = boost::algorithm::trim_copy(*dd_config_override);
-          if (boost::iequals(trimmed, "verify_only")) {
-            ctx.dd_config_option_override = config::video_t::dd_t::config_option_e::verify_only;
-          } else if (boost::iequals(trimmed, "ensure_active")) {
-            ctx.dd_config_option_override = config::video_t::dd_t::config_option_e::ensure_active;
-          } else if (boost::iequals(trimmed, "ensure_primary")) {
-            ctx.dd_config_option_override = config::video_t::dd_t::config_option_e::ensure_primary;
-          } else if (boost::iequals(trimmed, "ensure_only_display")) {
-            ctx.dd_config_option_override = config::video_t::dd_t::config_option_e::ensure_only_display;
-          } else if (boost::iequals(trimmed, "disabled")) {
-            ctx.dd_config_option_override = config::video_t::dd_t::config_option_e::disabled;
-          } else {
-            ctx.dd_config_option_override.reset();
-          }
-        }
-
-        std::vector<proc::cmd_t> prep_cmds;
-        if (!exclude_global_prep.value_or(false)) {
-          prep_cmds.reserve(config::sunshine.prep_cmds.size());
-          for (auto &prep_cmd : config::sunshine.prep_cmds) {
-            auto do_cmd = parse_env_val(this_env, prep_cmd.do_cmd);
-            auto undo_cmd = parse_env_val(this_env, prep_cmd.undo_cmd);
-
-            prep_cmds.emplace_back(
-              std::move(do_cmd),
-              std::move(undo_cmd),
-              std::move(prep_cmd.elevated)
-            );
-          }
-        }
-
-        if (prep_nodes_opt) {
-          auto &prep_nodes = *prep_nodes_opt;
-
-          prep_cmds.reserve(prep_cmds.size() + prep_nodes.size());
-          for (auto &[_, prep_node] : prep_nodes) {
-            auto do_cmd = prep_node.get_optional<std::string>("do"s);
-            auto undo_cmd = prep_node.get_optional<std::string>("undo"s);
-            auto elevated = prep_node.get_optional<bool>("elevated");
-
-            prep_cmds.emplace_back(
-              parse_env_val(this_env, do_cmd.value_or("")),
-              parse_env_val(this_env, undo_cmd.value_or("")),
-              std::move(elevated.value_or(false))
-            );
-          }
-        }
-
-        std::vector<std::string> detached;
-        if (detached_nodes_opt) {
-          auto &detached_nodes = *detached_nodes_opt;
-
-          detached.reserve(detached_nodes.size());
-          for (auto &[_, detached_val] : detached_nodes) {
-            detached.emplace_back(parse_env_val(this_env, detached_val.get_value<std::string>()));
-          }
-        }
-
-        if (output) {
-          ctx.output = parse_env_val(this_env, *output);
-        }
-
-        if (display_output) {
-          // `output` is the app command-log path, not a display selection. Only
-          // the dedicated field represents an explicit per-app display override.
-          ctx.output_name_override = parse_env_val(this_env, *display_output);
-        }
-
-        if (cmd) {
-          ctx.cmd = parse_env_val(this_env, *cmd);
-        }
-        ctx.unsupported_playnite_entry = ctx.cmd.empty() &&
-                                         (!app_node.get("playnite-id", ""s).empty() || app_node.get("playnite-fullscreen", false));
-
-        if (working_dir) {
-          ctx.working_dir = parse_env_val(this_env, *working_dir);
-#ifdef _WIN32
-          // The working directory, unlike the command itself, should not be quoted
-          // when it contains spaces. Unlike POSIX, Windows forbids quotes in paths,
-          // so we can safely strip them all out here to avoid confusing the user.
-          boost::erase_all(ctx.working_dir, "\"");
-#endif
-        }
-
-        if (steam_id) {
-          ctx.steam_id = parse_env_val(this_env, *steam_id);
-        }
-        if (steam_install_dir) {
-          ctx.steam_install_dir = parse_env_val(this_env, *steam_install_dir);
-        }
-        if (lutris_id) {
-          ctx.lutris_id = parse_env_val(this_env, *lutris_id);
-        }
-        if (lutris_directory) {
-          ctx.lutris_directory = parse_env_val(this_env, *lutris_directory);
-        }
-        if (game_path_node) {
-          std::vector<std::string> raw_paths;
-          if (game_path_node->empty()) {
-            raw_paths.push_back(game_path_node->data());
-          }
-          for (const auto &[_, child] : *game_path_node) {
-            raw_paths.push_back(child.data());
-          }
-          for (const auto &raw_path : raw_paths) {
-            auto path = parse_env_val(this_env, raw_path);
-            boost::erase_all(path, "\"");
-            boost::trim(path);
-            if (!path.empty()) {
-              ctx.game_paths.push_back(std::move(path));
-            }
-          }
-        }
-
-        if (image_path) {
-          ctx.image_path = parse_env_val(this_env, *image_path);
-        }
-
-        ctx.uuid = configured_app_uuid(this_env, app_node);
-
-        try {
-          auto fgfix = app_node.get_optional<bool>("frame-gen-limiter-fix"s);
-          ctx.frame_gen_limiter_fix = fgfix.value_or(false);
-        } catch (...) {
-          ctx.frame_gen_limiter_fix = false;
-        }
-
-        ctx.elevated = elevated.value_or(false);
-        ctx.virtual_screen = app_node.get_optional<bool>("virtual-screen"s).value_or(false);
-        if (virtual_display_mode) {
-          auto normalized = boost::algorithm::to_lower_copy(*virtual_display_mode);
-          if (normalized == "disabled") {
-            ctx.virtual_display_mode_override = config::video_t::virtual_display_mode_e::disabled;
-          } else if (normalized == "per_client") {
-            ctx.virtual_display_mode_override = config::video_t::virtual_display_mode_e::per_client;
-          } else if (normalized == "shared") {
-            ctx.virtual_display_mode_override = config::video_t::virtual_display_mode_e::shared;
-          }
-        }
-        if (virtual_display_layout) {
-          auto normalized = boost::algorithm::to_lower_copy(*virtual_display_layout);
-          if (normalized == "exclusive") {
-            ctx.virtual_display_layout_override = config::video_t::virtual_display_layout_e::exclusive;
-          } else if (normalized == "extended") {
-            ctx.virtual_display_layout_override = config::video_t::virtual_display_layout_e::extended;
-          } else if (normalized == "extended_primary") {
-            ctx.virtual_display_layout_override = config::video_t::virtual_display_layout_e::extended_primary;
-          } else if (normalized == "extended_isolated") {
-            ctx.virtual_display_layout_override = config::video_t::virtual_display_layout_e::extended_isolated;
-          } else if (normalized == "extended_primary_isolated") {
-            ctx.virtual_display_layout_override = config::video_t::virtual_display_layout_e::extended_primary_isolated;
-          }
-        }
-        ctx.auto_detach = auto_detach.value_or(true);
-        ctx.wait_all = wait_all.value_or(true);
-        // Default graceful-exit timeout: 10s
-        ctx.exit_timeout = std::chrono::seconds {exit_timeout.value_or(10)};
-        bool used_pure_framegen_parser = false;
-        if (json_tree.is_object() && json_tree.contains("apps") && json_tree["apps"].is_array()) {
-          const auto &json_apps = json_tree["apps"];
-          if (json_index >= 0 && json_index < static_cast<int>(json_apps.size())) {
-            if (const auto parsed_framegen = app_config::parse_framegen_json(json_apps[json_index].dump())) {
-              ctx.frame_generation_enabled = parsed_framegen->enabled;
-              ctx.gen1_framegen_fix = parsed_framegen->gen1_capture_fix;
-              ctx.gen2_framegen_fix = parsed_framegen->gen2_capture_fix;
-              ctx.lossless_scaling_framegen = parsed_framegen->lossless_scaling_framegen;
-              ctx.frame_generation_provider = parsed_framegen->provider;
-              used_pure_framegen_parser = true;
-            }
-          }
-        }
-        if (!used_pure_framegen_parser) {
-          ctx.gen1_framegen_fix =
-            !frame_generation_explicitly_off && (gen1_framegen_fix.value_or(false) || gen2_framegen_fix.value_or(false));
-          ctx.gen2_framegen_fix = false;
-        }
-        if (!ctx.lossless_scaling_framegen) {
-          ctx.lossless_scaling_target_fps.reset();
-          ctx.lossless_scaling_rtss_limit.reset();
-        }
-
-        assign_compatible_app_id(ctx, name, json_index, ids, app_id_alias_state, active_app_uuids, app_id_alias_state_changed);
-
-        ctx.name = std::move(name);
-        ctx.prep_cmds = std::move(prep_cmds);
-        ctx.detached = std::move(detached);
-
-        apps.emplace_back(std::move(ctx));
-      }
-
-      prune_and_filter_app_id_alias_state(apps, app_id_alias_state, active_app_uuids, app_id_alias_state_changed);
-      if (app_id_alias_state_changed) {
-        save_app_id_alias_state(app_id_alias_state);
-      }
-
-      return std::optional<proc::proc_t>(std::in_place, std::move(this_env), std::move(apps));
-    } catch (std::exception &e) {
-      BOOST_LOG(error) << e.what();
     }
 
-    return std::nullopt;
+    const auto catalog = nlohmann::json::parse(output);
+    bp::environment env;
+    for (const auto &entry : catalog.at("env")) {
+      env[entry.at(0).get<std::string>()] = entry.at(1).get<std::string>();
+    }
+    const auto read = []<typename T>(const nlohmann::json &node, const char *key, T &field) {
+      if (const auto it = node.find(key); it != node.end() && !it->is_null()) {
+        if constexpr (requires { field.has_value(); }) {
+          field = it->get<typename T::value_type>();
+        } else {
+          it->get_to(field);
+        }
+      }
+    };
+    std::vector<ctx_t> apps;
+    for (const auto &app : catalog.at("apps")) {
+      auto &ctx = apps.emplace_back();
+#define READ(field) read(app, #field, ctx.field)
+#define READ_LOSSLESS(field) read(node, #field, overrides->field)
+      READ(configured_index); READ(uuid); READ(name); READ(cmd);
+      READ(working_dir); READ(output); READ(output_name_override); READ(image_path);
+      READ(id); READ(art_version); READ(id_aliases); READ(detached);
+      READ(steam_id); READ(steam_install_dir); READ(lutris_id); READ(lutris_directory);
+      READ(game_paths); READ(unsupported_playnite_entry); READ(frame_gen_limiter_fix); READ(elevated);
+      READ(virtual_screen); READ(remote_monitor_profile); READ(prefer_10bit_sdr); READ(virtual_display_mode_override);
+      READ(virtual_display_layout_override); READ(dd_config_option_override); READ(auto_detach); READ(wait_all);
+      READ(gen1_framegen_fix); READ(gen2_framegen_fix); READ(frame_generation_enabled); READ(frame_generation_provider);
+      READ(lossless_scaling_enabled); READ(lossless_scaling_framegen); READ(lossless_scaling_target_fps); READ(lossless_scaling_rtss_limit);
+      READ(lossless_scaling_profile); READ(lossless_scaling_launch_delay_seconds); READ(lossless_scaling_legacy_auto_detect);
+      for (const auto &[key, overrides] : {std::pair {"lossless_scaling_recommended", &ctx.lossless_scaling_recommended}, std::pair {"lossless_scaling_custom", &ctx.lossless_scaling_custom}}) {
+        const auto &node = app.at(key);
+        READ_LOSSLESS(performance_mode); READ_LOSSLESS(flow_scale); READ_LOSSLESS(resolution_scale); READ_LOSSLESS(scaling_type);
+        READ_LOSSLESS(sharpening); READ_LOSSLESS(anime4k_size); READ_LOSSLESS(anime4k_vrs);
+      }
+#undef READ
+#undef READ_LOSSLESS
+      for (const auto &cmd : app.at("prep_cmds")) {
+        ctx.prep_cmds.emplace_back(cmd.at("do_cmd").get<std::string>(), cmd.at("undo_cmd").get<std::string>(), cmd.at("elevated").get<bool>());
+      }
+      ctx.exit_timeout = std::chrono::seconds {app.at("exit_timeout").get<int>()};
+      if (ctx.remote_monitor_profile) {
+        ctx.monitor_target = remote_session::monitor_target_from_json(app);
+      }
+      std::unordered_map<std::string, std::string> overrides;
+      config::merge_config_overrides(overrides, app.at("config_overrides").get<std::unordered_map<std::string, std::string>>());
+      ctx.config_overrides = std::move(overrides);
+    }
+    return std::optional<proc::proc_t>(std::in_place, std::move(env), std::move(apps));
   }
 
   void refresh(const std::string &file_name) {

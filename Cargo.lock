@@ -5576,6 +5576,7 @@ dependencies = [
  "bytes",
  "cbc",
  "cc",
+ "crc32fast",
  "enet",
  "gamestream",
  "http-body-util",

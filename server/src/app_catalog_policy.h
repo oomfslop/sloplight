@@ -1,18 +1,15 @@
 /**
  * @file src/app_catalog_policy.h
- * @brief Pure application artwork and stable-ID catalog policy.
+ * @brief Pure application artwork and lookup policy.
  */
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
-#include <tuple>
 #include <vector>
 
 namespace proc::catalog {
@@ -50,43 +47,12 @@ namespace proc::catalog {
     const image_reader_t &read_header,
     const image_stamp_reader_t &read_stamp);
 
-  std::tuple<std::string, std::string> calculate_ids(
-    const std::string &app_name,
-    const std::string &app_uuid,
-    const std::string &legacy_image_identity,
-    int index);
-  std::tuple<std::string, std::string> calculate_versioned_ids(
-    const std::string &app_uuid,
-    const std::string &cover_fingerprint,
-    int index);
-
-  struct alias_state_t {
-    std::string current_id;
-    std::string cover_fingerprint;
-    std::set<std::string> aliases;
-  };
-
   struct app_identity_t {
-    std::string name;
     std::string uuid;
-    std::string legacy_image_identity;
-    std::string art_version;
     std::string id;
     std::vector<std::string> aliases;
   };
 
-  void assign_compatible_id(
-    app_identity_t &app,
-    int index,
-    std::set<std::string> &occupied_ids,
-    std::map<std::string, alias_state_t> &persisted,
-    std::set<std::string> &active_uuids,
-    bool &state_changed);
-  void prune_and_filter_aliases(
-    std::vector<app_identity_t> &apps,
-    std::map<std::string, alias_state_t> &persisted,
-    const std::set<std::string> &active_uuids,
-    bool &state_changed);
   std::optional<std::size_t> resolve_app(
     const std::vector<app_identity_t> &apps,
     std::string app_id,

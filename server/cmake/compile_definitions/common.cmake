@@ -175,8 +175,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/config_steam.h"
         "${CMAKE_SOURCE_DIR}/src/config_lutris.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_lutris.h"
-        "${CMAKE_SOURCE_DIR}/src/app_framegen_config.cpp"
-        "${CMAKE_SOURCE_DIR}/src/app_framegen_config.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/smooth_motion_policy.h"
         "${CMAKE_SOURCE_DIR}/src/deferred_action.h"
         "${CMAKE_SOURCE_DIR}/src/paused_app_monitor.h"

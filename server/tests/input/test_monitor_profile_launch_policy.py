@@ -9,7 +9,18 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_monitor_profile_catalog_identity import ROOT, function
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def function(source, signature):
+    start = source.index(signature)
+    brace = source.index('{', start)
+    depth = 1
+    end = brace + 1
+    while depth:
+        depth += (source[end] == '{') - (source[end] == '}')
+        end += 1
+    return source[start:end]
 
 
 def main():

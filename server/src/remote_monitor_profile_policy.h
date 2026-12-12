@@ -47,7 +47,7 @@ namespace remote_session {
 
 namespace proc {
   // Shared parser/save/GET validation; raw-file order is used for published input.
-  std::string_view configured_monitor_profile_error_from_file(const nlohmann::json &app, const nlohmann::json &file_tree, std::string_view content);
+  std::string_view configured_monitor_profile_error_from_file(const nlohmann::json &app, std::string_view content);
   std::string_view configured_monitor_profile_error(const nlohmann::json &app, const nlohmann::json &file_tree);
   std::string_view monitor_profile_changes_error(const nlohmann::json &before, const nlohmann::json &after, std::string_view before_file = {});
 }
