@@ -25,17 +25,6 @@
 namespace config {
   constexpr int SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT = 4;
 
-  // track modified config options
-  inline std::unordered_map<std::string, std::string> modified_config_settings;
-  // when a stream is active, we defer some settings until all sessions end
-  inline std::unordered_map<std::string, std::string> pending_config_settings;
-
-  inline constexpr std::array redacted_config = {
-    "csrf_allowed_origins"
-  };
-
-  void log_config_settings(const std::unordered_map<std::string, std::string> &vars, bool save);
-
   struct video_t {
     enum class virtual_display_mode_e {
       disabled,  ///< Use physical display (output_name)
@@ -427,6 +416,8 @@ namespace config {
   }  // namespace flag
 
   struct prep_cmd_t {
+    prep_cmd_t() = default;
+
     prep_cmd_t(std::string &&do_cmd, std::string &&undo_cmd, bool &&elevated):
         do_cmd(std::move(do_cmd)),
         undo_cmd(std::move(undo_cmd)),

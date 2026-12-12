@@ -4,7 +4,6 @@
 #include "config_steam.h"
 
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace config {
@@ -18,7 +17,5 @@ namespace config {
   };
 
   extern lutris_t lutris;
-  lutris_t parse_lutris(std::unordered_map<std::string, std::string> &vars);
-  lutris_t normalize_lutris_policy(lutris_t value, bool linux_host);
-  void apply_lutris(std::unordered_map<std::string, std::string> &vars);
+  void apply_lutris();
 }  // namespace config

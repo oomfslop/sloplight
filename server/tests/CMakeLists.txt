@@ -308,13 +308,7 @@ if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
             "${SUNSHINE_TEST_REPOSITORY_ROOT}"
             "${CMAKE_CXX_COMPILER}")
     set_tests_properties(test_component_windows_input_desktop PROPERTIES LABELS "component" TIMEOUT 30)
-    add_test(NAME test_component_control_peer_timeout
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_control_peer_timeout.py"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-            "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_component_control_peer_timeout PROPERTIES LABELS "component" TIMEOUT 30)
-    foreach(_metrics_boundary IN ITEMS config windows_vram)
+    foreach(_metrics_boundary IN ITEMS windows_vram)
         add_test(NAME test_component_hardware_metrics_${_metrics_boundary}
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_hardware_metrics_${_metrics_boundary}.py"
@@ -572,8 +566,6 @@ sunshine_register_component(NAME test_component_display_helper_saved_placement T
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/remote_display_topology.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/display_helper_builder.cpp"
     LINK_LIBRARIES sunshine_test_displaydevice_headers nlohmann_json::nlohmann_json)
-sunshine_register_component(NAME test_component_config_parse TEST_SOURCE unit/test_config_parse.cpp
-    PRODUCT_SOURCES)
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")
@@ -607,9 +599,6 @@ sunshine_register_component(NAME test_component_steam_artwork TEST_SOURCE test_s
     LINK_LIBRARIES nlohmann_json::nlohmann_json ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES}
                    ${SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES} ${STEAM_DISCOVERY_TEST_LIBRARIES}
     DEFINITIONS ${STEAM_ARTWORK_TEST_DEFINITIONS})
-sunshine_register_component(NAME test_component_config_steam TEST_SOURCE test_config_steam.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config_steam.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_steam_sync TEST_SOURCE test_steam_sync.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_sync_policy.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
@@ -622,9 +611,6 @@ sunshine_register_component(NAME test_component_steam_auto_sync TEST_SOURCE test
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
     LINK_LIBRARIES nlohmann_json::nlohmann_json ${STEAM_DISCOVERY_TEST_LIBRARIES})
-sunshine_register_component(NAME test_component_config_lutris TEST_SOURCE test_config_lutris.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config_lutris.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_lutris_integration TEST_SOURCE test_lutris_integration.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/lutris_integration.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"

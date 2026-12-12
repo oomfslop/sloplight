@@ -357,6 +357,11 @@ int main(int argc, char *argv[]) {
 
   mail::man = std::make_shared<safe::mail_raw_t>();
 
+  rust_set_logger([](int severity, const char *message, std::size_t length) {
+    static constexpr std::array loggers {&verbose, &debug, &info, &warning, &error};
+    BOOST_LOG(*loggers[severity]) << std::string_view {message, length};
+  });
+
   // parse config file
   if (config::parse(argc, argv)) {
     return 0;
@@ -366,10 +371,6 @@ int main(int argc, char *argv[]) {
   if (!log_deinit_guard) {
     BOOST_LOG(error) << "Logging failed to initialize"sv;
   }
-  rust_set_logger([](int severity, const char *message, std::size_t length) {
-    static constexpr std::array loggers {&verbose, &debug, &info, &warning, &error};
-    BOOST_LOG(*loggers[severity]) << std::string_view {message, length};
-  });
 
 #ifdef WIN32
   // Own cleanup even for maintenance commands and early startup returns.
@@ -420,9 +421,7 @@ int main(int argc, char *argv[]) {
   // Log publisher metadata
   log_publisher_data();
 
-  // Log modified_config_settings
-  config::log_config_settings(config::modified_config_settings, false);
-  config::modified_config_settings.clear();
+  rust_config_log_settings();
 
 #ifdef _WIN32
   statefile::repair_config_permissions();

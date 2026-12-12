@@ -103,6 +103,18 @@ extern "C" {
   // grant identifies the authorization until the client is disabled or unpaired
   const char *rust_clients_authenticate(const std::uint8_t *der, std::size_t length, std::uint64_t *grant);
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
+
+  // Passes the settings of sunshine.conf text as a JSON object
+  void rust_config_parse(const std::uint8_t *text, std::size_t length, void *context, rust_write_bytes_t write);
+  // Takes {vars, nvhttp, appdata, host_name, gamepads, default_gamepad, min_log_level} and passes
+  // the effective settings, shaped like the config:: structs.
+  const char *rust_config_resolve(const char *input, void *context, rust_write_bytes_t write);
+  // Logs the settings of the last rust_config_resolve again
+  void rust_config_log_settings();
+  // body is a JSON object; a patch merges into the file instead of replacing it
+  const char *rust_config_save(const char *path, const char *body, bool patch);
+  int rust_config_parse_int(const char *value);
+  bool rust_config_parse_bool(const char *value);
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {

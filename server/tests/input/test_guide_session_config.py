@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Exercise production Guide config resolution, allocation and held input together.
 
-The backend/mail/task boundaries are deterministic fakes. Config numeric parsing,
-base snapshot, client layer resolution, input allocation, and packet handlers are
-compiled from production sources. --input-source accepts the v1 candidate as a
+The backend/mail/task boundaries and the Rust integer parser are deterministic
+fakes. The base snapshot, client layer resolution, input allocation, and packet
+handlers are compiled from production sources. --input-source accepts the v1 candidate as a
 negative control for its process-global allocation.
 """
 import argparse
@@ -16,14 +16,23 @@ import test_disconnect_release as packet_harness
 from test_delayed_mouse_release import ROOT, function, production_prelude
 
 
+# The Rust integer parser, for the forms these cases use
+PARSE_INT = r'''
+#include <tuple>
+extern "C" int rust_config_parse_int(const char *value) {
+  std::string_view text {value};
+  if (text.size() >= 2 && text.front() == '"') text = text.substr(1, text.size() - 2);
+  return std::stoi(std::string(text), nullptr, 0);
+}
+'''
+
+
 def config_code(source):
     signatures = (
-        'void int_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, int &input)',
-        'void int_between_f(std::unordered_map<std::string, std::string> &vars, const std::string &name, int &input, const std::pair<int, int> &range)',
         'void update_base_session_input_config_snapshot(const std::unordered_map<std::string, std::string> &vars) {',
         '::input::guide_button_config_t guide_button_config_for_session(',
     )
-    return ('using namespace std::literals;\nnamespace config {\nstd::mutex g_session_input_config_mutex;\n'
+    return (PARSE_INT + 'using namespace std::literals;\nnamespace config {\nstd::mutex g_session_input_config_mutex;\n'
             'std::unordered_map<std::string, std::string> g_base_guide_button_vars;\n' +
             '\n'.join(function(source, signature) for signature in signatures) + '\n}\n')
 

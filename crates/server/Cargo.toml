@@ -17,12 +17,13 @@ http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 igd-next = { version = "0.18", features = ["ipv6"] }
+libc = "0.2.191"
 log = { version = "0.4.34", features = ["std"] }
 percent-encoding = "2.3.2"
 rand = "0.8"
 rsa = { version = "0.9.10", features = ["sha2"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
 uuid = { version = "1.29.0", features = ["v4"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }

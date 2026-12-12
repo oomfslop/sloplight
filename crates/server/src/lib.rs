@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::time::Duration;
@@ -7,6 +9,7 @@ use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
 mod clients;
+mod config;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
@@ -486,4 +489,63 @@ unsafe extern "C" fn rust_clients_resolve(
     clients::resolve(grant)
         .map(|client| write_json(&client, context, write))
         .is_some()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_config_parse(
+    text: *const u8,
+    length: usize,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let text = if length == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(text, length) }
+    };
+    write_json(
+        &config::parse(&String::from_utf8_lossy(text)),
+        context,
+        write,
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_config_resolve(
+    input: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> *const c_char {
+    let result = serde_json::from_slice(unsafe { CStr::from_ptr(input) }.to_bytes())
+        .map_err(|_| c"malformed configuration input")
+        .and_then(config::resolve)
+        .map(|snapshot| serde_json::to_vec(&snapshot).unwrap());
+    report(result, context, write)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_config_log_settings() {
+    config::log_settings();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_config_save(
+    path: *const c_char,
+    body: *const c_char,
+    patch: bool,
+) -> *const c_char {
+    match config::save(&to_str(path), &to_str(body), patch) {
+        Ok(()) => ptr::null(),
+        Err(error) => error.as_ptr(),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_config_parse_int(value: *const c_char) -> c_int {
+    config::parse_int(&to_str(value))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
+    config::parse_bool(&to_str(value))
 }

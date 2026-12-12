@@ -410,33 +410,6 @@ namespace confighttp {
       }
     }
 
-    void normalize_adapter_config_patch(nlohmann::json &patch_object) {
-      if (!patch_object.is_object()) {
-        return;
-      }
-
-      const auto adapter_name = patch_object.find("adapter_name");
-      if (adapter_name == patch_object.end()) {
-        // A PnP identity cannot independently replace half of the pair.
-        patch_object.erase("adapter_pnp_id");
-        return;
-      }
-
-      const bool name_is_nonempty =
-        adapter_name->is_string() &&
-        !adapter_name->get_ref<const std::string &>().empty();
-      const auto adapter_pnp_id = patch_object.find("adapter_pnp_id");
-      const bool pnp_is_nonempty =
-        adapter_pnp_id != patch_object.end() &&
-        adapter_pnp_id->is_string() &&
-        !adapter_pnp_id->get_ref<const std::string &>().empty();
-      if (!name_is_nonempty || !pnp_is_nonempty) {
-        // A name-only patch explicitly selects legacy matching and must clear
-        // any persistent identity inherited from the existing file.
-        patch_object["adapter_pnp_id"] = nullptr;
-      }
-    }
-
     bool can_hot_apply_during_session(const std::set<std::string> &keys) {
       if (keys.empty()) {
         return false;
@@ -2777,23 +2750,16 @@ namespace confighttp {
     std::stringstream ss;
     ss << request->content.rdbuf();
     try {
-      // TODO: Input Validation
-      std::stringstream config_stream;
       nlohmann::json output_tree;
       nlohmann::json input_tree = nlohmann::json::parse(ss);
       normalize_adapter_config_pair(input_tree);
       std::set<std::string> changed_keys;
       for (const auto &[k, v] : input_tree.items()) {
         changed_keys.insert(k);
-        if (v.is_null() || (v.is_string() && v.get<std::string>().empty())) {
-          continue;
-        }
-
-        // v.dump() will dump valid json, which we do not want for strings in the config right now
-        // we should migrate the config file to straight json and get rid of all this nonsense
-        config_stream << k << " = " << (v.is_string() ? v.get<std::string>() : v.dump()) << std::endl;
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
+      if (const auto error = rust_config_save(config::sunshine.config_file.c_str(), input_tree.dump().c_str(), false)) {
+        throw std::runtime_error(error);
+      }
 
 #ifdef _WIN32
       reconcile_vulkan_hdr_layer_from_body(input_tree);
@@ -2865,44 +2831,15 @@ namespace confighttp {
         bad_request(response, request, "PATCH body must be a JSON object");
         return;
       }
-      normalize_adapter_config_patch(patch_tree);
-
-      // Load existing config into a map
-      std::unordered_map<std::string, std::string> current = config::parse_config(
-        file_handler::read_file(config::sunshine.config_file.c_str())
-      );
 
       // Track which keys are being modified to detect restart requirements
       std::set<std::string> changed_keys;
-
-      for (auto it = patch_tree.begin(); it != patch_tree.end(); ++it) {
-        const std::string key = it.key();
-        const nlohmann::json &val = it.value();
-        changed_keys.insert(key);
-
-        // Remove key when explicitly null or empty string
-        if (val.is_null() || (val.is_string() && val.get<std::string>().empty())) {
-          auto curIt = current.find(key);
-          if (curIt != current.end()) {
-            current.erase(curIt);
-          }
-          continue;
-        }
-
-        // Persist value: strings are raw, non-strings are dumped as JSON
-        if (val.is_string()) {
-          current[key] = val.get<std::string>();
-        } else {
-          current[key] = val.dump();
-        }
+      for (const auto &[k, v] : patch_tree.items()) {
+        changed_keys.insert(k);
       }
-
-      // Write back full merged config file
-      std::stringstream config_stream;
-      for (const auto &kv : current) {
-        config_stream << kv.first << " = " << kv.second << std::endl;
+      if (const auto error = rust_config_save(config::sunshine.config_file.c_str(), patch_tree.dump().c_str(), true)) {
+        throw std::runtime_error(error);
       }
-      file_handler::write_file(config::sunshine.config_file.c_str(), config_stream.str());
 
 #ifdef _WIN32
       reconcile_vulkan_hdr_layer_from_body(patch_tree);

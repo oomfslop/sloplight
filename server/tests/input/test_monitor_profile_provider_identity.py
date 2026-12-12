@@ -56,8 +56,6 @@ namespace platf::lutris {
 }
 namespace config {
  steam_t steam;lutris_t lutris;
- steam_t parse_steam(std::unordered_map<std::string,std::string>&){return steam;}
- lutris_t parse_lutris(std::unordered_map<std::string,std::string>&){return lutris;}
 }
 '''
  providers+='namespace confighttp {\n'+function((root/'src/confighttp_steam.cpp').read_text(),'void postSteamForceSync(')+'\n'+function((root/'src/confighttp_lutris.cpp').read_text(),'void postLutrisForceSync(')+'\n}\n'
@@ -116,12 +114,12 @@ void lutris_preservation() {
  std::cout<<"PASS Lutris marked metadata preservation through removal/exclusion/nonimportable/update; ordinary removal and marker compatibility\n";
 }
 void invoke(int caller) {
- auto request=std::make_shared<request_t>();std::unordered_map<std::string,std::string> vars;
+ auto request=std::make_shared<request_t>();
  if(caller==0)confighttp::postLutrisForceSync(0,request);
- if(caller==1)config::apply_lutris(vars);
+ if(caller==1)config::apply_lutris();
  if(caller==2)lutris_autosync_transaction();
  if(caller==3)confighttp::postSteamForceSync(0,request);
- if(caller==4)config::apply_steam(vars);
+ if(caller==4)config::apply_steam();
  if(caller==5)steam_autosync_transaction();
 }
 void publication() {

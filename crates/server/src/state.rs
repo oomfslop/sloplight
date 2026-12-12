@@ -302,7 +302,7 @@ fn quarantine(path: &str) {
     }
 }
 
-fn write_file(path: &str, contents: &[u8]) -> io::Result<()> {
+pub fn write_file(path: &str, contents: &[u8]) -> io::Result<()> {
     let target = Path::new(path);
     let parent = target
         .parent()

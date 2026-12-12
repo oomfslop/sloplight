@@ -2,7 +2,6 @@
 #pragma once
 
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace config {
@@ -27,8 +26,5 @@ namespace config {
 
   extern steam_t steam;
 
-  // Parse provider settings without changing global state.
-  steam_t parse_steam(std::unordered_map<std::string, std::string> &vars);
-  void apply_steam(std::unordered_map<std::string, std::string> &vars);
-  steam_t normalize_steam_policy(steam_t value, bool linux_host);
+  void apply_steam();
 }  // namespace config
