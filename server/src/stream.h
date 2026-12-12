@@ -19,13 +19,13 @@
 #include <boost/asio.hpp>
 
 // local includes
-#include "audio.h"
 #include "crypto.h"
 #include "input_session_config.h"
 #include "thread_safe.h"
 #include "video.h"
 #include "stream_protocol.h"
 #include "remote_session.h"
+#include "rust.h"
 
 namespace rtsp_stream {
   struct launch_session_t;
@@ -54,7 +54,7 @@ namespace stream {
   struct session_t;
 
   struct config_t {
-    audio::config_t audio;
+    rust_audio_config_t audio;
     video::config_t monitor;
 
     int packetsize;

@@ -5584,6 +5584,7 @@ dependencies = [
  "igd-next",
  "libc",
  "log",
+ "opusic-sys",
  "percent-encoding",
  "rand 0.8.8",
  "ring",

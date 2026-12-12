@@ -56,15 +56,6 @@ watch=stream[start:stream.index('\n  }  // namespace',start)].replace('std::chro
 join_anchor=stream.index('void join(session_t &session')
 start=stream.index('auto hung_stage = std::make_shared<std::atomic<const char *>>("video thread");',join_anchor)
 join=stream[start:stream.index('      // Watchdog coverage ends',start)]
-def extract_cpp_function(source,signature):
-    start=source.index(signature);brace=source.index('{',start);depth=1;end=brace+1
-    while depth:
-        depth+=(source[end]=='{')-(source[end]=='}');end+=1
-    return source[start:end]
-audio_header=read('src/audio_context.h');audio_source=read('src/audio_context.cpp')
-join_release=extract_cpp_function(audio_header,'template<class Join>\n  void join_capture_and_release(')
-rtsp_join=extract_cpp_function(audio_source,'void join_rtsp_capture(')
-audio_join='namespace audio {\n  enum class join_stage_e { video, audio, control };\n'+join_release+'\n'+rtsp_join+'\n}\n'
 code=r'''
 #include <algorithm>
 #include <array>
@@ -143,7 +134,6 @@ struct capture_thread_async_ctx_t {
 // END
 #undef _WIN32
 struct session_t{std::thread videoThread,audioThread;safe::signal_t controlEnd;std::shared_ptr<void> audio_context_guard=std::make_shared<int>(1);};
-// AUDIO_JOIN
 void join_session(session_t& session){
 // JOIN
 }
@@ -178,7 +168,7 @@ int main(){
 '''
 budgets='\n'.join(re.findall(r'^    constexpr auto kHelperHandle(?:WaitTimeout|ProgressInterval) = [^\n]+',ipc,re.M))
 if len(budgets.splitlines())!=2:raise RuntimeError('Missing production WGC helper wait budgets')
-for name,value in [('METHODS','\n'.join(methods)),('PRE',pre),('CONNECT',connect),('SEND',send),('WAIT',wait),('FORWARD','\n'.join(forward)),('SNAPSHOTS','\n'.join(snapshots)),('WATCH',watch),('END',end),('JOIN',join),('BUDGETS',budgets),('AUDIO_JOIN',audio_join)]:code=code.replace('// '+name+'\n',value+'\n')
+for name,value in [('METHODS','\n'.join(methods)),('PRE',pre),('CONNECT',connect),('SEND',send),('WAIT',wait),('FORWARD','\n'.join(forward)),('SNAPSHOTS','\n'.join(snapshots)),('WATCH',watch),('END',end),('JOIN',join),('BUDGETS',budgets)]:code=code.replace('// '+name+'\n',value+'\n')
 with tempfile.TemporaryDirectory(prefix='wgc-stop-replay-') as temp:
     cpp=Path(temp)/'test.cpp';exe=Path(temp)/'test';cpp.write_text(code)
     subprocess.run([compiler,'-std=c++23','-O2','-pthread','-Wall','-Wextra',*compile_includes,str(cpp),'-o',str(exe)],check=True)

@@ -7,36 +7,30 @@
 #include <algorithm>
 
 namespace stream::broadcast_runtime {
-  packet_queues_t::packet_queues_t(safe::mail_t mail, std::string shutdown_id, acquire_t video, acquire_t audio):
+  packet_queues_t::packet_queues_t(safe::mail_t mail, std::string shutdown_id, acquire_t video):
       _mail {std::move(mail)},
       _shutdown_id {std::move(shutdown_id)},
-      _video {std::move(video)},
-      _audio {std::move(audio)} {
+      _video {std::move(video)} {
   }
 
   packet_queue_state_t packet_queues_t::reset_for_start() const {
     auto shutdown = _mail->event<bool>(_shutdown_id);
     shutdown->reset();
     auto video = _video();
-    auto audio = _audio();
     video->reset();
-    audio->reset();
-    return {std::move(shutdown), std::move(video), std::move(audio)};
+    return {std::move(shutdown), std::move(video)};
   }
 
   void packet_queues_t::stop_and_join(transport_t &transport) const {
     auto shutdown = _mail->event<bool>(_shutdown_id);
     shutdown->raise(true);
-    // Retain both stopped queues through every join. Mail owns only weak
+    // Retain the stopped queue through every join. Mail owns only weak
     // entries, so a late worker must still find the queue we stopped.
     auto video = _video();
-    auto audio = _audio();
     video->stop();
-    audio->stop();
     transport.stop_receiving();
     transport.join(worker_e::receive);
     transport.join(worker_e::video);
-    transport.join(worker_e::audio);
     transport.join(worker_e::control);
     shutdown->reset();
   }

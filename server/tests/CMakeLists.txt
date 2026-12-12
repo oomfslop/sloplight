@@ -318,15 +318,7 @@ if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
     endforeach()
 endif()
 
-# Dolby encoder failure isolation is a source-driven, CPU-only regression test.
-# It runs on Windows and Unix hosts and needs neither FFmpeg nor audio hardware.
 if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-    add_test(NAME test_component_dolby_session_isolation
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_dolby_session_isolation.py"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_component_dolby_session_isolation PROPERTIES LABELS "component" TIMEOUT 30)
-
     add_test(NAME test_component_ffmpeg_package_pin
         COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
             "${CMAKE_CURRENT_LIST_DIR}/unit/test_ffmpeg_package_pin.py")
@@ -523,18 +515,6 @@ if(SUNSHINE_TEST_ENABLE_COMPONENT)
 endif()
 
 find_package(Threads REQUIRED)
-sunshine_add_test_target(NAME test_component_audio_snapshot CATEGORY component
-    TEST_SOURCES "${CMAKE_CURRENT_LIST_DIR}/unit/test_audio_context.cpp"
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/audio_context.cpp"
-    LINK_LIBRARIES Threads::Threads)
-if(TARGET test_component_audio_snapshot)
-    add_test(NAME test_component_windows_audio_role_restore COMMAND test_component_audio_snapshot roles.)
-    add_test(NAME test_component_audio_display_snapshot COMMAND test_component_audio_snapshot context.)
-    add_test(NAME test_component_audio_display_transition COMMAND test_component_audio_snapshot transition.)
-    set_tests_properties(test_component_windows_audio_role_restore test_component_audio_display_snapshot
-        test_component_audio_display_transition
-        PROPERTIES LABELS "component" TIMEOUT 30)
-endif()
 
 sunshine_register_component(NAME test_component_stream_protocol TEST_SOURCE unit/test_stream.cpp)
 sunshine_register_component(NAME test_component_remote_session TEST_SOURCE unit/test_remote_session.cpp
@@ -695,8 +675,6 @@ sunshine_register_component(NAME test_component_hardware_metrics TEST_SOURCE uni
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_host_stats TEST_SOURCE unit/test_host_stats.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/host_stats_service.cpp")
-sunshine_register_component(NAME test_component_audio_policy TEST_SOURCE unit/test_audio.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/audio_policy.cpp")
 sunshine_register_component(NAME test_component_platform_common TEST_SOURCE unit/platform/test_common.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/common_services.cpp")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

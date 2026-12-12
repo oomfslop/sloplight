@@ -16,25 +16,22 @@ namespace runtime = stream::broadcast_runtime;
 
 namespace {
   constexpr std::string_view shutdown_id = "broadcast_shutdown";
-  constexpr std::array<std::string_view, 2> queue_ids {"video_packets", "audio_packets"};
+  constexpr std::string_view queue_id = "video_packets";
   using queue_ptr = safe::mail_raw_t::queue_t<int>;
 
   struct schedule_t {
-    explicit schedule_t(int late):
+    explicit schedule_t(bool late):
         late {late} {
     }
 
-    int late;
+    bool late;
     std::promise<void> release_late;
     std::shared_future<void> late_gate = release_late.get_future().share();
     std::promise<void> receive_join;
     std::future<void> receive_joined = receive_join.get_future();
-    std::array<std::promise<queue_ptr>, 2> acquired;
-    std::array<std::shared_future<queue_ptr>, 2> queues {
-      acquired[0].get_future().share(),
-      acquired[1].get_future().share()
-    };
-    std::array<std::weak_ptr<void>, 2> stopped;
+    std::promise<queue_ptr> acquired;
+    std::shared_future<queue_ptr> queue = acquired.get_future().share();
+    std::weak_ptr<void> stopped;
     std::vector<runtime::worker_e> joins;
     bool receiving_stopped = false;
   };
@@ -46,24 +43,22 @@ namespace {
     scheduled_transport_t(safe::mail_t mail, std::shared_ptr<schedule_t> schedule):
         _mail {std::move(mail)},
         _schedule {std::move(schedule)} {
-      for (int index = 0; index < 2; ++index) {
-        _workers[index] = std::thread([this, index] {
-          if (index == _schedule->late) {
-            _schedule->late_gate.wait();
-          }
-          auto queue = _mail->queue<int>(queue_ids[index]);
-          _schedule->acquired[index].set_value(queue);
-          queue->pop();
-        });
+      _worker = std::thread([this] {
+        if (_schedule->late) {
+          _schedule->late_gate.wait();
+        }
+        auto queue = _mail->queue<int>(queue_id);
+        _schedule->acquired.set_value(queue);
+        queue->pop();
+      });
+      if (!_schedule->late) {
+        _schedule->queue.wait();
       }
-      _schedule->queues[1 - _schedule->late].wait();
     }
 
     void stop_receiving() override {
       _schedule->receiving_stopped = true;
-      for (int index = 0; index < 2; ++index) {
-        _schedule->stopped[index] = _mail->queue<int>(queue_ids[index]);
-      }
+      _schedule->stopped = _mail->queue<int>(queue_id);
     }
 
     void join(runtime::worker_e worker) override {
@@ -74,10 +69,7 @@ namespace {
           _schedule->receive_join.set_value();
           break;
         case runtime::worker_e::video:
-          _workers[0].join();
-          break;
-        case runtime::worker_e::audio:
-          _workers[1].join();
+          _worker.join();
           break;
         case runtime::worker_e::control:
           break;
@@ -87,7 +79,7 @@ namespace {
   private:
     safe::mail_t _mail;
     std::shared_ptr<schedule_t> _schedule;
-    std::array<std::thread, 2> _workers;
+    std::thread _worker;
   };
 
   struct context_t {
@@ -116,7 +108,7 @@ namespace {
   class BroadcastRuntime: public testing::Test {
   protected:
     safe::mail_t mail = std::make_shared<safe::mail_raw_t>();
-    runtime::packet_queues_t queues = runtime::packet_queues<int, int>(mail, shutdown_id, queue_ids[0], queue_ids[1]);
+    runtime::packet_queues_t queues = runtime::packet_queues<int>(mail, shutdown_id, queue_id);
     std::shared_ptr<schedule_t> schedule;
     int starts = 0;
     int ends = 0;
@@ -151,7 +143,7 @@ namespace {
       }
     };
 
-    void prepare(int late) {
+    void prepare(bool late) {
       schedule = std::make_shared<schedule_t>(late);
     }
 
@@ -159,25 +151,22 @@ namespace {
     // observe the lost-stop failure before rescue, without leaving hung jobs.
     void complete(std::future<void> &done, std::thread &caller) {
       EXPECT_EQ(schedule->receive_joined.wait_for(2s), std::future_status::ready);
-      const int late = schedule->late;
-      const auto acquired = schedule->queues[late].wait_for(2s);
+      const auto acquired = schedule->queue.wait_for(2s);
       EXPECT_EQ(acquired, std::future_status::ready);
       if (acquired == std::future_status::ready) {
-        const auto queue = schedule->queues[late].get();
+        const auto queue = schedule->queue.get();
         EXPECT_FALSE(queue->running()) << "late worker received a fresh unstopped queue";
-        EXPECT_FALSE(schedule->stopped[late].owner_before(queue));
-        EXPECT_FALSE(queue.owner_before(schedule->stopped[late]));
+        EXPECT_FALSE(schedule->stopped.owner_before(queue));
+        EXPECT_FALSE(queue.owner_before(schedule->stopped));
       }
       const auto completed = done.wait_for(200ms);
       if (completed != std::future_status::ready) {
-        for (const auto id : queue_ids) {
-          mail->queue<int>(id)->stop();
-        }
+        mail->queue<int>(queue_id)->stop();
       }
       caller.join();
       EXPECT_EQ(completed, std::future_status::ready) << "broadcast teardown blocked in a worker join";
       EXPECT_TRUE(schedule->receiving_stopped);
-      EXPECT_EQ(schedule->joins, (std::vector {runtime::worker_e::receive, runtime::worker_e::video, runtime::worker_e::audio, runtime::worker_e::control}));
+      EXPECT_EQ(schedule->joins, (std::vector {runtime::worker_e::receive, runtime::worker_e::video, runtime::worker_e::control}));
     }
 
     void close(safe::shared_t<context_t>::ptr_t &owner) {
@@ -192,7 +181,7 @@ namespace {
 
     template<class Action>
     void idle_control(Action action) {
-      prepare(0);
+      prepare(false);
       const auto previous_starts = starts;
       std::promise<void> returned;
       auto done = returned.get_future();
@@ -212,41 +201,28 @@ namespace {
   };
 
   TEST_F(BroadcastRuntime, LateVideoLookupUsesStoppedQueue) {
-    prepare(0);
+    prepare(true);
     auto owner = broadcast.ref();
     close(owner);
     EXPECT_EQ(starts, 1);
     EXPECT_EQ(ends, 1);
   }
 
-  TEST_F(BroadcastRuntime, LateAudioLookupUsesStoppedQueue) {
-    prepare(1);
-    auto owner = broadcast.ref();
-    close(owner);
-  }
-
   TEST_F(BroadcastRuntime, RestartResetsRetainedProducersAndShutdown) {
-    auto video = mail->queue<int>(queue_ids[0]);
-    auto audio = mail->queue<int>(queue_ids[1]);
+    auto video = mail->queue<int>(queue_id);
     auto shutdown = mail->event<bool>(shutdown_id);
     for (int generation = 0; generation < 4; ++generation) {
       video->reset();
-      audio->reset();
       video->raise(11);
-      audio->raise(22);
       video->stop();
-      audio->stop();
       shutdown->raise(true);
       prepare(generation % 2);
       auto owner = broadcast.ref();
       EXPECT_TRUE(video->running());
-      EXPECT_TRUE(audio->running());
       EXPECT_FALSE(video->peek());
-      EXPECT_FALSE(audio->peek());
       EXPECT_FALSE(shutdown->peek());
       close(owner);
       EXPECT_FALSE(video->running());
-      EXPECT_FALSE(audio->running());
       EXPECT_FALSE(shutdown->peek());
     }
     EXPECT_EQ(starts, 4);
@@ -254,13 +230,13 @@ namespace {
   }
 
   TEST_F(BroadcastRuntime, RestartAfterRetainedProducersReleaseUsesStoppedQueues) {
-    for (int late = 0; late < 2; ++late) {
+    for (bool late : {false, true}) {
       SCOPED_TRACE(late);
       {
-        // Model capture producers retaining both real queues for one complete
-        // generation, then releasing them before the next broadcast starts.
-        auto producers = std::array {mail->queue<int>(queue_ids[0]), mail->queue<int>(queue_ids[1])};
-        prepare(1 - late);
+        // Model a capture producer retaining the real queue for one complete
+        // generation, then releasing it before the next broadcast starts.
+        auto producer = mail->queue<int>(queue_id);
+        prepare(!late);
         auto owner = broadcast.ref();
         close(owner);
       }
@@ -287,9 +263,9 @@ namespace {
   }
 
   TEST_F(BroadcastRuntime, ActiveBitratePreservesClientFiltering) {
-    // Real capture producers retain these queues independently of controls.
-    auto producers = std::array {mail->queue<int>(queue_ids[0]), mail->queue<int>(queue_ids[1])};
-    prepare(1);
+    // Real capture producers retain the queue independently of controls.
+    auto producer = mail->queue<int>(queue_id);
+    prepare(true);
     auto owner = broadcast.ref();
     session_data_t a {"A", mail}, b {"B", mail}, no_events {"C", mail};
     no_events.bitrate_event.reset();
@@ -316,8 +292,8 @@ namespace {
   }
 
   TEST_F(BroadcastRuntime, AdmissionRejectsBeforeMetadataOrEventsChange) {
-    auto producers = std::array {mail->queue<int>(queue_ids[0]), mail->queue<int>(queue_ids[1])};
-    prepare(0);
+    auto producer = mail->queue<int>(queue_id);
+    prepare(false);
     auto owner = broadcast.ref();
     session_data_t a {"A", mail};
     owner->sessions = {a.view()};

@@ -17,7 +17,6 @@ namespace stream::broadcast_runtime {
   enum class worker_e {
     receive,
     video,
-    audio,
     control
   };
 
@@ -60,14 +59,13 @@ namespace stream::broadcast_runtime {
   struct packet_queue_state_t {
     safe::mail_raw_t::event_t<bool> shutdown;
     std::unique_ptr<packet_queue_t> video;
-    std::unique_ptr<packet_queue_t> audio;
   };
 
   class packet_queues_t {
   public:
     using acquire_t = std::function<std::unique_ptr<packet_queue_t>()>;
 
-    packet_queues_t(safe::mail_t mail, std::string shutdown_id, acquire_t video, acquire_t audio);
+    packet_queues_t(safe::mail_t mail, std::string shutdown_id, acquire_t video);
     [[nodiscard]] packet_queue_state_t reset_for_start() const;
     void stop_and_join(transport_t &transport) const;
 
@@ -75,19 +73,15 @@ namespace stream::broadcast_runtime {
     safe::mail_t _mail;
     std::string _shutdown_id;
     acquire_t _video;
-    acquire_t _audio;
   };
 
-  template<class VideoPacket, class AudioPacket>
-  packet_queues_t packet_queues(safe::mail_t mail, std::string_view shutdown, std::string_view video, std::string_view audio) {
+  template<class VideoPacket>
+  packet_queues_t packet_queues(safe::mail_t mail, std::string_view shutdown, std::string_view video) {
     return {
       mail,
       std::string {shutdown},
       [mail, id = std::string {video}] {
         return std::make_unique<mail_packet_queue_t<VideoPacket>>(mail, id);
-      },
-      [mail, id = std::string {audio}] {
-        return std::make_unique<mail_packet_queue_t<AudioPacket>>(mail, id);
       }
     };
   }

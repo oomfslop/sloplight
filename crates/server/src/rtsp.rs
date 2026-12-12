@@ -12,6 +12,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
+use crate::audio;
 use crate::http::{self, RawStr};
 
 const MAX_MESSAGE: usize = 2048;
@@ -39,14 +40,6 @@ pub struct RawLaunch {
 }
 
 #[repr(C)]
-pub struct RawAudioConfig {
-    channels: c_int,
-    streams: c_int,
-    coupled_streams: c_int,
-    mapping: *const u8,
-}
-
-#[repr(C)]
 pub struct RawDescription {
     audio_codec_offer: RawStr,
     feature_flags: u32,
@@ -56,7 +49,6 @@ pub struct RawDescription {
     av1_mode: c_int,
     pyrowave_mode: c_int,
     surround_params: RawStr,
-    audio_configs: [RawAudioConfig; 6],
 }
 
 #[repr(C)]
@@ -510,9 +502,8 @@ fn create_description(launch: &Launch, address: &str) -> String {
         }
     }
 
-    for (index, config) in description.audio_configs.iter().enumerate() {
-        let channels = config.channels as usize;
-        let mut mapping = unsafe { std::slice::from_raw_parts(config.mapping, channels) }.to_vec();
+    for (index, config) in audio::STREAM_CONFIGS.iter().enumerate() {
+        let mut mapping = audio::MAPPING[..config.channels as usize].to_vec();
         // GFE advertises a wrong mapping for the normal quality surround configurations and
         // Moonlight compensates by rotating channels 3.. to the right, so rotate them back
         if index == 2 || index == 4 {

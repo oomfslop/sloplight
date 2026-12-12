@@ -20,6 +20,7 @@
 #include <dxgi.h>
 #include <dxgi1_6.h>
 #include <Unknwn.h>
+#include <winternl.h>
 #include <winrt/windows.graphics.capture.h>
 #include <wrl/client.h>
 

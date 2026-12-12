@@ -395,7 +395,6 @@ namespace stream {
 
     std::thread recv_thread;
     std::thread video_thread;
-    std::thread audio_thread;
     std::thread control_thread;
 
     // All active sessions (including those still waiting for a peer to connect)
@@ -1315,40 +1314,11 @@ namespace stream {
     shutdown_event->raise(true);
   }
 
-  void audioBroadcastThread() {
-    auto shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
-    auto packets = mail::man->queue<audio::packet_t>(mail::audio_packets);
-
-    // Audio traffic is sent on this thread
-    platf::set_thread_name("stream::audioBroadcast");
-    platf::adjust_thread_priority(platf::thread_priority_e::high);
-
-    while (auto packet = packets->pop()) {
-      if (shutdown_event->peek()) {
-        break;
-      }
-
-      TUPLE_2D_REF(channel_data, packet_data, *packet);
-      auto session = (session_t *) channel_data;
-      if (!session) {
-        continue;
-      }
-
-      if (!rust_stream_send_audio(session->rust.get(), reinterpret_cast<const std::uint8_t *>(std::begin(packet_data)), packet_data.size())) {
-        BOOST_LOG(error) << "Couldn't encode audio packet"sv;
-        break;
-      }
-    }
-
-    shutdown_event->raise(true);
-  }
-
   auto broadcast_packet_queues() {
-    return broadcast_runtime::packet_queues<video::packet_t, audio::packet_t>(
+    return broadcast_runtime::packet_queues<video::packet_t>(
       mail::man,
       mail::broadcast_shutdown,
-      mail::video_packets,
-      mail::audio_packets
+      mail::video_packets
     );
   }
 
@@ -1363,7 +1333,6 @@ namespace stream {
     }
 
     ctx.video_thread = std::thread {videoBroadcastThread};
-    ctx.audio_thread = std::thread {audioBroadcastThread};
     ctx.control_thread = std::thread {controlBroadcastThread, &ctx};
 
     ctx.recv_thread = std::thread {recvThread, std::ref(ctx)};
@@ -1392,10 +1361,6 @@ namespace stream {
           case broadcast_runtime::worker_e::video:
             BOOST_LOG(debug) << "Waiting for main video thread to end..."sv;
             ctx.video_thread.join();
-            break;
-          case broadcast_runtime::worker_e::audio:
-            BOOST_LOG(debug) << "Waiting for main audio thread to end..."sv;
-            ctx.audio_thread.join();
             break;
           case broadcast_runtime::worker_e::control:
             BOOST_LOG(debug) << "Waiting for main control thread to end..."sv;
@@ -1461,7 +1426,20 @@ namespace stream {
     session->audio.qos = platf::enable_socket_qos(rust_stream_socket(session->broadcast_ref->rust, false), address, peer->port(), platf::qos_data_type_e::audio, session->config.audioQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
-    audio::capture(session->mail, session->config.audio, session);
+    auto shutdown = session->mail->event<bool>(mail::shutdown);
+    const rust_audio_settings_t settings {
+      .stream = config::audio.stream,
+      .sink = {config::audio.sink.data(), config::audio.sink.size()},
+      .virtual_sink = {config::audio.virtual_sink.data(), config::audio.virtual_sink.size()},
+      .sink_capture_only = config::audio.sink_capture_only,
+    };
+    rust_audio_capture(session->rust.get(), &session->config.audio, &settings, &shutdown, [](void *context, std::int64_t timeout_ms) {
+      auto &shutdown = *static_cast<safe::mail_raw_t::event_t<bool> *>(context);
+      if (timeout_ms == 0) {
+        return shutdown->peek();
+      }
+      return static_cast<bool>(timeout_ms < 0 ? shutdown->view() : shutdown->view(std::chrono::milliseconds(timeout_ms)));
+    });
   }
 
   namespace session {
@@ -1842,17 +1820,24 @@ namespace stream {
       // Name the join stage for the watchdog so a crash bundle says outright what hung
       // (e.g. vibeshine#187 took dump archaeology to learn it was the video thread).
       auto hung_stage = std::make_shared<std::atomic<const char *>>("video thread");
-      audio::join_rtsp_capture(
-        session.audio_context_guard, session.videoThread, session.audioThread,
-        [&] { session.controlEnd.view(); },
-        [hung_stage]() -> std::shared_ptr<void> { return std::make_shared<join_deadline_t>(hung_stage); },
-        [hung_stage](audio::join_stage_e stage) {
-          const char *name = stage == audio::join_stage_e::video ? "video thread" :
-                             stage == audio::join_stage_e::audio ? "audio thread" : "control end";
+      {
+        // The watchdog covers only joins. Endpoint restoration on final release
+        // can call Windows policy RPCs and must run after watchdog destruction.
+        join_deadline_t deadline {hung_stage};
+        const auto wait_for = [&](const char *name) {
           hung_stage->store(name);
           BOOST_LOG(debug) << "Waiting for " << name << " to end...";
+        };
+        wait_for("video thread");
+        session.videoThread.join();
+        wait_for("audio thread");
+        if (session.audioThread.joinable()) {
+          session.audioThread.join();
         }
-      );
+        wait_for("control end");
+        session.controlEnd.view();
+      }
+      session.audio_context_guard.reset();
       // Watchdog coverage ends with the thread joins, which are the unbounded and
       // unrecoverable part. Everything below waits on the process-wide lifecycle
       // gate, which other threads legitimately hold for much longer than
@@ -2021,7 +2006,7 @@ namespace stream {
         .control_protocol_type = session.config.controlProtocolType,
         .encryption_flags = session.config.encryptionFlagsEnabled,
         .ml_feature_flags = session.config.mlFeatureFlags,
-        .audio_packet_duration = static_cast<std::uint32_t>(session.config.audio.packetDuration),
+        .audio_packet_duration = static_cast<std::uint32_t>(session.config.audio.packet_duration),
         .ping_timeout_ms = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(config::stream.ping_timeout).count()),
         .peer_timeout_ms = static_cast<std::uint32_t>(config::get_control_peer_timeout().count()),
         .video = {

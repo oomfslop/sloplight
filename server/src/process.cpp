@@ -47,7 +47,7 @@
 // local includes
 #include "app_catalog_policy.h"
 #include "app_framegen_config.h"
-#include "audio.h"
+#include "rust.h"
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
@@ -1377,7 +1377,7 @@ namespace proc {
 
     _app = *resolved_app;
     _app_id = (int) util::from_view(_app.id);
-    audio::app_started();
+    rust_audio_handle_app_start();
 #ifdef _WIN32
     platf::dualsense_usbip_gamepad::set_application_active(true);
     // A replacement app now owns the streaming display configuration. Any
@@ -2584,7 +2584,7 @@ namespace proc {
 
     // Mark termination before process teardown so a concurrent final audio
     // owner restores directly instead of retaining state for the ended app.
-    audio::app_termination_requested();
+    rust_audio_handle_app_termination();
 
     // App termination can remove a display directly and can continue through
     // process, undo-command, helper, watchdog, and deferred-config cleanup.

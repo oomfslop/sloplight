@@ -27,6 +27,7 @@ extern "C" {
 #endif
 
 // local includes
+#include "audio.h"
 #include "config.h"
 #include "host_stream_control.h"
 #include "globals.h"
@@ -1026,11 +1027,6 @@ namespace rtsp_stream {
       .pyrowave_mode = video::active_pyrowave_mode,
       .surround_params = {session.surround_params.data(), session.surround_params.size()},
     };
-    static_assert(std::extent_v<decltype(description.audio_configs)> == audio::MAX_STREAM_CONFIG);
-    for (int x = 0; x < audio::MAX_STREAM_CONFIG; ++x) {
-      const auto &config = audio::stream_configs[x];
-      description.audio_configs[x] = {config.channelCount, config.streams, config.coupledStreams, config.mapping};
-    }
     return description;
   }
 
@@ -1044,11 +1040,10 @@ namespace rtsp_stream {
     config.gen1_framegen_fix = false;
     config.gen2_framegen_fix = false;
     config.frame_generation_enabled = false;
-    config.audio.flags[audio::config_t::HOST_AUDIO] = session->host_audio;
+    config.audio.host_audio = session->host_audio;
     config.audio.channels = request->audio_channels;
-    config.audio.mask = request->audio_mask;
-    config.audio.packetDuration = request->audio_packet_duration;
-    config.audio.flags[audio::config_t::HIGH_QUALITY] = request->audio_high_quality;
+    config.audio.packet_duration = request->audio_packet_duration;
+    config.audio.high_quality = request->audio_high_quality;
     config.controlProtocolType = request->control_protocol_type;
     config.packetsize = request->packet_size;
     config.minRequiredFecPackets = request->min_required_fec_packets;
@@ -1082,19 +1077,17 @@ namespace rtsp_stream {
       std::uint8_t m = session->surround_params[2] - '0';
       auto valid = false;
       if ((c == 6 || c == 8) && c == config.audio.channels && n + m == c && session->surround_params.length() == c + 3) {
-        config.audio.customStreamParams.channelCount = c;
-        config.audio.customStreamParams.streams = n;
-        config.audio.customStreamParams.coupledStreams = m;
+        config.audio.custom_coupled_streams = m;
         valid = true;
         for (std::uint8_t i = 0; i < c; i++) {
-          config.audio.customStreamParams.mapping[i] = session->surround_params[i + 3] - '0';
-          if (config.audio.customStreamParams.mapping[i] >= c) {
+          config.audio.custom_mapping[i] = session->surround_params[i + 3] - '0';
+          if (config.audio.custom_mapping[i] >= c) {
             valid = false;
             break;
           }
         }
       }
-      config.audio.flags[audio::config_t::CUSTOM_SURROUND_PARAMS] = valid;
+      config.audio.custom_streams = valid ? n : 0;
     }
     // Select Dolby only when ANNOUNCE accepts the exact codec offered in DESCRIBE.
     const std::string_view accepted_audio_codec {request->audio_codec_accept.data, request->audio_codec_accept.length};
@@ -1129,7 +1122,7 @@ namespace rtsp_stream {
 
     if (session->continuous_audio) {
       BOOST_LOG(info) << "Client requested continuous audio"sv;
-      config.audio.flags[audio::config_t::CONTINUOUS_AUDIO] = true;
+      config.audio.continuous = true;
     }
 
     if (config.monitor.vrr_low_latency) {
@@ -1217,14 +1210,10 @@ namespace rtsp_stream {
 
       // Account for the selected audio codec's bitrate without changing the Opus calculation.
       int audioBitrateAdjustment {};
-      if (config.audio.use_ac3 || config.audio.use_eac3) {
-        audioBitrateAdjustment = audio::dolby_bitrate_kbps(
-          config.audio.use_eac3,
-          config.audio.high_quality_dolby,
-          config.audio.channels
-        );
+      if (config.audio.codec != static_cast<int>(audio::dolby_codec_e::opus)) {
+        audioBitrateAdjustment = config.audio.dolby_bitrate_kbps;
       } else {
-        audioBitrateAdjustment = (config.audio.flags[audio::config_t::HIGH_QUALITY] ? 256 : 96) * config.audio.channels;
+        audioBitrateAdjustment = (config.audio.high_quality ? 256 : 96) * config.audio.channels;
       }
       // Audio adds two parity packets for every four data packets. Include
       // that fixed 50% FEC cost inside PyroWave's total wire budget too.

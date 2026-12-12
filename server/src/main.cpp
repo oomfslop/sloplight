@@ -20,6 +20,7 @@
 #include <thread>
 
 // local includes
+#include "audio.h"
 #include "confighttp.h"
 #include "discovery.h"
 #include "entry_handler.h"
@@ -794,6 +795,7 @@ int main(int argc, char *argv[]) {
   }
 
   reed_solomon_init();
+  audio::init();
   auto input_deinit_guard = input::init();
 
   if (input::probe_gamepads()) {

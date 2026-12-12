@@ -10,6 +10,7 @@ use std::{panic, ptr, slice};
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
+mod audio;
 mod clients;
 mod config;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
@@ -730,12 +731,44 @@ unsafe extern "C" fn rust_stream_video_stats(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_send_audio(
+unsafe extern "C" fn rust_audio_init(platform: *const audio::Platform) {
+    audio::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_audio_capture(
     session: *const stream::Session,
-    data: *const u8,
-    length: usize,
-) -> bool {
-    unsafe { &*session }.send_audio(unsafe { slice::from_raw_parts(data, length) })
+    config: *const audio::RawConfig,
+    settings: *const audio::RawSettings,
+    context: *mut c_void,
+    wait_shutdown: unsafe extern "C" fn(context: *mut c_void, timeout_ms: i64) -> bool,
+) {
+    audio::capture(
+        unsafe { &*session },
+        unsafe { &*config },
+        unsafe { &*settings },
+        |timeout_ms| unsafe { wait_shutdown(context, timeout_ms) },
+    );
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_audio_hold() -> *mut audio::Hold {
+    audio::hold_for_display_change().map_or(ptr::null_mut(), |hold| Box::into_raw(Box::new(hold)))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_audio_release(hold: *mut audio::Hold) {
+    drop(unsafe { Box::from_raw(hold) });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_audio_handle_app_start() {
+    audio::handle_app_start();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_audio_handle_app_termination() {
+    audio::handle_app_termination();
 }
 
 #[unsafe(no_mangle)]
