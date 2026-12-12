@@ -1,10 +1,6 @@
 #include "http_policy.h"
 
 #include <cctype>
-#include <sstream>
-
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
 
 namespace http::policy {
   namespace {
@@ -16,25 +12,6 @@ namespace http::policy {
       return -1;
     }
   }  // namespace
-
-  creds_state inspect_credentials(std::string_view json) {
-    boost::property_tree::ptree tree;
-    std::stringstream stream;
-    stream << json;
-    try {
-      boost::property_tree::read_json(stream, tree);
-    } catch (const boost::property_tree::json_parser::json_parser_error &) {
-      return creds_state::malformed;
-    } catch (...) {
-      return creds_state::unreadable;
-    }
-    if (tree.find("username") == tree.not_found() ||
-        tree.find("password") == tree.not_found() ||
-        tree.find("salt") == tree.not_found()) {
-      return creds_state::missing_fields;
-    }
-    return creds_state::configured;
-  }
 
   std::string percent_encode(std::string_view value) {
     std::string result;

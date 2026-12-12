@@ -21,6 +21,7 @@ use crate::state;
 pub type Vars = BTreeMap<String, String>;
 
 static LOGGED_SETTINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static SETTINGS: Mutex<Value> = Mutex::new(Value::Null);
 
 fn is_endline(c: u8) -> bool {
     c == b'\r' || c == b'\n'
@@ -1292,7 +1293,7 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         }
     }
 
-    Ok(json!({
+    let settings = json!({
         "video": video,
         "audio": audio,
         "stream": stream,
@@ -1307,7 +1308,14 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         "lutris": lutris,
         "control_peer_timeout": control_peer_timeout,
         "virtual_display_mode_configured": virtual_display_mode_configured,
-    }))
+    });
+    *SETTINGS.lock().unwrap() = settings.clone();
+    Ok(settings)
+}
+
+/// A setting of the last resolve, like `get_setting("sunshine", "locale")`
+pub fn get_setting(section: &str, name: &str) -> Value {
+    SETTINGS.lock().unwrap()[section][name].clone()
 }
 
 /// Logs the settings of the last resolve again, for the log file that opens after the first.

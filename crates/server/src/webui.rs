@@ -1,0 +1,1111 @@
+//! The web UI server: its files, authentication and CSRF checks, and the endpoints that need
+//! little of the C++ server. Requests for the remaining C++ endpoints pass the CSRF check here,
+//! then go to the C++ handlers, which authenticate through `authenticate`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ffi::{c_char, c_void};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant, SystemTime};
+
+use base64::Engine;
+use log::{debug, info, warn};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use regex::Regex;
+use serde_json::{Value, json};
+
+use crate::apps::parse_int_prefix;
+use crate::apps_api::{self, get_str};
+use crate::auth::{self, Issued};
+use crate::http::{HttpRequest, RawRequest, RawStr};
+use crate::{WriteBytes, to_str};
+
+const SESSION_COOKIE: &str = "__Host-sunshine_session";
+const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
+const COOKIE_ATTRIBUTES: &str = "Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High";
+const PLATFORM_NAME: &str = if cfg!(windows) {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "macos"
+} else if cfg!(target_os = "freebsd") {
+    "freebsd"
+} else {
+    "linux"
+};
+/// What curl_easy_escape leaves alone
+const COOKIE_SAFE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+const MIME_TYPES: [(&str, &str); 17] = [
+    ("css", "text/css"),
+    ("gif", "image/gif"),
+    ("htm", "text/html"),
+    ("html", "text/html"),
+    ("ico", "image/x-icon"),
+    ("jpeg", "image/jpeg"),
+    ("jpg", "image/jpeg"),
+    ("js", "application/javascript"),
+    ("json", "application/json"),
+    ("map", "application/json"),
+    ("png", "image/png"),
+    ("svg", "image/svg+xml"),
+    ("ttf", "font/ttf"),
+    ("txt", "text/plain"),
+    ("wasm", "application/wasm"),
+    ("woff2", "font/woff2"),
+    ("xml", "text/xml"),
+];
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; base-uri 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com wss:; font-src 'self'; form-action 'self'; frame-ancestors 'none'; img-src 'self' https://images.igdb.com data: blob:; media-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:";
+
+type Handler = fn(&RawRequest, &str) -> Option<Reply>;
+
+const ROUTES: [(&str, &str, Handler); 19] = [
+    ("GET", "/api/csrf-token", get_csrf_token),
+    ("POST", "/api/auth/login", login),
+    ("POST", "/api/auth/refresh", refresh),
+    ("POST", "/api/auth/logout", logout),
+    ("GET", "/api/auth/status", get_auth_status),
+    ("GET", "/api/auth/sessions", list_sessions),
+    (
+        "DELETE",
+        "/api/auth/sessions/([A-Fa-f0-9]+)",
+        revoke_session,
+    ),
+    ("POST", "/api/token", create_api_token),
+    ("GET", "/api/tokens", list_api_tokens),
+    ("GET", "/api/token/routes", list_token_routes),
+    ("DELETE", "/api/token/([a-fA-F0-9]+)", revoke_api_token),
+    ("POST", "/api/password", save_password),
+    ("GET", "/api/configLocale", get_locale),
+    ("POST", "/api/pin", submit_pin),
+    ("POST", "/api/restart", restart),
+    ("GET", "/api/clients/list", list_clients),
+    ("POST", "/api/clients/unpair", unpair_client),
+    ("POST", "/api/clients/unpair-all", unpair_all_clients),
+    ("POST", "/api/clients/disconnect", disconnect_client),
+];
+
+const APPS_ROUTES: [(&str, &str); 6] = [
+    ("GET", "/api/apps"),
+    ("POST", "/api/apps"),
+    ("POST", "/api/apps/system/(desktop|monitor|input)/restore"),
+    ("GET", "/api/apps/([A-Fa-f0-9-]+)/cover"),
+    (
+        "DELETE",
+        "/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})",
+    ),
+    ("DELETE", "/api/apps/([0-9]+)"),
+];
+
+#[repr(C)]
+pub struct WebFile {
+    path: RawStr,
+    data: RawStr,
+}
+
+#[repr(C)]
+pub struct RawRoute {
+    pattern: *const c_char,
+    method: *const c_char,
+}
+
+#[repr(C)]
+pub struct Platform {
+    /// The built web UI, sorted by path
+    files: *const WebFile,
+    file_count: usize,
+    /// Locks or unlocks the state files
+    lock_state: unsafe extern "C" fn(lock: bool),
+    /// Whether the web UI may be used from the address
+    remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
+    pin: unsafe extern "C" fn(pin: RawStr, name: RawStr) -> bool,
+    restart: unsafe extern "C" fn(),
+    /// Writes the paired clients as JSON
+    list_clients: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
+    unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
+    unpair_all_clients: unsafe extern "C" fn() -> bool,
+    disconnect_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
+}
+
+unsafe impl Send for Platform {}
+unsafe impl Sync for Platform {}
+
+static PLATFORM: OnceLock<Platform> = OnceLock::new();
+static COMPILED_ROUTES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    ROUTES
+        .iter()
+        .map(|(_, pattern, _)| Regex::new(&format!("^{pattern}$")).unwrap())
+        .collect()
+});
+/// The C++ handlers' routes: method, pattern without anchors, regex
+static CPP_ROUTES: OnceLock<Vec<(String, String, Regex)>> = OnceLock::new();
+static CSRF_TOKENS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
+    LazyLock::new(Mutex::default);
+static RELAY_TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+
+pub fn init(platform: Platform) {
+    let _ = PLATFORM.set(platform);
+}
+
+fn platform() -> &'static Platform {
+    PLATFORM.get().expect("rust_webui_init wasn't called")
+}
+
+pub struct StateLock(bool);
+
+impl Drop for StateLock {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { (platform().lock_state)(false) };
+        }
+    }
+}
+
+/// Holds the C++ server's state file lock, if it's running
+pub fn lock_state() -> StateLock {
+    let platform = PLATFORM.get();
+    if let Some(platform) = platform {
+        unsafe { (platform.lock_state)(true) };
+    }
+    StateLock(platform.is_some())
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn send(self, request: &mut HttpRequest) {
+        let headers: Vec<_> = self
+            .headers
+            .iter()
+            .map(|(name, value)| (*name, value.as_str()))
+            .collect();
+        request.respond(self.status, &headers, &self.body);
+    }
+}
+
+/// The web UI's origin, or with another offset from the configured port, another server's
+fn get_origin_at(offset: i64) -> String {
+    let port = crate::config::get_setting("sunshine", "port")
+        .as_i64()
+        .unwrap_or_default();
+    format!("https://localhost:{}", port + offset)
+}
+
+pub fn get_origin() -> String {
+    get_origin_at(1)
+}
+
+pub fn add_cors_headers(headers: &mut Vec<(&'static str, String)>, origin: &str) {
+    headers.push(("Access-Control-Allow-Origin", origin.into()));
+    headers.push((
+        "Access-Control-Allow-Methods",
+        "GET, POST, PUT, DELETE, OPTIONS".into(),
+    ));
+    headers.push((
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization".into(),
+    ));
+}
+
+/// Like nlohmann's dump(): compact, with sorted keys
+pub fn dump(tree: &Value) -> Vec<u8> {
+    let mut tree = tree.clone();
+    tree.sort_all_objects();
+    serde_json::to_vec(&tree).unwrap()
+}
+
+pub fn send_json(tree: &Value, cache_control: Option<&str>, origin: &str) -> Reply {
+    let mut headers = vec![("Content-Type", "application/json; charset=utf-8".into())];
+    if let Some(cache_control) = cache_control {
+        headers.push(("Cache-Control", cache_control.into()));
+    }
+    add_cors_headers(&mut headers, origin);
+    Reply {
+        status: 200,
+        headers,
+        body: dump(tree),
+    }
+}
+
+fn reply_json(tree: Value) -> Option<Reply> {
+    Some(send_json(&tree, None, &get_origin()))
+}
+
+pub fn reply_error(status: u16, message: &str) -> Reply {
+    let origin = get_origin();
+    let mut headers = vec![
+        ("Content-Type", "application/json; charset=utf-8".into()),
+        ("X-Frame-Options", "DENY".into()),
+        ("Content-Security-Policy", "frame-ancestors 'none';".into()),
+    ];
+    add_cors_headers(&mut headers, &origin);
+    Reply {
+        status,
+        headers,
+        body: dump(&json!({ "error": message })),
+    }
+}
+
+fn reply_not_found() -> Reply {
+    Reply {
+        status: 404,
+        headers: vec![
+            ("Content-Type", "application/json".into()),
+            ("Access-Control-Allow-Origin", get_origin()),
+            ("X-Frame-Options", "DENY".into()),
+            ("Content-Security-Policy", "frame-ancestors 'none';".into()),
+        ],
+        body: dump(&json!({ "status_code": 404, "error": "Not Found" })),
+    }
+}
+
+fn reply_auth_error(status: u16, message: &str) -> Reply {
+    Reply {
+        status,
+        headers: vec![
+            ("Access-Control-Allow-Origin", get_origin()),
+            ("Content-Type", "application/json".into()),
+        ],
+        body: dump(&json!({ "status": false, "error": message })),
+    }
+}
+
+/// The answers of the session endpoints, which repeat some headers
+fn reply_session(status: u16, mut data: Value, extra: Vec<(&'static str, String)>) -> Reply {
+    let origin = get_origin();
+    data["status"] = (status == 200).into();
+    let mut headers = vec![
+        ("Content-Type", "application/json".into()),
+        ("Access-Control-Allow-Origin", origin.clone()),
+    ];
+    headers.extend(extra);
+    headers.push(("Content-Type", "application/json".into()));
+    headers.push(("X-Frame-Options", "DENY".into()));
+    headers.push(("Content-Security-Policy", "frame-ancestors 'none';".into()));
+    add_cors_headers(&mut headers, &origin);
+    Reply {
+        status,
+        headers,
+        body: dump(&data),
+    }
+}
+
+fn reply_session_error(status: u16, message: &str) -> Option<Reply> {
+    Some(reply_session(
+        status,
+        json!({ "error": message }),
+        Vec::new(),
+    ))
+}
+
+fn get_session_cookies(issued: &Issued) -> Vec<(&'static str, String)> {
+    let now = SystemTime::now();
+    [
+        (SESSION_COOKIE, &issued.session_token, issued.session_ttl),
+        (REFRESH_COOKIE, &issued.refresh_token, issued.refresh_ttl),
+    ]
+    .into_iter()
+    .map(|(name, token, ttl)| {
+        let value = utf8_percent_encode(token, COOKIE_SAFE);
+        let expires = httpdate::fmt_http_date(now + Duration::from_secs(ttl));
+        let cookie =
+            format!("{name}={value}; {COOKIE_ATTRIBUTES}; Max-Age={ttl}; Expires={expires}");
+        ("Set-Cookie", cookie)
+    })
+    .collect()
+}
+
+fn get_cleared_cookies() -> Vec<(&'static str, String)> {
+    [SESSION_COOKIE, REFRESH_COOKIE]
+        .into_iter()
+        .map(|name| {
+            let cookie = format!(
+                "{name}=; {COOKIE_ATTRIBUTES}; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
+            );
+            ("Set-Cookie", cookie)
+        })
+        .collect()
+}
+
+fn get_cookie(cookies: Option<&str>, name: &str) -> String {
+    let Some(cookies) = cookies else {
+        return String::new();
+    };
+    let prefix = format!("{name}=");
+    let Some(start) = cookies.find(&prefix).map(|start| start + prefix.len()) else {
+        return String::new();
+    };
+    let value = cookies[start..].split(';').next().unwrap_or_default();
+    percent_decode_str(value).decode_utf8_lossy().into_owned()
+}
+
+/// The token of an "Authorization: <scheme> <token>" header, else of the cookie
+fn get_token(info: &RawRequest, scheme: &str, cookie: &str) -> String {
+    info.get_header("Authorization")
+        .and_then(|value| value.strip_prefix(scheme).map(str::to_owned))
+        .filter(|token| !token.is_empty())
+        .unwrap_or_else(|| get_cookie(info.get_header("Cookie").as_deref(), cookie))
+}
+
+fn get_user_agent(info: &RawRequest) -> String {
+    info.get_header("User-Agent").unwrap_or_default()
+}
+
+fn is_remote_allowed(address: &str) -> bool {
+    unsafe { (platform().remote_allowed)(address.into()) }
+}
+
+/// The Authorization header, else "Session <cookie>"
+pub fn get_authorization(authorization: Option<String>, cookies: Option<&str>) -> String {
+    authorization.unwrap_or_else(|| {
+        let token = get_cookie(cookies, SESSION_COOKIE);
+        if token.is_empty() {
+            token
+        } else {
+            format!("Session {token}")
+        }
+    })
+}
+
+/// Whether the authorization (a header, or "Session <cookie>") may call the API path
+pub fn check(address: &str, authorization: &str, path: &str, method: &str) -> Result<(), Reply> {
+    if !is_remote_allowed(address) {
+        return Err(reply_auth_error(403, "Forbidden"));
+    }
+    if !path.starts_with("/api/")
+        || matches!(
+            path,
+            "/api/auth/login" | "/api/auth/logout" | "/api/csrf-token"
+        )
+    {
+        return Ok(());
+    }
+    if auth::get_username().is_empty() {
+        return Err(reply_auth_error(401, "Credentials not configured"));
+    }
+    if authorization.is_empty() {
+        return Err(reply_auth_error(401, "Unauthorized"));
+    }
+    if authorization.starts_with("Bearer ") {
+        return auth::check_bearer(authorization, path, method)
+            .then_some(())
+            .ok_or_else(|| {
+                reply_auth_error(
+                    403,
+                    "Forbidden: Token does not have permission for this path/method.",
+                )
+            });
+    }
+    if let Some(token) = authorization.strip_prefix("Session ") {
+        return auth::validate_session(token)
+            .then_some(())
+            .ok_or_else(|| reply_auth_error(401, "Invalid or expired session token"));
+    }
+    let Some((scheme, credentials)) = authorization.split_once(' ') else {
+        return Err(reply_auth_error(401, "Unauthorized"));
+    };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return Err(reply_auth_error(401, "Unauthorized"));
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(credentials)
+        .unwrap_or_default();
+    let decoded = String::from_utf8_lossy(&decoded);
+    match decoded.split_once(':') {
+        Some((username, password)) if auth::check_credentials(username, password) => Ok(()),
+        _ => {
+            let mut reply = reply_auth_error(401, "Unauthorized");
+            reply
+                .headers
+                .push(("WWW-Authenticate", "Basic realm=\"Sunshine\"".into()));
+            Err(reply)
+        }
+    }
+}
+
+fn get_request_authorization(info: &RawRequest) -> String {
+    get_authorization(
+        info.get_header("Authorization"),
+        info.get_header("Cookie").as_deref(),
+    )
+}
+
+fn authenticate(info: &RawRequest) -> Result<(), Reply> {
+    check(
+        &info.get_remote_address(),
+        &get_request_authorization(info),
+        info.path(),
+        info.method(),
+    )
+}
+
+fn check_content_type(info: &RawRequest, expected: &str) -> Result<(), Reply> {
+    let Some(content_type) = info.get_header("Content-Type") else {
+        return Err(reply_error(400, "Content type not provided"));
+    };
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if !media_type.eq_ignore_ascii_case(expected) {
+        return Err(reply_error(400, "Content type mismatch"));
+    }
+    Ok(())
+}
+
+fn get_client_id(info: &RawRequest) -> String {
+    info.get_header("Authorization")
+        .unwrap_or_else(|| info.get_remote_address())
+}
+
+fn check_csrf(info: &RawRequest) -> Result<(), Reply> {
+    let origins = crate::config::get_setting("sunshine", "csrf_allowed_origins");
+    let is_allowed = |url: &String| {
+        origins.as_array().into_iter().flatten().any(|origin| {
+            let origin = origin.as_str().unwrap_or_default();
+            url.starts_with(origin)
+                && matches!(url.as_bytes().get(origin.len()), None | Some(b':' | b'/'))
+        })
+    };
+    let origin = info.get_header("Origin");
+    let referer = info.get_header("Referer");
+    if origin.as_ref().is_some_and(is_allowed)
+        || referer.as_ref().is_some_and(is_allowed)
+        || (origin.is_none() && referer.is_none())
+    {
+        return Ok(());
+    }
+    let Some(provided) = info.get_header("X-CSRF-Token").or_else(|| {
+        info.get_query("csrf_token")
+            .map(|token| String::from_utf8_lossy(token).into_owned())
+    }) else {
+        return Err(reply_error(400, "Missing CSRF token"));
+    };
+    let mut tokens = CSRF_TOKENS.lock().unwrap();
+    let client_id = get_client_id(info);
+    match tokens.get(&client_id) {
+        None => Err(reply_error(400, "Invalid CSRF token")),
+        Some((_, expiration)) if *expiration < Instant::now() => {
+            tokens.remove(&client_id);
+            Err(reply_error(400, "CSRF token expired"))
+        }
+        Some((token, _)) if *token != provided => Err(reply_error(400, "Invalid CSRF token")),
+        Some(_) => Ok(()),
+    }
+}
+
+/// Checks the CSRF token if asked, the content type if given, then the credentials
+pub fn authorize(info: &RawRequest, csrf: bool, content_type: &str) -> Result<(), Reply> {
+    if csrf {
+        check_csrf(info)?;
+    }
+    if !content_type.is_empty() {
+        check_content_type(info, content_type)?;
+    }
+    authenticate(info)
+}
+
+fn parse_body(info: &RawRequest) -> Result<Value, Reply> {
+    serde_json::from_slice(info.body()).map_err(|e| reply_error(400, &e.to_string()))
+}
+
+fn get_extension(path: &str) -> Option<&str> {
+    let name = path.rsplit('/').next().unwrap_or_default();
+    if name == ".." {
+        return None;
+    }
+    name.rfind('.')
+        .filter(|dot| *dot > 0)
+        .map(|dot| &name[dot + 1..])
+}
+
+fn serve_file(relative_path: &str) -> Reply {
+    let platform = platform();
+    let files = unsafe { std::slice::from_raw_parts(platform.files, platform.file_count) };
+    let Ok(index) = files
+        .binary_search_by(|file| unsafe { file.path.as_bytes() }.cmp(relative_path.as_bytes()))
+    else {
+        return reply_not_found();
+    };
+    let extension = get_extension(relative_path)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let Some((_, mime_type)) = MIME_TYPES.iter().find(|(ext, _)| *ext == extension) else {
+        return reply_not_found();
+    };
+    let immutable = matches!(extension.as_str(), "css" | "js" | "woff2");
+    let cache_control = if immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    Reply {
+        status: 200,
+        headers: vec![
+            ("Content-Type", (*mime_type).into()),
+            ("Cache-Control", cache_control.into()),
+            ("Content-Security-Policy", CONTENT_SECURITY_POLICY.into()),
+            ("Referrer-Policy", "no-referrer".into()),
+            ("X-Content-Type-Options", "nosniff".into()),
+            ("X-Frame-Options", "DENY".into()),
+        ],
+        body: unsafe { files[index].data.as_bytes() }.to_vec(),
+    }
+}
+
+/// Files under /assets and /images, else the app for navigation routes
+fn serve_web_ui(path: &str) -> Reply {
+    if ["/assets/", "/images/"]
+        .iter()
+        .any(|prefix| path.len() > prefix.len() && path.starts_with(prefix))
+    {
+        return serve_file(&path[1..]);
+    }
+    let reserved = ["/api", "/assets", "/covers", "/images"]
+        .iter()
+        .any(|prefix| {
+            path.strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+    if reserved || get_extension(path).is_some() {
+        return reply_not_found();
+    }
+    serve_file("index.html")
+}
+
+fn is_mutating(method: &str) -> bool {
+    matches!(method, "POST" | "PATCH" | "PUT" | "DELETE")
+}
+
+pub fn route(info: &RawRequest, request: *mut HttpRequest) -> bool {
+    if apps_api::route(info, request) {
+        return true;
+    }
+    let (method, path) = (info.method(), info.path());
+    debug!("HTTP {method} {path}");
+    let found = ROUTES.iter().zip(COMPILED_ROUTES.iter()).find_map(
+        |((route_method, _, handler), regex)| {
+            let captures = regex.captures(path).filter(|_| *route_method == method)?;
+            Some((*handler, captures.get(1).map_or("", |c| c.as_str())))
+        },
+    );
+    let reply = if let Some((handler, capture)) = found {
+        match is_mutating(method).then(|| check_csrf(info)) {
+            Some(Err(reply)) => Some(reply),
+            _ => handler(info, capture),
+        }
+    } else if CPP_ROUTES
+        .get()
+        .into_iter()
+        .flatten()
+        .any(|(route_method, _, regex)| route_method == method && regex.is_match(path))
+    {
+        match is_mutating(method).then(|| check_csrf(info)) {
+            Some(Err(reply)) => Some(reply),
+            _ => return false,
+        }
+    } else if method == "GET" {
+        Some(serve_web_ui(path))
+    } else if is_mutating(method) {
+        Some(reply_error(400, "Bad Request"))
+    } else {
+        return false;
+    };
+    let mut request = unsafe { Box::from_raw(request) };
+    if let Some(reply) = reply {
+        reply.send(&mut request);
+    }
+    true
+}
+
+pub struct Service {
+    stop: Option<mpsc::Sender<()>>,
+    cleanup: Option<JoinHandle<()>>,
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.join();
+        }
+    }
+}
+
+/// Loads the tokens and expires sessions hourly. routes are the C++ handlers'.
+pub fn start(routes: &[RawRoute]) -> Service {
+    let _ = CPP_ROUTES.set(
+        routes
+            .iter()
+            .filter_map(|route| {
+                let pattern = to_str(route.pattern);
+                let regex = Regex::new(&pattern)
+                    .inspect_err(|e| warn!("Invalid route {pattern}: {e}"))
+                    .ok()?;
+                let path = pattern.trim_start_matches('^').trim_end_matches('$');
+                Some((to_str(route.method).into_owned(), path.into(), regex))
+            })
+            .collect(),
+    );
+    auth::load_tokens();
+    let (stop, stopped) = mpsc::channel::<()>();
+    let cleanup = thread::Builder::new()
+        .name("webui-cleanup".into())
+        .spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Duration::from_secs(3600))
+            {
+                auth::remove_expired_sessions();
+            }
+        })
+        .ok();
+    Service {
+        stop: Some(stop),
+        cleanup,
+    }
+}
+
+/// A session for a paired client relaying to the web UI, None without credentials
+pub fn get_relay_token(client_uuid: &str, client_name: &str) -> Option<String> {
+    let username = auth::get_username();
+    if username.is_empty() {
+        return None;
+    }
+    let mut tokens = RELAY_TOKENS.lock().unwrap();
+    let token = tokens.entry(client_uuid.into()).or_default();
+    if token.is_empty() || !auth::validate_session(token) {
+        let agent = format!("Sloplight ({client_name})");
+        *token = auth::issue_session(&username, &agent, "paired client", false).session_token;
+    }
+    Some(token.clone())
+}
+
+fn get_csrf_token(info: &RawRequest, _: &str) -> Option<Reply> {
+    let client_id = get_client_id(info);
+    let now = Instant::now();
+    let mut tokens = CSRF_TOKENS.lock().unwrap();
+    tokens.retain(|_, (_, expiration)| *expiration >= now);
+    let (token, _) = tokens
+        .entry(client_id)
+        .or_insert_with(|| (auth::generate_token(32), now + Duration::from_secs(3600)));
+    reply_json(json!({ "csrf_token": token }))
+}
+
+fn login(info: &RawRequest, _: &str) -> Option<Reply> {
+    let address = info.get_remote_address();
+    if !is_remote_allowed(&address) {
+        return Some(reply_auth_error(403, "Forbidden"));
+    }
+    if let Err(retry_after) = auth::admit_login(&address) {
+        let mut headers = vec![
+            ("Content-Type", "application/json".into()),
+            ("Retry-After", retry_after.to_string()),
+        ];
+        add_cors_headers(&mut headers, &get_origin());
+        return Some(Reply {
+            status: 429,
+            headers,
+            body: dump(&json!({ "status": false, "error": "Too many login attempts" })),
+        });
+    }
+    let input: Option<Value> = serde_json::from_slice(info.body()).ok();
+    let Some(input) = input else {
+        warn!("Login JSON error");
+        return Some(reply_error(400, "Invalid JSON format"));
+    };
+    if input.get("username").is_none() || input.get("password").is_none() {
+        return Some(reply_error(400, "Missing username or password"));
+    }
+    let redirect = match input.get("redirect") {
+        None => Some("/"),
+        Some(redirect) => redirect.as_str(),
+    };
+    let (Some(username), Some(password), Some(redirect)) = (
+        input["username"].as_str(),
+        input["password"].as_str(),
+        redirect,
+    ) else {
+        warn!("Login JSON error");
+        return Some(reply_error(400, "Invalid JSON format"));
+    };
+    let remember_me = input
+        .get("remember_me")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !auth::check_credentials(username, password) {
+        info!("Configuration API: Login failed for user: {username}");
+        return reply_session_error(401, "Invalid credentials");
+    }
+    let issued = auth::issue_session(username, &get_user_agent(info), &address, remember_me);
+    auth::forget_login_attempts(&address);
+    let lower = redirect.to_ascii_lowercase();
+    let safe = redirect.starts_with('/')
+        && !["://", "%2f", "\\", "/.."]
+            .iter()
+            .any(|pattern| lower.contains(pattern))
+        && redirect.as_bytes().get(1) != Some(&b'/');
+    let mut extra = get_session_cookies(&issued);
+    // The C++ server named the GameStream HTTPS port here
+    extra.push(("Access-Control-Allow-Origin", get_origin_at(-5)));
+    Some(reply_session(
+        200,
+        json!({
+            "token": issued.session_token,
+            "expires_in": issued.session_ttl,
+            "refresh_expires_in": issued.refresh_ttl,
+            "remember_me": remember_me,
+            "redirect": if safe { redirect } else { "/" },
+        }),
+        extra,
+    ))
+}
+
+fn refresh(info: &RawRequest, _: &str) -> Option<Reply> {
+    let mut token = get_token(info, "Refresh ", REFRESH_COOKIE);
+    if token.is_empty() {
+        token = serde_json::from_slice::<Value>(info.body())
+            .ok()
+            .and_then(|body| body.get("refresh_token")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+    }
+    if token.is_empty() {
+        return reply_session_error(401, "Refresh token required");
+    }
+    let Some(issued) =
+        auth::refresh_session(&token, &get_user_agent(info), &info.get_remote_address())
+    else {
+        return reply_session_error(401, "Invalid or expired refresh token");
+    };
+    Some(reply_session(
+        200,
+        json!({
+            "token": issued.session_token,
+            "expires_in": issued.session_ttl,
+            "refresh_expires_in": issued.refresh_ttl,
+            "remember_me": issued.remember_me,
+        }),
+        get_session_cookies(&issued),
+    ))
+}
+
+fn logout(info: &RawRequest, _: &str) -> Option<Reply> {
+    let session = get_token(info, "Session ", SESSION_COOKIE);
+    let refresh = get_cookie(info.get_header("Cookie").as_deref(), REFRESH_COOKIE);
+    if !session.is_empty() {
+        auth::revoke_session(&auth::hash(&session));
+    } else if !refresh.is_empty() {
+        auth::revoke_refresh_token(&refresh);
+    }
+    Some(reply_session(
+        200,
+        json!({ "message": "Logged out successfully" }),
+        get_cleared_cookies(),
+    ))
+}
+
+fn get_auth_status(info: &RawRequest, _: &str) -> Option<Reply> {
+    let configured = !auth::get_username().is_empty();
+    let authorization = get_request_authorization(info);
+    let authenticated = configured
+        && authenticate(info).is_ok()
+        && check(
+            &info.get_remote_address(),
+            &authorization,
+            "/api/config",
+            "GET",
+        )
+        .is_ok();
+    reply_json(json!({
+        "credentials_configured": configured,
+        "login_required": configured && !authenticated,
+        "authenticated": authenticated,
+    }))
+}
+
+fn get_current_session(info: &RawRequest) -> Option<String> {
+    let token = get_token(info, "Session ", SESSION_COOKIE);
+    (!token.is_empty())
+        .then(|| auth::get_session_hash(&token))
+        .flatten()
+}
+
+fn list_sessions(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let current = get_current_session(info);
+    let sessions: Vec<_> = auth::list_sessions(&auth::get_username())
+        .into_iter()
+        .map(|(hash, session)| {
+            let seconds = |time: SystemTime| {
+                time.duration_since(SystemTime::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs())
+            };
+            let mut entry = json!({
+                "id": hash,
+                "username": session.username,
+                "created_at": seconds(session.created_at),
+                "expires_at": seconds(session.expires_at),
+                "refresh_expires_at": seconds(session.refresh_expires_at),
+                "last_seen": seconds(session.last_seen),
+                "remember_me": session.remember_me,
+                "current": current.as_ref() == Some(&hash),
+            });
+            for (key, value) in [
+                ("user_agent", session.user_agent),
+                ("remote_address", session.remote_address),
+                ("device_label", session.device_label),
+            ] {
+                if !value.is_empty() {
+                    entry[key] = value.into();
+                }
+            }
+            entry
+        })
+        .collect();
+    Some(reply_session(
+        200,
+        json!({ "sessions": sessions }),
+        Vec::new(),
+    ))
+}
+
+fn revoke_session(info: &RawRequest, session_hash: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let current =
+        get_current_session(info).is_some_and(|hash| hash.eq_ignore_ascii_case(session_hash));
+    if !auth::revoke_session(session_hash) {
+        return reply_session_error(404, "Session not found");
+    }
+    let extra = if current {
+        get_cleared_cookies()
+    } else {
+        Vec::new()
+    };
+    Some(reply_session(
+        200,
+        json!({ "message": "Session revoked" }),
+        extra,
+    ))
+}
+
+fn create_api_token(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let token = serde_json::from_slice::<Value>(info.body())
+        .ok()
+        .and_then(|input| auth::create_api_token(input.get("scopes")?, &auth::get_username()));
+    match token {
+        Some(token) => reply_json(json!({ "token": token })),
+        None => reply_json(json!({ "error": "Invalid token request" })),
+    }
+}
+
+fn list_api_tokens(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    reply_json(auth::list_api_tokens())
+}
+
+fn list_token_routes(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let mut catalog: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let cpp_routes = CPP_ROUTES.get().into_iter().flatten();
+    for (method, path) in ROUTES
+        .iter()
+        .map(|(method, path, _)| (*method, *path))
+        .chain(APPS_ROUTES)
+        .chain(cpp_routes.map(|(method, path, _)| (method.as_str(), path.as_str())))
+        .filter(|(_, path)| path.starts_with("/api/") && !path.starts_with("/api/auth/"))
+    {
+        catalog.entry(path).or_default().insert(method);
+    }
+    const ORDER: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+    let routes: Vec<_> = catalog
+        .into_iter()
+        .map(|(path, methods)| {
+            let ordered: Vec<_> = ORDER
+                .iter()
+                .copied()
+                .filter(|method| methods.contains(method))
+                .chain(methods.iter().copied().filter(|m| !ORDER.contains(m)))
+                .collect();
+            json!({ "path": path, "methods": ordered })
+        })
+        .collect();
+    reply_json(json!({ "status": true, "routes": routes }))
+}
+
+fn revoke_api_token(info: &RawRequest, token_hash: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    if auth::revoke_api_token(token_hash) {
+        reply_json(json!({ "status": true }))
+    } else {
+        reply_json(json!({ "error": "Internal server error" }))
+    }
+}
+
+fn save_password(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = check_content_type(info, "application/json") {
+        return Some(reply);
+    }
+    if !is_remote_allowed(&info.get_remote_address()) {
+        return Some(reply_auth_error(403, "Forbidden"));
+    }
+    let configured = !auth::get_username().is_empty();
+    if configured && let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let result = parse_body(info).and_then(|input| {
+        let field = |name| get_str(&input, name).map_err(|e| reply_error(400, &e));
+        Ok([
+            field("currentUsername")?.to_owned(),
+            field("newUsername")?.to_owned(),
+            field("currentPassword")?.to_owned(),
+            field("newPassword")?.to_owned(),
+            field("confirmNewPassword")?.to_owned(),
+        ])
+    });
+    let [username, new_username, password, new_password, confirm] = match result {
+        Ok(fields) => fields,
+        Err(reply) => return Some(reply),
+    };
+    let new_username = if new_username.is_empty() {
+        &username
+    } else {
+        &new_username
+    };
+    let error = if new_username.is_empty() {
+        "Invalid Username"
+    } else if configured && !auth::check_credentials(&username, &password) {
+        "Invalid Current Credentials"
+    } else if new_password.is_empty() || new_password != confirm {
+        "Password Mismatch"
+    } else {
+        let _lock = lock_state();
+        if !auth::save_credentials(new_username, &new_password) {
+            return Some(reply_error(503, "Unable to write credentials file"));
+        }
+        return reply_json(json!({ "status": true }));
+    };
+    Some(reply_error(400, error))
+}
+
+fn get_locale(_: &RawRequest, _: &str) -> Option<Reply> {
+    reply_json(json!({
+        "status": true,
+        "locale": crate::config::get_setting("sunshine", "locale"),
+    }))
+}
+
+/// Answers a JSON POST that names a field, with the platform's verdict as its status
+fn reply_client_action(
+    info: &RawRequest,
+    field: &str,
+    action: impl FnOnce(&str) -> bool,
+) -> Option<Reply> {
+    if let Err(reply) =
+        check_content_type(info, "application/json").and_then(|()| authenticate(info))
+    {
+        return Some(reply);
+    }
+    let value = parse_body(info).and_then(|input| {
+        get_str(&input, field)
+            .map(str::to_owned)
+            .map_err(|e| reply_error(400, &e))
+    });
+    match value {
+        Ok(value) => reply_json(json!({ "status": action(&value) })),
+        Err(reply) => {
+            warn!("{}: invalid request", info.path());
+            Some(reply)
+        }
+    }
+}
+
+fn submit_pin(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) =
+        check_content_type(info, "application/json").and_then(|()| authenticate(info))
+    {
+        return Some(reply);
+    }
+    let fields = parse_body(info).and_then(|input| {
+        let field = |name| {
+            get_str(&input, name)
+                .map(str::to_owned)
+                .map_err(|e| reply_error(400, &e))
+        };
+        Ok((field("name")?, field("pin")?))
+    });
+    let (name, pin) = match fields {
+        Ok(fields) => fields,
+        Err(reply) => return Some(reply),
+    };
+    match parse_int_prefix(&pin) {
+        Some(0..=9999) => {}
+        Some(_) => return Some(reply_error(400, "PIN must be between 0000 and 9999")),
+        None => return Some(reply_error(400, "Invalid PIN")),
+    }
+    let status = unsafe { (platform().pin)(pin.as_str().into(), name.as_str().into()) };
+    if !status {
+        warn!("SavePin: no pending Moonlight pairing request accepted the submitted PIN");
+    }
+    reply_json(json!({ "status": status }))
+}
+
+fn restart(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) =
+        check_content_type(info, "application/json").and_then(|()| authenticate(info))
+    {
+        return Some(reply);
+    }
+    unsafe { (platform().restart)() };
+    None
+}
+
+fn list_clients(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let mut clients = Vec::new();
+    unsafe { (platform().list_clients)((&raw mut clients).cast(), apps_api::write_bytes) };
+    let clients: Value = serde_json::from_slice(&clients).unwrap_or_default();
+    Some(send_json(
+        &json!({ "named_certs": clients, "status": true, "platform": PLATFORM_NAME }),
+        Some("no-store"),
+        &get_origin(),
+    ))
+}
+
+fn unpair_client(info: &RawRequest, _: &str) -> Option<Reply> {
+    reply_client_action(info, "uuid", |uuid| unsafe {
+        (platform().unpair_client)(uuid.into())
+    })
+}
+
+fn disconnect_client(info: &RawRequest, _: &str) -> Option<Reply> {
+    reply_client_action(info, "uuid", |uuid| unsafe {
+        (platform().disconnect_client)(uuid.into())
+    })
+}
+
+fn unpair_all_clients(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) =
+        check_content_type(info, "application/json").and_then(|()| authenticate(info))
+    {
+        return Some(reply);
+    }
+    reply_json(json!({ "status": unsafe { (platform().unpair_all_clients)() } }))
+}

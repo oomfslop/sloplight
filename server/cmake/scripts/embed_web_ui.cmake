@@ -20,7 +20,8 @@ foreach(path IN LISTS paths)
     file(READ "${WEB_DIR}/${path}" data HEX)
     string(REGEX REPLACE "(..)" "\\\\x\\1" data "${data}")
     string(APPEND definitions "    constexpr char file_${index}[] = \"${data}\";\n")
-    string(APPEND entries "    {\"${path}\", {file_${index}, sizeof(file_${index}) - 1}},\n")
+    string(LENGTH "${path}" path_length)
+    string(APPEND entries "    {{\"${path}\", ${path_length}}, {file_${index}, sizeof(file_${index}) - 1}},\n")
     math(EXPR index "${index} + 1")
 endforeach()
 
@@ -31,10 +32,10 @@ file(WRITE "${OUT_FILE}" "#include \"src/web_ui.h\"
 namespace web_ui {
   namespace {
 ${definitions}
-    constexpr std::array<file_t, ${index}> sorted_files {{
+    constexpr std::array<rust_web_file_t, ${index}> sorted_files {{
 ${entries}    }};
   }  // namespace
 
-  const std::span<const file_t> files {sorted_files};
+  const std::span<const rust_web_file_t> files {sorted_files};
 }  // namespace web_ui
 ")

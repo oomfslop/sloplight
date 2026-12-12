@@ -14,6 +14,7 @@ use crate::apps::{
 };
 use crate::http::{HttpRequest, RawRequest};
 use crate::state;
+use crate::webui::{self, Reply, add_cors_headers, dump, send_json};
 
 /// Key, UUID, name and image of the Remote Input and Remote Monitor apps
 const REMOTE_APPS: [(&str, &str, &str, &str); 2] = [
@@ -41,12 +42,6 @@ enum Endpoint<'a> {
     Delete(&'a str),
     Restore(&'a str),
     Cover(&'a str),
-}
-
-struct Reply {
-    status: u16,
-    headers: Vec<(&'static str, String)>,
-    body: Vec<u8>,
 }
 
 struct FileLock;
@@ -108,13 +103,12 @@ pub fn route(info: &RawRequest, request: *mut HttpRequest) -> bool {
     } else {
         ""
     };
-    let csrf = info.method() != "GET";
-    let authorized = unsafe { (platform().authorize)(info, request, csrf, content_type.into()) };
     let mut request = unsafe { Box::from_raw(request) };
-    if !authorized {
+    if let Err(reply) = webui::authorize(info, info.method() != "GET", content_type) {
+        reply.send(&mut request);
         return true;
     }
-    let origin = format!("https://localhost:{}", info.local_port());
+    let origin = webui::get_origin();
     let result = match endpoint {
         Endpoint::List => get_apps(&origin),
         Endpoint::Save => save_app(info.body(), &origin),
@@ -139,44 +133,8 @@ pub fn route(info: &RawRequest, request: *mut HttpRequest) -> bool {
             body: dump(&json!({ "error": e })),
         }
     });
-    let headers: Vec<_> = reply
-        .headers
-        .iter()
-        .map(|(k, v)| (*k, v.as_str()))
-        .collect();
-    request.respond(reply.status, &headers, &reply.body);
+    reply.send(&mut request);
     true
-}
-
-fn add_cors_headers(headers: &mut Vec<(&'static str, String)>, origin: &str) {
-    headers.push(("Access-Control-Allow-Origin", origin.into()));
-    headers.push((
-        "Access-Control-Allow-Methods",
-        "GET, POST, PUT, DELETE, OPTIONS".into(),
-    ));
-    headers.push((
-        "Access-Control-Allow-Headers",
-        "Content-Type, Authorization".into(),
-    ));
-}
-
-fn send_json(tree: &Value, cache_control: Option<&str>, origin: &str) -> Reply {
-    let mut headers = vec![("Content-Type", "application/json; charset=utf-8".into())];
-    if let Some(cache_control) = cache_control {
-        headers.push(("Cache-Control", cache_control.into()));
-    }
-    add_cors_headers(&mut headers, origin);
-    Reply {
-        status: 200,
-        headers,
-        body: dump(tree),
-    }
-}
-
-fn dump(tree: &Value) -> Vec<u8> {
-    let mut tree = tree.clone();
-    tree.sort_all_objects();
-    serde_json::to_vec(&tree).unwrap()
 }
 
 fn get_type_name(value: &Value) -> &'static str {
@@ -202,7 +160,7 @@ fn get_object(value: &mut Value) -> Result<&mut Map<String, Value>, String> {
 }
 
 /// Like nlohmann's value() with an empty default
-fn get_str<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+pub fn get_str<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     let Some(object) = value.as_object() else {
         return Err(format!(
             "[json.exception.type_error.306] cannot use value() with {}",
@@ -757,7 +715,7 @@ fn restore_app(key: &str, origin: &str) -> Result<Reply, String> {
     Ok(send_json(&json!({ "status": true }), None, origin))
 }
 
-unsafe extern "C" fn write_bytes(context: *mut c_void, data: *const u8, length: usize) {
+pub unsafe extern "C" fn write_bytes(context: *mut c_void, data: *const u8, length: usize) {
     if length > 0 {
         unsafe { &mut *context.cast::<Vec<u8>>() }
             .extend_from_slice(unsafe { slice::from_raw_parts(data, length) });

@@ -157,8 +157,6 @@ extern "C" {
     void (*version_image)(rust_str_t path, rust_str_t art_version, void *context, rust_write_bytes_t write);
     // Passes a configured image, false if it isn't a readable PNG
     bool (*read_image)(rust_str_t path, void *context, rust_write_bytes_t write);
-    // Checks the CSRF token if asked, the content type if given, then the credentials, and answers the request if it's refused
-    bool (*authorize)(const rust_http_request_info_t *info, rust_http_request_t *request, bool csrf, rust_str_t content_type);
     // Locks or unlocks the apps file for this thread, recursively
     void (*lock_file)(bool lock);
     // Reloads the apps file, now or once the stream lifecycle allows it
@@ -205,8 +203,44 @@ extern "C" {
   bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, void *context, rust_write_bytes_t write);
   // Sorts the apps of an apps.json by name, then writes and reloads it. Passes why it's refused.
   bool rust_apps_save(const char *apps, void *context, rust_write_bytes_t write_error);
-  // The web UI's app endpoints
-  bool rust_apps_route(const rust_http_request_info_t *info, rust_http_request_t *request);
+
+  struct rust_web_file_t {
+    rust_str_t path;
+    rust_str_t data;
+  };
+
+  struct rust_webui_route_t {
+    const char *pattern;
+    const char *method;
+  };
+
+  struct rust_webui_platform_t {
+    const rust_web_file_t *files;  ///< the built web UI, sorted by path
+    std::size_t file_count;
+    void (*lock_state)(bool lock);  ///< statefile::state_mutex()
+    bool (*remote_allowed)(rust_str_t address);
+    bool (*pin)(rust_str_t pin, rust_str_t name);
+    void (*restart)();
+    // Passes the paired clients as JSON
+    void (*list_clients)(void *context, rust_write_bytes_t write);
+    bool (*unpair_client)(rust_str_t uuid);
+    bool (*unpair_all_clients)();
+    bool (*disconnect_client)(rust_str_t uuid);
+  };
+
+  void rust_webui_init(const rust_webui_platform_t *platform);
+  // Loads the web UI tokens until stopped. routes are the C++ handlers', which get their
+  // requests after the CSRF check.
+  void *rust_webui_start(const rust_webui_route_t *routes, std::size_t count);
+  bool rust_webui_route(const rust_http_request_info_t *info, rust_http_request_t *request);
+  // Answers the request if it's refused. authorization and cookies are the headers, null if absent.
+  bool rust_webui_authenticate(rust_http_request_t *request, const char *address, const char *authorization, const char *cookies, const char *path, const char *method);
+  // Callers hold statefile::state_mutex() around rust_webui_load_credentials and _save_credentials.
+  // False if the credentials file can't be used.
+  bool rust_webui_load_credentials();
+  bool rust_webui_save_credentials(const char *username, const char *password);
+  // Passes a session for a paired client relaying to the web UI, false without credentials
+  bool rust_webui_get_relay_token(const char *client_uuid, const char *client_name, void *context, rust_write_bytes_t write);
 
   // Passes the settings of sunshine.conf text as a JSON object
   void rust_config_parse(const std::uint8_t *text, std::size_t length, void *context, rust_write_bytes_t write);

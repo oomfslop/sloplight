@@ -13,6 +13,7 @@ use serde::Serialize;
 mod apps;
 mod apps_api;
 mod audio;
+mod auth;
 mod clients;
 mod config;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
@@ -27,6 +28,7 @@ mod process;
 mod rtsp;
 mod state;
 mod stream;
+mod webui;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
@@ -898,9 +900,77 @@ unsafe extern "C" fn rust_input_free(input: *const input::Input) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_route(
+unsafe extern "C" fn rust_webui_init(platform: *const webui::Platform) {
+    webui::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_webui_start(
+    routes: *const webui::RawRoute,
+    count: usize,
+) -> *mut Service {
+    let routes = if count == 0 {
+        &[]
+    } else {
+        unsafe { slice::from_raw_parts(routes, count) }
+    };
+    into_handle(webui::start(routes))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_webui_route(
     info: *const http::RawRequest,
     request: *mut http::HttpRequest,
 ) -> bool {
-    apps_api::route(unsafe { &*info }, request)
+    webui::route(unsafe { &*info }, request)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_webui_authenticate(
+    request: *mut http::HttpRequest,
+    address: *const c_char,
+    authorization: *const c_char,
+    cookies: *const c_char,
+    path: *const c_char,
+    method: *const c_char,
+) -> bool {
+    let get = |value: *const c_char| (!value.is_null()).then(|| to_str(value).into_owned());
+    let authorization = webui::get_authorization(get(authorization), get(cookies).as_deref());
+    match webui::check(
+        &to_str(address),
+        &authorization,
+        &to_str(path),
+        &to_str(method),
+    ) {
+        Ok(()) => true,
+        Err(reply) => {
+            reply.send(unsafe { &mut *request });
+            false
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_webui_load_credentials() -> bool {
+    auth::load_credentials()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_webui_save_credentials(
+    username: *const c_char,
+    password: *const c_char,
+) -> bool {
+    auth::save_credentials(&to_str(username), &to_str(password))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_webui_get_relay_token(
+    client_uuid: *const c_char,
+    client_name: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    webui::get_relay_token(&to_str(client_uuid), &to_str(client_name))
+        .map(|token| unsafe { write(context, token.as_ptr(), token.len()) })
+        .is_some()
 }

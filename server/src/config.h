@@ -427,10 +427,6 @@ namespace config {
     std::bitset<flag::FLAG_SIZE> flags;
     std::string credentials_file;
 
-    std::string username;
-    std::string password;
-    std::string salt;
-
     std::string config_file;
 
     struct cmd_t {

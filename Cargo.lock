@@ -5573,6 +5573,7 @@ version = "0.1.0"
 dependencies = [
  "aes",
  "aes-gcm",
+ "base64 0.22.1",
  "bytes",
  "cbc",
  "cc",
@@ -5580,6 +5581,7 @@ dependencies = [
  "enet",
  "gamestream",
  "http-body-util",
+ "httpdate",
  "hyper",
  "hyper-util",
  "igd-next",
@@ -5588,6 +5590,7 @@ dependencies = [
  "opusic-sys",
  "percent-encoding",
  "rand 0.8.8",
+ "regex",
  "ring",
  "rsa",
  "rustls",

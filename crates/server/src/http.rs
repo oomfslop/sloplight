@@ -100,8 +100,20 @@ impl RawRequest {
         unsafe { self.body.as_bytes() }
     }
 
-    pub fn local_port(&self) -> u16 {
-        self.local_port
+    pub fn get_header(&self, name: &str) -> Option<String> {
+        let headers = unsafe { std::slice::from_raw_parts(self.headers, self.header_count) };
+        headers
+            .iter()
+            .find(|header| unsafe { header.name.as_bytes() }.eq_ignore_ascii_case(name.as_bytes()))
+            .map(|header| String::from_utf8_lossy(unsafe { header.value.as_bytes() }).into_owned())
+    }
+
+    /// IPv4 clients of a dual-stack socket as IPv4 addresses
+    pub fn get_remote_address(&self) -> String {
+        let address = unsafe { std::str::from_utf8_unchecked(self.remote_address.as_bytes()) };
+        address
+            .parse::<std::net::IpAddr>()
+            .map_or_else(|_| address.into(), |ip| ip.to_canonical().to_string())
     }
 
     pub fn get_query(&self, name: &str) -> Option<&[u8]> {

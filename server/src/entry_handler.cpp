@@ -20,6 +20,8 @@
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
+#include "rust.h"
+#include "state_storage.h"
 
 extern "C" {
 #ifdef _WIN32
@@ -42,7 +44,8 @@ namespace args {
       argv,
       help,
       [](const char *username, const char *password) {
-        return http::save_user_creds(config::sunshine.credentials_file, username, password);
+        std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
+        return rust_webui_save_credentials(username, password) ? 0 : -1;
       }
     );
   }

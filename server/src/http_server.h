@@ -78,6 +78,11 @@ namespace http_server {
     std::shared_ptr<void> get_connection_context() const;
     void set_connection_context(std::shared_ptr<void> context);
     bool connected() const;
+
+    rust_http_request_t *get_handle() const {
+      return handle.get();
+    }
+
     void watch(std::chrono::milliseconds timeout, std::function<void(bool expired)> ended) const;
 
   private:

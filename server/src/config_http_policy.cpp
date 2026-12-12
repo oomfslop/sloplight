@@ -8,30 +8,6 @@
 #include <stdexcept>
 
 namespace confighttp::policy {
-  bool is_token_route_eligible(std::string_view path) {
-    return path.rfind("/api/", 0) == 0 && path.rfind("/api/auth/", 0) != 0;
-  }
-
-  std::vector<std::string> ordered_methods_for_catalog(const std::set<std::string, std::less<>> &methods) {
-    static constexpr std::array<std::string_view, 5> preferred_order = {
-      "GET", "POST", "PUT", "PATCH", "DELETE"
-    };
-
-    std::vector<std::string> ordered;
-    ordered.reserve(methods.size());
-    for (const auto method : preferred_order) {
-      if (methods.contains(std::string(method))) {
-        ordered.emplace_back(method);
-      }
-    }
-    for (const auto &method : methods) {
-      if (std::find(preferred_order.begin(), preferred_order.end(), method) == preferred_order.end()) {
-        ordered.push_back(method);
-      }
-    }
-    return ordered;
-  }
-
   std::string get_web_ui_host_for_local_open(std::string_view bind_address, bool prefer_ipv4_loopback) {
     const auto first = bind_address.find_first_not_of(" \t\r\n");
     const auto trimmed = first == std::string_view::npos ? std::string_view {} :
@@ -65,23 +41,4 @@ namespace confighttp::policy {
     return "https://" + std::string(host) + ":" + std::to_string(port) + std::string(path);
   }
 
-  TokenScope scope_from_string(std::string_view scope) {
-    if (scope == "Read" || scope == "read") {
-      return TokenScope::Read;
-    }
-    if (scope == "Write" || scope == "write") {
-      return TokenScope::Write;
-    }
-    throw std::invalid_argument("Unknown TokenScope: " + std::string(scope));
-  }
-
-  std::string scope_to_string(TokenScope scope) {
-    switch (scope) {
-      case TokenScope::Read:
-        return "Read";
-      case TokenScope::Write:
-        return "Write";
-    }
-    throw std::invalid_argument("Unknown TokenScope enum value");
-  }
 }  // namespace confighttp::policy

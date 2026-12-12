@@ -16,12 +16,14 @@ cc = "1"
 [dependencies]
 aes = "0.8"
 aes-gcm = { version = "0.10", default-features = false, features = ["aes"] }
+base64 = "0.22"
 bytes = "1"
 cbc = "0.1"
 crc32fast = "1.5"
 enet = { path = "../enet" }
 gamestream = { path = "../gamestream" }
 http-body-util = "0.1"
+httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 igd-next = { version = "0.18", features = ["ipv6"] }
@@ -30,6 +32,7 @@ log = { version = "0.4.34", features = ["std"] }
 opusic-sys = { version = "0.7", default-features = false }
 percent-encoding = "2.3.2"
 rand = "0.8"
+regex = "1"
 ring = "0.17"
 rsa = { version = "0.9.10", features = ["sha2"] }
 socket2 = "0.6"

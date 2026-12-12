@@ -1,8 +1,6 @@
 /**
  * @file src/confighttp.cpp
  * @brief Definitions for the Web UI Config HTTP server.
- *
- * @todo Authentication, better handling of routes common to nvhttp, cleanup
  */
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
@@ -41,12 +39,10 @@
 // local includes
 #include "config.h"
 #include "config_http_log_policy.h"
-#include "config_http_login_limiter.h"
 #include "confighttp.h"
 #include "crypto.h"
 #include "file_handler.h"
 #include "globals.h"
-#include "http_auth.h"
 #include "httpcommon.h"
 #include "platform/common.h"
 #ifdef _WIN32
@@ -61,6 +57,7 @@
 #include "platform/common.h"
 #include "rtsp.h"
 #include "session_history.h"
+#include "state_storage.h"
 #include "stream.h"
 #include "host_stats.h"
 #include "video.h"
@@ -101,27 +98,6 @@ using namespace std::literals;
 namespace pt = boost::property_tree;
 
 namespace confighttp {
-  // Global MIME type lookup used for static file responses
-  const std::map<std::string, std::string> mime_types = {
-    {"css", "text/css"},
-    {"gif", "image/gif"},
-    {"htm", "text/html"},
-    {"html", "text/html"},
-    {"ico", "image/x-icon"},
-    {"jpeg", "image/jpeg"},
-    {"jpg", "image/jpeg"},
-    {"js", "application/javascript"},
-    {"json", "application/json"},
-    {"map", "application/json"},
-    {"png", "image/png"},
-    {"svg", "image/svg+xml"},
-    {"ttf", "font/ttf"},
-    {"txt", "text/plain"},
-    {"wasm", "application/wasm"},
-    {"woff2", "font/woff2"},
-    {"xml", "text/xml"},
-  };
-
   std::recursive_mutex &apps_file_mutex() {
     static std::recursive_mutex mutex;
     return mutex;
@@ -139,40 +115,6 @@ namespace confighttp {
   using args_t = http_server::headers_t;
 
   namespace {
-    using token_route_methods_t = std::map<std::string, std::set<std::string, std::less<>>, std::less<>>;
-
-    std::mutex token_route_catalog_mutex;
-    token_route_methods_t token_route_catalog;
-
-    std::string normalize_route_pattern(std::string pattern) {
-      if (!pattern.empty() && pattern.front() == '^') {
-        pattern.erase(pattern.begin());
-      }
-      if (!pattern.empty() && pattern.back() == '$') {
-        pattern.pop_back();
-      }
-      return pattern;
-    }
-
-    void clear_token_route_catalog() {
-      std::scoped_lock lock(token_route_catalog_mutex);
-      token_route_catalog.clear();
-    }
-
-    void record_token_route(std::string path, std::string method) {
-      if (!policy::is_token_route_eligible(path)) {
-        return;
-      }
-      boost::to_upper(method);
-      std::scoped_lock lock(token_route_catalog_mutex);
-      token_route_catalog[std::move(path)].insert(std::move(method));
-    }
-
-    token_route_methods_t snapshot_token_route_catalog() {
-      std::scoped_lock lock(token_route_catalog_mutex);
-      return token_route_catalog;
-    }
-
     bool has_active_stream_sessions() {
       return rtsp_stream::session_count() > 0;
     }
@@ -574,110 +516,13 @@ namespace confighttp {
     return output;
   }
 
-  /**
-   * @brief Write an APIResponse to an HTTP response object.
-   * @param response The HTTP response object.
-   * @param api_response The APIResponse containing the structured response data.
-   */
-  void write_api_response(resp_https_t response, const APIResponse &api_response) {
-    http_server::headers_t headers = api_response.headers;
-    headers.emplace("Content-Type", "application/json");
-    headers.emplace("X-Frame-Options", "DENY");
-    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
-    add_cors_headers(headers);
-    response->write(api_response.status_code, api_response.body, headers);
-  }
-
-  /**
-   * @brief Send a 401 Unauthorized response.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   */
-  void send_unauthorized(resp_https_t response, req_https_t request) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    BOOST_LOG(info) << "Configuration API: ["sv << address << "] -- not authorized"sv;
-
-    constexpr auto code = 401;
-
-    nlohmann::json tree;
-    tree["status_code"] = code;
-    tree["status"] = false;
-    tree["error"] = "Unauthorized";
-
-    const http_server::headers_t headers {
-      {"Content-Type", "application/json"},
-      {"X-Frame-Options", "DENY"},
-      {"Content-Security-Policy", "frame-ancestors 'none';"},
-      {"Access-Control-Allow-Origin", get_cors_origin()}
+  bool authenticate(resp_https_t, req_https_t request) {
+    const auto get_header = [&](const char *name) {
+      const auto it = request->header.find(name);
+      return it == request->header.end() ? nullptr : it->second.c_str();
     };
-
-    response->write(code, tree.dump(), headers);
-  }
-
-  /**
-   * @brief Send a redirect response.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * @param path The path to redirect to.
-   */
-  void send_redirect(resp_https_t response, req_https_t request, const char *path) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    BOOST_LOG(info) << "Configuration API: ["sv << address << "] -- not authorized"sv;
-    const http_server::headers_t headers {
-      {"Location", path},
-      {"X-Frame-Options", "DENY"},
-      {"Content-Security-Policy", "frame-ancestors 'none';"}
-    };
-    response->write(307, headers);
-  }
-
-  /**
-   * @brief Check authentication and authorization for an HTTP request.
-   * @param request The HTTP request object.
-   * @return AuthResult with outcome and response details if not authorized.
-   */
-  AuthResult check_auth(const req_https_t &request) {
-    auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    std::string auth_header;
-    // Try Authorization header
-    if (auto auth_it = request->header.find("authorization"); auth_it != request->header.end()) {
-      auth_header = auth_it->second;
-    } else {
-      std::string token = extract_session_token_from_cookie(request->header);
-      if (!token.empty()) {
-        auth_header = "Session " + token;
-      }
-    }
-    return check_auth(address, auth_header, request->path, request->method);
-  }
-
-  /**
-   * @brief Authenticate the user or API token for a specific path/method.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * @return True if authenticated and authorized, false otherwise.
-   */
-  bool authenticate(resp_https_t response, req_https_t request) {
-    if (auto result = check_auth(request); !result.ok) {
-      if (result.code == 307) {
-        response->write(result.code, result.headers);
-      } else if (!result.body.empty()) {
-        response->write(result.code, result.body, result.headers);
-      } else {
-        response->write(result.code);
-      }
-      return false;
-    }
-    return true;
-  }
-
-  bool authorize_remote(resp_https_t response, const req_https_t &request) {
     const auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    if (auto result = check_remote_access(address); !result.ok) {
-      response->write(result.code, result.body, result.headers);
-      return false;
-    }
-    return true;
+    return rust_webui_authenticate(request->get_handle(), address.c_str(), get_header("Authorization"), get_header("Cookie"), request->path.c_str(), request->method.c_str());
   }
 
   /**
@@ -915,102 +760,6 @@ namespace confighttp {
     response->write(400, error.dump(), headers);
   }
 
-  struct csrf_token_t {
-    std::string token;
-    std::chrono::steady_clock::time_point expiration;
-  };
-
-  std::map<std::string, csrf_token_t, std::less<>> csrf_tokens;
-  std::mutex csrf_tokens_mutex;
-  constexpr auto CSRF_TOKEN_SIZE = 32;
-  constexpr auto CSRF_TOKEN_LIFETIME = std::chrono::hours(1);
-
-  std::string get_client_id(const req_https_t &request) {
-    if (const auto auth = request->header.find("authorization"); auth != request->header.end()) {
-      return auth->second;
-    }
-    return net::addr_to_normalized_string(request->remote_endpoint().address());
-  }
-
-  std::string generate_csrf_token(const std::string &client_id) {
-    const auto now = std::chrono::steady_clock::now();
-    std::scoped_lock lock(csrf_tokens_mutex);
-    std::erase_if(csrf_tokens, [&now](const auto &entry) {
-      return entry.second.expiration < now;
-    });
-    if (const auto existing = csrf_tokens.find(client_id); existing != csrf_tokens.end()) {
-      return existing->second.token;
-    }
-
-    std::string token = crypto::rand_alphabet(CSRF_TOKEN_SIZE);
-    csrf_tokens[client_id] = csrf_token_t {token, now + CSRF_TOKEN_LIFETIME};
-    return token;
-  }
-
-  bool validate_stored_csrf_token(const resp_https_t &response, const req_https_t &request, std::string_view client_id, std::string_view provided_token) {
-    std::scoped_lock lock(csrf_tokens_mutex);
-    auto token_it = csrf_tokens.find(client_id);
-    if (token_it == csrf_tokens.end()) {
-      bad_request(response, request, "Invalid CSRF token");
-      return false;
-    }
-    const auto now = std::chrono::steady_clock::now();
-    if (token_it->second.expiration < now) {
-      csrf_tokens.erase(token_it);
-      bad_request(response, request, "CSRF token expired");
-      return false;
-    }
-    if (token_it->second.token != provided_token) {
-      bad_request(response, request, "Invalid CSRF token");
-      return false;
-    }
-    return true;
-  }
-
-  bool validate_csrf_token(const resp_https_t &response, const req_https_t &request, const std::string &client_id) {
-    auto is_allowed_origin = [](std::string_view url) {
-      return std::ranges::any_of(config::sunshine.csrf_allowed_origins, [&url](const std::string &allowed_origin) {
-        if (url.rfind(allowed_origin, 0) != 0) {
-          return false;
-        }
-        const size_t len = allowed_origin.length();
-        return url.length() == len || url[len] == ':' || url[len] == '/';
-      });
-    };
-
-    const auto origin_it = request->header.find("Origin");
-    if (origin_it != request->header.end() && is_allowed_origin(origin_it->second)) {
-      return true;
-    }
-    const auto referer_it = request->header.find("Referer");
-    if (referer_it != request->header.end() && is_allowed_origin(referer_it->second)) {
-      return true;
-    }
-    if (origin_it == request->header.end() && referer_it == request->header.end()) {
-      return true;
-    }
-
-    if (const auto header_it = request->header.find("X-CSRF-Token"); header_it != request->header.end()) {
-      return validate_stored_csrf_token(response, request, client_id, header_it->second);
-    }
-    auto query_params = request->parse_query_string();
-    if (const auto query_it = query_params.find("csrf_token"); query_it != query_params.end()) {
-      return validate_stored_csrf_token(response, request, client_id, query_it->second);
-    }
-
-    bad_request(response, request, "Missing CSRF token");
-    return false;
-  }
-
-  void getCSRFToken(resp_https_t response, req_https_t request) {
-    // The browser needs a token before login. Issuing one does not grant any
-    // authority: it is bound to the request's client identity and every API
-    // handler still performs its own authentication and authorization checks.
-    nlohmann::json output_tree;
-    output_tree["csrf_token"] = generate_csrf_token(get_client_id(request));
-    send_response(response, output_tree);
-  }
-
   void service_unavailable(resp_https_t response, const std::string &error_message) {
     http_server::headers_t headers;
     headers.emplace("Content-Type", "application/json; charset=utf-8");
@@ -1096,90 +845,6 @@ namespace confighttp {
     return true;
   }
 
-  /**
-   * @brief Send an HTTP redirect.
-   */
-  // Consolidated redirect helper: use the const char* variant below.
-
-  namespace {
-    http_server::headers_t web_headers(std::string_view content_type, bool cache_immutable) {
-      http_server::headers_t headers;
-      headers.emplace("Content-Type", std::string {content_type});
-      headers.emplace("Cache-Control", cache_immutable ? "public, max-age=31536000, immutable" : "no-cache");
-      headers.emplace("Content-Security-Policy",
-                      "default-src 'self'; base-uri 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com wss:; font-src 'self'; "
-                      "form-action 'self'; frame-ancestors 'none'; img-src 'self' https://images.igdb.com data: blob:; media-src 'self' blob:; "
-                      "object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; worker-src 'self' blob:");
-      headers.emplace("Referrer-Policy", "no-referrer");
-      headers.emplace("X-Content-Type-Options", "nosniff");
-      headers.emplace("X-Frame-Options", "DENY");
-      return headers;
-    }
-
-    void serve_web_file(resp_https_t response, req_https_t request, std::string_view relative_path) {
-      const auto file = std::ranges::lower_bound(web_ui::files, relative_path, {}, &web_ui::file_t::path);
-      if (file == web_ui::files.end() || file->path != relative_path) {
-        not_found(response, request);
-        return;
-      }
-
-      auto extension = fs::path {relative_path}.extension().string();
-      if (!extension.empty() && extension.front() == '.') {
-        extension.erase(0, 1);
-      }
-      boost::algorithm::to_lower(extension);
-      const auto mime_type = mime_types.find(extension);
-      if (mime_type == mime_types.end()) {
-        not_found(response, request);
-        return;
-      }
-
-      const bool cache_immutable = extension == "css" || extension == "js" || extension == "woff2";
-      response->write(200, file->data, web_headers(mime_type->second, cache_immutable));
-    }
-  }  // namespace
-
-  /**
-   * @brief Serve a file of the built browser interface.
-   */
-  void getWebAsset(resp_https_t response, req_https_t request) {
-    print_req(request);
-    if (request->path.size() <= 1) {
-      not_found(response, request);
-      return;
-    }
-    const std::string relative_path = request->path.substr(1);
-    serve_web_file(std::move(response), std::move(request), relative_path);
-  }
-
-  /**
-   * @brief Serve the Vue application shell for browser navigation routes.
-   */
-  void getWebUi(resp_https_t response, req_https_t request) {
-    print_req(request);
-
-    const std::string &path = request->path;
-    static constexpr std::array reserved_prefixes {"/api"sv, "/assets"sv, "/covers"sv, "/images"sv};
-    if (std::ranges::any_of(reserved_prefixes, [&path](std::string_view prefix) {
-          const std::string_view path_view {path};
-          return path_view == prefix || (path_view.starts_with(prefix) && path_view[prefix.size()] == '/');
-        })) {
-      not_found(response, request);
-      return;
-    }
-
-    // Missing files should remain 404s. Extension-free paths are client-side
-    // navigation routes and receive the single application shell.
-    if (fs::path {path}.has_extension()) {
-      not_found(response, request);
-      return;
-    }
-    serve_web_file(std::move(response), std::move(request), "index.html");
-  }
-
-
-
-
 #if defined(_WIN32) || defined(__linux__)
   void updateAppRtxHdrLive(resp_https_t response, req_https_t request) {
     if (!check_content_type(response, request, "application/json")) {
@@ -1260,31 +925,6 @@ namespace confighttp {
   }
 
 
-
-  /**
-   * @brief Get the list of paired clients.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/clients/list| GET| null}
-   */
-  void getClients(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    const nlohmann::json named_certs = nvhttp::get_all_clients();
-
-    nlohmann::json output_tree;
-    output_tree["named_certs"] = named_certs;
-    output_tree["status"] = true;
-    output_tree["platform"] = SUNSHINE_PLATFORM;
-    // The list changes immediately after pair/unpair. Avoid serving an old empty
-    // list from an HTTP cache after the client state has changed.
-    send_response(response, output_tree, "no-store");
-  }
 
   void refresh_remote_display_physical_baseline() {
     try {
@@ -1655,98 +1295,6 @@ namespace confighttp {
   }
 
   /**
-   * @brief Disconnect a client session without unpairing it.
-   */
-  void disconnectClient(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-
-    try {
-      const nlohmann::json input_tree = nlohmann::json::parse(ss);
-      nlohmann::json output_tree;
-      const std::string uuid = input_tree.value("uuid", "");
-      output_tree["status"] = nvhttp::disconnect_client(uuid);
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "DisconnectClient: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Unpair a client.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the post request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *  "uuid": "@c uuid"
-   * }
-   * @endcode
-   *
-   * @api_examples{/api/unpair| POST| {"uuid":"1234"}}
-   */
-  void unpair(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-
-    try {
-      // TODO: Input Validation
-      nlohmann::json output_tree;
-      const nlohmann::json input_tree = nlohmann::json::parse(ss);
-      const std::string uuid = input_tree.value("uuid", "");
-      output_tree["status"] = nvhttp::unpair_client(uuid);
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "Unpair: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Unpair all clients.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/clients/unpair-all| POST| null}
-   */
-  void unpairAll(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    const bool persisted = nvhttp::erase_all_clients();
-    proc::proc.terminate();
-
-    nlohmann::json output_tree;
-    output_tree["status"] = persisted;
-    send_response(response, output_tree);
-  }
-
-  /**
    * @brief Get the configuration settings.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1981,24 +1529,6 @@ namespace confighttp {
       // Non-fatal; keep metadata response minimal if enumeration fails.
     }
 #endif
-    send_response(response, output_tree);
-  }
-
-  /**
-   * @brief Get the locale setting. This endpoint does not require authentication.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/configLocale| GET| null}
-   */
-  void getLocale(resp_https_t response, req_https_t request) {
-    // we need to return the locale whether authenticated or not
-
-    print_req(request);
-
-    nlohmann::json output_tree;
-    output_tree["status"] = true;
-    output_tree["locale"] = config::sunshine.locale;
     send_response(response, output_tree);
   }
 
@@ -2724,140 +2254,6 @@ namespace confighttp {
 
 #ifdef _WIN32
 #endif
-
-  /**
-   * @brief Update existing credentials.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the post request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *   "currentUsername": "Current Username",
-   *   "currentPassword": "Current Password",
-   *   "newUsername": "New Username",
-   *   "newPassword": "New Password",
-   *   "confirmNewPassword": "Confirm New Password"
-   * }
-   * @endcode
-   *
-   * @api_examples{/api/password| POST| {"currentUsername":"admin","currentPassword":"admin","newUsername":"admin","newPassword":"admin","confirmNewPassword":"admin"}}
-   */
-  void savePassword(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authorize_remote(response, request)) {
-      return;
-    }
-    if (!config::sunshine.username.empty() && !authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::vector<std::string> errors = {};
-    std::stringstream ss;
-    std::stringstream config_stream;
-    ss << request->content.rdbuf();
-    try {
-      // TODO: Input Validation
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      std::string username = input_tree.value("currentUsername", "");
-      std::string newUsername = input_tree.value("newUsername", "");
-      std::string password = input_tree.value("currentPassword", "");
-      std::string newPassword = input_tree.value("newPassword", "");
-      std::string confirmPassword = input_tree.value("confirmNewPassword", "");
-      if (newUsername.empty()) {
-        newUsername = username;
-      }
-      if (newUsername.empty()) {
-        errors.emplace_back("Invalid Username");
-      } else {
-        auto hash = util::hex(crypto::hash(password + config::sunshine.salt)).to_string();
-        if (config::sunshine.username.empty() || (boost::iequals(username, config::sunshine.username) && hash == config::sunshine.password)) {
-          if (newPassword.empty() || newPassword != confirmPassword) {
-            errors.emplace_back("Password Mismatch");
-          } else {
-            if (http::save_user_creds(config::sunshine.credentials_file, newUsername, newPassword)) {
-              service_unavailable(response, "Unable to write credentials file");
-              return;
-            }
-            if (http::reload_user_creds(config::sunshine.credentials_file)) {
-              service_unavailable(response, "Unable to reload credentials file");
-              return;
-            }
-            output_tree["status"] = true;
-          }
-        } else {
-          errors.emplace_back("Invalid Current Credentials");
-        }
-      }
-
-      if (!errors.empty()) {
-        // join the errors array
-        std::string error = std::accumulate(errors.begin(), errors.end(), std::string(), [](const std::string &a, const std::string &b) {
-          return a.empty() ? b : a + ", " + b;
-        });
-        bad_request(response, request, error);
-        return;
-      }
-
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SavePassword: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
-
-  /**
-   * @brief Send a pin code to the host. The pin is generated from the Moonlight client during the pairing process.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   * The body for the post request should be JSON serialized in the following format:
-   * @code{.json}
-   * {
-   *   "pin": "<pin>",
-   *   "name": "Friendly Client Name"
-   * }
-   * @endcode
-   *
-   * @api_examples{/api/pin| POST| {"pin":"1234","name":"My PC"}}
-   */
-  void savePin(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json output_tree;
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      const std::string name = input_tree.value("name", "");
-      const std::string pin = input_tree.value("pin", "");
-
-      int _pin = 0;
-      _pin = std::stoi(pin);
-      if (_pin < 0 || _pin > 9999) {
-        bad_request(response, request, "PIN must be between 0000 and 9999");
-      }
-
-      output_tree["status"] = nvhttp::pin(pin, name);
-      if (!output_tree["status"].get<bool>()) {
-        BOOST_LOG(warning) << "SavePin: no pending Moonlight pairing request accepted the submitted PIN";
-      }
-      send_response(response, output_tree);
-    } catch (std::exception &e) {
-      BOOST_LOG(warning) << "SavePin: "sv << e.what();
-      bad_request(response, request, e.what());
-    }
-  }
 
   /**
    * @brief Reset the display device persistence.
@@ -3624,146 +3020,6 @@ namespace confighttp {
 #endif
 
   /**
-   * @brief Restart Sunshine.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/restart| POST| null}
-   */
-  void restart(resp_https_t response, req_https_t request) {
-    if (!check_content_type(response, request, "application/json")) {
-      return;
-    }
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    // We may not return from this call
-    platf::restart();
-  }
-
-  /**
-   * @brief Generate a new API token with specified scopes.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/token| POST| {"scopes":[{"path":"/api/apps","methods":["GET"]}]}}}
-   *
-   * Request body example:
-   * {
-   *   "scopes": [
-   *     { "path": "/api/apps", "methods": ["GET", "POST"] }
-   *   ]
-   * }
-   *
-   * Response example:
-   * { "token": "..." }
-   */
-  void generateApiToken(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    const std::string request_body = ss.str();
-    auto token_opt = api_token_manager.generate_api_token(request_body, config::sunshine.username);
-    nlohmann::json output_tree;
-    if (!token_opt) {
-      output_tree["error"] = "Invalid token request";
-      send_response(response, output_tree);
-      return;
-    }
-    output_tree["token"] = *token_opt;
-    send_response(response, output_tree);
-  }
-
-  /**
-   * @brief List all active API tokens and their scopes.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/tokens| GET| null}
-   *
-   * Response example:
-   * [
-   *   {
-   *     "hash": "...",
-   *     "username": "admin",
-   *     "created_at": 1719000000,
-   *     "scopes": [
-   *       { "path": "/api/apps", "methods": ["GET"] }
-   *     ]
-   *   }
-   * ]
-   */
-  void listApiTokens(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    nlohmann::json output_tree = nlohmann::json::parse(api_token_manager.list_api_tokens_json());
-    send_response(response, output_tree);
-  }
-
-  /**
-   * @brief List all token-eligible API routes and methods.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   */
-  void listApiTokenRoutes(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-    const auto catalog = snapshot_token_route_catalog();
-
-    nlohmann::json output_tree;
-    output_tree["status"] = true;
-    output_tree["routes"] = nlohmann::json::array();
-
-    for (const auto &[path, methods] : catalog) {
-      output_tree["routes"].push_back({{"path", path}, {"methods", policy::ordered_methods_for_catalog(methods)}});
-    }
-
-    send_response(response, output_tree);
-  }
-
-  /**
-   * @brief Revoke (delete) an API token by its hash.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/token/abcdef1234567890| DELETE| null}
-   *
-   * Response example:
-   * { "status": true }
-   */
-  void revokeApiToken(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    std::string hash;
-    if (request->path_match.size() > 1) {
-      hash = request->path_match[1];
-    }
-    bool result = api_token_manager.revoke_api_token_by_hash(hash);
-    nlohmann::json output_tree;
-    if (result) {
-      output_tree["status"] = true;
-    } else {
-      output_tree["error"] = "Internal server error";
-    }
-    send_response(response, output_tree);
-  }
-
-  void listSessions(resp_https_t response, req_https_t request);
-  void revokeSession(resp_https_t response, req_https_t request);
-
-
-  /**
    * @brief Get ViGEmBus driver version and installation status.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -4029,16 +3285,6 @@ namespace confighttp {
       return size * count;
     }
 
-    std::string relay_session_token(const std::string &client_uuid, const std::string &client_name) {
-      static std::mutex mutex;
-      static std::unordered_map<std::string, std::string> tokens;
-      std::lock_guard lock(mutex);
-      auto &token = tokens[client_uuid];
-      if (token.empty() || !session_token_manager.validate_session_token(token)) {
-        token = session_token_manager.generate_session_token(config::sunshine.username, std::chrono::seconds::zero(), "Sloplight (" + client_name + ")", "paired client");
-      }
-      return token;
-    }
   }  // namespace
 
   relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name) {
@@ -4071,8 +3317,8 @@ namespace confighttp {
     }
     // Keeps curl from waiting for 100 Continue on large uploads
     request_headers = curl_slist_append(request_headers, "Expect:");
-    if (!config::sunshine.username.empty()) {
-      request_headers = curl_slist_append(request_headers, ("Authorization: Session " + relay_session_token(client_uuid, client_name)).c_str());
+    if (std::string token; rust_webui_get_relay_token(client_uuid.c_str(), client_name.c_str(), &token, rust_write_string)) {
+      request_headers = curl_slist_append(request_headers, ("Authorization: Session " + token).c_str());
     }
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_to_string);
@@ -4094,7 +3340,7 @@ namespace confighttp {
     return out;
   }
 
-  void init_apps() {
+  void init() {
     static constexpr auto pass_string = [](void *context, rust_write_bytes_t write, const std::string &value) {
       write(context, reinterpret_cast<const std::uint8_t *>(value.data()), value.size());
     };
@@ -4124,18 +3370,6 @@ namespace confighttp {
         }
         return image.has_value();
       },
-      .authorize = [](const rust_http_request_info_t *info, rust_http_request_t *raw, bool csrf, rust_str_t content_type) {
-        const http_server::request_handle_t handle {raw, [](rust_http_request_t *) {}};
-        const auto request = std::make_shared<http_server::request_t>(handle, *info, nullptr);
-        const auto response = std::make_shared<http_server::response_t>(handle);
-        if ((csrf && !validate_csrf_token(response, request, get_client_id(request))) ||
-            (content_type.length && !check_content_type(response, request, {content_type.data, content_type.length})) ||
-            !authenticate(response, request)) {
-          return false;
-        }
-        print_req(request);
-        return true;
-      },
       .lock_file = [](bool lock) {
         if (lock) {
           apps_file_mutex().lock();
@@ -4153,6 +3387,42 @@ namespace confighttp {
       },
     };
     rust_apps_init(&platform);
+
+    static const rust_webui_platform_t webui_platform {
+      .files = web_ui::files.data(),
+      .file_count = web_ui::files.size(),
+      .lock_state = [](bool lock) {
+        if (lock) {
+          statefile::state_mutex().lock();
+        } else {
+          statefile::state_mutex().unlock();
+        }
+      },
+      .remote_allowed = [](rust_str_t address) {
+        return net::from_address({address.data, address.length}) <= http::origin_web_ui_allowed;
+      },
+      .pin = [](rust_str_t pin, rust_str_t name) {
+        return nvhttp::pin({pin.data, pin.length}, {name.data, name.length});
+      },
+      .restart = [] {
+        platf::restart();
+      },
+      .list_clients = [](void *context, rust_write_bytes_t write) {
+        pass_string(context, write, nvhttp::get_all_clients().dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+      },
+      .unpair_client = [](rust_str_t uuid) {
+        return nvhttp::unpair_client({uuid.data, uuid.length});
+      },
+      .unpair_all_clients = [] {
+        const bool persisted = nvhttp::erase_all_clients();
+        proc::proc.terminate();
+        return persisted;
+      },
+      .disconnect_client = [](rust_str_t uuid) {
+        return nvhttp::disconnect_client({uuid.data, uuid.length});
+      },
+    };
+    rust_webui_init(&webui_platform);
   }
 
   void start() {
@@ -4163,40 +3433,14 @@ namespace confighttp {
     auto address_family = net::af_from_enum_string(config::sunshine.address_family);
 
     http_server::server_t server;
-    server.default_resource["DELETE"] = [](resp_https_t response, req_https_t request) {
-      bad_request(response, request);
-    };
-    server.default_resource["PATCH"] = [](resp_https_t response, req_https_t request) {
-      bad_request(response, request);
-    };
-    server.default_resource["POST"] = [](resp_https_t response, req_https_t request) {
-      bad_request(response, request);
-    };
-    server.default_resource["PUT"] = [](resp_https_t response, req_https_t request) {
-      bad_request(response, request);
-    };
-
-    // Static browser assets are public; every state-changing API below still
-    // passes through the existing authentication and CSRF gates.
-    server.resource["^/(assets|images)/.+$"]["GET"] = getWebAsset;
-    server.default_resource["GET"] = getWebUi;
     thread_pool_util::ThreadPool blocking_route_pool;
     blocking_route_pool.start(1);
     thread_pool_util::ThreadPool metadata_route_pool;
     metadata_route_pool.start(1);
-    clear_token_route_catalog();
+    std::vector<rust_webui_route_t> routes;
     auto register_api_route = [&](const char *pattern, const char *method, const auto &handler) {
-      server.resource[pattern][method] = [method, handler](resp_https_t response, req_https_t request) {
-        const std::string_view verb {method};
-        if (verb == "POST" || verb == "PATCH" || verb == "PUT" || verb == "DELETE") {
-          const auto client_id = get_client_id(request);
-          if (!validate_csrf_token(response, request, client_id)) {
-            return;
-          }
-        }
-        handler(std::move(response), std::move(request));
-      };
-      record_token_route(normalize_route_pattern(pattern), method);
+      server.resource[pattern][method] = handler;
+      routes.push_back({pattern, method});
     };
     auto register_blocking_api_route = [&](const char *pattern, const char *method, const auto &handler, thread_pool_util::ThreadPool *route_pool = nullptr) {
       auto *worker_pool = route_pool ? route_pool : &blocking_route_pool;
@@ -4219,20 +3463,8 @@ namespace confighttp {
       });
     };
 
-    register_api_route("^/api/pin$", "POST", savePin);
-    for (const auto &[pattern, method] : {
-           std::pair {"/api/apps", "GET"},
-           std::pair {"/api/apps", "POST"},
-           std::pair {"/api/apps/system/(desktop|monitor|input)/restore", "POST"},
-           std::pair {"/api/apps/([A-Fa-f0-9-]+)/cover", "GET"},
-           std::pair {"/api/apps/([A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12})", "DELETE"},
-           std::pair {"/api/apps/([0-9]+)", "DELETE"},
-         }) {
-      record_token_route(pattern, method);
-    }
     register_api_route("^/api/logs$", "GET", getLogs);
     register_api_route("^/api/browse$", "GET", browseDirectory);
-    register_api_route("^/api/csrf-token$", "GET", getCSRFToken);
 #if defined(_WIN32) || defined(__linux__)
     register_api_route("^/api/apps/rtx_hdr/live$", "POST", updateAppRtxHdrLive);
 #endif
@@ -4247,8 +3479,6 @@ namespace confighttp {
     // Use a separate worker so a stalled lookup also leaves display recovery
     // and the other blocking management APIs available.
     register_blocking_api_route("^/api/metadata$", "GET", getMetadata, &metadata_route_pool);
-    register_api_route("^/api/configLocale$", "GET", getLocale);
-    register_api_route("^/api/restart$", "POST", restart);
 #ifdef _WIN32
     register_api_route("^/api/service/startup$", "GET", getServiceStartup);
     register_api_route("^/api/service/startup$", "POST", saveServiceStartup);
@@ -4262,7 +3492,6 @@ namespace confighttp {
     register_blocking_api_route("^/api/display/golden_status$", "GET", getGoldenStatus);
     register_api_route("^/api/display/golden$", "DELETE", deleteGolden);
 #endif
-    register_api_route("^/api/password$", "POST", savePassword);
     register_blocking_api_route("^/api/display-devices$", "GET", getDisplayDevices);
 #ifdef _WIN32
     register_blocking_api_route("^/api/framegen/edid-refresh$", "GET", getFramegenEdidRefresh);
@@ -4272,14 +3501,10 @@ namespace confighttp {
     register_api_route("^/api/health/crashdump$", "GET", getCrashDumpStatus);
     register_api_route("^/api/health/crashdump/dismiss$", "POST", postCrashDumpDismiss);
 #endif
-    register_api_route("^/api/clients/unpair-all$", "POST", unpairAll);
-    register_api_route("^/api/clients/list$", "GET", getClients);
     register_blocking_api_route("^/api/clients/display-layout$", "GET", getClientDisplayLayout);
     register_blocking_api_route("^/api/clients/display-layout$", "PUT", putClientDisplayLayout);
     register_api_route("^/api/clients/hdr-profiles$", "GET", getHdrProfiles);
     register_api_route("^/api/clients/update$", "POST", updateClient);
-    register_api_route("^/api/clients/unpair$", "POST", unpair);
-    register_api_route("^/api/clients/disconnect$", "POST", disconnectClient);
     register_api_route("^/api/apps/close$", "POST", closeApp);
     register_api_route("^/api/session/status$", "GET", getSessionStatus);
     register_api_route("^/api/host/stats$", "GET", getHostStats);
@@ -4319,38 +3544,18 @@ namespace confighttp {
 #else
     register_blocking_api_route("^/api/logs/export$", "GET", downloadLogs);
 #endif
-    register_api_route("^/api/token$", "POST", generateApiToken);
-    register_api_route("^/api/tokens$", "GET", listApiTokens);
-    register_api_route("^/api/token/routes$", "GET", listApiTokenRoutes);
-    register_api_route("^/api/token/([a-fA-F0-9]+)$", "DELETE", revokeApiToken);
-    register_api_route("^/api/auth/login$", "POST", loginUser);
-    register_api_route("^/api/auth/refresh$", "POST", refreshSession);
-    register_api_route("^/api/auth/logout$", "POST", logoutUser);
-    register_api_route("^/api/auth/status$", "GET", authStatus);
-    register_api_route("^/api/auth/sessions$", "GET", listSessions);
-    register_api_route("^/api/auth/sessions/([A-Fa-f0-9]+)$", "DELETE", revokeSession);
-    api_token_manager.load_api_tokens();
-    session_token_manager.load_session_tokens();
+    const rust_service_t webui {rust_webui_start(routes.data(), routes.size())};
     const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     // Bound unauthenticated body buffering before route dispatch. Configuration
     // payloads may include base64 artwork, so keep a generous ceiling while
     // preventing request-driven memory exhaustion.
-    if (server.start(net::get_bind_address(address_family), port_https, 16U * 1024U * 1024U, cert.c_str(), pkey.c_str(), false, rust_apps_route)) {
+    if (server.start(net::get_bind_address(address_family), port_https, 16U * 1024U * 1024U, cert.c_str(), pkey.c_str(), false, rust_webui_route)) {
       BOOST_LOG(info) << "Configuration UI available at ["sv << get_web_ui_url() << "]";
     } else {
       BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << ']';
       shutdown_event->raise(true);
     }
-
-    // Start a background task to clean up expired session tokens every hour
-    std::jthread cleanup_thread([shutdown_event]() {
-      while (!shutdown_event->view(std::chrono::hours(1))) {
-        if (session_token_manager.cleanup_expired_session_tokens()) {
-          session_token_manager.save_session_tokens();
-        }
-      }
-    });
 
     // Wait for any event
     shutdown_event->view();
@@ -4360,274 +3565,5 @@ namespace confighttp {
     metadata_route_pool.stop();
     blocking_route_pool.join();
     metadata_route_pool.join();
-    // std::jthread (cleanup_thread) auto-joins on destruction, no need for joinable/join
-  }
-
-  TokenScope scope_from_string(std::string_view scope) {
-    return policy::scope_from_string(scope);
-  }
-
-  std::string scope_to_string(TokenScope scope) {
-    return policy::scope_to_string(scope);
-  }
-
-  /**
-   * @brief User login endpoint to generate session tokens.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * Expects JSON body:
-   * {
-   *   "username": "string",
-   *   "password": "string"
-   * }
-   *
-   * Returns:
-   * {
-   *   "status": true,
-   *   "token": "session_token_string",
-   *   "expires_in": 86400
-   * }
-   *
-   * @api_examples{/api/auth/login| POST| {"username": "admin", "password": "password"}}
-   */
-  void loginUser(resp_https_t response, req_https_t request) {
-    if (!authorize_remote(response, request)) {
-      return;
-    }
-    print_req(request);
-
-    static policy::LoginAttemptLimiter login_attempts;
-    const std::string remote_address = net::addr_to_normalized_string(request->remote_endpoint().address());
-    const auto admission = login_attempts.consume(remote_address);
-    if (!admission.allowed) {
-      nlohmann::json body {{"status", false}, {"error", "Too many login attempts"}};
-      http_server::headers_t headers {
-        {"Content-Type", "application/json"},
-        {"Retry-After", std::to_string(admission.retry_after.count())},
-      };
-      add_cors_headers(headers);
-      response->write(429, body.dump(), headers);
-      return;
-    }
-
-    std::stringstream ss;
-    ss << request->content.rdbuf();
-    try {
-      nlohmann::json input_tree = nlohmann::json::parse(ss);
-      if (!input_tree.contains("username") || !input_tree.contains("password")) {
-        bad_request(response, request, "Missing username or password");
-        return;
-      }
-
-      std::string username = input_tree["username"].get<std::string>();
-      std::string password = input_tree["password"].get<std::string>();
-      std::string redirect_url = input_tree.value("redirect", "/");
-      bool remember_me = false;
-      if (auto it = input_tree.find("remember_me"); it != input_tree.end()) {
-        try {
-          remember_me = it->get<bool>();
-        } catch (const nlohmann::json::exception &) {
-          remember_me = false;
-        }
-      }
-
-      std::string user_agent;
-      if (auto ua = request->header.find("user-agent"); ua != request->header.end()) {
-        user_agent = ua->second;
-      }
-      APIResponse api_response = session_token_api.login(username, password, redirect_url, remember_me, user_agent, remote_address);
-      if (api_response.status_code == 200) {
-        login_attempts.reset(remote_address);
-      }
-      write_api_response(response, api_response);
-
-    } catch (const nlohmann::json::exception &e) {
-      BOOST_LOG(warning) << "Login JSON error:"sv << e.what();
-      bad_request(response, request, "Invalid JSON format");
-    }
-  }
-
-  void refreshSession(resp_https_t response, req_https_t request) {
-    print_req(request);
-
-    std::string refresh_token;
-    if (auto auth = request->header.find("authorization");
-        auth != request->header.end() && auth->second.rfind("Refresh ", 0) == 0) {
-      refresh_token = auth->second.substr(8);
-    }
-    if (refresh_token.empty()) {
-      refresh_token = extract_refresh_token_from_cookie(request->header);
-    }
-
-    // Allow JSON body input for API clients that do not rely on cookies/Authorization header
-    if (refresh_token.empty()) {
-      std::stringstream ss;
-      ss << request->content.rdbuf();
-      if (!ss.str().empty()) {
-        try {
-          auto body = nlohmann::json::parse(ss);
-          if (auto it = body.find("refresh_token"); it != body.end() && it->is_string()) {
-            refresh_token = it->get<std::string>();
-          }
-        } catch (const nlohmann::json::exception &) {
-        }
-      }
-    }
-
-    std::string user_agent;
-    if (auto ua = request->header.find("user-agent"); ua != request->header.end()) {
-      user_agent = ua->second;
-    }
-    std::string remote_address = net::addr_to_normalized_string(request->remote_endpoint().address());
-
-    APIResponse api_response = session_token_api.refresh_session(refresh_token, user_agent, remote_address);
-    write_api_response(response, api_response);
-  }
-
-  /**
-   * @brief User logout endpoint to revoke session tokens.
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/auth/logout| POST| null}
-   */
-  void logoutUser(resp_https_t response, req_https_t request) {
-    print_req(request);
-
-    std::string session_token;
-    if (auto auth = request->header.find("authorization");
-        auth != request->header.end() && auth->second.rfind("Session ", 0) == 0) {
-      session_token = auth->second.substr(8);
-    }
-    if (session_token.empty()) {
-      session_token = extract_session_token_from_cookie(request->header);
-    }
-
-    std::string refresh_token = extract_refresh_token_from_cookie(request->header);
-
-    APIResponse api_response = session_token_api.logout(session_token, refresh_token);
-    write_api_response(response, api_response);
-  }
-
-  void listSessions(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-
-    std::string raw_token;
-    if (auto auth = request->header.find("authorization");
-        auth != request->header.end() && auth->second.rfind("Session ", 0) == 0) {
-      raw_token = auth->second.substr(8);
-    }
-    if (raw_token.empty()) {
-      raw_token = extract_session_token_from_cookie(request->header);
-    }
-    std::string active_hash;
-    if (!raw_token.empty()) {
-      if (auto hash = session_token_manager.get_hash_for_token(raw_token)) {
-        active_hash = *hash;
-      }
-    }
-
-    APIResponse api_response = session_token_api.list_sessions(config::sunshine.username, active_hash);
-    write_api_response(response, api_response);
-  }
-
-  void revokeSession(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-
-    if (request->path_match.size() < 2) {
-      bad_request(response, request, "Session id required");
-      return;
-    }
-    std::string session_hash = request->path_match[1].str();
-
-    std::string raw_token;
-    if (auto auth = request->header.find("authorization");
-        auth != request->header.end() && auth->second.rfind("Session ", 0) == 0) {
-      raw_token = auth->second.substr(8);
-    }
-    if (raw_token.empty()) {
-      raw_token = extract_session_token_from_cookie(request->header);
-    }
-    bool is_current = false;
-    if (!raw_token.empty()) {
-      if (auto hash = session_token_manager.get_hash_for_token(raw_token)) {
-        is_current = boost::iequals(*hash, session_hash);
-      }
-    }
-
-    APIResponse api_response = session_token_api.revoke_session_by_hash(session_hash);
-    if (api_response.status_code == 200 && is_current) {
-      std::string clear_cookie = std::string(session_cookie_name) + "=; Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0";
-      std::string clear_refresh_cookie = std::string(refresh_cookie_name) + "=; Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0";
-      api_response.headers.emplace("Set-Cookie", std::move(clear_cookie));
-      api_response.headers.emplace("Set-Cookie", std::move(clear_refresh_cookie));
-    }
-    write_api_response(response, api_response);
-  }
-
-  /**
-   * @brief Authentication status endpoint.
-   * Returns whether credentials are configured and if authentication is required for protected API calls.
-   * This allows the frontend to avoid showing a login modal when not necessary.
-   *
-   * Response JSON shape:
-   * {
-   *   "credentials_configured": true|false,
-   *   "login_required": true|false,
-   *   "authenticated": true|false
-   * }
-   *
-   * login_required becomes true only when credentials are configured and the supplied
-   * request lacks valid authentication (session token or bearer token) for protected APIs.
-   */
-  void authStatus(resp_https_t response, req_https_t request) {
-    print_req(request);
-
-    bool credentials_configured = !config::sunshine.username.empty();
-
-    // Determine if current request has valid auth (session or bearer) using existing check_auth
-    bool authenticated = false;
-    if (credentials_configured) {
-      if (auto result = check_auth(request); result.ok) {
-        authenticated = true;  // check_auth returns ok for public routes; refine below
-        // We only consider it authenticated if an auth header or cookie was present and validated.
-        std::string auth_header;
-        if (auto auth_it = request->header.find("authorization"); auth_it != request->header.end()) {
-          auth_header = auth_it->second;
-        } else {
-          std::string token = extract_session_token_from_cookie(request->header);
-          if (!token.empty()) {
-            auth_header = "Session " + token;
-          }
-        }
-        if (auth_header.empty()) {
-          authenticated = false;  // public access granted but no credentials supplied
-        } else {
-          // Re-run only auth layer for supplied header specifically to ensure validity
-          auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
-          auto header_check = check_auth(address, auth_header, "/api/config", "GET");  // use protected path for validation
-          authenticated = header_check.ok;
-        }
-      }
-    }
-
-    bool login_required = credentials_configured && !authenticated;
-
-    nlohmann::json tree;
-    tree["credentials_configured"] = credentials_configured;
-    tree["login_required"] = login_required;
-    tree["authenticated"] = authenticated;
-
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "application/json; charset=utf-8");
-    add_cors_headers(headers);
-    response->write(200, tree.dump(), headers);
   }
 }  // namespace confighttp

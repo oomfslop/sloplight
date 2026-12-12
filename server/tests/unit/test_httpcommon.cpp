@@ -13,18 +13,6 @@
 // local imports
 #include <src/http_policy.h>
 
-TEST(UserCredsStateTest, MalformedJsonIsNotMissingCredentials) {
-  EXPECT_EQ(http::policy::inspect_credentials("{not valid json"), http::policy::creds_state::malformed);
-}
-
-TEST(UserCredsStateTest, MissingRequiredFields) {
-  EXPECT_EQ(http::policy::inspect_credentials(R"({"username":"admin","password":"hash"})"), http::policy::creds_state::missing_fields);
-}
-
-TEST(UserCredsStateTest, Configured) {
-  EXPECT_EQ(http::policy::inspect_credentials(R"({"username":"admin","password":"hash","salt":"salt"})"), http::policy::creds_state::configured);
-}
-
 struct UrlEscapeTest: testing::TestWithParam<std::tuple<std::string, std::string>> {};
 
 TEST_P(UrlEscapeTest, Run) {

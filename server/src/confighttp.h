@@ -21,13 +21,15 @@
 
 // local includes
 #include "config_http_policy.h"
-#include "http_auth.h"
-#include "thread_safe.h"
+#include "http_server.h"
 
 
 namespace confighttp {
 
   constexpr auto PORT_HTTPS = policy::https_port_offset;
+  using resp_https_t = std::shared_ptr<http_server::response_t>;
+  using req_https_t = std::shared_ptr<http_server::request_t>;
+
   std::string get_web_ui_url(std::string_view path = {});
   void start();
 
@@ -45,29 +47,9 @@ namespace confighttp {
    */
   relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name);
 
-  // Token scopes for API tokens used by clients.
-  using TokenScope = policy::TokenScope;
-
-  // Authentication helpers
-  AuthResult check_auth(const req_https_t &request);
+  // Answers the request if it's refused
   bool authenticate(resp_https_t response, req_https_t request);
-  std::string get_client_id(const req_https_t &request);
-  std::string generate_csrf_token(const std::string &client_id);
-  bool validate_csrf_token(const resp_https_t &response, const req_https_t &request, const std::string &client_id);
 
-  // Token scope helpers
-  TokenScope scope_from_string(std::string_view scope);
-  std::string scope_to_string(TokenScope scope);
-
-  // Configuration API endpoints
-  void listApiTokens(resp_https_t response, req_https_t request);
-  void listApiTokenRoutes(resp_https_t response, req_https_t request);
-  void revokeApiToken(resp_https_t response, req_https_t request);
-  void loginUser(resp_https_t response, req_https_t request);
-  void refreshSession(resp_https_t response, req_https_t request);
-  void authStatus(resp_https_t response, req_https_t request);
-  void logoutUser(resp_https_t response, req_https_t request);
-  void getCSRFToken(resp_https_t response, req_https_t request);
   void browseDirectory(resp_https_t response, req_https_t request);
   bool is_browsable_executable(const std::filesystem::directory_entry &entry, const std::filesystem::file_status &status);
   nlohmann::json build_browse_entries(const std::filesystem::path &dir_path, const std::string &type_str);
@@ -82,11 +64,6 @@ namespace confighttp {
   std::recursive_mutex &apps_file_mutex();
   void refresh_client_apps_cache(const nlohmann::json &file_tree);
   // Before the apps are loaded
-  void init_apps();
+  void init();
 
 }  // namespace confighttp
-
-// mime types map (defined in confighttp.cpp)
-namespace confighttp {
-  extern const std::map<std::string, std::string> mime_types;
-}

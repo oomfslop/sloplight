@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::WriteBytes;
-use crate::http::{HttpRequest, RawRequest, RawStr};
+use crate::http::RawStr;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
 #[repr(C)]
@@ -28,14 +28,6 @@ pub struct Platform {
     /// Writes a configured image, false if it isn't a readable PNG
     pub read_image:
         unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// Checks the CSRF token if asked, the content type if given, then the credentials, and
-    /// answers the request if it's refused
-    pub authorize: unsafe extern "C" fn(
-        info: *const RawRequest,
-        request: *mut HttpRequest,
-        csrf: bool,
-        content_type: RawStr,
-    ) -> bool,
     /// Locks or unlocks the apps file for this thread, recursively
     pub lock_file: unsafe extern "C" fn(lock: bool),
     /// Reloads the apps file, now or once the stream lifecycle allows it
