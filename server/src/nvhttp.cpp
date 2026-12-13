@@ -76,7 +76,6 @@
   #include "platform/windows/display_helper_request_helpers.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
-  #include "platform/windows/virtual_display_cleanup.h"
 #elif defined(__linux__)
   #include "platform/linux/display.h"
   #include "platform/linux/routed_link.h"
@@ -846,10 +845,7 @@ namespace nvhttp {
         VDISPLAY::cleanup_retained_ensure_display();
         return;
       }
-      (void) platf::virtual_display_cleanup::run(
-        "cancel",
-        force_display_restore || config::video.dd.config_revert_on_disconnect
-      );
+      (void) rust_display_cleanup("cancel", force_display_restore || config::video.dd.config_revert_on_disconnect, nullptr, false);
     }
 
     bool has_active_or_stopping_stream_session() {
@@ -858,14 +854,14 @@ namespace nvhttp {
       //   launch: generic reservation -> pending protocol owner
       //   teardown: protocol owner -> generic cleanup reservation
       // Each writer publishes the successor before releasing the predecessor.
-      if (platf::virtual_display_cleanup::in_progress() ||
+      if (rust_display_is_cleanup_in_progress() ||
           stream::session::cleanup_reservations.load(std::memory_order_acquire) != 0) {
         return true;
       }
       if (has_stream_session_activity()) {
         return true;
       }
-      return platf::virtual_display_cleanup::in_progress() ||
+      return rust_display_is_cleanup_in_progress() ||
              stream::session::cleanup_reservations.load(std::memory_order_acquire) != 0;
     }
 
@@ -877,13 +873,13 @@ namespace nvhttp {
     // concurrent virtual-display cleanup is still honoured, double-sampled
     // around the activity snapshot to close the same handoff.
     bool has_stream_session_activity_or_display_cleanup() {
-      if (platf::virtual_display_cleanup::in_progress()) {
+      if (rust_display_is_cleanup_in_progress()) {
         return true;
       }
       if (has_stream_session_activity()) {
         return true;
       }
-      return platf::virtual_display_cleanup::in_progress();
+      return rust_display_is_cleanup_in_progress();
     }
 
     void cleanup_virtual_display_if_idle_locked() {
@@ -2345,7 +2341,7 @@ namespace nvhttp {
           return;
         }
       }
-      const auto cleanup = platf::virtual_display_cleanup::terminate_all("end_stream_hotkey");
+      const auto cleanup = rust_display_terminate_all("end_stream_hotkey");
       if (!cleanup.virtual_displays_removed || !cleanup.physical_display_recovered) {
         BOOST_LOG(warning) << "Host end-stream shortcut: display recovery did not confirm an active physical monitor.";
       }
@@ -3896,10 +3892,7 @@ launch_session->exact_target_hold.reset();
       }
 
       BOOST_LOG(info) << "Launch aborted before session start; removing virtual displays.";
-      (void) platf::virtual_display_cleanup::run(
-        "launch_aborted",
-        config::video.dd.config_revert_on_disconnect
-      );
+      (void) rust_display_cleanup("launch_aborted", config::video.dd.config_revert_on_disconnect, nullptr, false);
     });
     auto normal_vdd_identity_guard = util::fail_guard([&] {
       if (launch_session->normal_vdd_identity_newly_reserved) {
@@ -4503,10 +4496,7 @@ launch_session->exact_target_hold.reset();
       }
 
       BOOST_LOG(info) << "Resume aborted before session start; removing virtual displays.";
-      (void) platf::virtual_display_cleanup::run(
-        "resume_aborted",
-        config::video.dd.config_revert_on_disconnect
-      );
+      (void) rust_display_cleanup("resume_aborted", config::video.dd.config_revert_on_disconnect, nullptr, false);
     });
     auto normal_vdd_identity_guard = util::fail_guard([&] {
       if (launch_session->normal_vdd_identity_newly_reserved) {

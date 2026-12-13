@@ -82,10 +82,8 @@ entry_tail=r'''
     ++executions;app_id=1;return 0;
   }
 }
-namespace platf::virtual_display_cleanup {
- struct Result{bool virtual_displays_removed=true,physical_display_recovered=true;};
- Result terminate_all(const char*){++physical_calls;if(physical_endpoint)physical_endpoint();return {};}
-}
+ struct rust_display_cleanup_t{bool virtual_displays_removed=true,physical_display_recovered=true;};
+ rust_display_cleanup_t rust_display_terminate_all(const char*){++physical_calls;if(physical_endpoint)physical_endpoint();return {};}
 namespace nvhttp {
  std::mutex launch_request_mutex;
  std::mutex &stream_lifecycle_mutex(){if(lifecycle_request)lifecycle_request();return lifecycle;}

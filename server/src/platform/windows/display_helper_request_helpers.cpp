@@ -14,8 +14,7 @@
   #include "src/globals.h"
   #include "src/logging.h"
   #include "src/platform/common.h"
-  #include "src/platform/windows/display_helper_coordinator.h"
-  #include "src/platform/windows/display_helper_integration.h"
+  #include "src/display_helper_integration.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/virtual_display.h"
@@ -154,7 +153,7 @@ namespace display_helper_integration::helpers {
       }
 
       if (session.client_name.empty()) {
-        if (auto resolved = platf::display_helper::Coordinator::instance().resolve_virtual_display_device_id()) {
+        if (auto resolved = VDISPLAY::resolveAnyVirtualDisplayDeviceId()) {
           return resolved;
         }
       }
@@ -722,7 +721,7 @@ namespace display_helper_integration::helpers {
     // Preserve CCD positions through helper topology/mode changes. Resolve a
     // saved per-client rule against live anchors and move only this target;
     // composing the coordinator here would also rearrange active peers.
-    const auto devices = platf::display_helper::Coordinator::instance().enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
+    const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
     std::vector<remote_display_topology::node_t> live_nodes;
     std::optional<remote_display_topology::node_t> target;
     const auto managed_clients = remote_display_topology::instance().managed_client_identity_ids();
@@ -806,7 +805,7 @@ namespace display_helper_integration::helpers {
       // display at the origin and shift every other display far away so the mouse cannot escape.
       topology.monitor_positions[virtual_device_id] = display_device::Point {0, 0};
 
-      auto devices = platf::display_helper::Coordinator::instance().enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
+      auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
       if (!devices) {
         return;
       }

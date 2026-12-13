@@ -4,6 +4,13 @@
 
 #include "display_helper_builder.h"
 
+#ifdef _WIN32
+  #include "src/display_device.h"
+  #include "src/rtsp.h"
+
+  #include <nlohmann/json.hpp>
+#endif
+
 namespace display_helper_integration {
 
   DisplayApplyBuilder &DisplayApplyBuilder::set_session(rtsp_stream::launch_session_t &session) {
@@ -75,4 +82,43 @@ namespace display_helper_integration {
     return request;
   }
 
+#ifdef _WIN32
+  std::string serialize(const DisplayApplyRequest &request) {
+    static constexpr const char *layouts[] {"exclusive", "extended", "extended_primary", "extended_isolated", "extended_primary_isolated"};
+    const auto &topology = request.topology;
+    nlohmann::json refresh_rates = nlohmann::json::object();
+    for (const auto &[device_id, rate] : topology.device_refresh_rate_overrides) {
+      refresh_rates[device_id] = {{"num", rate.first}, {"den", rate.second}};
+    }
+    nlohmann::json json {
+      {"action", static_cast<int>(request.action)},
+      {"configuration", request.configuration ? nlohmann::json(*request.configuration) : nlohmann::json(nullptr)},
+      {"topology", {
+        {"topology", topology.topology},
+        {"monitor_positions", topology.monitor_positions},
+        {"primary_device", topology.primary_device.value_or("")},
+        {"refresh_settings_baseline", topology.refresh_settings_baseline},
+        {"device_refresh_rate_overrides", refresh_rates},
+      }},
+      {"hdr_toggle", request.attach_hdr_toggle_flag},
+      {"layout", request.virtual_display_arrangement ? nlohmann::json(layouts[static_cast<int>(*request.virtual_display_arrangement)]) : nlohmann::json(nullptr)},
+      {"watchdog", request.enable_virtual_display_watchdog},
+      {"session", nullptr},
+    };
+    if (const auto *session = request.session) {
+      const auto &overrides = request.session_overrides;
+      json["session"] = {
+        {"id", session->id},
+        {"unique_id", session->unique_id},
+        {"client_uuid", session->client_uuid},
+        {"virtual_display", session->virtual_display},
+        {"virtual_display_device_id", session->virtual_display_device_id},
+        {"ready", session->virtual_display_ready_since.has_value()},
+        {"active_virtual_display", overrides.virtual_display_override.value_or(session->virtual_display)},
+        {"active_device_id", overrides.device_id_override.value_or(session->virtual_display_device_id)},
+      };
+    }
+    return json.dump();
+  }
+#endif
 }  // namespace display_helper_integration

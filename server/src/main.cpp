@@ -47,14 +47,13 @@
   #include <shobjidl.h>
 
   #include "src/display_helper_integration.h"
-  #include "src/platform/windows/display_helper_coordinator.h"
-  #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
-  #include "src/platform/windows/virtual_display_cleanup.h"
+  #include "src/remote_display_topology.h"
+  #include "src/stream.h"
 
   #include <boost/algorithm/string/predicate.hpp>
 #elif defined(__linux__)
@@ -440,6 +439,50 @@ int main(int argc, char *argv[]) {
       return false;
     }
   });
+  rust_display_host_init({
+    .are_owners_clear = [] {
+      return rtsp_stream::session_count_no_cleanup() == 0 &&
+             !rtsp_stream::has_pending_launch_or_startup() &&
+             stream::session::running_sessions.load(std::memory_order_acquire) == 0 &&
+             stream::session::teardown_sessions.load(std::memory_order_acquire) == 0 &&
+             !stream::session::has_capture_runtime_owner() &&
+             proc::proc.current_app_id() <= 0 &&
+             !nvhttp::has_remote_role_owner() &&
+             !remote_display_topology::instance().has_live_managed_client_identity();
+    },
+    .try_lock_lifecycle = [] {
+      return nvhttp::stream_lifecycle_mutex().try_lock();
+    },
+    .unlock_lifecycle = [] {
+      nvhttp::stream_lifecycle_mutex().unlock();
+    },
+    .is_streaming = [] {
+      return stream::session::running_sessions.load(std::memory_order_acquire) != 0;
+    },
+    .has_sessions = [] {
+      return rtsp_stream::session_count_no_cleanup() != 0;
+    },
+    .is_app_running = [] {
+      return proc::proc.current_app_id() > 0;
+    },
+    .is_cleanup_allowed = [] {
+      return remote_display_topology::instance().generic_virtual_display_cleanup_allowed();
+    },
+    .is_physical_restore_allowed = [] {
+      return remote_display_topology::instance().physical_display_restore_allowed();
+    },
+    .defer_revert = proc::defer_display_revert,
+    .clear_deferred_revert = proc::clear_deferred_display_revert,
+    .is_lock_screen_active = platf::is_lock_screen_active,
+    .remember_virtual_display = [](const char *device_id) {
+      statefile::remember_virtual_display_device(device_id);
+    },
+    .get_virtual_displays = [](void *context, rust_write_bytes_t write) {
+      for (const auto &id : statefile::load_virtual_display_devices()) {
+        write(context, reinterpret_cast<const std::uint8_t *>(id.data()), id.size());
+      }
+    },
+  });
   rust_sudovda_init({
     .set_driver_status = [](int status, int selection) {
       proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
@@ -498,7 +541,7 @@ int main(int argc, char *argv[]) {
       return true;
     },
     .get_refresh_rates = [](const char *device_id, void *context, void (*write)(void *, std::uint32_t, std::uint32_t)) {
-      const auto devices = platf::display_helper::Coordinator::instance().enumerate_devices(display_device::DeviceEnumerationDetail::Full);
+      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Full);
       if (!devices) return false;
       for (const auto &device : *devices) {
         if (!boost::iequals(device.m_device_id, device_id)) continue;
@@ -506,13 +549,6 @@ int main(int argc, char *argv[]) {
         return true;
       }
       return false;
-    },
-    .reactivate = [](const char *device_id, void *context, bool (*validate)(void *), bool (*cancelled)(void *)) {
-      return display_helper_integration::reactivate_owned_virtual_display(
-        device_id,
-        [&] { return validate(context); },
-        [context, cancelled] { return cancelled(context); }
-      );
     },
     .watch_capture = [](const char *device_id) -> void * {
       return new std::shared_ptr(video::capture_recovery::observations().watch(std::vector<std::string> {device_id}));
@@ -866,9 +902,9 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
-  display_helper_integration::start_orphan_recovery_monitor();
+  rust_display_start_restore_observer();
   auto orphan_recovery_monitor_guard = util::fail_guard([]() {
-    display_helper_integration::shutdown_orphan_recovery_monitor();
+    rust_display_stop_restore_observer();
   });
 #endif
 
@@ -1055,7 +1091,7 @@ int main(int argc, char *argv[]) {
       return;
     }
     BOOST_LOG(warning) << "Startup detected active virtual display(s) with no active stream session; running cleanup.";
-    (void) platf::virtual_display_cleanup::run("startup_recovery", config::video.dd.config_revert_on_disconnect);
+    (void) rust_display_cleanup("startup_recovery", config::video.dd.config_revert_on_disconnect, nullptr, false);
   };
 #endif
 
@@ -1203,7 +1239,7 @@ int main(int argc, char *argv[]) {
   shutdown_phase_state.set(shutdown_phase::phase_e::deferred_virtual_output_shutdown);
   config::request_deferred_virtual_output_reapply_shutdown();
   shutdown_phase_state.set(shutdown_phase::phase_e::orphan_recovery_monitor_shutdown);
-  display_helper_integration::shutdown_orphan_recovery_monitor();
+  rust_display_stop_restore_observer();
   orphan_recovery_monitor_guard.disable();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_recovery_shutdown);
   VDISPLAY::request_virtual_display_recovery_shutdown();

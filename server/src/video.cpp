@@ -63,8 +63,8 @@ extern "C" {
 #endif
 
 #ifdef _WIN32
+  #include "src/display_helper_integration.h"
   #include "src/platform/windows/display.h"
-  #include "src/platform/windows/display_helper_integration.h"
   #include "src/platform/windows/display_vram.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/rtx_hdr_runtime.h"

@@ -67,7 +67,7 @@ pub fn init(shutdown_requested: extern "C" fn() -> bool) {
     let _ = SHUTDOWN_REQUESTED.set(shutdown_requested);
 }
 
-fn is_shutdown_requested() -> bool {
+pub fn is_shutdown_requested() -> bool {
     SHUTDOWN_REQUESTED
         .get()
         .is_some_and(|requested| requested())

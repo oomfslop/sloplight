@@ -543,8 +543,6 @@ sunshine_register_component(NAME test_component_pairing_recovery TEST_SOURCE uni
                    $<$<PLATFORM_ID:Windows>:advapi32> $<$<PLATFORM_ID:Windows>:shell32>)
 sunshine_register_component(NAME test_component_virtual_display_scale TEST_SOURCE unit/test_virtual_display_scale.cpp)
 
-sunshine_register_component(NAME test_component_wake_recovery_cleanup_policy
-    TEST_SOURCE unit/platform/windows/test_wake_recovery_cleanup_policy.cpp)
 sunshine_register_component(NAME test_component_http_policy TEST_SOURCE unit/test_httpcommon.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_policy.cpp")
 sunshine_register_component(NAME test_component_network_policy TEST_SOURCE unit/test_network.cpp
@@ -740,18 +738,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
             set_tests_properties(test_component_linux_display_event_observer PROPERTIES LABELS "component")
         endif()
-        # The Python fixture invokes the compiler itself, so export the resolved
-        # imported-target include closure instead of relying on global headers.
-        add_library(sunshine_test_wake_observer_dependencies INTERFACE)
-        target_link_libraries(sunshine_test_wake_observer_dependencies INTERFACE Boost::algorithm)
-        set(_wake_observer_include_file "${CMAKE_CURRENT_BINARY_DIR}/wake-observer-includes-$<CONFIG>.txt")
-        file(GENERATE OUTPUT "${_wake_observer_include_file}"
-            CONTENT "$<JOIN:$<TARGET_PROPERTY:sunshine_test_wake_observer_dependencies,INTERFACE_INCLUDE_DIRECTORIES>,\n>\n")
-        add_test(NAME test_component_wake_recovery_observer
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_wake_recovery_observer.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}" "${_wake_observer_include_file}")
-        set_tests_properties(test_component_wake_recovery_observer PROPERTIES LABELS "component")
         add_test(NAME test_component_linux_global_limiter
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_global_limiter.py")
@@ -1173,12 +1159,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 endif()
 
 if(WIN32)
-    sunshine_register_component(NAME test_component_display_helper_watchdog TEST_SOURCE unit/test_display_helper_watchdog.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_watchdog.cpp")
-    sunshine_register_component(NAME test_component_display_helper_session_deferral TEST_SOURCE unit/test_display_helper_session_deferral.cpp
-        PRODUCT_SOURCES
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_request_policy.cpp"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/display_helper_session_deferral.cpp")
     sunshine_register_component(NAME test_component_startup_encoder_probe_policy TEST_SOURCE unit/test_startup_encoder_probe_policy.cpp)
     sunshine_register_component(NAME test_component_audio_visibility_recovery TEST_SOURCE unit/test_audio_visibility_recovery.cpp)
     sunshine_register_component(NAME test_component_utf_utils TEST_SOURCE unit/platform/windows/test_utf_utils.cpp

@@ -80,7 +80,6 @@ extern "C" {
   #include "platform/windows/misc.h"
   #include "platform/windows/present_timing.h"
   #include "platform/windows/virtual_display.h"
-  #include "platform/windows/virtual_display_cleanup.h"
 #elif defined(__linux__)
   #include "platform/linux/frame_limiter.h"
   #include "platform/linux/misc.h"
@@ -260,13 +259,11 @@ namespace stream {
 
         BOOST_LOG(info) << "Display cleanup: paused stream timeout reached; removing virtual display(s) (reason="
                         << reason << ").";
-        const auto cleanup = platf::virtual_display_cleanup::run(
+        const auto cleanup = rust_display_cleanup(
           "paused_session_timeout",
           enforce_display_restore,
-          platf::virtual_display_cleanup::revert_order_t::remove_before_restore,
-          true,
-          virtual_display_guid_bytes,
-          platf::virtual_display_cleanup::idle_stream_cleanup_recovery_policy()
+          virtual_display_guid_bytes ? reinterpret_cast<const GUID *>(virtual_display_guid_bytes->data()) : nullptr,
+          true
         );
         if (cleanup.helper_revert_dispatched) {
           display_helper_integration::stop_watchdog();
@@ -1643,7 +1640,6 @@ namespace stream {
       // display itself is kept for restore or later resume. Cancellation
       // does not remove the VDD or latch shutdown; a later launch or resume
       // arms a fresh worker.
-      static_assert(platf::virtual_display_cleanup::idle_stream_disengages_recovery_monitor(true));
       VDISPLAY::cancel_all_virtual_display_recovery_monitors();
       BOOST_LOG(info) << "Virtual display recovery: disengaged after final "
                       << (is_paused ? "paused" : "ended")
@@ -1674,15 +1670,12 @@ namespace stream {
         }
       } else {
         g_paused_display_cleanup_generation.fetch_add(1, std::memory_order_acq_rel);
-        const auto cleanup_reason =
-          is_paused ? "shared_runtime_paused" : reason;
-        (void) platf::virtual_display_cleanup::run(
-          cleanup_reason,
+        const std::string cleanup_reason {is_paused ? "shared_runtime_paused" : reason};
+        (void) rust_display_cleanup(
+          cleanup_reason.c_str(),
           false,
-          platf::virtual_display_cleanup::revert_order_t::remove_before_restore,
-          true,
-          shared_runtime_virtual_display_guid_bytes,
-          platf::virtual_display_cleanup::idle_stream_cleanup_recovery_policy()
+          shared_runtime_virtual_display_guid_bytes ? reinterpret_cast<const GUID *>(shared_runtime_virtual_display_guid_bytes->data()) : nullptr,
+          true
         );
         if (is_paused) {
           BOOST_LOG(info) << "Display cleanup: shared stream runtime paused with revert-on-disconnect disabled; "

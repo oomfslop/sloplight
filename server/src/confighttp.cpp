@@ -47,7 +47,6 @@
   #include "platform/windows/misc.h"
   #include "platform/windows/service_startup.h"
   #include "platform/windows/virtual_display.h"
-  #include "platform/windows/virtual_display_cleanup.h"
 
   #include <KnownFolders.h>
   #include <ShlObj.h>
@@ -509,7 +508,7 @@ namespace confighttp {
     nlohmann::json terminate_virtual_display(const std::string &) {
       nlohmann::json out;
   #ifdef _WIN32
-      const auto result = platf::virtual_display_cleanup::terminate_all("maintenance_api");
+      const auto result = rust_display_terminate_all("maintenance_api");
       out["status"] = result.virtual_displays_removed;
       out["driver_watchdog_stopped"] = true;
       out["recovery_disengaged"] = true;
@@ -624,31 +623,11 @@ namespace confighttp {
         }
       }
 
-      const auto result = display_helper_integration::framegen_edid_refresh_support(device_hint, targets);
-      if (!result) {
+      std::string support;
+      if (!rust_display_get_framegen_support(device_hint.c_str(), nlohmann::json(targets).dump().c_str(), &support, rust_write_string)) {
         return {{"status", false}, {"error", "Display device not found for EDID refresh validation."}};
       }
-      nlohmann::json out {
-        {"status", true},
-        {"device_id", result->device_id},
-        {"device_label", result->device_label},
-        {"edid_present", result->edid_present},
-        {"targets", nlohmann::json::array()},
-      };
-      if (result->max_vertical_hz) {
-        out["max_vertical_hz"] = *result->max_vertical_hz;
-      }
-      if (result->max_timing_hz) {
-        out["max_timing_hz"] = *result->max_timing_hz;
-      }
-      for (const auto &entry : result->targets) {
-        out["targets"].push_back({
-          {"hz", entry.hz},
-          {"supported", entry.supported ? nlohmann::json(*entry.supported) : nlohmann::json(nullptr)},
-          {"method", entry.method},
-        });
-      }
-      return out;
+      return nlohmann::json::parse(support);
     }
 
     nlohmann::json get_vigem_health(const std::string &) {

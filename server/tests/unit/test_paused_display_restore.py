@@ -125,14 +125,9 @@ namespace nvhttp { void reconcile_remote_monitor_owners() {} }
 namespace platf {
   void streaming_will_start() { ++fake::platform_starts; }
   void streaming_will_stop() { ++fake::platform_stops; }
-  namespace virtual_display_cleanup {
-    enum class revert_order_t { remove_before_restore };
-    constexpr bool idle_stream_disengages_recovery_monitor(bool) { return true; }
-    int idle_stream_cleanup_recovery_policy() { return 0; }
-    bool run(std::string_view, bool, revert_order_t, bool,
-             std::optional<std::array<std::uint8_t,16>>, int) { ++fake::removals; return true; }
-  }
 }
+struct rust_display_cleanup_t { bool virtual_displays_removed, helper_revert_dispatched, database_restore_applied, physical_display_recovered; };
+rust_display_cleanup_t rust_display_cleanup(const char *, bool, const GUID *, bool) { ++fake::removals; return {true}; }
 namespace stream::session {
   struct shared_runtime_finalize_context_t {
     bool ignore_current_rtsp_teardown = false;

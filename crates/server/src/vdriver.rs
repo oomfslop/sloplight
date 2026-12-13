@@ -91,6 +91,10 @@ pub struct Cancel {
 }
 
 impl Cancel {
+    pub fn is_possible(&self) -> bool {
+        self.cancelled.is_some()
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled
             .is_some_and(|cancelled| unsafe { cancelled(self.context) })

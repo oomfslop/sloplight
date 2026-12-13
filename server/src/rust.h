@@ -638,57 +638,89 @@ extern "C" {
 
   // Deadlines are the nanoseconds left, negative for none
   void rust_display_helper_init(bool (*shutdown_requested)());
-  // Binds connections to the helper process; 0 refuses them
-  void rust_display_helper_set_process_id(std::uint32_t pid);
-  // Preclaims the private endpoint, which only SYSTEM may open until authorized; unbinds the helper
-  bool rust_display_helper_create_endpoint(const char *name);
-  void rust_display_helper_clear_endpoint();
-  // Lets the child process' user connect to the endpoint
-  bool rust_display_helper_authorize(void *process);
-  bool rust_display_helper_reset_connection(rust_cancel_t cancel, std::int64_t deadline_ns);
-  bool rust_display_helper_ping();
-  bool rust_display_helper_ping_cancellable(int timeout_ms, rust_cancel_t cancel, std::int64_t deadline_ns);
-  // Only over an already connected pipe
-  bool rust_display_helper_ping_fast(int timeout_ms, std::int64_t deadline_ns);
-  bool rust_display_helper_send_log_level(int min_log_level);
-  // Only over an already connected pipe
-  bool rust_display_helper_disarm_fast(int timeout_ms, std::int64_t deadline_ns);
 
-  struct rust_display_helper_apply_t {
-    std::uint64_t request_id;
-    std::uint64_t wait_generation;
-    std::uint64_t connection_generation;
+  struct rust_display_host_t {
+    // No stream, launch, startup, teardown, capture, app, remote role or managed client owns a
+    // display; called under the stream lifecycle lock
+    bool (*are_owners_clear)();
+    // nvhttp::stream_lifecycle_mutex
+    bool (*try_lock_lifecycle)();
+    void (*unlock_lifecycle)();
+    // stream::session::running_sessions != 0
+    bool (*is_streaming)();
+    // RTSP sessions, without reaping the stopping ones
+    bool (*has_sessions)();
+    bool (*is_app_running)();
+    // remote_display_topology: generic virtual display cleanup allowed
+    bool (*is_cleanup_allowed)();
+    bool (*is_physical_restore_allowed)();
+    void (*defer_revert)();
+    void (*clear_deferred_revert)();
+    bool (*is_lock_screen_active)();
+    void (*remember_virtual_display)(const char *device_id);
+    // The remembered virtual display device IDs, one write each
+    void (*get_virtual_displays)(void *context, rust_write_bytes_t write);
   };
 
-  // True once the helper acknowledged success; shutdown_class callers use the short IPC caps
-  bool rust_display_helper_apply(const char *json, rust_cancel_t cancel, int timeout_ms, bool shutdown_class, rust_display_helper_apply_t *sent);
-  // -1 unknown, 0 failed, 1 verified
-  int rust_display_helper_wait_for_verification(int timeout_ms, rust_cancel_t cancel, std::uint64_t request_id, std::uint64_t wait_generation, std::uint64_t connection_generation);
-  // Reactivates the verified session's exact target
-  bool rust_display_helper_reactivate(const char *device_id, rust_cancel_t cancel, int timeout_ms);
+  void rust_display_host_init(rust_display_host_t host);
+  // APPLY of a display_helper_integration::serialize request; stream starts return once the
+  // setup is verified, others once the helper accepted. A cancel rules out the blocking
+  // in-process fallback; a negative deadline takes the default budget.
+  bool rust_display_apply(const char *request, rust_cancel_t cancel, bool stream_start, std::int64_t deadline_ns, bool shutdown_class);
+  // True if the helper accepted the REVERT. Ordinary ones wait until every managed owner released
+  // its display; terminal user actions override them. retain_paused_game is only for an idle
+  // paused app restoring on disconnect, remove_after_restore for a final ended-app restore.
+  bool rust_display_revert(bool prefer_golden, bool override_owners, bool allow_disabled, bool retain_paused_game, bool remove_after_restore);
+  // Retries a deferred APPLY once a user session is available; a cancel marks an owned shutdown worker
+  bool rust_display_apply_pending(rust_cancel_t cancel);
+  bool rust_display_has_pending_apply();
+  void rust_display_clear_pending_apply();
+  // At launch and resume ingress
+  void rust_display_cancel_final_restore_removal();
+  // The failed-restore observer, idle until a tracked REVERT
+  void rust_display_start_restore_observer();
+  void rust_display_stop_restore_observer();
+  // True if a DISARM was sent; stream admission may reconnect once
+  bool rust_display_disarm(rust_cancel_t cancel, std::int64_t deadline_ns, bool reconnect_for_stream_start);
+  // The outstanding restore guard: shutdown fences mutation, interrupted probes keep a known one
+  bool rust_display_is_restore_in_progress(rust_cancel_t cancel, std::int64_t deadline_ns);
+  bool rust_display_snapshot(rust_cancel_t cancel, std::int64_t deadline_ns);
+  bool rust_display_export_golden();
+  bool rust_display_is_maintenance_available();
+  bool rust_display_reset_persistence();
+  // INT64_MAX before the first APPLY
+  std::int64_t rust_display_get_ms_since_apply();
+  // Pings the helper during streams and restarts it when it crashed
+  void rust_display_start_watchdog();
+  // Forced only for process shutdown or an explicit user-requested restore
+  void rust_display_stop_watchdog(bool force);
+
+  struct rust_display_cleanup_t {
+    bool virtual_displays_removed;
+    // REVERT is asynchronous: dispatch doesn't mean the helper restored the desktop
+    bool helper_revert_dispatched;
+    // Only by the synchronous database fallback
+    bool database_restore_applied;
+    // A terminal cleanup saw an active physical output after recovery
+    bool physical_display_recovered;
+  };
+
+  // Removes the virtual displays (guid's too, if not null), then restores the display
+  // configuration if enforced. disengage cancels recovery before ownership admission.
+  rust_display_cleanup_t rust_display_cleanup(const char *reason, bool enforce_restore, const struct _GUID *guid, bool disengage);
+  // The user's killswitch over every managed owner, the watchdogs' shutdown included
+  rust_display_cleanup_t rust_display_terminate_all(const char *reason);
+  // Whether a cleanup is removing a virtual display or restoring the topology
+  bool rust_display_is_cleanup_in_progress();
+  // The active topology without our virtual displays, as JSON groups of device IDs
+  void rust_display_get_physical_topology(void *context, rust_write_bytes_t write);
+  // {topology, monitor_positions: {id: {x, y}}, primary_device}, primary_device empty if none
+  bool rust_display_apply_remote_topology(const char *topology);
+  // The EDID refresh validation of the JSON array of target rates; false if no device matches
+  bool rust_display_get_framegen_support(const char *device_hint, const char *targets, void *context, rust_write_bytes_t write);
+
   // Changes only one display's refresh rate
   bool rust_display_helper_set_refresh_rate(const char *device_id, std::uint32_t numerator, std::uint32_t denominator);
-  bool rust_display_helper_revert(const char *json, std::uint64_t *connection_generation);
-  bool rust_display_helper_revert_within(const char *json, std::int64_t deadline_ns, rust_cancel_t cancel);
-
-  struct rust_display_helper_recovery_t {
-    std::uint64_t ticket;
-    std::uint64_t connection_generation;
-    // 0 unknown, 1 active, 2 failed, 3 restored
-    std::uint8_t status;
-    std::uint64_t event_revision;
-    bool parked;
-  };
-
-  // From the connected helper only; park confirms a failed ticket is parked
-  bool rust_display_helper_query_recovery(std::uint64_t ticket, std::uint64_t connection_generation, bool park, std::int64_t timeout_ms, bool receive_only, rust_display_helper_recovery_t *status);
-  bool rust_display_helper_export_golden(const char *json);
-  bool rust_display_helper_reset();
-  bool rust_display_helper_snapshot(const char *json);
-  bool rust_display_helper_snapshot_and_wait(const char *json, int timeout_ms);
-  // Dispatch-only before the first acknowledged APPLY
-  bool rust_display_helper_snapshot_within(const char *json, std::int64_t deadline_ns, rust_cancel_t cancel);
-  bool rust_display_helper_has_acknowledged_apply();
 
   // Borrows the display helper, or reuses the live borrow, and runs observe under it; null unless
   // observe succeeded. fence_unknown closes the target leases for good.
@@ -700,30 +732,10 @@ extern "C" {
   bool rust_display_get_display_name(const char *device_id, void *context, rust_write_bytes_t write);
   // The active topology as JSON groups of device IDs
   void rust_display_get_topology(void *context, rust_write_bytes_t write);
-  // topology: {topology, monitor_positions: {id: {x, y}}, primary_device}, primary_device empty if none.
-  // Display changes run as the console user and need the display mutation scope.
-  bool rust_display_apply_topology(const char *topology, const char *label);
-  // SettingsManager APPLY of the configuration JSON, then the topology's groups and positions.
-  // 0 ok, 1 display API temporarily unavailable, 2 failed
-  int rust_display_apply_in_process(const char *config, const char *topology);
-  // The physical displays' IDs, one write each; none unless every path's display is known
-  void rust_display_get_physical_ids(void *context, rust_write_bytes_t write);
-  // Topology, modes, HDR, primary and origins of the physical displays; null unless all were read
-  void *rust_display_capture_physical();
-  // Whether the device has a mode in the snapshot
-  bool rust_display_physical_covers(const void *snapshot, const char *device_id);
-  bool rust_display_is_physical_unchanged(const void *snapshot);
-  // Reapplies the snapshot and verifies it
-  bool rust_display_restore_physical(const void *snapshot);
-  void rust_display_free_physical(void *snapshot);
-  void rust_display_read_edid(const char *device_id, void *context, rust_write_bytes_t write);
   // Whether the device's active path positively lacks advanced color
   bool rust_display_is_sdr_only(const char *device_id);
   // SDR-only displays count as SDR
   bool rust_display_apply_hdr_state(const char *device_id, bool enabled, bool allow_mutation);
-  bool rust_display_restore_monitor_settings();
-  // Activates a physical display when none is: the display database, then one display at a time
-  bool rust_display_recover_physical(bool *database_restored);
   // Whether the output is one of our or SudoVDA's virtual displays; -1 when unknown
   int rust_vdisplay_is_managed_output(const char *output);
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
@@ -891,8 +903,6 @@ extern "C" {
     bool (*get_private_directory)(void *context, rust_write_bytes_t write);
     // The refresh rates Windows lists for the device; false when it isn't enumerated
     bool (*get_refresh_rates)(const char *device_id, void *context, void (*write)(void *context, std::uint32_t numerator, std::uint32_t denominator));
-    // display_helper_integration::reactivate_owned_virtual_display
-    bool (*reactivate)(const char *device_id, void *context, bool (*validate)(void *context), bool (*cancelled)(void *context));
     // A capture observation of the device's next fresh frame
     void *(*watch_capture)(const char *device_id);
     bool (*is_capture_observed)(void *observation);

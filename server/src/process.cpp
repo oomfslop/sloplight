@@ -64,7 +64,6 @@
   #include "platform/windows/focus_utils.h"
   #include "platform/windows/ipc/misc_utils.h"
   #include "platform/windows/misc.h"
-  #include "platform/windows/virtual_display_cleanup.h"
 
   #include <Psapi.h>
 #elif defined(__linux__)
@@ -1749,7 +1748,7 @@ namespace proc {
 #ifdef _WIN32
     if (_virtual_display_active) {
       if (!other_streaming_session_active) {
-        const auto cleanup = platf::virtual_display_cleanup::run("app_termination", false);
+        const auto cleanup = rust_display_cleanup("app_termination", false, nullptr, false);
         if (!cleanup.virtual_displays_removed) {
           BOOST_LOG(warning) << "Failed to remove virtual display after app termination.";
         } else {

@@ -4,7 +4,7 @@
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/logging.h"
-#include "src/platform/windows/display_helper_coordinator.h"
+#include "src/display_helper_integration.h"
 #include "src/platform/windows/misc.h"
 #include "src/process.h"
 
@@ -651,7 +651,7 @@ namespace VDISPLAY {
     }
 
     const auto devices =
-      platf::display_helper::Coordinator::instance().enumerate_devices(
+      display_helper_integration::enumerate_devices(
         display_device::DeviceEnumerationDetail::Minimal
       );
     if (!devices) {

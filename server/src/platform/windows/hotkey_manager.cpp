@@ -7,7 +7,7 @@
 
   #include "src/logging.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/virtual_display_cleanup.h"
+  #include "src/rust.h"
 
   #include <atomic>
   #include <ios>
@@ -65,7 +65,7 @@ namespace {
 
   void trigger_restore() {
     BOOST_LOG(info) << "Restore hotkey triggered; reverting display configuration.";
-    const auto cleanup = platf::virtual_display_cleanup::terminate_all("restore_hotkey");
+    const auto cleanup = rust_display_terminate_all("restore_hotkey");
     if (!cleanup.virtual_displays_removed) {
       BOOST_LOG(warning) << "Restore hotkey cleanup: one or more virtual displays could not be removed; session recovery remains disengaged.";
     }

@@ -70,6 +70,12 @@ pub fn enumerate(full: bool, skip: bool) -> Option<String> {
         .map(|devices| serde_json::to_string(&devices).unwrap_or_default())
 }
 
+/// Without recovery, like the helper integration's enumeration; empty if the query failed
+pub fn enumerate_devices(full: bool) -> Vec<EnumeratedDevice> {
+    let _skip = skip_recovery();
+    display::api::observe_query(|| enum_available_devices(full)).unwrap_or_default()
+}
+
 pub fn get_topology() -> Vec<Vec<String>> {
     let _skip = skip_recovery();
     get_current_topology()

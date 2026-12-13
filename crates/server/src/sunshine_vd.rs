@@ -2,7 +2,7 @@
 //! through a protected recovery journal, requested-resolution catalogs, exact-target activation,
 //! HDR, DPI and scale, render-adapter request provenance and recovery monitors
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
@@ -141,13 +141,6 @@ pub struct Host {
         device_id: *const c_char,
         context: *mut c_void,
         write: unsafe extern "C" fn(context: *mut c_void, numerator: u32, denominator: u32),
-    ) -> bool,
-    /// display_helper_integration::reactivate_owned_virtual_display
-    reactivate: unsafe extern "C" fn(
-        device_id: *const c_char,
-        context: *mut c_void,
-        validate: unsafe extern "C" fn(context: *mut c_void) -> bool,
-        cancelled: unsafe extern "C" fn(context: *mut c_void) -> bool,
     ) -> bool,
     /// A capture observation of the device's next fresh frame
     watch_capture: unsafe extern "C" fn(device_id: *const c_char) -> *mut c_void,
@@ -4792,68 +4785,42 @@ impl Monitor {
         let Some(device_id) = lease.device_id.clone().filter(|id| !id.is_empty()) else {
             return false;
         };
-        struct Context<'a> {
-            monitor: &'a Monitor,
-            lease: &'a Lease,
-            device_id: &'a str,
-            stop: &'a Stop,
-            // A generic recovery caller may hold the operation lock while entering helper
-            // admission: it's only ever try-locked here, and held until the reactivation returns
-            operation: RefCell<Option<ReentrantMutexGuard<'static, ()>>>,
-        }
-        unsafe extern "C" fn validate(context: *mut c_void) -> bool {
-            let context = unsafe { &*context.cast::<Context>() };
+        // A generic recovery caller may hold the operation lock while entering helper admission:
+        // it's only ever try-locked here, and held until the reactivation returns
+        let mut operation = None;
+        let mut validate = || {
             let Some(guard) = OPERATION.try_lock() else {
                 return false;
             };
-            *context.operation.borrow_mut() = Some(guard);
-            let current = get_lease(context.monitor.request.guid);
+            operation = Some(guard);
+            let current = get_lease(self.request.guid);
             let transport = get_transport();
             let owned = current.is_some_and(|current| {
-                current.lease_id == context.lease.lease_id
-                    && current.display_id == context.lease.display_id
-                    && current.device_id.is_some_and(|id| {
-                        !id.is_empty() && id.eq_ignore_ascii_case(context.device_id)
-                    })
+                current.lease_id == lease.lease_id
+                    && current.display_id == lease.display_id
+                    && current
+                        .device_id
+                        .is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(&device_id))
             });
             if !owned
                 || !is_responsive(transport.as_deref())
-                || !does_provenance_match(context.monitor.request.guid, "live-session reactivation")
-                || context.monitor.should_abort(context.stop)
+                || !does_provenance_match(self.request.guid, "live-session reactivation")
+                || self.should_abort(stop)
             {
                 return false;
             }
             let state = transport.unwrap().query_display_state();
             state.is_ok()
                 && state.value.get_entries().iter().any(|entry| {
-                    entry.display_id == context.lease.display_id
-                        && entry.lease_id == context.lease.lease_id
+                    entry.display_id == lease.display_id && entry.lease_id == lease.lease_id
                 })
-        }
-        unsafe extern "C" fn cancelled(context: *mut c_void) -> bool {
-            let context = unsafe { &*context.cast::<Context>() };
-            context.monitor.should_abort(context.stop)
-        }
-        let context = Context {
-            monitor: self,
-            lease: &lease,
-            device_id: &device_id,
-            stop,
-            operation: RefCell::new(None),
         };
-        let id = vdbackend::to_c_string(&device_id);
-        let repaired = unsafe {
-            (host().reactivate)(
-                id.as_ptr(),
-                ptr::from_ref(&context).cast_mut().cast(),
-                validate,
-                cancelled,
-            )
-        };
-        let operation = context.operation.into_inner();
+        let repaired =
+            crate::dhhost::reactivate(&device_id, &mut validate, &|| self.should_abort(stop));
         if !repaired || self.should_abort(stop) || self.get_presence() != TargetPresence::Active {
             return false;
         }
+        let id = vdbackend::to_c_string(&device_id);
         let observation = unsafe { (host().watch_capture)(id.as_ptr()) };
         self.watched = Some(Watched {
             confirmation: Confirmation {

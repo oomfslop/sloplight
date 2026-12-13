@@ -118,4 +118,9 @@ namespace display_helper_integration {
     std::optional<VirtualDisplayArrangement> virtual_display_arrangement_;
   };
 
+#ifdef _WIN32
+  // The JSON request the Rust display host takes
+  std::string serialize(const DisplayApplyRequest &request);
+#endif
+
 }  // namespace display_helper_integration
