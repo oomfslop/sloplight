@@ -1079,10 +1079,7 @@ namespace nvhttp {
       recovery_params.should_abort = [recovery_guid]() {
         return !VDISPLAY::is_virtual_display_guid_tracked(recovery_guid);
       };
-      recovery_params.on_recovery_success = [recovery_session = std::move(recovery_session), include_request_detail_log_fields](const VDISPLAY::VirtualDisplayCreationResult &result, std::stop_token stop_token) -> std::function<void()> {
-          const auto cancelled = [&] {
-            return stop_token.stop_requested();
-          };
+      recovery_params.on_recovery_success = [recovery_session = std::move(recovery_session), include_request_detail_log_fields](const VDISPLAY::VirtualDisplayCreationResult &result, const std::function<bool()> &cancelled) -> std::function<void()> {
           std::optional<config::runtime_output_override_lease_t> recovery_output_override_lease;
           auto clear_recovery_output_override = util::fail_guard([&] {
             if (recovery_output_override_lease) {

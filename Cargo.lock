@@ -5668,6 +5668,7 @@ dependencies = [
  "libc",
  "log",
  "opusic-sys",
+ "parking_lot",
  "percent-encoding",
  "quick-xml",
  "rand 0.8.8",

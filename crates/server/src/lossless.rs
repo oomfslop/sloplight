@@ -21,10 +21,7 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
-use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, ImpersonateLoggedOnUser, PSID, RevertToSelf,
-    WinLocalSystemSid,
-};
+use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::Debug::DebugBreak;
 use windows::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -53,7 +50,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
 use crate::config::get_setting;
-use crate::win::{borrow, find_process_ids, get_env_path, get_user_token, own};
+use crate::win::{
+    borrow, find_process_ids, get_env_path, get_user_token, is_running_as_system, own,
+};
 
 const PROFILE_TITLE: &str = "Vibeshine";
 const NAMES: [&str; 2] = ["LosslessScaling.exe", "Lossless Scaling.exe"];
@@ -444,17 +443,6 @@ fn write_element(out: &mut String, key: &str, node: &Node, indent: i32) {
         }
         out.push_str(&format!("</{key}>\n"));
     }
-}
-
-fn is_running_as_system() -> bool {
-    let mut sid = [0u8; 68];
-    let mut size = sid.len() as u32;
-    let psid = PSID(sid.as_mut_ptr().cast());
-    if unsafe { CreateWellKnownSid(WinLocalSystemSid, None, Some(psid), &mut size) }.is_err() {
-        return false;
-    }
-    let mut member = BOOL(0);
-    unsafe { CheckTokenMembership(None, psid, &mut member) }.is_ok() && member.as_bool()
 }
 
 /// Runs the function as the console user when we're the system service

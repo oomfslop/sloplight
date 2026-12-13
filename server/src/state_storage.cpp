@@ -821,6 +821,27 @@ namespace statefile {
     }
   }  // namespace
 
+  void save_virtual_display_guid(const std::string &guid) {
+    migrate_recent_state_keys();
+    const auto &path_str = vibeshine_state_path();
+    if (path_str.empty()) {
+      return;
+    }
+
+    std::lock_guard<std::mutex> guard(state_mutex());
+    pt::ptree tree;
+    if (!load_json_for_update(path_str, tree)) {
+      return;
+    }
+
+    tree.put("root.virtual_display_guid", guid);
+
+    try {
+      write_json_atomic(path_str, tree);
+    } catch (...) {
+    }
+  }
+
   void save_virtual_display_scale(const std::string &identity, const double scale) {
     if (identity.empty() || !valid_virtual_display_scale(scale)) {
       return;

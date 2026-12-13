@@ -69,17 +69,14 @@ if "output_state_e get_output_state(" in display:
     start = header.index("enum class output_state_e")
     output_state_declaration = header[start:header.index("};", start) + 2]
 
-driver_helpers = ""
-for backend in ("SUNSHINE", "SUDOVDA"):
-    source = (args.source_dir / f"platform/windows/virtual_display_{backend.lower()}.cpp").read_text()
-    driver_helpers += f"\nnamespace VDISPLAY_{backend} {{\n"
-    driver_helpers += "struct active_physical_snapshot_t { bool enumeration_available {}; std::vector<std::string> display_names; };\n"
-    driver_helpers += "bool is_virtual_display_device(const display_device::EnumeratedDevice &d) { return d.virtual_display; }\n"
-    driver_helpers += "bool isVirtualDisplayDriverInstalled() { return driver_installed; }\n"
-    driver_helpers += "bool isSudaVDADriverInstalled() { return driver_installed; }\n"
-    driver_helpers += function(source, "active_physical_snapshot_t active_physical_displays(") + "\n}\n"
-    driver_helpers += function(source, f"bool VDISPLAY_{backend}::has_active_physical_display(") + "\n"
-    driver_helpers += function(source, f"bool VDISPLAY_{backend}::should_auto_enable_virtual_display(") + "\n"
+source = (args.source_dir / "platform/windows/virtual_display_sunshine.cpp").read_text()
+driver_helpers = "\nnamespace VDISPLAY_SUNSHINE {\n"
+driver_helpers += "struct active_physical_snapshot_t { bool enumeration_available {}; std::vector<std::string> display_names; };\n"
+driver_helpers += "bool is_virtual_display_device(const display_device::EnumeratedDevice &d) { return d.virtual_display; }\n"
+driver_helpers += "bool isVirtualDisplayDriverInstalled() { return driver_installed; }\n"
+driver_helpers += function(source, "active_physical_snapshot_t active_physical_displays(") + "\n}\n"
+driver_helpers += function(source, "bool VDISPLAY_SUNSHINE::has_active_physical_display(") + "\n"
+driver_helpers += function(source, "bool VDISPLAY_SUNSHINE::should_auto_enable_virtual_display(") + "\n"
 
 program = r'''
 #include <algorithm>
@@ -162,8 +159,6 @@ namespace platf {
   }
 }
 namespace VDISPLAY_SUNSHINE { bool has_active_physical_display(); bool should_auto_enable_virtual_display(); }
-namespace VDISPLAY_SUDOVDA { bool has_active_physical_display(); bool should_auto_enable_virtual_display(); }
-bool use_sunshine = true;
 namespace VDISPLAY {
   bool is_virtual_display_output(const std::string &name) {
     return std::any_of(display_device::devices.begin(), display_device::devices.end(), [&](const auto &d) {
@@ -172,7 +167,7 @@ namespace VDISPLAY {
   }
   bool should_auto_enable_virtual_display() {
     ++headless_queries;
-    return use_sunshine ? VDISPLAY_SUNSHINE::should_auto_enable_virtual_display() : VDISPLAY_SUDOVDA::should_auto_enable_virtual_display();
+    return VDISPLAY_SUNSHINE::should_auto_enable_virtual_display();
   }
 }
 namespace config {
@@ -256,10 +251,9 @@ int main() {
   int failures = 0, cases = 0;
   auto check = [&](const char *name, bool result, bool expected) {
     ++cases;
-    if (result != expected) { ++failures; std::cerr << (use_sunshine ? "Sunshine" : "SudoVDA") << ": " << name << " expected virtual=" << expected << " got " << result << '\n'; }
+    if (result != expected) { ++failures; std::cerr << name << " expected virtual=" << expected << " got " << result << '\n'; }
   };
-  for (bool sunshine : {true, false}) {
-    use_sunshine = sunshine;
+  {
     for (bool owned_override : {false, true}) {
       for (auto name : {"{vdd}", R"(\\.\display7)", "existing vdd"}) {
         reset({vdd}, name);

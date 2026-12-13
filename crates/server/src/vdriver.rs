@@ -1,11 +1,11 @@
 //! The virtual display drivers' device nodes (re-enable, restart, SudoVDA's reinstall) and
 //! SudoVDA's control device (IOCTLs, watchdog feeding, render-adapter requests)
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::OwnedHandle;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use std::{ptr, slice};
@@ -61,28 +61,17 @@ const WATCHDOG_GRACE: Duration = Duration::from_secs(30);
 
 /// A C++ std::stop_token, released when dropped; a null one never stops
 #[repr(C)]
-pub struct Stop {
+pub struct StopToken {
     token: *mut c_void,
     stopped: Option<unsafe extern "C" fn(token: *mut c_void) -> bool>,
     release: Option<unsafe extern "C" fn(token: *mut c_void)>,
 }
 
 // std::stop_token is thread-safe
-unsafe impl Send for Stop {}
+unsafe impl Send for StopToken {}
+unsafe impl Sync for StopToken {}
 
-impl Stop {
-    fn is_stopped(&self) -> bool {
-        self.stopped
-            .is_some_and(|stopped| unsafe { stopped(self.token) })
-    }
-
-    /// Whether it stopped before the duration passed
-    fn wait(&self, duration: Duration) -> bool {
-        wait_unless(duration, || self.is_stopped())
-    }
-}
-
-impl Drop for Stop {
+impl Drop for StopToken {
     fn drop(&mut self) {
         if let Some(release) = self.release {
             unsafe { release(self.token) };
@@ -90,7 +79,62 @@ impl Drop for Stop {
     }
 }
 
-fn wait_unless(duration: Duration, stopped: impl Fn() -> bool) -> bool {
+/// A stop request polled through a closure; the default never stops
+#[derive(Clone, Default)]
+pub struct Stop(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl From<StopToken> for Stop {
+    fn from(token: StopToken) -> Self {
+        let Some(stopped) = token.stopped else {
+            return Self::default();
+        };
+        Self::new(move || {
+            let token = &token;
+            unsafe { stopped(token.token) }
+        })
+    }
+}
+
+impl Stop {
+    pub fn new(stopped: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(stopped)))
+    }
+
+    /// Like std::stop_token::stop_possible
+    pub fn is_possible(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.0.as_ref().is_some_and(|stopped| stopped())
+    }
+
+    /// Whether it stopped before the duration passed
+    pub fn wait(&self, duration: Duration) -> bool {
+        wait_unless(duration, || self.is_stopped())
+    }
+}
+
+/// A Stop lent to C++ for one call; no cancelled callback when it never stops
+#[repr(C)]
+pub struct Cancel {
+    context: *const c_void,
+    cancelled: Option<unsafe extern "C" fn(context: *const c_void) -> bool>,
+}
+
+impl Cancel {
+    pub fn of(stop: &Stop) -> Self {
+        unsafe extern "C" fn cancelled(context: *const c_void) -> bool {
+            unsafe { &*context.cast::<Stop>() }.is_stopped()
+        }
+        Self {
+            context: ptr::from_ref(stop).cast(),
+            cancelled: stop.is_possible().then_some(cancelled as _),
+        }
+    }
+}
+
+pub fn wait_unless(duration: Duration, stopped: impl Fn() -> bool) -> bool {
     let deadline = Instant::now() + duration;
     while !stopped() {
         let now = Instant::now();
@@ -106,15 +150,15 @@ fn wait_unless(duration: Duration, stopped: impl Fn() -> bool) -> bool {
     true
 }
 
-fn get_last_error() -> u32 {
+pub fn get_last_error() -> u32 {
     unsafe { GetLastError() }.0
 }
 
-fn to_string(wide: &[u16]) -> String {
+pub fn to_string(wide: &[u16]) -> String {
     String::from_utf16_lossy(&wide[..wide.iter().position(|&c| c == 0).unwrap_or(wide.len())])
 }
 
-struct DevInfo(HDEVINFO);
+pub struct DevInfo(pub HDEVINFO);
 
 impl Drop for DevInfo {
     fn drop(&mut self) {
@@ -157,7 +201,7 @@ fn get_property(
 }
 
 /// NUL-terminated
-fn get_instance_id(info: &DevInfo, data: &SP_DEVINFO_DATA) -> Option<Vec<u16>> {
+pub fn get_instance_id(info: &DevInfo, data: &SP_DEVINFO_DATA) -> Option<Vec<u16>> {
     let mut required = 0;
     if unsafe { SetupDiGetDeviceInstanceIdW(info.0, data, None, Some(&mut required)) }.is_err()
         && unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER
@@ -664,6 +708,7 @@ static DEVICE: Mutex<Device> = Mutex::new(Device {
 });
 
 #[repr(C)]
+#[derive(Default)]
 pub struct AddedDisplay {
     pub adapter_luid: LUID,
     pub target_id: u32,
@@ -872,7 +917,7 @@ pub fn set_sudovda_feeding(enable: bool) {
 
 /// Feeds the driver's watchdog from a duplicate of the device handle, while fed or within the
 /// grace period; failed runs after repeated failed pings
-pub fn start_sudovda_watchdog(failed: unsafe extern "C" fn(), stop: Stop) -> bool {
+pub fn start_sudovda_watchdog(failed: impl FnOnce() + Send + 'static, stop: Stop) -> bool {
     let handle = match DEVICE
         .lock()
         .unwrap()
@@ -940,7 +985,7 @@ pub fn start_sudovda_watchdog(failed: unsafe extern "C" fn(), stop: Stop) -> boo
                             error!(
                                 "SudoVDA watchdog ping failed repeatedly; dispatching failure recovery."
                             );
-                            unsafe { failed() };
+                            failed();
                         }
                         return;
                     }
@@ -1148,24 +1193,24 @@ pub fn add_sudovda_display(
     height: u32,
     refresh_rate: u32,
     guid: GUID,
-    name: *const c_char,
-    serial: *const c_char,
+    name: Option<&CStr>,
+    serial: Option<&CStr>,
     added: &mut AddedDisplay,
 ) -> u32 {
     let device = DEVICE.lock().unwrap();
     if device.handle.is_none() {
         return ERROR_INVALID_HANDLE.0;
     }
-    if name.is_null() || serial.is_null() {
+    let (Some(name), Some(serial)) = (name, serial) else {
         return ERROR_INVALID_PARAMETER.0;
-    }
+    };
     let params = AddParams {
         width,
         height,
         refresh_rate,
         guid,
-        name: copy_truncated(unsafe { CStr::from_ptr(name) }),
-        serial: copy_truncated(unsafe { CStr::from_ptr(serial) }),
+        name: copy_truncated(name),
+        serial: copy_truncated(serial),
     };
     control(
         device.handle.as_ref(),

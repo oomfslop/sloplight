@@ -430,15 +430,35 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
   platf::frame_limiter_nvcp::restore_pending_overrides();
   rust_vdisplay_init(
-    []() -> void * {
+    [](bool wait, rust_cancel_t cancel) -> void * {
       using display_helper::borrow::native_mutation_scope_t;
-      auto scope = native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+      std::function<bool()> cancelled;
+      if (cancel.cancelled) cancelled = [cancel] { return cancel.cancelled(cancel.context); };
+      auto scope = wait ? native_mutation_scope_t::enter(true, cancelled) :
+                          native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
       return scope ? new native_mutation_scope_t(std::move(scope)) : nullptr;
     },
     [](void *scope) {
       delete static_cast<display_helper::borrow::native_mutation_scope_t *>(scope);
     }
   );
+  rust_sudovda_init({
+    .set_driver_status = [](int status, int selection) {
+      proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
+    },
+    .get_driver_status = [] {
+      return static_cast<int>(proc::vDisplayDriverStatus.load(std::memory_order_acquire));
+    },
+    .apply_render_adapter = [](const char *context) {
+      return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
+    },
+    .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
+      return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
+    },
+    .save_guid = [](const char *guid) {
+      statefile::save_virtual_display_guid(guid);
+    },
+  });
   rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
     std::error_code ec;
     STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, nullptr, ec);

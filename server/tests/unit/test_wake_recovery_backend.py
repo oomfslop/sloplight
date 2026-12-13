@@ -102,8 +102,7 @@ namespace backend_fake {
   }
 }
 '''
-    if backend == "sunshine":
-        backend_helpers += r'''
+    backend_helpers += r'''
 namespace VDISPLAY_SUNSHINE {
   using backend_fake::tracker;
   struct Lease { std::optional<std::string> device_id; };
@@ -123,20 +122,6 @@ namespace VDISPLAY_SUNSHINE {
     return backend_fake::remove_result;
   }
 '''
-    else:
-        backend_helpers += r'''
-namespace VDISPLAY_SUDOVDA {
-  using backend_fake::tracker;
-  struct Identity { std::string device_id; };
-  std::map<std::string, Identity> g_owned_display_identities;
-  auto &active_virtual_display_tracker() { return tracker; }
-  std::recursive_mutex &g_virtual_display_operation_mutex = backend_fake::operation_mutex;
-  bool remove_virtual_display_impl(GUID, bool, std::stop_token, bool) {
-    backend_fake::lock_was_held = backend_fake::locked_by_another_thread();
-    ++backend_fake::removals;
-    return backend_fake::remove_result;
-  }
-'''
     backend_helpers += matcher + "\n" + remover + r'''
 }
 int main() {
@@ -148,13 +133,8 @@ int main() {
   target.device_id = "DISPLAY-ID";
   target.backend = ensure_display_backend_e::BACKEND_ENUM;
 '''.replace("BACKEND_ENUM", backend_enum)
-    if backend == "sunshine":
-        backend_helpers += r'''
+    backend_helpers += r'''
   VDISPLAY_SUNSHINE::leases.leases[42].device_id = "display-id";
-'''
-    else:
-        backend_helpers += r'''
-  VDISPLAY_SUDOVDA::g_owned_display_identities["42"].device_id = "display-id";
 '''
     backend_helpers += r'''
   assert(VDISPLAY_BACKEND::tracked_display_cleanup_target_matches(target.guid_bytes, target.device_id));
@@ -187,14 +167,13 @@ int main() {
 
 
 run_backend_remove_behavior("src/platform/windows/virtual_display_sunshine.cpp", "sunshine", "sunshine")
-run_backend_remove_behavior("src/platform/windows/virtual_display_sudovda.cpp", "sudovda", "sudovda")
 
 program = r'''
 #include <array>
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
-#include <iterator>
+#include <cstring>
 #include <optional>
 #include <string>
 #include <utility>
@@ -206,6 +185,7 @@ struct TrackedDisplayCleanupTarget {
   std::string device_id;
   ensure_display_backend_e backend = ensure_display_backend_e::none;
 };
+struct GUID { std::uint8_t bytes[16]{}; };
 namespace fake {
   bool selected_sunshine = true;
   unsigned sunshine_matches = 0, sudovda_matches = 0;
@@ -230,19 +210,22 @@ namespace VDISPLAY_SUNSHINE {
   }
   std::optional<bool> classify_virtual_display_output(const std::string &) { return fake::sunshine_classification; }
 }
-namespace VDISPLAY_SUDOVDA {
-  std::vector<TrackedDisplayCleanupTarget> tracked_display_cleanup_targets() { return fake::sudovda_targets; }
-  bool tracked_display_cleanup_target_matches(const std::array<std::uint8_t, 16> &guid, const std::string &id) {
-    ++fake::sudovda_matches;
-    return !id.empty() && guid[0] == 42;
+void rust_sudovda_get_cleanup_targets(void *context, void (*write)(void *, const GUID *, const std::uint8_t *, std::size_t)) {
+  for (const auto &target : fake::sudovda_targets) {
+    GUID guid;
+    std::memcpy(&guid, target.guid_bytes.data(), sizeof(guid));
+    write(context, &guid, reinterpret_cast<const std::uint8_t *>(target.device_id.data()), target.device_id.size());
   }
-  bool remove_tracked_display_cleanup_target(const TrackedDisplayCleanupTarget &target) {
-    if (target.backend != ensure_display_backend_e::sudovda ||
-        !tracked_display_cleanup_target_matches(target.guid_bytes, target.device_id)) return false;
-    ++fake::sudovda_removals; return true;
-  }
-  std::optional<bool> classify_virtual_display_output(const std::string &) { return fake::sudovda_classification; }
 }
+bool rust_sudovda_cleanup_target_matches(const GUID *guid, const char *id) {
+  ++fake::sudovda_matches;
+  return *id && guid->bytes[0] == 42;
+}
+bool rust_sudovda_remove_cleanup_target(const GUID *guid, const char *id) {
+  if (!rust_sudovda_cleanup_target_matches(guid, id)) return false;
+  ++fake::sudovda_removals; return true;
+}
+int rust_sudovda_classify_output(const char *) { return fake::sudovda_classification ? *fake::sudovda_classification : -1; }
 namespace VDISPLAY {
 ''' + "\n".join(functions) + r'''
 }
@@ -311,7 +294,6 @@ def extract_backend_classifier(path):
 
 
 sunshine_classifier = extract_backend_classifier("src/platform/windows/virtual_display_sunshine.cpp")
-sudovda_classifier = extract_backend_classifier("src/platform/windows/virtual_display_sudovda.cpp")
 classifier_program = r'''
 #include <cassert>
 #include <optional>
@@ -323,7 +305,7 @@ namespace display_device {
   struct Device {
     std::string m_device_id, m_display_name, m_monitor_device_path, m_friendly_name;
     std::optional<Edid> m_edid;
-    bool sunshine_managed = false, sudovda_managed = false;
+    bool sunshine_managed = false;
   };
 }
 namespace fake {
@@ -342,28 +324,16 @@ namespace VDISPLAY_SUNSHINE {
   bool is_virtual_display_device(const display_device::Device &device) { return device.sunshine_managed; }
 ''' + sunshine_classifier + r'''
 }
-namespace VDISPLAY_SUDOVDA {
-  bool equals_ci(const std::string &left, const std::string &right) { return left == right; }
-  bool is_virtual_display_device(const display_device::Device &device) { return device.sudovda_managed; }
-''' + sudovda_classifier + r'''
-}
 int main() {
   using display_device::Device;
   using display_device::Edid;
-  fake::devices = std::vector<Device>{{"physical-a", "DISPLAY1", "\\\\?\\monitor", "Physical display", Edid{}, false, false},
-                                      {"sun-vd", "SUN", "\\\\?\\sun", "Sunshine display", Edid{}, true, false},
-                                      {"sudo-vd", "SUDO", "\\\\?\\sudo", "SudoVDA display", Edid{}, false, true},
-                                      {"metadata-missing", "", "", "", {}, false, false}};
+  fake::devices = std::vector<Device>{{"physical-a", "DISPLAY1", "\\\\?\\monitor", "Physical display", Edid{}, false},
+                                      {"sun-vd", "SUN", "\\\\?\\sun", "Sunshine display", Edid{}, true},
+                                      {"metadata-missing", "", "", "", {}, false}};
   assert(VDISPLAY_SUNSHINE::classify_virtual_display_output("physical-a") == false);
-  assert(VDISPLAY_SUDOVDA::classify_virtual_display_output("physical-a") == false);
   assert(VDISPLAY_SUNSHINE::classify_virtual_display_output("sun-vd") == true);
-  assert(VDISPLAY_SUDOVDA::classify_virtual_display_output("sun-vd") == false);
-  assert(VDISPLAY_SUNSHINE::classify_virtual_display_output("sudo-vd") == false);
-  assert(VDISPLAY_SUDOVDA::classify_virtual_display_output("sudo-vd") == true);
   assert(!VDISPLAY_SUNSHINE::classify_virtual_display_output("metadata-missing").has_value());
-  assert(!VDISPLAY_SUDOVDA::classify_virtual_display_output("metadata-missing").has_value());
   assert(!VDISPLAY_SUNSHINE::classify_virtual_display_output("not-enumerated").has_value());
-  assert(!VDISPLAY_SUDOVDA::classify_virtual_display_output("").has_value());
   const auto known_physical = fake::devices->front();
   for (unsigned missing = 1; missing < 8; ++missing) {
     auto partial = known_physical;
@@ -372,13 +342,11 @@ int main() {
     if (missing & 4) partial.m_edid.reset();
     fake::devices = std::vector<Device>{partial};
     assert(!VDISPLAY_SUNSHINE::classify_virtual_display_output("physical-a").has_value());
-    assert(!VDISPLAY_SUDOVDA::classify_virtual_display_output("physical-a").has_value());
   }
-  fake::devices = std::vector<Device>{{"sun-vd", "SUN", "", "", {}, true, false}};
+  fake::devices = std::vector<Device>{{"sun-vd", "SUN", "", "", {}, true}};
   assert(VDISPLAY_SUNSHINE::classify_virtual_display_output("sun-vd") == true);
   fake::devices = std::nullopt;
   assert(!VDISPLAY_SUNSHINE::classify_virtual_display_output("physical-a").has_value());
-  assert(!VDISPLAY_SUDOVDA::classify_virtual_display_output("physical-a").has_value());
 }
 '''
 with tempfile.TemporaryDirectory(prefix="wake-recovery-classifier-") as directory:

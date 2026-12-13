@@ -110,6 +110,9 @@ namespace statefile {
   /** Persist a compositor scale selected for a stable virtual-display owner. */
   void save_virtual_display_scale(const std::string &identity, double scale);
 
+  /** Persist the GUID of the last created SudoVDA display. */
+  void save_virtual_display_guid(const std::string &guid);
+
   /** Load the last compositor scale selected for a stable virtual-display owner. */
   std::optional<double> load_virtual_display_scale(const std::string &identity);
 

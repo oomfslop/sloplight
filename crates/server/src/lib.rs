@@ -47,6 +47,8 @@ mod state;
 mod steam;
 mod stream;
 #[cfg(windows)]
+mod sudovda;
+#[cfg(windows)]
 mod vdisplay;
 #[cfg(windows)]
 mod vdriver;
@@ -1262,9 +1264,9 @@ unsafe extern "C" fn rust_color_profile_remove(
 extern "C" fn rust_vdisplay_recover_sunshine(
     probe: extern "C" fn() -> bool,
     wait_cooldown: bool,
-    stop: vdriver::Stop,
+    stop: vdriver::StopToken,
 ) -> bool {
-    vdriver::recover_sunshine(|| probe(), wait_cooldown, &stop)
+    vdriver::recover_sunshine(|| probe(), wait_cooldown, &stop.into())
 }
 
 #[cfg(windows)]
@@ -1274,48 +1276,56 @@ extern "C" fn rust_vdisplay_has_sunshine_node() -> bool {
 }
 
 #[cfg(windows)]
+fn to_guid(guid: *const windows::core::GUID) -> windows::core::GUID {
+    unsafe { *guid }
+}
+
+#[cfg(windows)]
+fn to_option<'a>(s: *const c_char) -> Option<std::borrow::Cow<'a, str>> {
+    (!s.is_null()).then(|| to_str(s))
+}
+
+#[cfg(windows)]
+unsafe fn write_string(s: Option<String>, context: *mut c_void, write: WriteBytes) -> bool {
+    s.map(|s| unsafe { write(context, s.as_ptr(), s.len()) })
+        .is_some()
+}
+
+#[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_open(
-    allow_reinstall: bool,
-    allow_recovery: bool,
-    stop: vdriver::Stop,
-) -> i32 {
-    vdriver::open_sudovda(&stop, allow_reinstall, allow_recovery)
+extern "C" fn rust_sudovda_init(host: sudovda::Host) {
+    sudovda::init(host);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_open() -> i32 {
+    sudovda::open()
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "C" fn rust_sudovda_close() {
-    vdriver::close_sudovda();
+    sudovda::close();
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_is_open() -> bool {
-    vdriver::is_sudovda_open()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_ensure_ready(
-    wait_cooldown: bool,
-    allow_reinstall: bool,
-    stop: vdriver::Stop,
-) -> bool {
-    vdriver::ensure_sudovda_ready(wait_cooldown, &stop, allow_reinstall)
+extern "C" fn rust_sudovda_ensure_ready() -> bool {
+    sudovda::ensure_ready()
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "C" fn rust_sudovda_is_installed() -> bool {
-    vdriver::is_sudovda_installed()
+    sudovda::is_installed()
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_sudovda_duplicate_handle(handle: *mut *mut c_void) -> bool {
     use std::os::windows::io::IntoRawHandle;
-    vdriver::duplicate_sudovda_handle()
+    sudovda::duplicate_handle()
         .map(|duplicate| unsafe {
             *handle = duplicate.map_or(ptr::null_mut(), IntoRawHandle::into_raw_handle);
         })
@@ -1324,17 +1334,8 @@ unsafe extern "C" fn rust_sudovda_duplicate_handle(handle: *mut *mut c_void) -> 
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_stop_watchdog() {
-    vdriver::stop_sudovda_watchdog();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_start_watchdog(
-    failed: unsafe extern "C" fn(),
-    stop: vdriver::Stop,
-) -> bool {
-    vdriver::start_sudovda_watchdog(failed, stop)
+extern "C" fn rust_sudovda_start_watchdog(failed: sudovda::Callback) -> bool {
+    sudovda::start_watchdog(failed)
 }
 
 #[cfg(windows)]
@@ -1352,64 +1353,297 @@ unsafe extern "C" fn rust_sudovda_set_render_adapter(
     shared: u64,
 ) -> bool {
     let name = String::from_utf16_lossy(to_wide(name));
-    vdriver::set_sudovda_render_adapter(unsafe { *luid }, &name, dedicated, shared)
+    sudovda::set_render_adapter(unsafe { *luid }, &name, dedicated, shared)
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_get_render_adapter(
-    generation: *mut u64,
-    luid: *mut windows::Win32::Foundation::LUID,
-) -> bool {
-    vdriver::get_sudovda_render_adapter()
-        .map(|request| unsafe { (*generation, *luid) = request })
-        .is_some()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_add(
-    width: u32,
-    height: u32,
-    refresh_rate: u32,
+unsafe extern "C" fn rust_sudovda_render_adapter_matches(
     guid: *const windows::core::GUID,
-    name: *const c_char,
-    serial: *const c_char,
-    added: *mut vdriver::AddedDisplay,
-) -> u32 {
-    vdriver::add_sudovda_display(
-        width,
-        height,
-        refresh_rate,
-        unsafe { *guid },
-        name,
-        serial,
-        unsafe { &mut *added },
-    )
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_remove(guid: *const windows::core::GUID) -> u32 {
-    vdriver::remove_sudovda_display(unsafe { *guid })
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_get_added_name(
-    added: *const vdriver::AddedDisplay,
-    context: *mut c_void,
-    write: WriteBytes,
+    luid: *const windows::Win32::Foundation::LUID,
+    context: *const c_char,
 ) -> bool {
-    vdriver::get_sudovda_added_name(unsafe { &*added })
-        .map(|name| unsafe { write(context, name.as_ptr().cast(), name.len() * 2) })
-        .is_some()
+    sudovda::does_render_adapter_match(to_guid(guid), unsafe { *luid }, &to_str(context))
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "C" fn rust_sudovda_set_registry_defaults() {
     vdriver::set_sudovda_registry_defaults();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "C" fn rust_sudovda_create(
+    client_uid: *const c_char,
+    client_name: *const c_char,
+    hdr_profile: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    refresh_millihz: u32,
+    guid: *const windows::core::GUID,
+    replace_existing: bool,
+    preserve_peers: bool,
+    context: *mut c_void,
+    write: unsafe extern "C" fn(context: *mut c_void, display: *const sudovda::RawDisplay),
+) -> bool {
+    let request = sudovda::Request {
+        client_uid: to_option(client_uid).map(Into::into),
+        client_name: to_option(client_name).map(Into::into),
+        hdr_profile: to_option(hdr_profile).map(Into::into),
+        width,
+        height,
+        fps,
+        refresh_millihz,
+        guid: to_guid(guid),
+        replace_existing,
+        preserve_peers,
+    };
+    request
+        .create()
+        .map(|created| created.with_raw(|raw| unsafe { write(context, raw) }))
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_remove(guid: *const windows::core::GUID) -> bool {
+    sudovda::remove(to_guid(guid))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_remove_all() -> bool {
+    sudovda::remove_all()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_apply_hdr_profile(
+    client_name: *const c_char,
+    hdr_profile: *const c_char,
+    device_id: *const c_char,
+) {
+    sudovda::apply_physical_hdr_profile(
+        to_option(client_name).as_deref(),
+        to_option(hdr_profile).as_deref(),
+        to_option(device_id).as_deref(),
+    );
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_restore_hdr_profiles() {
+    sudovda::restore_physical_hdr_profiles();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_schedule_recovery(recovery: *const sudovda::RawRecovery) {
+    sudovda::schedule_recovery_monitor(unsafe { &*recovery });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_cancel_recovery(guid: *const windows::core::GUID) {
+    sudovda::cancel_recovery_monitor(to_guid(guid));
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_cancel_all_recovery() {
+    sudovda::cancel_all_recovery_monitors();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_shutdown_recovery() {
+    sudovda::request_recovery_shutdown();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_join_recovery() {
+    sudovda::join_recovery_monitors();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_is_tracked(guid: *const windows::core::GUID) -> bool {
+    sudovda::is_tracked(to_guid(guid))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_get_cleanup_targets(
+    context: *mut c_void,
+    write: unsafe extern "C" fn(
+        context: *mut c_void,
+        guid: *const windows::core::GUID,
+        device_id: *const u8,
+        length: usize,
+    ),
+) {
+    for (guid, device_id) in sudovda::get_cleanup_targets() {
+        unsafe { write(context, &guid, device_id.as_ptr(), device_id.len()) };
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_cleanup_target_matches(
+    guid: *const windows::core::GUID,
+    device_id: *const c_char,
+) -> bool {
+    sudovda::does_cleanup_target_match(to_guid(guid), &to_str(device_id))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_remove_cleanup_target(
+    guid: *const windows::core::GUID,
+    device_id: *const c_char,
+) -> bool {
+    sudovda::remove_cleanup_target(to_guid(guid), &to_str(device_id))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_classify_output(output: *const c_char) -> i32 {
+    sudovda::classify_output(&to_str(output)).map_or(-1, i32::from)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_resolve_device_id(
+    display_name: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    unsafe {
+        write_string(
+            sudovda::resolve_device_id(&to_str(display_name)),
+            context,
+            write,
+        )
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_resolve_device_id_for_client(
+    client_name: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    unsafe {
+        write_string(
+            sudovda::resolve_device_id_for_client(&to_str(client_name)),
+            context,
+            write,
+        )
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_resolve_active_device_id(
+    preferred_output: *const c_char,
+    client_name: *const c_char,
+    allow_any: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let id = sudovda::resolve_active_device_id(
+        &to_str(preferred_output),
+        &to_str(client_name),
+        allow_any,
+    );
+    unsafe { write_string(id, context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_resolve_stable_device_id(
+    guid: *const windows::core::GUID,
+    stable_id: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let id = sudovda::resolve_stable_device_id(to_guid(guid), &to_str(stable_id));
+    unsafe { write_string(id, context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_resolve_any_device_id(
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    unsafe { write_string(sudovda::resolve_any_device_id(), context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_enumerate(
+    context: *mut c_void,
+    write: unsafe extern "C" fn(
+        context: *mut c_void,
+        device_name: *const c_char,
+        friendly_name: *const c_char,
+        active: bool,
+        width: i32,
+        height: i32,
+    ),
+) {
+    for display in sudovda::enumerate_displays() {
+        let (device_name, friendly_name) = (
+            std::ffi::CString::new(display.device_name).unwrap_or_default(),
+            std::ffi::CString::new(display.friendly_name).unwrap_or_default(),
+        );
+        unsafe {
+            write(
+                context,
+                device_name.as_ptr(),
+                friendly_name.as_ptr(),
+                display.is_active,
+                display.width,
+                display.height,
+            )
+        };
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_get_physical_names(context: *mut c_void, write: WriteBytes) {
+    for name in sudovda::get_physical_display_names() {
+        unsafe { write(context, name.as_ptr(), name.len()) };
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_set_protected(
+    guid: *const windows::core::GUID,
+    device_name: *const u16,
+    protect: bool,
+) {
+    vdisplay::set_protected(to_guid(guid), to_wide(device_name), protect);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_is_protected(guid: *const windows::core::GUID) -> bool {
+    vdisplay::is_protected(to_guid(guid))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_is_protected_name(device_name: *const u16) -> bool {
+    vdisplay::is_protected_name(to_wide(device_name))
 }
 
 #[unsafe(no_mangle)]

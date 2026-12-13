@@ -3,9 +3,12 @@ use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
 
-use log::{debug, warn};
+use log::{debug, error, warn};
 use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, HANDLE};
-use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION_TYPE, TokenElevationType};
+use windows::Win32::Security::{
+    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, ImpersonateLoggedOnUser, PSID,
+    RevertToSelf, TOKEN_ELEVATION_TYPE, TokenElevationType, WinLocalSystemSid,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -67,6 +70,38 @@ pub fn get_user_token(log: bool) -> Option<OwnedHandle> {
         return None;
     }
     Some(token)
+}
+
+pub fn is_running_as_system() -> bool {
+    let mut sid = [0u8; 68];
+    let mut size = sid.len() as u32;
+    let psid = PSID(sid.as_mut_ptr().cast());
+    if unsafe { CreateWellKnownSid(WinLocalSystemSid, None, Some(psid), &mut size) }.is_err() {
+        return false;
+    }
+    let mut member = windows::core::BOOL(0);
+    unsafe { CheckTokenMembership(None, psid, &mut member) }.is_ok() && member.as_bool()
+}
+
+/// Runs the function as the token's user on this thread; none if impersonation failed
+pub fn impersonate<R>(token: &OwnedHandle, function: impl FnOnce() -> R) -> Option<R> {
+    if unsafe { ImpersonateLoggedOnUser(borrow(token)) }.is_err() {
+        error!(
+            "Failed to impersonate user: {}",
+            unsafe { GetLastError() }.0
+        );
+        return None;
+    }
+    let result = function();
+    // Running on with an unknown token is unsafe
+    if unsafe { RevertToSelf() }.is_err() {
+        error!(
+            "Failed to revert to self after impersonation: {}",
+            unsafe { GetLastError() }.0
+        );
+        std::process::abort();
+    }
+    Some(result)
 }
 
 /// The IDs of the processes with one of the executable names, in snapshot order, and whether

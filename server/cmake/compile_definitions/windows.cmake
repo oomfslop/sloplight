@@ -62,8 +62,7 @@ include_directories(SYSTEM "${SUNSHINE_LIBVIRTUALGAMEPAD_INCLUDE_DIR}")
 set(SUNSHINE_WINDOWS_VDISPLAY_SOURCES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_identity.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_sunshine.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_sudovda.cpp")
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_sunshine.cpp")
 
 # sunshine icon
 if(NOT DEFINED SUNSHINE_ICON_PATH)

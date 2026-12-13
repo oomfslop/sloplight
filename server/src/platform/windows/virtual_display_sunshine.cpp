@@ -4619,7 +4619,7 @@ namespace VDISPLAY_SUNSHINE {
       };
       if (state.params.on_recovery_success) {
         try {
-          rollback_recovery_publication = state.params.on_recovery_success(*recreation, stop_token);
+          rollback_recovery_publication = state.params.on_recovery_success(*recreation, [&] { return stop_token.stop_requested(); });
         } catch (const std::exception &e) {
           BOOST_LOG(error) << "Virtual display recovery callback failed for " << state.describe_target() << ": " << e.what();
           rollback_recovery_publication_if_needed();

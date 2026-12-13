@@ -160,7 +160,7 @@ namespace VDISPLAY {
     // override) before the monitor makes its final cancellation decision.
     // Return rollback work for the monitor to invoke if that final decision
     // rejects the recreation; discard it on a committed recovery.
-    std::function<std::function<void()>(const VirtualDisplayCreationResult &, std::stop_token)> on_recovery_success;
+    std::function<std::function<void()>(const VirtualDisplayCreationResult &, const std::function<bool()> &cancelled)> on_recovery_success;
     std::function<bool()> should_abort;
   };
 
