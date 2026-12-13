@@ -176,31 +176,6 @@ namespace platf::dxgi {
      * @return `true` if connected, `false` otherwise.
      */
     virtual bool is_connected() = 0;
-
-    // Capability admission requires the actual connected kernel pipe peer.
-    // Older/custom transports fail closed instead of trusting payload PIDs.
-    virtual std::optional<DWORD> peer_process_id() { return std::nullopt; }
-  };
-
-  class FramedPipe: public INamedPipe {
-  public:
-    explicit FramedPipe(std::unique_ptr<INamedPipe> inner);
-
-    ~FramedPipe() override = default;
-
-    bool send(std::span<const uint8_t> bytes, int timeout_ms) override;
-    PipeResult receive(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) override;
-    PipeResult receive_latest(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) override;
-    void wait_for_client_connection(int milliseconds) override;
-    void disconnect() override;
-    bool is_connected() override;
-    std::optional<DWORD> peer_process_id() override;
-
-  private:
-    bool try_decode_one_frame(std::span<uint8_t> dst, size_t &bytesRead);
-
-    std::unique_ptr<INamedPipe> _inner;
-    std::vector<uint8_t> _rxbuf;
   };
 
   class AsyncNamedPipe {
@@ -252,7 +227,6 @@ namespace platf::dxgi {
      * @return `true` if connected, `false` otherwise.
      */
     bool is_connected() const;
-    std::optional<DWORD> peer_process_id() const;
 
   private:
     /**
@@ -346,7 +320,6 @@ namespace platf::dxgi {
      * @return `true` if connected, `false` otherwise.
      */
     bool is_connected() override;
-    std::optional<DWORD> peer_process_id() override;
 
     /**
      * @brief Flushes the message queue and retrieves the latest message from the pipe.
@@ -450,31 +423,6 @@ namespace platf::dxgi {
     virtual std::unique_ptr<INamedPipe> create_server(const std::string &pipe_name) = 0;
   };
 
-  class FramedPipeFactory: public IAsyncPipeFactory {
-  public:
-    explicit FramedPipeFactory(std::unique_ptr<IAsyncPipeFactory> inner):
-        _inner(std::move(inner)) {}
-
-    std::unique_ptr<INamedPipe> create_client(const std::string &pipe_name) override {
-      auto base = _inner ? _inner->create_client(pipe_name) : nullptr;
-      if (!base) {
-        return nullptr;
-      }
-      return std::make_unique<FramedPipe>(std::move(base));
-    }
-
-    std::unique_ptr<INamedPipe> create_server(const std::string &pipe_name) override {
-      auto base = _inner ? _inner->create_server(pipe_name) : nullptr;
-      if (!base) {
-        return nullptr;
-      }
-      return std::make_unique<FramedPipe>(std::move(base));
-    }
-
-  private:
-    std::unique_ptr<IAsyncPipeFactory> _inner;
-  };
-
   /**
    * @brief Message structure for anonymous pipe connection handshake.
    * @param pipe_name Wide character pipe name for connection (max 40 chars).
@@ -505,29 +453,6 @@ namespace platf::dxgi {
      * @return Unique pointer to the created INamedPipe instance.
      */
     std::unique_ptr<INamedPipe> create_server(const std::string &pipe_name) override;
-
-    // Create the native server handle without wrapping it. This is used when a
-    // privileged parent preclaims a private endpoint and passes the handle to
-    // one explicitly selected child process.
-    winrt::file_handle create_server_handle(const std::string &pipe_name, bool inheritable = false);
-
-    // Permit peer identity checks without granting the server impersonation rights.
-    void set_client_identification_only();
-    void set_client_data_access_only();
-
-    // Require client connections to terminate at the named-pipe server process
-    // launched by the caller. A non-pipe handle or a different server PID is
-    // rejected before it can participate in IPC.
-    void set_expected_server_process_id(DWORD process_id);
-
-    // Refuse to create a server when another process already owns the name.
-    // This is intentionally opt-in because some callers use multiple instances.
-    void set_first_pipe_instance_only();
-
-    // Do not grant the interactive user access to a privileged parent-owned
-    // endpoint. An explicitly inherited server handle remains usable by the
-    // selected child without making the pipe namespace public to that user.
-    void set_system_only_server();
 
   private:
     /**
@@ -582,22 +507,7 @@ namespace platf::dxgi {
       const std::function<bool()> &cancelled,
       std::chrono::steady_clock::time_point operation_deadline
     ) const;
-
-    bool _client_data_access_only = false;
-    DWORD _client_security_flags = 0;
-    DWORD _expected_server_process_id = 0;
-    bool _first_pipe_instance_only = false;
-    bool _system_only_server = false;
   };
-
-  // Validate and duplicate a preclaimed named-pipe server handle. The caller
-  // retains the master handle so the pipe name never becomes unowned between
-  // reconnects; each returned wrapper owns only its duplicate.
-  std::unique_ptr<INamedPipe> accept_server_pipe_client(HANDLE server, DWORD expected_pid,
-    const std::function<bool()> &cancelled, std::chrono::steady_clock::time_point deadline);
-  bool authorize_server_pipe_client(HANDLE server, HANDLE child_process);
-  bool validate_server_pipe_handle(HANDLE handle);
-  std::unique_ptr<INamedPipe> duplicate_server_pipe(HANDLE master_handle);
 
   class AnonymousPipeFactory: public IAsyncPipeFactory {
   public:
@@ -642,9 +552,6 @@ namespace platf::dxgi {
       std::chrono::steady_clock::time_point operation_deadline
     );
 
-    void set_expected_server_process_id(DWORD process_id);
-    void set_first_pipe_instance_only();
-
   private:
     std::unique_ptr<INamedPipe> handshake_server(std::unique_ptr<INamedPipe> pipe);
     std::unique_ptr<INamedPipe> handshake_client(
@@ -676,31 +583,4 @@ namespace platf::dxgi {
     NamedPipeFactory _pipe_factory;
   };
 
-  class SelfHealingPipe: public INamedPipe {
-  public:
-    using Creator = std::function<std::unique_ptr<INamedPipe>()>;
-
-    explicit SelfHealingPipe(Creator creator);
-
-    ~SelfHealingPipe() override = default;
-
-    bool send(std::span<const uint8_t> bytes, int timeout_ms) override;
-    PipeResult receive(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) override;
-    PipeResult receive_latest(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) override;
-    void wait_for_client_connection(int milliseconds) override;
-    void disconnect() override;
-    bool is_connected() override;
-    std::optional<DWORD> peer_process_id() override;
-
-  private:
-    /// Return a stable transport snapshot without reconnecting. Connection
-    /// replacement is owned by the display-helper client so its outer pipe
-    /// identity remains the transaction/response-routing generation.
-    std::shared_ptr<INamedPipe> acquire_inner();
-    void create_inner_locked();
-
-    Creator _creator;
-    std::mutex _inner_mutex;
-    std::shared_ptr<INamedPipe> _inner;
-  };
 }  // namespace platf::dxgi

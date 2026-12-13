@@ -47,7 +47,6 @@
   #include <shobjidl.h>
 
   #include "src/display_helper_integration.h"
-  #include "src/platform/windows/display_helper_borrow_native.h"
   #include "src/platform/windows/display_helper_coordinator.h"
   #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
@@ -434,20 +433,15 @@ int main(int argc, char *argv[]) {
 
 #ifdef _WIN32
   platf::frame_limiter_nvcp::restore_pending_overrides();
-  rust_vdisplay_init(
-    [](int mode, rust_cancel_t cancel) -> void * {
-      using display_helper::borrow::native_mutation_scope_t;
-      std::function<bool()> cancelled;
-      if (cancel.cancelled) cancelled = [cancel] { return cancel.cancelled(cancel.context); };
-      auto scope = mode == 1 ? native_mutation_scope_t::enter(true, cancelled) :
-                   mode == 2 ? native_mutation_scope_t::enter(false) :
-                               native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-      return scope ? new native_mutation_scope_t(std::move(scope)) : nullptr;
-    },
-    [](void *scope) {
-      delete static_cast<display_helper::borrow::native_mutation_scope_t *>(scope);
+  rust_display_helper_init([] {
+    if (!mail::man) return false;
+    try {
+      auto shutdown_event = mail::man->event<bool>(mail::shutdown);
+      return shutdown_event && shutdown_event->peek();
+    } catch (...) {
+      return false;
     }
-  );
+  });
   rust_sudovda_init({
     .set_driver_status = [](int status, int selection) {
       proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));

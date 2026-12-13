@@ -11,7 +11,7 @@ use display::types::{Point, SingleDisplayConfiguration};
 use log::{debug, error, info, warn};
 use serde_json::Value;
 
-use crate::borrow::{ACQUIRE_MESSAGE, Mailbox, RELEASE_MESSAGE};
+use crate::borrow::Mailbox;
 use crate::codec::{GoldenHealth, Storage, has_restore_payload, read_text};
 use crate::dispatcher::Dispatcher;
 use crate::fsm::{Ports, StateMachine};
@@ -22,21 +22,11 @@ use crate::pipe::{Event, Pipe, parse_endpoint};
 use crate::platform::{EventPump, Heartbeat, ScheduledTask, VirtualDisplayDriver, Workarounds};
 use crate::queue::MessageQueue;
 
-const APPLY: u8 = 1;
-const REVERT: u8 = 2;
-const RESET: u8 = 3;
-const EXPORT_GOLDEN: u8 = 4;
-const LOG_LEVEL: u8 = 5;
-const APPLY_RESULT: u8 = 6;
-const DISARM: u8 = 7;
-const SNAPSHOT_CURRENT: u8 = 8;
-const REFRESH_RATE: u8 = 10;
-const REFRESH_RATE_RESULT: u8 = 11;
-const RECOVERY_STATUS: u8 = 15;
-const PING: u8 = 0xfe;
-const STOP: u8 = 0xff;
-/// "SFR2", the correlated refresh rate request
-const REFRESH_RATE_V2_MAGIC: u32 = 0x3252_4653;
+use display::protocol::{
+    APPLY, APPLY_RESULT, BORROW_ACQUIRE, BORROW_RELEASE, DISARM, EXPORT_GOLDEN, LOG_LEVEL, PING,
+    RECOVERY_STATUS, REFRESH_RATE, REFRESH_RATE_RESULT, REFRESH_RATE_V2_MAGIC, RESET, REVERT,
+    SNAPSHOT_CURRENT, STOP,
+};
 
 fn parse_log_level(value: &str) -> Option<i32> {
     let value = value.to_ascii_lowercase();
@@ -434,7 +424,7 @@ fn handle_frame(shared: &Shared, epoch: u64, peer_pid: Option<u32>, frame: &[u8]
     let generation = shared.cancellation.get_generation();
     let queue = &shared.queue;
     match kind {
-        ACQUIRE_MESSAGE | RELEASE_MESSAGE => {
+        BORROW_ACQUIRE | BORROW_RELEASE => {
             shared.mailbox.post(kind, payload, epoch, peer_pid);
         }
         APPLY => {

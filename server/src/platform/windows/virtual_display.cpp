@@ -1,4 +1,3 @@
-#include "src/platform/windows/display_helper_borrow_native.h"
 #include "virtual_display.h"
 #include "virtual_display_refresh_policy.h"
 
@@ -214,34 +213,21 @@ namespace {
 }  // namespace
 
 namespace VDISPLAY {
-  std::optional<std::shared_ptr<void>> retain_borrow_native_resources() {
-    std::shared_ptr<void> sunshine;
-    if (const auto transport = rust_sunshine_retain_transport()) {
-      sunshine.reset(const_cast<void *>(transport), [](void *transport) { rust_sunshine_release_transport(transport); });
-    }
-    void *sudovda_handle = nullptr;
-    if (!rust_sudovda_duplicate_handle(&sudovda_handle)) return std::nullopt;
-    std::shared_ptr<void> sudovda;
-    if (sudovda_handle) sudovda.reset(sudovda_handle, [](void *handle) { CloseHandle(static_cast<HANDLE>(handle)); });
-    return std::static_pointer_cast<void>(std::make_shared<std::vector<std::shared_ptr<void>>>(
-      std::initializer_list<std::shared_ptr<void>> {sunshine, sudovda}));
-  }
-
   void closeVDisplayDevice() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return ;
     rust_sunshine_close();
     rust_sudovda_close();
   }
 
   DRIVER_STATUS openVDisplayDevice() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return DRIVER_STATUS::FAILED;
     return static_cast<DRIVER_STATUS>(use_sunshine_driver() ? rust_sunshine_open() : rust_sudovda_open());
   }
 
   bool ensure_driver_is_ready() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     return use_sunshine_driver() ? rust_sunshine_ensure_ready() : rust_sudovda_ensure_ready();
   }
@@ -252,7 +238,7 @@ namespace VDISPLAY {
   }
 
   void setWatchdogFeedingEnabled(bool enable) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return ;
     if (use_sunshine_driver()) {
       rust_sunshine_set_feeding(enable);
@@ -267,7 +253,7 @@ namespace VDISPLAY {
     const std::uint64_t dedicated_video_memory,
     const std::uint64_t shared_system_memory
   ) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     return (use_sunshine_driver() ? rust_sunshine_set_render_adapter : rust_sudovda_set_render_adapter)(
       &adapter_luid,
@@ -331,7 +317,7 @@ namespace VDISPLAY {
   }
 
   void ensureVirtualDisplayRegistryDefaults() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return ;
     if (!use_sunshine_driver()) rust_sudovda_set_registry_defaults();
   }
@@ -352,7 +338,7 @@ namespace VDISPLAY {
     bool preserve_peer_displays,
     bool requested_resolution_only
   ) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return {};
     if (!use_sunshine_driver()) {
       if (requested_resolution_only) return std::nullopt;
@@ -403,13 +389,13 @@ namespace VDISPLAY {
   }
 
   void applyHdrProfileToOutput(const char *s_client_name, const char *s_hdr_profile, const char *s_device_id) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return ;
     rust_vdisplay_apply_hdr_profile(use_sunshine_driver(), s_client_name, s_hdr_profile, s_device_id);
   }
 
   void restorePhysicalHdrProfiles() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return ;
     rust_vdisplay_restore_hdr_profiles();
   }
@@ -447,7 +433,7 @@ namespace VDISPLAY {
   }
 
   bool removeVirtualDisplay(const GUID &guid) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     return use_sunshine_driver() ? rust_sunshine_remove(&guid) : rust_sudovda_remove(&guid);
   }
@@ -465,7 +451,7 @@ namespace VDISPLAY {
   }
 
   bool removeAllVirtualDisplays() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     return use_sunshine_driver() ? rust_sunshine_remove_all() : rust_sudovda_remove_all();
   }

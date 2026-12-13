@@ -23,6 +23,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::PCWSTR;
 
 use display::api::to_wide;
+use display::protocol::MAX_FRAME;
 
 pub struct Endpoint {
     pub pipe_name: String,
@@ -223,7 +224,6 @@ impl Pipe {
         );
         running.store(true, Ordering::Release);
         *self.reader.lock().unwrap() = Some(std::thread::spawn(move || {
-            const MAX_FRAME: usize = 2 << 20;
             let mut received: Vec<u8> = Vec::new();
             let mut buffer = vec![0u8; 65536];
             while running.load(Ordering::Acquire) {

@@ -6,6 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use display::protocol::{
+    APPLY_RESULT, RECOVERY_STATUS_RESULT, REFRESH_RATE_RESULT, SNAPSHOT_RESULT, VERIFICATION_RESULT,
+};
 use log::{debug, info, warn};
 
 use crate::dispatcher::Dispatcher;
@@ -17,11 +20,6 @@ use crate::queue::MessageQueue;
 const RECOVERY_FEEDBACK_QUIET_PERIOD: Duration = Duration::from_millis(1000);
 const MAX_VIRTUAL_IDENTITY_DISCOVERIES: usize = 2;
 const MAX_VIRTUAL_IDENTITY_REPAIRS: usize = 2;
-const APPLY_RESULT_MESSAGE: u8 = 6;
-const VERIFICATION_RESULT_MESSAGE: u8 = 9;
-const REFRESH_RATE_RESULT_MESSAGE: u8 = 11;
-const SNAPSHOT_RESULT_MESSAGE: u8 = 12;
-const RECOVERY_STATUS_RESULT_MESSAGE: u8 = 16;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum State {
@@ -492,7 +490,7 @@ impl StateMachine {
     fn send_apply_result_to(&self, status: ApplyStatus, epoch: u64, request_id: u64) {
         let mut payload = vec![u8::from(status == ApplyStatus::Ok)];
         append_u64(&mut payload, request_id);
-        (self.ports.reply)(epoch, APPLY_RESULT_MESSAGE, payload);
+        (self.ports.reply)(epoch, APPLY_RESULT, payload);
     }
 
     fn send_apply_result(&mut self, status: ApplyStatus) {
@@ -514,11 +512,7 @@ impl StateMachine {
         self.verification_result_sent = true;
         let mut payload = vec![u8::from(success)];
         append_u64(&mut payload, self.current_request.request_id);
-        (self.ports.reply)(
-            self.current_connection_epoch,
-            VERIFICATION_RESULT_MESSAGE,
-            payload,
-        );
+        (self.ports.reply)(self.current_connection_epoch, VERIFICATION_RESULT, payload);
     }
 
     /// Only the correlated snapshot command gets a reply
@@ -528,7 +522,7 @@ impl StateMachine {
         }
         let mut payload = vec![u8::from(success)];
         append_u64(&mut payload, request_id);
-        (self.ports.reply)(epoch, SNAPSHOT_RESULT_MESSAGE, payload);
+        (self.ports.reply)(epoch, SNAPSHOT_RESULT, payload);
     }
 
     fn send_refresh_rate_result(&self, success: bool, epoch: u64, request_id: u64) {
@@ -536,7 +530,7 @@ impl StateMachine {
         if request_id != 0 {
             append_u64(&mut payload, request_id);
         }
-        (self.ports.reply)(epoch, REFRESH_RATE_RESULT_MESSAGE, payload);
+        (self.ports.reply)(epoch, REFRESH_RATE_RESULT, payload);
     }
 
     fn enter_steady_state(&mut self) {
@@ -1238,7 +1232,7 @@ impl StateMachine {
         payload.push(status as u8);
         append_u64(&mut payload, event);
         payload.push(u8::from(parked));
-        (self.ports.reply)(epoch, RECOVERY_STATUS_RESULT_MESSAGE, payload);
+        (self.ports.reply)(epoch, RECOVERY_STATUS_RESULT, payload);
     }
 }
 
@@ -1844,7 +1838,7 @@ impl StateMachine {
             self.send_apply_result_to(status, epoch, request_id);
             let mut payload = vec![u8::from(status == ApplyStatus::Ok)];
             append_u64(&mut payload, request_id);
-            (self.ports.reply)(epoch, VERIFICATION_RESULT_MESSAGE, payload);
+            (self.ports.reply)(epoch, VERIFICATION_RESULT, payload);
             self.drain_deferred_commands();
             return;
         }

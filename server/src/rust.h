@@ -4,8 +4,11 @@
  */
 #pragma once
 
+#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -629,9 +632,68 @@ extern "C" {
     bool (*cancelled)(const void *context);
   };
 
-  // enter: the display mutation scope shared with the display helper, null when it's closed;
-  // mode 0 waits only inside the helper's process, 1 waits until cancelled, 2 never waits
-  void rust_vdisplay_init(void *(*enter_mutation)(int mode, rust_cancel_t cancel), void (*leave_mutation)(void *scope));
+  // The display mutation scope, closed while the display helper is borrowed; null when closed
+  void *rust_display_mutation_enter(bool wait, rust_cancel_t cancel);
+  void rust_display_mutation_leave(void *scope);
+
+  // Deadlines are the nanoseconds left, negative for none
+  void rust_display_helper_init(bool (*shutdown_requested)());
+  // Binds connections to the helper process; 0 refuses them
+  void rust_display_helper_set_process_id(std::uint32_t pid);
+  // Preclaims the private endpoint, which only SYSTEM may open until authorized; unbinds the helper
+  bool rust_display_helper_create_endpoint(const char *name);
+  void rust_display_helper_clear_endpoint();
+  // Lets the child process' user connect to the endpoint
+  bool rust_display_helper_authorize(void *process);
+  bool rust_display_helper_reset_connection(rust_cancel_t cancel, std::int64_t deadline_ns);
+  bool rust_display_helper_ping();
+  bool rust_display_helper_ping_cancellable(int timeout_ms, rust_cancel_t cancel, std::int64_t deadline_ns);
+  // Only over an already connected pipe
+  bool rust_display_helper_ping_fast(int timeout_ms, std::int64_t deadline_ns);
+  bool rust_display_helper_send_log_level(int min_log_level);
+  // Only over an already connected pipe
+  bool rust_display_helper_disarm_fast(int timeout_ms, std::int64_t deadline_ns);
+
+  struct rust_display_helper_apply_t {
+    std::uint64_t request_id;
+    std::uint64_t wait_generation;
+    std::uint64_t connection_generation;
+  };
+
+  // True once the helper acknowledged success; shutdown_class callers use the short IPC caps
+  bool rust_display_helper_apply(const char *json, rust_cancel_t cancel, int timeout_ms, bool shutdown_class, rust_display_helper_apply_t *sent);
+  // -1 unknown, 0 failed, 1 verified
+  int rust_display_helper_wait_for_verification(int timeout_ms, rust_cancel_t cancel, std::uint64_t request_id, std::uint64_t wait_generation, std::uint64_t connection_generation);
+  // Reactivates the verified session's exact target
+  bool rust_display_helper_reactivate(const char *device_id, rust_cancel_t cancel, int timeout_ms);
+  // Changes only one display's refresh rate
+  bool rust_display_helper_set_refresh_rate(const char *device_id, std::uint32_t numerator, std::uint32_t denominator);
+  bool rust_display_helper_revert(const char *json, std::uint64_t *connection_generation);
+  bool rust_display_helper_revert_within(const char *json, std::int64_t deadline_ns, rust_cancel_t cancel);
+
+  struct rust_display_helper_recovery_t {
+    std::uint64_t ticket;
+    std::uint64_t connection_generation;
+    // 0 unknown, 1 active, 2 failed, 3 restored
+    std::uint8_t status;
+    std::uint64_t event_revision;
+    bool parked;
+  };
+
+  // From the connected helper only; park confirms a failed ticket is parked
+  bool rust_display_helper_query_recovery(std::uint64_t ticket, std::uint64_t connection_generation, bool park, std::int64_t timeout_ms, bool receive_only, rust_display_helper_recovery_t *status);
+  bool rust_display_helper_export_golden(const char *json);
+  bool rust_display_helper_reset();
+  bool rust_display_helper_snapshot(const char *json);
+  bool rust_display_helper_snapshot_and_wait(const char *json, int timeout_ms);
+  // Dispatch-only before the first acknowledged APPLY
+  bool rust_display_helper_snapshot_within(const char *json, std::int64_t deadline_ns, rust_cancel_t cancel);
+  bool rust_display_helper_has_acknowledged_apply();
+
+  // Borrows the display helper, or reuses the live borrow, and runs observe under it; null unless
+  // observe succeeded. fence_unknown closes the target leases for good.
+  const void *rust_display_borrow_observe(void *context, bool (*observe)(void *context), void (*fence_unknown)());
+  void rust_display_borrow_release(const void *hold);
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
   bool rust_vdisplay_is_monitor_path(const wchar_t *path);
   // The primary display's Windows scale (our virtual displays skipped, else the last physical one seen); 0 if unknown
@@ -997,6 +1059,31 @@ extern "C" {
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {
   static_cast<std::string *>(context)->assign(reinterpret_cast<const char *>(data), length);
 }
+
+#ifdef _WIN32
+inline rust_cancel_t rust_cancel_of(const std::function<bool()> &cancelled) {
+  return {&cancelled, cancelled ? +[](const void *context) {
+    return (*static_cast<const std::function<bool()> *>(context))();
+  } : nullptr};
+}
+
+inline std::int64_t rust_deadline_of(std::chrono::steady_clock::time_point deadline) {
+  if (deadline == std::chrono::steady_clock::time_point::max()) return -1;
+  return std::max<std::int64_t>(0, std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - std::chrono::steady_clock::now()).count());
+}
+
+struct rust_display_mutation_deleter_t {
+  void operator()(void *scope) const {
+    rust_display_mutation_leave(scope);
+  }
+};
+
+using rust_display_mutation_t = std::unique_ptr<void, rust_display_mutation_deleter_t>;
+
+inline rust_display_mutation_t rust_enter_display_mutation(bool wait = false, const std::function<bool()> &cancelled = {}) {
+  return rust_display_mutation_t(rust_display_mutation_enter(wait, rust_cancel_of(cancelled)));
+}
+#endif
 
 struct rust_service_deleter_t {
   void operator()(void *service) const {

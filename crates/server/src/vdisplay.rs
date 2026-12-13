@@ -1,7 +1,6 @@
 //! Windows scale and color profiles of displays, found by monitor device path
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -41,46 +40,24 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::core::{BOOL, GUID, HRESULT, PCWSTR, PWSTR, s, w};
 
-use crate::vdriver::{Cancel, DevInfo, Stop, get_instance_id, to_string};
+use display::protocol::{GATE, GateScope};
+
+use crate::vdriver::{DevInfo, Stop, get_instance_id, to_string};
 
 const SCALE_PERCENTAGES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
-/// Enters the display mutation scope shared with the display helper; null when it's closed.
-/// Mode 0 waits only inside the helper's process, 1 waits until cancelled, 2 never waits
-pub type EnterMutation = unsafe extern "C" fn(mode: i32, cancel: Cancel) -> *mut c_void;
-pub type LeaveMutation = unsafe extern "C" fn(scope: *mut c_void);
-
-static MUTATION: OnceLock<(EnterMutation, LeaveMutation)> = OnceLock::new();
-
-pub fn init(enter: EnterMutation, leave: LeaveMutation) {
-    let _ = MUTATION.set((enter, leave));
+/// The display mutation scope, closed while the display helper is borrowed
+pub fn enter_mutation() -> Option<GateScope> {
+    GATE.enter(false, &|| false)
 }
 
-pub struct MutationScope(*mut c_void);
-
-impl Drop for MutationScope {
-    fn drop(&mut self) {
-        unsafe { (MUTATION.get().expect("vdisplay::init wasn't called").1)(self.0) };
-    }
+pub fn try_mutation() -> Option<GateScope> {
+    enter_mutation()
 }
 
-fn enter(mode: i32, cancel: Cancel) -> Option<MutationScope> {
-    let scope = unsafe { (MUTATION.get().expect("vdisplay::init wasn't called").0)(mode, cancel) };
-    (!scope.is_null()).then_some(MutationScope(scope))
-}
-
-pub fn enter_mutation() -> Option<MutationScope> {
-    enter(0, Cancel::of(&Stop::default()))
-}
-
-/// Fails when the display helper holds the scope
-pub fn try_mutation() -> Option<MutationScope> {
-    enter(2, Cancel::of(&Stop::default()))
-}
-
-/// Waits for the scope even while the display helper holds it
-pub fn wait_mutation(stop: &Stop) -> Option<MutationScope> {
-    enter(1, Cancel::of(stop))
+/// Waits for the scope to open
+pub fn wait_mutation(stop: &Stop) -> Option<GateScope> {
+    GATE.enter(true, &|| stop.is_stopped())
 }
 
 #[repr(C)]

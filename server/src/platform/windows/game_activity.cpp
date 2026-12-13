@@ -6,7 +6,7 @@
 
 #include "fullscreen_detector.h"
 #include "src/logging.h"
-#include "src/platform/windows/ipc/display_settings_client.h"
+#include "src/rust.h"
 
 #include <algorithm>
 #include <array>
@@ -463,7 +463,7 @@ namespace platf::game_activity {
           }
           const bool applied = options.apply_activity_state ?
                                  options.apply_activity_state(candidate_high) :
-                                 display_helper_client::send_refresh_rate(options.device_id, numerator, denominator);
+                                 rust_display_helper_set_refresh_rate(options.device_id.c_str(), numerator, denominator);
           if (changes_display_mode) {
             finish_mode_change();
           }

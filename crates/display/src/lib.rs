@@ -4,5 +4,6 @@
 
 pub mod api;
 pub mod device;
+pub mod protocol;
 pub mod settings;
 pub mod types;

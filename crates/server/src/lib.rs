@@ -16,9 +16,13 @@ mod apps_api;
 mod artwork;
 mod audio;
 mod auth;
+#[cfg(windows)]
+mod borrow;
 mod clients;
 mod config;
 mod desk;
+#[cfg(windows)]
+mod dhclient;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
@@ -1199,12 +1203,6 @@ fn to_wide<'a>(s: *const u16) -> &'a [u16] {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_vdisplay_init(enter: vdisplay::EnterMutation, leave: vdisplay::LeaveMutation) {
-    vdisplay::init(enter, leave);
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_vdisplay_is_monitor_path(path: *const u16) -> bool {
     vdisplay::is_virtual_display_monitor_path(to_wide(path))
 }
@@ -2033,4 +2031,268 @@ unsafe extern "C" fn rust_webui_get_relay_token(
     webui::get_relay_token(&to_str(client_uuid), &to_str(client_name))
         .map(|token| unsafe { write(context, token.as_ptr(), token.len()) })
         .is_some()
+}
+
+/// Remaining nanoseconds, negative for none
+#[cfg(windows)]
+fn to_deadline(remaining_ns: i64) -> dhclient::Deadline {
+    u64::try_from(remaining_ns)
+        .ok()
+        .map(|ns| std::time::Instant::now() + Duration::from_nanos(ns))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_init(shutdown_requested: extern "C" fn() -> bool) {
+    dhclient::init(shutdown_requested);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_set_process_id(pid: u32) {
+    dhclient::set_expected_process_id(pid);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_create_endpoint(name: *const c_char) -> bool {
+    dhclient::create_endpoint(&to_str(name))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_clear_endpoint() {
+    dhclient::clear_endpoint();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_authorize(process: *mut c_void) -> bool {
+    dhclient::authorize_client(windows::Win32::Foundation::HANDLE(process))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_reset_connection(
+    cancel: vdriver::Cancel,
+    deadline_ns: i64,
+) -> bool {
+    dhclient::reset_connection_cancellable(&|| cancel.is_cancelled(), to_deadline(deadline_ns))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_ping() -> bool {
+    dhclient::send_ping()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_ping_cancellable(
+    timeout_ms: c_int,
+    cancel: vdriver::Cancel,
+    deadline_ns: i64,
+) -> bool {
+    dhclient::send_ping_cancellable(
+        timeout_ms,
+        &|| cancel.is_cancelled(),
+        to_deadline(deadline_ns),
+    )
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_ping_fast(timeout_ms: c_int, deadline_ns: i64) -> bool {
+    dhclient::send_ping_fast(timeout_ms, to_deadline(deadline_ns))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_send_log_level(level: c_int) -> bool {
+    dhclient::send_log_level(level)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_disarm_fast(timeout_ms: c_int, deadline_ns: i64) -> bool {
+    dhclient::send_disarm_fast(timeout_ms, to_deadline(deadline_ns))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_apply(
+    json: *const c_char,
+    cancel: vdriver::Cancel,
+    timeout_ms: c_int,
+    shutdown_class: bool,
+    sent: *mut dhclient::SentApply,
+) -> bool {
+    let result = dhclient::send_apply(
+        &to_str(json),
+        &|| cancel.is_cancelled(),
+        timeout_ms,
+        shutdown_class,
+    );
+    unsafe { *sent = result.unwrap_or_default() };
+    unsafe { (*sent).request_id != 0 }
+}
+
+/// -1 unknown, 0 failed, 1 verified
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_wait_for_verification(
+    timeout_ms: c_int,
+    cancel: vdriver::Cancel,
+    request_id: u64,
+    wait_generation: u64,
+    connection_generation: u64,
+) -> c_int {
+    dhclient::wait_for_verification(
+        timeout_ms,
+        &|| cancel.is_cancelled(),
+        request_id,
+        wait_generation,
+        connection_generation,
+    )
+    .map_or(-1, c_int::from)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_reactivate(
+    device_id: *const c_char,
+    cancel: vdriver::Cancel,
+    timeout_ms: c_int,
+) -> bool {
+    dhclient::send_owned_reactivation(&to_str(device_id), &|| cancel.is_cancelled(), timeout_ms)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_set_refresh_rate(
+    device_id: *const c_char,
+    numerator: u32,
+    denominator: u32,
+) -> bool {
+    dhclient::send_refresh_rate(&to_str(device_id), numerator, denominator)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_revert(
+    json: *const c_char,
+    connection_generation: *mut u64,
+) -> bool {
+    let sent = dhclient::send_revert(&to_str(json));
+    if !connection_generation.is_null() {
+        unsafe { *connection_generation = sent.unwrap_or(0) };
+    }
+    sent.is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_revert_within(
+    json: *const c_char,
+    deadline_ns: i64,
+    cancel: vdriver::Cancel,
+) -> bool {
+    let deadline = to_deadline(deadline_ns.max(0)).unwrap();
+    dhclient::send_revert_within(&to_str(json), deadline, &|| cancel.is_cancelled())
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_query_recovery(
+    ticket: u64,
+    connection_generation: u64,
+    park: bool,
+    timeout_ms: i64,
+    receive_only: bool,
+    status: *mut dhclient::RecoveryStatus,
+) -> bool {
+    let timeout = Duration::from_millis(u64::try_from(timeout_ms).unwrap_or(0));
+    let result =
+        dhclient::query_recovery_status(ticket, connection_generation, park, timeout, receive_only);
+    let found = result.is_some();
+    unsafe { *status = result.unwrap_or_default() };
+    found
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_export_golden(json: *const c_char) -> bool {
+    dhclient::send_export_golden(&to_str(json))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_reset() -> bool {
+    dhclient::send_reset()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_snapshot(json: *const c_char) -> bool {
+    dhclient::send_snapshot_current(&to_str(json))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_snapshot_and_wait(
+    json: *const c_char,
+    timeout_ms: c_int,
+) -> bool {
+    dhclient::send_snapshot_current_and_wait(&to_str(json), timeout_ms)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_helper_snapshot_within(
+    json: *const c_char,
+    deadline_ns: i64,
+    cancel: vdriver::Cancel,
+) -> bool {
+    let deadline = to_deadline(deadline_ns.max(0)).unwrap();
+    dhclient::send_snapshot_current_within(&to_str(json), deadline, &|| cancel.is_cancelled())
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_helper_has_acknowledged_apply() -> bool {
+    dhclient::has_acknowledged_apply()
+}
+
+/// Null when the display mutation scope is closed
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_mutation_enter(wait: bool, cancel: vdriver::Cancel) -> *mut c_void {
+    display::protocol::GATE
+        .enter(wait, &|| cancel.is_cancelled())
+        .map_or(ptr::null_mut(), |scope| {
+            Box::into_raw(Box::new(scope)).cast()
+        })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_mutation_leave(scope: *mut c_void) {
+    drop(unsafe { Box::from_raw(scope.cast::<display::protocol::GateScope>()) });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_borrow_observe(
+    context: *mut c_void,
+    observe: unsafe extern "C" fn(context: *mut c_void) -> bool,
+    fence_unknown: extern "C" fn(),
+) -> *const c_void {
+    borrow::observe(&mut || unsafe { observe(context) }, fence_unknown)
+        .map_or(ptr::null(), |hold| Arc::into_raw(hold).cast())
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_borrow_release(hold: *const c_void) {
+    drop(unsafe { Arc::from_raw(hold.cast::<borrow::Hold>()) });
 }

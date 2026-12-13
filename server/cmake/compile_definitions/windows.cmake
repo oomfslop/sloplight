@@ -203,8 +203,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/misc_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/display_settings_client.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/display_settings_client.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_coordinator.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_coordinator.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_request_helpers.h"

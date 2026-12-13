@@ -91,6 +91,11 @@ pub struct Cancel {
 }
 
 impl Cancel {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled
+            .is_some_and(|cancelled| unsafe { cancelled(self.context) })
+    }
+
     pub fn of(stop: &Stop) -> Self {
         unsafe extern "C" fn cancelled(context: *const c_void) -> bool {
             unsafe { &*context.cast::<Stop>() }.is_stopped()

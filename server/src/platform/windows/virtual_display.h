@@ -19,10 +19,6 @@
 #include <windows.h>
 
 namespace VDISPLAY {
-  // Snapshot/duplicate already-open control resources after host writers have
-  // drained. Never opens a device, creates a target or changes its lease.
-  std::optional<std::shared_ptr<void>> retain_borrow_native_resources();
-
   struct FramePushTarget {
     std::uint64_t lease_id {};
     std::uint64_t display_id {};

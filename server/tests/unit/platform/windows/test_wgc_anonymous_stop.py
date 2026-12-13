@@ -21,7 +21,7 @@ def read(relative):
 
 source = read('src/platform/windows/ipc/pipes.cpp')
 header = read('src/platform/windows/ipc/pipes.h')
-interface = header[header.index('  class INamedPipe {'):header.index('  class FramedPipe:')]
+interface = header[header.index('  class INamedPipe {'):header.index('  class AsyncNamedPipe {')]
 message = re.search(r'  struct AnonConnectMsg \{[\s\S]*?^  };', header, re.M).group()
 helpers = source[source.index('    constexpr uint32_t kMaxHandshakeFrameLen'):source.index('  std::unique_ptr<INamedPipe> AnonymousPipeFactory::create_server')]
 factory = source[source.index('  std::unique_ptr<INamedPipe> AnonymousPipeFactory::create_server'):source.index('  std::unique_ptr<INamedPipe> AnonymousPipeFactory::create_client')]

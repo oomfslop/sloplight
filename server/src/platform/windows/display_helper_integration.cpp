@@ -1,4 +1,3 @@
-#include "src/platform/windows/display_helper_borrow_native.h"
 /**
  * @file src/platform/windows/display_helper_integration.cpp
  */
@@ -46,7 +45,7 @@
   #include "src/platform/windows/display_helper_request_helpers.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/impersonating_display_device.h"
-  #include "src/platform/windows/ipc/display_settings_client.h"
+  #include "src/rust.h"
   #include "src/platform/windows/ipc/misc_utils.h"
   #include "src/platform/windows/ipc/pipes.h"
   #include "src/platform/windows/ipc/process_handler.h"
@@ -82,8 +81,8 @@ namespace {
   }
 
   void terminate_helper_process() {
-    platf::display_helper_client::set_expected_helper_process_id(0);
-    platf::display_helper_client::set_private_control_pipe_name({});
+    rust_display_helper_set_process_id(0);
+    rust_display_helper_clear_endpoint();
     helper_proc().terminate();
   }
 
@@ -530,7 +529,7 @@ namespace {
     const display_helper_integration::DisplayTopologyDefinition &topology,
     const char *label
   ) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     if (topology.topology.empty() && topology.monitor_positions.empty()) {
       return true;
@@ -590,7 +589,7 @@ namespace {
   display_device::SettingsManagerInterface::ApplyResult apply_in_process(
     const display_helper_integration::DisplayApplyRequest &request
   ) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return display_device::SettingsManagerInterface::ApplyResult::DevicePrepFailed;
     if (!request.configuration) {
       BOOST_LOG(error) << "Display helper (in-process): no configuration provided for APPLY request.";
@@ -720,9 +719,7 @@ namespace {
 
     if (cancellation_requested(cancellation_predicate) ||
         operation_deadline_expired(deadline) ||
-        !platf::display_helper_client::reset_connection_cancellable(
-          cancellation_predicate,
-          deadline)) {
+        !rust_display_helper_reset_connection(rust_cancel_of(cancellation_predicate), rust_deadline_of(deadline))) {
       return false;
     }
     while (std::chrono::steady_clock::now() < deadline) {
@@ -730,11 +727,8 @@ namespace {
         return false;
       }
       const bool ping_ok = cancellation_predicate ?
-                             platf::display_helper_client::send_ping_cancellable(
-                               shutdown_class_caller ? kShutdownHelperPingTimeoutMs : kHelperPingTimeoutMs,
-                               cancellation_predicate,
-                               deadline) :
-                             platf::display_helper_client::send_ping();
+                             rust_display_helper_ping_cancellable(shutdown_class_caller ? kShutdownHelperPingTimeoutMs : kHelperPingTimeoutMs, rust_cancel_of(cancellation_predicate), rust_deadline_of(deadline)) :
+                             rust_display_helper_ping();
       if (ping_ok) {
         if (attempts > 0) {
           BOOST_LOG(debug) << "Display helper IPC became reachable after " << attempts << " retries.";
@@ -746,9 +740,7 @@ namespace {
             kHelperIpcReadyPoll,
             cancellation_predicate,
             deadline) ||
-          !platf::display_helper_client::reset_connection_cancellable(
-            cancellation_predicate,
-            deadline)) {
+          !rust_display_helper_reset_connection(rust_cancel_of(cancellation_predicate), rust_deadline_of(deadline))) {
         return false;
       }
     }
@@ -996,7 +988,7 @@ namespace {
   }
 
   static bool restore_physical_settings_snapshot(const physical_settings_snapshot_t &snapshot) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     try {
       auto api = std::make_shared<display_device::WinApiLayer>();
@@ -1486,10 +1478,7 @@ namespace {
              operation_deadline_expired(operation_deadline);
     };
     auto disarm_deadline = operation_deadline;
-    bool ok = platf::display_helper_client::send_disarm_restore_fast(
-      static_cast<int>(kDisarmRestoreBudget.count()),
-      operation_deadline
-    );
+    bool ok = rust_display_helper_disarm_fast(static_cast<int>(kDisarmRestoreBudget.count()), rust_deadline_of(operation_deadline));
     if (!ok && reconnect_for_stream_start && restore_expected && !operation_cancelled()) {
       BOOST_LOG(info) << "Display helper: reconnecting restore IPC before virtual display startup.";
       const auto reconnect_deadline = std::min(
@@ -1497,11 +1486,8 @@ namespace {
         std::chrono::steady_clock::now() + kStreamStartDisarmReconnectBudget
       );
       disarm_deadline = reconnect_deadline;
-      if (platf::display_helper_client::reset_connection_cancellable(operation_cancelled, reconnect_deadline) && platf::display_helper_client::send_ping_cancellable(static_cast<int>(kStreamStartDisarmReconnectBudget.count()), operation_cancelled, reconnect_deadline) && !operation_cancelled() && !operation_deadline_expired(reconnect_deadline)) {
-        ok = platf::display_helper_client::send_disarm_restore_fast(
-          static_cast<int>(kDisarmRestoreBudget.count()),
-          reconnect_deadline
-        );
+      if (rust_display_helper_reset_connection(rust_cancel_of(operation_cancelled), rust_deadline_of(reconnect_deadline)) && rust_display_helper_ping_cancellable(static_cast<int>(kStreamStartDisarmReconnectBudget.count()), rust_cancel_of(operation_cancelled), rust_deadline_of(reconnect_deadline)) && !operation_cancelled() && !operation_deadline_expired(reconnect_deadline)) {
+        ok = rust_display_helper_disarm_fast(static_cast<int>(kDisarmRestoreBudget.count()), rust_deadline_of(reconnect_deadline));
       }
     }
 
@@ -1580,7 +1566,7 @@ namespace {
       DWORD wait = WaitForSingleObject(h, 0);
       if (wait == WAIT_TIMEOUT) {
         DWORD pid = GetProcessId(h);
-        platf::display_helper_client::set_expected_helper_process_id(pid);
+        rust_display_helper_set_process_id(pid);
         BOOST_LOG(debug) << "Display helper already running (pid=" << pid << ")";
         if (!force_restart) {
           // Check IPC liveness with a lightweight ping; if responsive, reuse existing helper
@@ -1591,11 +1577,8 @@ namespace {
               return false;
             }
             ping_ok = cancellation_predicate ?
-                        platf::display_helper_client::send_ping_cancellable(
-                          shutdown_class_caller ? kShutdownHelperPingTimeoutMs : kHelperPingTimeoutMs,
-                          cancellation_predicate,
-                          operation_deadline) :
-                        platf::display_helper_client::send_ping();
+                        rust_display_helper_ping_cancellable(shutdown_class_caller ? kShutdownHelperPingTimeoutMs : kHelperPingTimeoutMs, rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline)) :
+                        rust_display_helper_ping();
             if (!ping_ok &&
                 !sleep_with_cancellation(
                   std::chrono::milliseconds(200),
@@ -1607,9 +1590,7 @@ namespace {
           if (ping_ok) {
             return true;
           }
-          if (!platf::display_helper_client::reset_connection_cancellable(
-                cancellation_predicate,
-                operation_deadline)) {
+          if (!rust_display_helper_reset_connection(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline))) {
             return false;
           }
           BOOST_LOG(warning) << "Display helper process ping failed; keeping existing instance and deferring restart.";
@@ -1617,24 +1598,18 @@ namespace {
           return false;
         }
 
-        if (platf::display_helper_client::send_ping_fast(
-              100,
-              operation_deadline)) {
+        if (rust_display_helper_ping_fast(100, rust_deadline_of(operation_deadline))) {
           BOOST_LOG(debug) << "Display helper hard restart skipped because existing helper accepted a fast ping.";
           return true;
         }
-        if (!platf::display_helper_client::reset_connection_cancellable(
-              cancellation_predicate,
-              operation_deadline)) {
+        if (!rust_display_helper_reset_connection(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline))) {
           return false;
         }
         BOOST_LOG(warning) << "Display helper hard restart requested because existing helper did not accept a fast ping.";
 
         BOOST_LOG(warning) << "Display helper: hard restart requested; terminating existing instance (pid=" << pid
                            << ") with no grace period.";
-        if (!platf::display_helper_client::reset_connection_cancellable(
-              cancellation_predicate,
-              operation_deadline)) {
+        if (!rust_display_helper_reset_connection(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline))) {
           return false;
         }
         terminate_helper_process();
@@ -1670,8 +1645,8 @@ namespace {
         }
       } else {
         // Process exited; fall through to restart
-        platf::display_helper_client::set_expected_helper_process_id(0);
-        platf::display_helper_client::set_private_control_pipe_name({});
+        rust_display_helper_set_process_id(0);
+        rust_display_helper_clear_endpoint();
         DWORD exit_code = 0;
         GetExitCodeProcess(h, &exit_code);
         BOOST_LOG(debug) << "Display helper process detected as exited (code=" << exit_code << "); preparing restart.";
@@ -1716,19 +1691,11 @@ namespace {
       return false;
     }
     const std::string private_pipe_name = "sunshine_display_helper_" + endpoint_guid.substr(1, 36);
-    platf::dxgi::NamedPipeFactory endpoint_factory;
-    endpoint_factory.set_first_pipe_instance_only();
-    if (platf::is_running_as_system()) {
-      endpoint_factory.set_system_only_server();
-    }
-    auto endpoint_master = endpoint_factory.create_server_handle(private_pipe_name, false);
-    if (!endpoint_master) {
-      platf::display_helper_client::set_private_control_pipe_name({});
+    if (!rust_display_helper_create_endpoint(private_pipe_name.c_str())) {
       BOOST_LOG(error) << "Failed to preclaim a private display-helper IPC endpoint.";
       note_helper_start_failure("private IPC endpoint creation failure");
       return false;
     }
-    platf::display_helper_client::set_private_control_pipe_name(private_pipe_name, endpoint_master.get());
 
     const bool allow_system_fallback = platf::is_running_as_system() && !user_session_ready();
     std::wstring helper_args = L"--log-level=" + std::to_wstring(std::clamp(config::sunshine.min_log_level, 0, 6));
@@ -1740,7 +1707,7 @@ namespace {
                      << " " << platf::to_utf8(helper_args);
     if (cancellation_requested(cancellation_predicate) ||
         operation_deadline_expired(operation_deadline)) {
-      platf::display_helper_client::set_private_control_pipe_name({});
+      rust_display_helper_clear_endpoint();
       return false;
     }
     bool started = helper_proc().start(helper.wstring(), helper_args, allow_system_fallback, true);
@@ -1752,22 +1719,22 @@ namespace {
               std::chrono::milliseconds(150),
               cancellation_predicate,
               operation_deadline)) {
-          platf::display_helper_client::set_private_control_pipe_name({});
+          rust_display_helper_clear_endpoint();
           return false;
         }
         started = helper_proc().start(helper.wstring(), helper_args, allow_system_fallback, true);
       }
     }
     if (!started) {
-      platf::display_helper_client::set_private_control_pipe_name({});
+      rust_display_helper_clear_endpoint();
       BOOST_LOG(error) << "Failed to start display helper: " << platf::to_utf8(helper.wstring());
       note_helper_start_failure("process launch failure");
       return false;
     }
     HANDLE h = helper_proc().get_process_handle();
     if (!h) {
-      platf::display_helper_client::set_expected_helper_process_id(0);
-      platf::display_helper_client::set_private_control_pipe_name({});
+      rust_display_helper_set_process_id(0);
+      rust_display_helper_clear_endpoint();
       helper_proc().terminate();
       BOOST_LOG(error) << "Display helper started but no process handle available";
       note_helper_start_failure("missing process handle");
@@ -1775,13 +1742,13 @@ namespace {
     }
 
     DWORD pid = GetProcessId(h);
-    if (!platf::dxgi::authorize_server_pipe_client(endpoint_master.get(), h)) {
+    if (!rust_display_helper_authorize(h)) {
       terminate_helper_process();
-      platf::display_helper_client::set_private_control_pipe_name({});
+      rust_display_helper_clear_endpoint();
       note_helper_start_failure("private IPC account authorization failure");
       return false;
     }
-    platf::display_helper_client::set_expected_helper_process_id(pid);
+    rust_display_helper_set_process_id(pid);
     BOOST_LOG(info) << "Display helper successfully started (pid=" << pid << ")";
 
     // Give the helper process time to connect to its authenticated host endpoint
@@ -1812,34 +1779,34 @@ namespace {
                 std::chrono::milliseconds(1000),
                 cancellation_predicate,
                 operation_deadline)) {
-            platf::display_helper_client::set_expected_helper_process_id(0);
-            platf::display_helper_client::set_private_control_pipe_name({});
+            rust_display_helper_set_process_id(0);
+            rust_display_helper_clear_endpoint();
             return false;
           }
 
           const bool retry_started = helper_proc().start(helper.wstring(), helper_args, allow_system_fallback, true);
           if (!retry_started) {
-            platf::display_helper_client::set_expected_helper_process_id(0);
-            platf::display_helper_client::set_private_control_pipe_name({});
+            rust_display_helper_set_process_id(0);
+            rust_display_helper_clear_endpoint();
             BOOST_LOG(error) << "Display helper retry start failed";
             note_helper_start_failure("singleton retry launch failure");
             return false;
           }
           h = helper_proc().get_process_handle();
           if (!h) {
-            platf::display_helper_client::set_expected_helper_process_id(0);
-            platf::display_helper_client::set_private_control_pipe_name({});
+            rust_display_helper_set_process_id(0);
+            rust_display_helper_clear_endpoint();
             helper_proc().terminate();
             note_helper_start_failure("singleton retry missing process handle");
             return false;
           }
           pid = GetProcessId(h);
-          if (!platf::dxgi::authorize_server_pipe_client(endpoint_master.get(), helper_proc().get_process_handle())) {
+          if (!rust_display_helper_authorize(helper_proc().get_process_handle())) {
             terminate_helper_process();
-            platf::display_helper_client::set_private_control_pipe_name({});
+            rust_display_helper_clear_endpoint();
             return false;
           }
-          platf::display_helper_client::set_expected_helper_process_id(pid);
+          rust_display_helper_set_process_id(pid);
           BOOST_LOG(info) << "Display helper retry succeeded (pid=" << pid << ")";
           if (!sleep_with_cancellation(
                 std::chrono::milliseconds(300),
@@ -1849,8 +1816,8 @@ namespace {
           }
           break;
         } else {
-          platf::display_helper_client::set_expected_helper_process_id(0);
-          platf::display_helper_client::set_private_control_pipe_name({});
+          rust_display_helper_set_process_id(0);
+          rust_display_helper_clear_endpoint();
           BOOST_LOG(error) << "Display helper exited unexpectedly with code " << exit_code;
           note_helper_start_failure("unexpected process exit");
           return false;
@@ -1876,7 +1843,7 @@ namespace {
       note_helper_start_failure("IPC readiness timeout");
     }
     if (ipc_ready && !cancellation_predicate) {
-      (void) platf::display_helper_client::send_log_level(std::clamp(config::sunshine.min_log_level, 0, 6));
+      (void) rust_display_helper_send_log_level(std::clamp(config::sunshine.min_log_level, 0, 6));
     }
     return ipc_ready;
   }
@@ -2057,7 +2024,7 @@ namespace {
       return false;
     }
     if (config::video.dd.config_revert_on_disconnect) {
-      platf::display_helper_client::reset_connection();
+      rust_display_helper_reset_connection({}, -1);
     }
     g_active_session_dd.reset();
     return true;
@@ -2174,7 +2141,7 @@ namespace {
     };
     auto reset_connection_noexcept = []() noexcept {
       try {
-        platf::display_helper_client::reset_connection();
+        rust_display_helper_reset_connection({}, -1);
       } catch (...) {
       }
     };
@@ -2183,7 +2150,7 @@ namespace {
       try {
         if (!dd_feature_enabled()) {
           if (helper_ready) {
-            platf::display_helper_client::reset_connection();
+            rust_display_helper_reset_connection({}, -1);
             helper_ready = false;
           }
           sleep_interruptible(kActiveInterval);
@@ -2196,7 +2163,7 @@ namespace {
             sleep_interruptible(kActiveInterval);
             continue;
           }
-          (void) platf::display_helper_client::send_ping();
+          (void) rust_display_helper_ping();
         }
 
         // This worker only needs a snapshot to select its polling interval.
@@ -2211,15 +2178,15 @@ namespace {
           break;
         }
 
-        if (!platf::display_helper_client::send_ping()) {
+        if (!rust_display_helper_ping()) {
           // Avoid logging ping failures to reduce log spam; proceed to reconnect
-          platf::display_helper_client::reset_connection();
+          rust_display_helper_reset_connection({}, -1);
           helper_ready = ensure_helper_started();
           if (!helper_ready) {
             continue;
           }
           // Do not re-apply automatically on reconnect; just confirm IPC is reachable.
-          helper_ready = platf::display_helper_client::send_ping();
+          helper_ready = rust_display_helper_ping();
         }
       } catch (const std::exception &e) {
         BOOST_LOG(error) << "Display helper watchdog failed: " << e.what();
@@ -2292,12 +2259,12 @@ namespace display_helper_integration {
         BOOST_LOG(info) << "Display helper: sending REVERT request (builder).";
         const bool ok =
           retry_policy == ApplyRetryPolicy::StreamStart ?
-            platf::display_helper_client::send_revert_within(
-              {},
-              startup_deadline,
-              startup_cancellation_predicate
+            rust_display_helper_revert_within(
+              "",
+              rust_deadline_of(startup_deadline),
+              rust_cancel_of(startup_cancellation_predicate)
             ) :
-            platf::display_helper_client::send_revert();
+            rust_display_helper_revert("", nullptr);
         BOOST_LOG(info) << "Display helper: REVERT dispatch result=" << (ok ? "true" : "false");
         clear_active_session();
         return ok;
@@ -2393,14 +2360,16 @@ namespace display_helper_integration {
           BOOST_LOG(warning) << "Display helper: APPLY budget expired before dispatch.";
           return false;
         }
-        const bool ok = platf::display_helper_client::send_apply_json(
-          *payload,
-          &helper_apply_request_id,
-          &client_wait_generation,
-          &connection_generation,
-          startup_cancellation_predicate,
+        rust_display_helper_apply_t sent {};
+        const bool ok = rust_display_helper_apply(
+          payload->c_str(),
+          rust_cancel_of(startup_cancellation_predicate),
           static_cast<int>(remaining_apply_budget.count()),
-          shutdown_class_caller);
+          shutdown_class_caller,
+          &sent);
+        helper_apply_request_id = sent.request_id;
+        client_wait_generation = sent.wait_generation;
+        connection_generation = sent.connection_generation;
         BOOST_LOG(info) << "Display helper: APPLY dispatch result=" << (ok ? "true" : "false");
         if (ok && startup_cancellation_predicate()) {
           BOOST_LOG(debug) << "Display helper: APPLY completion was cancelled before its session state was published.";
@@ -2515,15 +2484,17 @@ namespace display_helper_integration {
       effective_timeout = std::min(effective_timeout, remaining);
     }
     const int timeout_ms = static_cast<int>(effective_timeout.count());
-    const auto result = platf::display_helper_client::wait_for_verification_result(
+    const std::function<bool()> superseded = [generation = ticket.generation] {
+      return g_last_apply_generation.load(std::memory_order_acquire) != generation;
+    };
+    const auto verified = rust_display_helper_wait_for_verification(
       timeout_ms,
-      [generation = ticket.generation] {
-        return g_last_apply_generation.load(std::memory_order_acquire) != generation;
-      },
+      rust_cancel_of(superseded),
       ticket.helper_request_id,
       ticket.client_wait_generation,
       ticket.connection_generation
     );
+    const auto result = verified < 0 ? std::nullopt : std::optional<bool>(verified != 0);
     if (!result.has_value()) {
       if (g_last_apply_generation.load(std::memory_order_acquire) != ticket.generation) {
         BOOST_LOG(debug) << "Display helper: verification gate superseded by a newer APPLY.";
@@ -2559,9 +2530,9 @@ namespace display_helper_integration {
     if (remaining <= std::chrono::milliseconds::zero()) {
       return false;
     }
-    return platf::display_helper_client::send_owned_reactivation(
-      device_id,
-      std::move(cancelled),
+    return rust_display_helper_reactivate(
+      device_id.c_str(),
+      rust_cancel_of(cancelled),
       static_cast<int>(remaining.count())
     );
   }
@@ -2573,7 +2544,7 @@ namespace display_helper_integration {
     ApplyRetryPolicy retry_policy,
     std::chrono::steady_clock::time_point startup_deadline,
     const bool shutdown_class_caller) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     const auto verification_timeout =
       retry_policy == ApplyRetryPolicy::StreamStart ?
@@ -2641,7 +2612,7 @@ namespace display_helper_integration {
     RecoveryTicket *recovery_ticket,
     const RevertOwnershipPolicy ownership_policy,
     const FinalRestoreDisplayPolicy display_policy) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     if (recovery_ticket) *recovery_ticket = {};
     const bool managed_cleanup_allowed = remote_display_topology::instance().generic_virtual_display_cleanup_allowed();
@@ -2686,8 +2657,8 @@ namespace display_helper_integration {
     // in status queries. A successful pipe write remains dispatch-only.
     const auto ticket_id = g_restore_generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     std::uint64_t connection_generation = 0;
-    const bool ok = platf::display_helper_client::send_revert(
-      build_revert_payload(prefer_golden_if_current_missing, ticket_id),
+    const bool ok = rust_display_helper_revert(
+      build_revert_payload(prefer_golden_if_current_missing, ticket_id).c_str(),
       &connection_generation);
     BOOST_LOG(info) << "Display helper: REVERT dispatch result=" << (ok ? "true" : "false");
     if (ok) {
@@ -2722,26 +2693,15 @@ namespace display_helper_integration {
         g_restore_generation.load(std::memory_order_acquire) != ticket.id) {
       return std::nullopt;
     }
-    const auto result = platf::display_helper_client::query_recovery_status(
-      ticket.id,
-      ticket.connection_generation,
-      park,
-      timeout,
-      receive_only);
-    if (!result || result->ticket != ticket.id ||
-        result->connection_generation != ticket.connection_generation ||
+    rust_display_helper_recovery_t result {};
+    if (!rust_display_helper_query_recovery(ticket.id, ticket.connection_generation, park, timeout.count(), receive_only, &result) ||
+        result.ticket != ticket.id ||
+        result.connection_generation != ticket.connection_generation ||
         !g_restore_expected.load(std::memory_order_acquire) ||
         g_restore_generation.load(std::memory_order_acquire) != ticket.id) {
       return std::nullopt;
     }
-    RecoveryStatus status = RecoveryStatus::Unknown;
-    switch (result->status) {
-      case platf::display_helper_client::RecoveryStatus::Active: status = RecoveryStatus::Active; break;
-      case platf::display_helper_client::RecoveryStatus::Failed: status = RecoveryStatus::Failed; break;
-      case platf::display_helper_client::RecoveryStatus::Restored: status = RecoveryStatus::Restored; break;
-      case platf::display_helper_client::RecoveryStatus::Unknown: status = RecoveryStatus::Unknown; break;
-    }
-    return RecoveryStatusSnapshot {result->ticket, result->connection_generation, status, result->event_revision, result->parked};
+    return RecoveryStatusSnapshot {result.ticket, result.connection_generation, static_cast<RecoveryStatus>(result.status), result.event_revision, result.parked};
   }
 
   void cancel_final_restore_display_removal() {
@@ -2757,7 +2717,7 @@ namespace display_helper_integration {
   }
 
   bool run_terminal_physical_recovery(const std::function<bool()> &recover) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     std::unique_lock execution_lock(pending_apply_execution_mutex());
     invalidate_apply_verification();
@@ -2774,8 +2734,8 @@ namespace display_helper_integration {
           DWORD exit_code {};
           if (!helper_proc().wait_for(exit_code, 5000)) return false;
         } else if (wait == WAIT_OBJECT_0) {
-          platf::display_helper_client::set_expected_helper_process_id(0);
-          platf::display_helper_client::set_private_control_pipe_name({});
+          rust_display_helper_set_process_id(0);
+          rust_display_helper_clear_endpoint();
         } else if (wait != WAIT_OBJECT_0) {
           return false;
         }
@@ -2784,7 +2744,7 @@ namespace display_helper_integration {
         return false;
       }
       g_restore_expected.store(false, std::memory_order_relaxed);
-      platf::display_helper_client::reset_connection();
+      rust_display_helper_reset_connection({}, -1);
     }
     return recover();
   }
@@ -2843,7 +2803,7 @@ namespace display_helper_integration {
       return false;
     }
     BOOST_LOG(info) << "Display helper: sending EXPORT_GOLDEN request.";
-    const bool ok = platf::display_helper_client::send_export_golden(build_snapshot_exclude_payload());
+    const bool ok = rust_display_helper_export_golden(build_snapshot_exclude_payload().c_str());
     BOOST_LOG(info) << "Display helper: EXPORT_GOLDEN dispatch result=" << (ok ? "true" : "false");
     return ok;
   }
@@ -2856,7 +2816,7 @@ namespace display_helper_integration {
       return false;
     }
     BOOST_LOG(info) << "Display helper: sending RESET request.";
-    const bool ok = platf::display_helper_client::send_reset();
+    const bool ok = rust_display_helper_reset();
     BOOST_LOG(info) << "Display helper: RESET dispatch result=" << (ok ? "true" : "false");
     return ok;
   }
@@ -2896,17 +2856,17 @@ namespace display_helper_integration {
       operation_deadline != std::chrono::steady_clock::time_point::max();
     const bool wait_for_completion =
       !bounded &&
-      platf::display_helper_client::has_acknowledged_apply();
+      rust_display_helper_has_acknowledged_apply();
     const bool ok =
       bounded ?
-        platf::display_helper_client::send_snapshot_current_within(
-          payload,
-          operation_deadline,
-          cancellation_predicate
+        rust_display_helper_snapshot_within(
+          payload.c_str(),
+          rust_deadline_of(operation_deadline),
+          rust_cancel_of(cancellation_predicate)
         ) :
         (wait_for_completion ?
-           platf::display_helper_client::send_snapshot_current_and_wait(payload) :
-           platf::display_helper_client::send_snapshot_current(payload));
+           rust_display_helper_snapshot_and_wait(payload.c_str(), 3000) :
+           rust_display_helper_snapshot(payload.c_str()));
     BOOST_LOG(info) << "Display helper: SNAPSHOT_CURRENT "
                     << (bounded ? "bounded operation" : (wait_for_completion ? "completion" : "dispatch"))
                     << " result=" << (ok ? "true" : "false");
@@ -2914,7 +2874,7 @@ namespace display_helper_integration {
   }
 
   bool apply_pending_if_ready(std::function<bool()> cancellation_predicate) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     const auto cancelled = [&] {
       return cancellation_predicate && cancellation_predicate();
@@ -3384,7 +3344,7 @@ namespace display_helper_integration {
   }
 
   bool apply_remote_composed_topology(const DisplayTopologyDefinition &topology) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     return apply_topology_definition(topology, "remote-monitor coordinator");
   }
@@ -3450,7 +3410,7 @@ namespace display_helper_integration {
 
   bool apply_remote_monitor_hdr_state(const std::string &device_id, bool enabled, bool allow_mutation) {
     if (device_id.empty()) return false;
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(false);
+    auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
     auto ctx = make_settings_manager();
     if (!ctx) return false;

@@ -3,9 +3,7 @@
 #ifdef _WIN32
 #include "src/display_target_lease.h"
 #include "src/platform/common.h"
-#include "src/platform/windows/display_helper_borrow_consumer.h"
-#include "src/platform/windows/display_helper_borrow_native.h"
-#include "src/platform/windows/ipc/display_settings_client.h"
+#include "src/rust.h"
 #include "src/platform/windows/virtual_display.h"
 #include "src/remote_session.h"
 #include "src/uuid.h"
@@ -24,25 +22,6 @@
 
 namespace platf::windows_borrow {
   namespace detail {
-    inline std::optional<std::shared_ptr<void>> pin_helper_resource(const display_helper::borrow::result_t &reply) {
-      const auto host_resources = VDISPLAY::retain_borrow_native_resources();
-      if (!host_resources) return std::nullopt;
-      if (reply.native_keepalive_handle == 0) return *host_resources;
-      if (reply.native_keepalive_handle > std::numeric_limits<std::uintptr_t>::max()) return std::nullopt;
-      HANDLE helper = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, reply.token.helper.pid);
-      if (!helper) return std::nullopt;
-      const auto actual = display_helper::borrow::process_context(helper, reply.token.helper.pid);
-      HANDLE duplicate = nullptr;
-      const bool pinned = actual && *actual == reply.token.helper && DuplicateHandle(helper,
-        reinterpret_cast<HANDLE>(static_cast<std::uintptr_t>(reply.native_keepalive_handle)),
-        GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS);
-      CloseHandle(helper);
-      if (!pinned || !duplicate || duplicate == INVALID_HANDLE_VALUE) return std::nullopt;
-      auto helper_resource = std::shared_ptr<void>(duplicate, [](void *handle) { CloseHandle(static_cast<HANDLE>(handle)); });
-      return std::static_pointer_cast<void>(std::make_shared<std::vector<std::shared_ptr<void>>>(
-        std::initializer_list<std::shared_ptr<void>> {*host_resources, std::move(helper_resource)}));
-    }
-
     inline std::optional<bool> observed_hdr(display_device::WinApiLayer &api,
         const display_device::EnumeratedDevice &device) {
       if (device.m_info && device.m_info->m_hdr_state)
@@ -123,41 +102,31 @@ namespace platf::windows_borrow {
         *output, {}};
     }
 
-    inline display_helper::borrow::consumer_t &consumer(const std::function<std::string()> &shared_guid_snapshot) {
-      using namespace display_helper::borrow;
-      static consumer_t value(process_gate(), consumer_ports_t {
-        .context = current_context,
-        .acquire = [](const request_t &request, auto deadline) {
-          bool unknown = false;
-          const auto reply = display_helper_client::acquire_borrow_quiescence(request, deadline, {}, unknown);
-          return acquire_outcome_t {reply, unknown};
-        },
-        .release = [](const token_t &token, auto deadline) {
-          return display_helper_client::release_borrow_quiescence(token, deadline);
-        },
-        .pin_native_resource = pin_helper_resource,
-        .inhibit_kernel = [](const result_t &reply, auto deadline) -> std::shared_ptr<void> {
-          bool unknown = false;
-          auto hold = kernel_hold_t::acquire(reply.token.helper, deadline, unknown);
-          if (unknown) {
-            process_gate().retain_unknown();
-            display_target::leases().fence_unknown_release();
-          }
-          return hold;
-        },
-        .alive = controller_alive,
-        .observe = [shared_guid_snapshot](const auto &target) { return read_existing_exact_target(target,shared_guid_snapshot()); },
-        .fence_unknown = [] { display_target::leases().fence_unknown_release(); },
-      });
-      return value;
-    }
   }
 
   inline void register_exact_target_probe(std::function<std::string()> shared_guid_snapshot) {
-    remote_session::register_exact_target_probe([shared_guid_snapshot=std::move(shared_guid_snapshot)](const display_target::descriptor_t &target) {
-      if(display_helper::borrow::process_teardown_started().load(std::memory_order_acquire))
-        return std::optional<display_target::observation_t>{};
-      return detail::consumer(shared_guid_snapshot).observe(target);
+    remote_session::register_exact_target_probe([shared_guid_snapshot = std::move(shared_guid_snapshot)](const display_target::descriptor_t &target) {
+      struct context_t {
+        const display_target::descriptor_t &target;
+        const std::function<std::string()> &shared_guid_snapshot;
+        std::optional<display_target::observation_t> observed;
+      } context {target, shared_guid_snapshot};
+      const auto hold = rust_display_borrow_observe(
+        &context,
+        [](void *value) {
+          auto &context = *static_cast<context_t *>(value);
+          context.observed = detail::read_existing_exact_target(context.target, context.shared_guid_snapshot());
+          return context.observed.has_value();
+        },
+        [] {
+          display_target::leases().fence_unknown_release();
+        }
+      );
+      if (!hold) return std::optional<display_target::observation_t> {};
+      context.observed->runtime_hold = std::shared_ptr<void>(const_cast<void *>(hold), [](void *hold) {
+        rust_display_borrow_release(hold);
+      });
+      return context.observed;
     });
   }
 }

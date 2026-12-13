@@ -41,7 +41,6 @@
 
 // local includes
 #include "misc_utils.h"
-#include "pipe_client_access.h"
 #include "pipes.h"
 #include "src/utility.h"
 
@@ -114,11 +113,9 @@ namespace platf::dxgi {
     PSID raw_user_sid = nullptr;
 
     if (isSystem) {
-      if (!_system_only_server) {
-        token.reset(platf::dxgi::retrieve_users_token(false));
-        if (!token) {
-          BOOST_LOG(warning) << "No user token available; creating SYSTEM-only pipe ACL.";
-        }
+      token.reset(platf::dxgi::retrieve_users_token(false));
+      if (!token) {
+        BOOST_LOG(warning) << "No user token available; creating SYSTEM-only pipe ACL.";
       }
     } else {
       HANDLE raw_token = nullptr;
@@ -226,11 +223,6 @@ namespace platf::dxgi {
   }
 
   std::unique_ptr<INamedPipe> NamedPipeFactory::create_server(const std::string &pipeName) {
-    auto handle = create_server_handle(pipeName, false);
-    return handle ? std::make_unique<WinPipe>(std::move(handle), true) : nullptr;
-  }
-
-  winrt::file_handle NamedPipeFactory::create_server_handle(const std::string &pipeName, const bool inheritable) {
     auto wPipeBase = utf8_to_wide(pipeName);
     std::wstring fullPipeName = (wPipeBase.find(LR"(\\.\pipe\)") == 0) ? wPipeBase : LR"(\\.\pipe\)" + wPipeBase;
 
@@ -248,20 +240,19 @@ namespace platf::dxgi {
     if (platf::dxgi::is_running_as_system()) {
       if (!create_security_descriptor(secDesc, &rawDacl)) {
         BOOST_LOG(error) << "Failed to init security descriptor";
-        return {};
+        return nullptr;
       }
       secAttr.nLength = static_cast<DWORD>(sizeof(secAttr));
       secAttr.lpSecurityDescriptor = &secDesc;
-      secAttr.bInheritHandle = inheritable ? TRUE : FALSE;
+      secAttr.bInheritHandle = FALSE;
       pSecAttr = &secAttr;
     }
 
     winrt::file_handle hPipe {
       CreateNamedPipeW(
         fullPipeName.c_str(),
-        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | (_first_pipe_instance_only ? WRITE_DAC : 0) |
-          (_first_pipe_instance_only ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | (_first_pipe_instance_only ? PIPE_REJECT_REMOTE_CLIENTS : 0),
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
         1,
         65536,
         65536,
@@ -272,104 +263,9 @@ namespace platf::dxgi {
     if (!hPipe) {
       DWORD err = GetLastError();
       BOOST_LOG(error) << "CreateNamedPipeW failed (" << err << ")";
-      return {};
-    }
-
-    if (inheritable && !SetHandleInformation(hPipe.get(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) {
-      BOOST_LOG(error) << "SetHandleInformation(HANDLE_FLAG_INHERIT) failed (" << GetLastError() << ")";
-      return {};
-    }
-    return hPipe;
-  }
-
-  void NamedPipeFactory::set_client_identification_only() {
-    _client_security_flags = SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION;
-  }
-
-  void NamedPipeFactory::set_client_data_access_only() {
-    _client_data_access_only = true;
-  }
-
-  void NamedPipeFactory::set_expected_server_process_id(const DWORD process_id) {
-    _expected_server_process_id = process_id;
-  }
-
-  void NamedPipeFactory::set_first_pipe_instance_only() {
-    _first_pipe_instance_only = true;
-  }
-
-  void NamedPipeFactory::set_system_only_server() {
-    _system_only_server = true;
-  }
-
-  bool authorize_server_pipe_client(HANDLE server, HANDLE child_process) {
-    HANDLE token = nullptr;
-    if (!OpenProcessToken(child_process, TOKEN_QUERY, &token)) return false;
-    auto close_token = util::fail_guard([&] { CloseHandle(token); });
-    DWORD size = 0;
-    GetTokenInformation(token, TokenUser, nullptr, 0, &size);
-    if (!size || GetLastError() != ERROR_INSUFFICIENT_BUFFER) return false;
-    std::vector<std::byte> storage(size);
-    if (!GetTokenInformation(token, TokenUser, storage.data(), size, &size)) return false;
-    auto user = reinterpret_cast<const TOKEN_USER *>(storage.data());
-    LPWSTR sid_text = nullptr;
-    if (!ConvertSidToStringSidW(user->User.Sid, &sid_text)) return false;
-    auto free_sid = util::fail_guard([&] { LocalFree(sid_text); });
-    const std::wstring sddl = pipe_security::client_access_sddl(sid_text);
-    PSECURITY_DESCRIPTOR descriptor = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl.c_str(), SDDL_REVISION_1, &descriptor, nullptr)) return false;
-    auto free_descriptor = util::fail_guard([&] { LocalFree(descriptor); });
-    BOOL present = FALSE, defaulted = FALSE;
-    PACL dacl = nullptr;
-    if (!GetSecurityDescriptorDacl(descriptor, &present, &dacl, &defaulted) || !present || !dacl) return false;
-    return SetSecurityInfo(server, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                           nullptr, nullptr, dacl, nullptr) == ERROR_SUCCESS;
-  }
-
-  bool validate_server_pipe_handle(const HANDLE handle) {
-    if (!handle || handle == INVALID_HANDLE_VALUE || GetFileType(handle) != FILE_TYPE_PIPE) {
-      BOOST_LOG(error) << "Preclaimed display-helper IPC handle is not a pipe.";
-      return false;
-    }
-    DWORD flags = 0;
-    if (!GetNamedPipeInfo(handle, &flags, nullptr, nullptr, nullptr) || !(flags & PIPE_SERVER_END)) {
-      BOOST_LOG(error) << "Preclaimed display-helper IPC handle is not a server endpoint.";
-      return false;
-    }
-    return true;
-  }
-
-  std::unique_ptr<INamedPipe> duplicate_server_pipe(const HANDLE master_handle) {
-    if (!validate_server_pipe_handle(master_handle)) {
       return nullptr;
     }
-    HANDLE duplicate = nullptr;
-    if (!DuplicateHandle(
-          GetCurrentProcess(),
-          master_handle,
-          GetCurrentProcess(),
-          &duplicate,
-          0,
-          FALSE,
-          DUPLICATE_SAME_ACCESS)) {
-      BOOST_LOG(error) << "Unable to duplicate preclaimed display-helper IPC handle, error=" << GetLastError();
-      return nullptr;
-    }
-    return std::make_unique<WinPipe>(winrt::file_handle {duplicate}, true);
-  }
-
-  std::unique_ptr<INamedPipe> accept_server_pipe_client(HANDLE server, DWORD expected_pid,
-    const std::function<bool()> &cancelled, std::chrono::steady_clock::time_point deadline) {
-    if (!expected_pid) return nullptr;
-    while ((!cancelled || !cancelled()) && std::chrono::steady_clock::now() < deadline) {
-      auto pipe = duplicate_server_pipe(server);
-      if (!pipe) return nullptr;
-      const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
-      pipe->wait_for_client_connection(static_cast<int>(std::clamp<std::int64_t>(remaining, 1, 100)));
-      if (pipe->is_connected() && pipe->peer_process_id() == expected_pid) return pipe;
-      pipe->disconnect();
-    }
-    return nullptr;
+    return std::make_unique<WinPipe>(std::move(hPipe), true);
   }
 
   std::unique_ptr<INamedPipe> NamedPipeFactory::create_client(const std::string &pipeName) {
@@ -394,19 +290,6 @@ namespace platf::dxgi {
       return nullptr;
     }
 
-    if (_expected_server_process_id != 0) {
-      ULONG server_pid = 0;
-      const bool server_pid_available = GetNamedPipeServerProcessId(hPipe.get(), &server_pid) != FALSE;
-      const DWORD identity_error = server_pid_available ? ERROR_SUCCESS : GetLastError();
-      if (!server_pid_available || server_pid != _expected_server_process_id) {
-        BOOST_LOG(error) << "Rejecting pipe server identity for '" << pipeName
-                         << "' (expected pid=" << _expected_server_process_id
-                         << ", actual pid=" << server_pid
-                         << ", winerr=" << identity_error << ')';
-        return nullptr;
-      }
-    }
-
     auto pipeObj = std::make_unique<WinPipe>(std::move(hPipe), false);
     return pipeObj;
   }
@@ -423,7 +306,7 @@ namespace platf::dxgi {
 
     while (client_wait_ms(deadline, 500, cancelled) > 0) {
       winrt::file_handle pipe {
-        CreateFileW(fullPipeName.c_str(), _client_data_access_only ? pipe_security::client_data_access : (GENERIC_READ | GENERIC_WRITE), 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | _client_security_flags, nullptr)
+        CreateFileW(fullPipeName.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr)
       };
 
       if (pipe) {
@@ -527,14 +410,6 @@ namespace platf::dxgi {
     return handshake_client(std::move(first_pipe), cancelled, operation_deadline);
   }
 
-  void AnonymousPipeFactory::set_expected_server_process_id(const DWORD process_id) {
-    _pipe_factory.set_expected_server_process_id(process_id);
-  }
-
-  void AnonymousPipeFactory::set_first_pipe_instance_only() {
-    _pipe_factory.set_first_pipe_instance_only();
-  }
-
   class PrefetchedPipe: public INamedPipe {
   public:
     PrefetchedPipe(std::unique_ptr<INamedPipe> inner, std::vector<uint8_t> prebuffer):
@@ -600,7 +475,6 @@ namespace platf::dxgi {
       return _inner && _inner->is_connected();
     }
 
-    std::optional<DWORD> peer_process_id() override { return _inner ? _inner->peer_process_id() : std::nullopt; }
 
   private:
     std::unique_ptr<INamedPipe> _inner;
@@ -666,7 +540,6 @@ namespace platf::dxgi {
       return control_ && control_->is_connected();
     }
 
-    std::optional<DWORD> peer_process_id() override { auto *pipe = active_pipe(); return pipe ? pipe->peer_process_id() : std::nullopt; }
 
   private:
     bool stop_requested() const {
@@ -1660,221 +1533,4 @@ namespace platf::dxgi {
     });
   }
 
-  FramedPipe::FramedPipe(std::unique_ptr<INamedPipe> inner):
-      _inner(std::move(inner)) {}
-
-  bool FramedPipe::send(std::span<const uint8_t> bytes, int timeout_ms) {
-    const uint32_t len = static_cast<uint32_t>(bytes.size());
-    std::array<uint8_t, 4> hdr {};
-    std::memcpy(hdr.data(), &len, sizeof(len));
-    std::vector<uint8_t> out;
-    out.reserve(4 + bytes.size());
-    out.insert(out.end(), hdr.begin(), hdr.end());
-    out.insert(out.end(), bytes.begin(), bytes.end());
-    return _inner && _inner->send(out, timeout_ms);
-  }
-
-  bool FramedPipe::try_decode_one_frame(std::span<uint8_t> dst, size_t &bytesRead) {
-    bytesRead = 0;
-    if (_rxbuf.size() < 4) {
-      return false;
-    }
-    constexpr uint32_t kMaxFrameLen = 2 * 1024 * 1024;
-
-    while (_rxbuf.size() >= 4) {
-      uint32_t len = 0;
-      std::memcpy(&len, _rxbuf.data(), 4);
-
-      // Defensive resync: if the header is clearly invalid, drop bytes until we find
-      // a plausible frame boundary. This prevents a single stray write (e.g., unframed
-      // bytes) from wedging the protocol forever.
-      if (len == 0 || len > kMaxFrameLen) {
-        _rxbuf.erase(_rxbuf.begin());
-        continue;
-      }
-
-      if (_rxbuf.size() < 4u + len) {
-        return false;
-      }
-      if (dst.size() < len) {
-        return false;
-      }
-      std::memcpy(dst.data(), _rxbuf.data() + 4, len);
-      bytesRead = len;
-      _rxbuf.erase(_rxbuf.begin(), _rxbuf.begin() + 4 + len);
-      return true;
-    }
-
-    return false;
-  }
-
-  PipeResult FramedPipe::receive(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) {
-    bytesRead = 0;
-    if (!_inner) {
-      return PipeResult::Disconnected;
-    }
-    if (try_decode_one_frame(dst, bytesRead)) {
-      return PipeResult::Success;
-    }
-
-    while (true) {
-      std::array<uint8_t, 65536> tmp {};
-      size_t n = 0;
-      auto res = _inner->receive(tmp, n, timeout_ms);
-      if (res == PipeResult::Success) {
-        if (n == 0) {
-          return PipeResult::Disconnected;
-        }
-        _rxbuf.insert(_rxbuf.end(), tmp.begin(), tmp.begin() + static_cast<long>(n));
-        if (try_decode_one_frame(dst, bytesRead)) {
-          return PipeResult::Success;
-        }
-        timeout_ms = 0;
-        continue;
-      }
-      if (res == PipeResult::Timeout) {
-        if (try_decode_one_frame(dst, bytesRead)) {
-          return PipeResult::Success;
-        }
-        return PipeResult::Timeout;
-      }
-      return res;
-    }
-  }
-
-  PipeResult FramedPipe::receive_latest(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) {
-    size_t lastBytes = 0;
-    PipeResult last = receive(dst, lastBytes, timeout_ms);
-    if (last != PipeResult::Success) {
-      bytesRead = 0;
-      return last;
-    }
-    for (;;) {
-      size_t n = 0;
-      auto res = receive(dst, n, 0);
-      if (res == PipeResult::Success) {
-        lastBytes = n;
-        continue;
-      }
-      if (res == PipeResult::Timeout) {
-        break;
-      }
-      bytesRead = lastBytes;
-      return res;
-    }
-    bytesRead = lastBytes;
-    return PipeResult::Success;
-  }
-
-  void FramedPipe::wait_for_client_connection(int milliseconds) {
-    if (_inner) {
-      _inner->wait_for_client_connection(milliseconds);
-    }
-  }
-
-  void FramedPipe::disconnect() {
-    if (_inner) {
-      _inner->disconnect();
-    }
-    _rxbuf.clear();
-  }
-
-  bool FramedPipe::is_connected() {
-    return _inner && _inner->is_connected();
-  }
-
-  SelfHealingPipe::SelfHealingPipe(Creator creator):
-      _creator(std::move(creator)) {}
-
-  std::shared_ptr<INamedPipe> SelfHealingPipe::acquire_inner() {
-    std::lock_guard<std::mutex> lock(_inner_mutex);
-    return _inner;
-  }
-
-  void SelfHealingPipe::create_inner_locked() {
-    if (_inner) {
-      return;
-    }
-    try {
-      auto created = _creator ? _creator() : nullptr;
-      _inner = created ? std::shared_ptr<INamedPipe>(std::move(created)) : nullptr;
-    } catch (...) {
-      _inner.reset();
-    }
-  }
-
-  bool SelfHealingPipe::send(std::span<const uint8_t> bytes, int timeout_ms) {
-    // Keep only the ownership handoff synchronized. Read/write I/O is allowed
-    // to overlap on the same stable pipe; holding this mutex across a long
-    // verification receive would again starve heartbeat writes. A broken transport is
-    // intentionally surfaced to the client rather than replaced underneath a
-    // pending APPLY/verification transaction.
-    auto inner = acquire_inner();
-    return inner && inner->is_connected() && inner->send(bytes, timeout_ms);
-  }
-
-  PipeResult SelfHealingPipe::receive(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) {
-    bytesRead = 0;
-    auto inner = acquire_inner();
-    return inner && inner->is_connected() ? inner->receive(dst, bytesRead, timeout_ms) : PipeResult::Disconnected;
-  }
-
-  PipeResult SelfHealingPipe::receive_latest(std::span<uint8_t> dst, size_t &bytesRead, int timeout_ms) {
-    bytesRead = 0;
-    auto inner = acquire_inner();
-    return inner && inner->is_connected() ? inner->receive_latest(dst, bytesRead, timeout_ms) : PipeResult::Disconnected;
-  }
-
-  void SelfHealingPipe::wait_for_client_connection(int milliseconds) {
-    std::shared_ptr<INamedPipe> inner;
-    {
-      std::lock_guard<std::mutex> lock(_inner_mutex);
-      create_inner_locked();
-      inner = _inner;
-    }
-    if (inner) {
-      inner->wait_for_client_connection(milliseconds);
-    }
-  }
-
-  void SelfHealingPipe::disconnect() {
-    std::shared_ptr<INamedPipe> inner;
-    {
-      std::lock_guard<std::mutex> lock(_inner_mutex);
-      inner = _inner;
-    }
-    if (inner) {
-      inner->disconnect();
-    }
-  }
-
-  bool SelfHealingPipe::is_connected() {
-    std::shared_ptr<INamedPipe> inner;
-    {
-      std::lock_guard<std::mutex> lock(_inner_mutex);
-      inner = _inner;
-    }
-    return inner && inner->is_connected();
-  }
 }  // namespace platf::dxgi
-
-#ifdef _WIN32
-namespace platf::dxgi {
-  std::optional<DWORD> WinPipe::peer_process_id() {
-    ULONG pid = 0;
-    if (!_pipe || !(_is_server ? GetNamedPipeClientProcessId(_pipe.get(), &pid) :
-                               GetNamedPipeServerProcessId(_pipe.get(), &pid)) || pid == 0) return std::nullopt;
-    return static_cast<DWORD>(pid);
-  }
-  std::optional<DWORD> FramedPipe::peer_process_id() {
-    return _inner ? _inner->peer_process_id() : std::nullopt;
-  }
-  std::optional<DWORD> AsyncNamedPipe::peer_process_id() const {
-    return _pipe ? _pipe->peer_process_id() : std::nullopt;
-  }
-  std::optional<DWORD> SelfHealingPipe::peer_process_id() {
-    const auto inner = acquire_inner();
-    return inner ? inner->peer_process_id() : std::nullopt;
-  }
-}
-#endif
