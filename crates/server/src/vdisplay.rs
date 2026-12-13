@@ -38,7 +38,7 @@ pub fn init(enter: EnterMutation, leave: LeaveMutation) {
     let _ = MUTATION.set((enter, leave));
 }
 
-struct MutationScope(*mut c_void);
+pub struct MutationScope(*mut c_void);
 
 impl Drop for MutationScope {
     fn drop(&mut self) {
@@ -46,7 +46,7 @@ impl Drop for MutationScope {
     }
 }
 
-fn enter_mutation() -> Option<MutationScope> {
+pub fn enter_mutation() -> Option<MutationScope> {
     let scope = unsafe { (MUTATION.get().expect("vdisplay::init wasn't called").0)() };
     (!scope.is_null()).then_some(MutationScope(scope))
 }
@@ -135,7 +135,7 @@ pub fn is_virtual_display_monitor_path(path: &[u16]) -> bool {
         .any(|prefix| hardware_id.starts_with(prefix))
 }
 
-fn query_paths(
+pub fn query_paths(
     flags: QUERY_DISPLAY_CONFIG_FLAGS,
 ) -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>), WIN32_ERROR> {
     let (mut path_count, mut mode_count) = (0, 0);

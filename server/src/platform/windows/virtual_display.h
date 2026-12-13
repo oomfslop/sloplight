@@ -40,6 +40,19 @@ namespace VDISPLAY {
 
   inline constexpr const char *VIRTUAL_DISPLAY_SELECTION = "sunshine:virtual_display";
 
+  inline rust_stop_t to_rust_stop(std::stop_token token) {
+    if (!token.stop_possible()) return {};
+    return {
+      new std::stop_token(std::move(token)),
+      [](void *token) {
+        return static_cast<std::stop_token *>(token)->stop_requested();
+      },
+      [](void *token) {
+        delete static_cast<std::stop_token *>(token);
+      },
+    };
+  }
+
   inline std::optional<std::wstring> get_advanced_color_profile(const std::wstring &monitor_device_path, bool system_wide) {
     std::wstring profile;
     const auto write = [](void *context, const std::uint8_t *data, std::size_t length) {
@@ -92,8 +105,6 @@ namespace VDISPLAY {
     std::uint64_t dedicated_video_memory,
     std::uint64_t shared_system_memory
   );
-  bool setRenderAdapterByName(const std::wstring &adapterName);
-  bool setRenderAdapterWithMostDedicatedMemory();
   bool applyConfiguredRenderAdapterPreference(std::string_view context);
   /**
    * Compare an owned display's stored render-adapter request provenance with

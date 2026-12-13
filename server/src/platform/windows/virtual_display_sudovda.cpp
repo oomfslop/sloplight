@@ -20,7 +20,6 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 #include <cctype>
-#include <cfgmgr32.h>
 #include <chrono>
 #include <cmath>
 #include <combaseapi.h>
@@ -30,9 +29,6 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
-#include <devguid.h>
-#include <dxgi.h>
-#include <dxgi1_6.h>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -47,7 +43,6 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <physicalmonitorenumerationapi.h>
-#include <setupapi.h>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -59,15 +54,6 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <winreg.h>
-#include <wrl/client.h>
-
-#ifndef FILE_DEVICE_UNKNOWN
-  #define FILE_DEVICE_UNKNOWN 0x00000022
-#endif
-
-#include <ddk/d4iface.h>
-#include <ddk/d4drvif.h>
-#include <sudovda/sudovda.h>
 
 #ifndef CPST_EXTENDED_DISPLAY_COLOR_MODE
   // MinGW headers may not expose the extended display color mode constant.
@@ -75,8 +61,6 @@
 #endif
 
 namespace fs = std::filesystem;
-
-using namespace SUDOVDA;
 
 namespace VDISPLAY_SUDOVDA {
   using VDISPLAY::DRIVER_STATUS;
@@ -86,7 +70,6 @@ namespace VDISPLAY_SUDOVDA {
   using VDISPLAY::ensure_display_readiness_e;
   using VDISPLAY::ensure_display_result;
 
-  extern HANDLE SUDOVDA_DRIVER_HANDLE;
   using SudaVDADisplayInfo = VDISPLAY::VirtualDisplayInfo;
   inline constexpr const char *VIRTUAL_DISPLAY_SELECTION = VDISPLAY::VIRTUAL_DISPLAY_SELECTION;
   void closeVDisplayDevice();
@@ -95,8 +78,6 @@ namespace VDISPLAY_SUDOVDA {
   bool startPingThread(std::function<void()> failCb);
   void setWatchdogFeedingEnabled(bool enable);
   bool setRenderAdapterByLuid(const LUID &adapter_luid, const std::wstring &adapter_name, std::uint64_t dedicated_video_memory, std::uint64_t shared_system_memory);
-  bool setRenderAdapterByName(const std::wstring &adapterName);
-  bool setRenderAdapterWithMostDedicatedMemory();
   bool renderAdapterRequestProvenanceMatches(
     const GUID &guid,
     const LUID &requested_luid,
@@ -193,26 +174,12 @@ namespace VDISPLAY_SUDOVDA {
   );
 
   namespace {
-    constexpr auto WATCHDOG_INIT_GRACE = std::chrono::seconds(30);
-    constexpr auto DRIVER_RESTART_TIMEOUT = std::chrono::seconds(5);
-    constexpr auto DRIVER_RESTART_POLL_INTERVAL = std::chrono::milliseconds(500);
-    constexpr auto DRIVER_RESTART_FAILURE_COOLDOWN = std::chrono::seconds(3);
-    constexpr int DRIVER_RESTART_MAX_ATTEMPTS = 3;
-    constexpr auto DEVICE_RESTART_SETTLE_DELAY = std::chrono::milliseconds(200);
     constexpr auto VIRTUAL_DISPLAY_TEARDOWN_COOLDOWN = std::chrono::milliseconds(250);
-    constexpr std::wstring_view SUDOVDA_HARDWARE_ID = L"root\\sudomaker\\sudovda";
-    constexpr std::wstring_view SUDOVDA_FRIENDLY_NAME_W = L"SudoMaker Virtual Display Adapter";
 
-    std::atomic<bool> g_watchdog_feed_requested {false};
-    std::atomic<bool> g_watchdog_stop_requested {false};
-    std::atomic<std::int64_t> g_watchdog_grace_deadline_ns {0};
     std::mutex g_watchdog_thread_mutex;
-    std::thread g_watchdog_thread;
     std::function<void()> g_watchdog_fail_cb;
     std::atomic_bool g_watchdog_failure_callback_pending {false};
     std::atomic<std::int64_t> g_last_teardown_ns {0};
-    std::atomic<std::int64_t> g_last_restart_failure_ns {0};
-    std::atomic<bool> g_reinstall_attempted {false};
 
     std::mutex g_ensure_display_acquire_mutex;
     std::mutex g_ensure_display_state_mutex;
@@ -249,8 +216,6 @@ namespace VDISPLAY_SUDOVDA {
       std::string device_id;
     };
 
-    std::uint64_t g_driver_handle_generation = 0;
-    std::optional<render_adapter_request_t> g_current_render_adapter_request;
     std::unordered_map<std::string, render_adapter_request_t> g_render_adapter_request_provenance;
     std::unordered_map<std::string, owned_display_identity_t> g_owned_display_identities;
 
@@ -343,38 +308,6 @@ namespace VDISPLAY_SUDOVDA {
       return !stop_token.stop_requested();
     }
 
-    bool within_grace_period(std::chrono::steady_clock::time_point now) {
-      auto deadline_ticks = g_watchdog_grace_deadline_ns.load(std::memory_order_acquire);
-      if (deadline_ticks <= 0) {
-        return false;
-      }
-      return now < time_from_steady_ticks(deadline_ticks);
-    }
-
-    void stop_watchdog_thread() {
-      g_watchdog_stop_requested.store(true, std::memory_order_release);
-
-      std::thread watchdog_thread;
-      {
-        std::lock_guard<std::mutex> lock(g_watchdog_thread_mutex);
-        if (!g_watchdog_thread.joinable()) {
-          return;
-        }
-        if (g_watchdog_thread.get_id() == std::this_thread::get_id()) {
-          // Leave self ownership in static storage for an external lifecycle
-          // call to join after this watchdog has returned.
-          return;
-        }
-        watchdog_thread = std::move(g_watchdog_thread);
-      }
-
-      if (!watchdog_thread.joinable()) {
-        return;
-      }
-
-      watchdog_thread.join();
-    }
-
     std::function<void()> copy_watchdog_fail_cb() {
       std::lock_guard<std::mutex> lock(g_watchdog_thread_mutex);
       return g_watchdog_fail_cb;
@@ -423,481 +356,6 @@ namespace VDISPLAY_SUDOVDA {
         g_watchdog_failure_callback_pending.store(false, std::memory_order_release);
         BOOST_LOG(error) << "SudoVDA watchdog: failed to queue failure callback.";
       }
-    }
-
-    bool should_skip_restart_attempt(std::chrono::steady_clock::time_point now, std::chrono::milliseconds &cooldown_remaining) {
-      const auto last_failure = g_last_restart_failure_ns.load(std::memory_order_acquire);
-      if (last_failure <= 0) {
-        return false;
-      }
-      const auto last_time = time_from_steady_ticks(last_failure);
-      const auto deadline = last_time + DRIVER_RESTART_FAILURE_COOLDOWN;
-      if (now >= deadline) {
-        return false;
-      }
-      cooldown_remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-      return true;
-    }
-
-    void note_restart_failure(std::chrono::steady_clock::time_point now) {
-      g_last_restart_failure_ns.store(steady_ticks_from_time(now), std::memory_order_release);
-    }
-
-    bool driver_handle_responsive(HANDLE handle) {
-      if (handle == INVALID_HANDLE_VALUE) {
-        return false;
-      }
-
-      if (!CheckProtocolCompatible(handle)) {
-        return false;
-      }
-
-      if (!PingDriver(handle)) {
-        return false;
-      }
-
-      return true;
-    }
-
-    bool probe_driver_responsive_once() {
-      HANDLE handle = OpenDevice(&SUVDA_INTERFACE_GUID);
-      if (handle == INVALID_HANDLE_VALUE) {
-        return false;
-      }
-
-      const bool responsive = driver_handle_responsive(handle);
-      CloseHandle(handle);
-      return responsive;
-    }
-
-    bool equals_ci(std::wstring_view lhs, std::wstring_view rhs) {
-      if (lhs.size() != rhs.size()) {
-        return false;
-      }
-
-      for (size_t i = 0; i < lhs.size(); ++i) {
-        if (std::towlower(lhs[i]) != std::towlower(rhs[i])) {
-          return false;
-        }
-      }
-
-      return true;
-    }
-
-    bool multi_sz_contains_ci(const std::vector<wchar_t> &values, std::wstring_view target) {
-      if (values.empty()) {
-        return false;
-      }
-
-      const wchar_t *current = values.data();
-      while (*current != L'\0') {
-        const size_t length = std::wcslen(current);
-        if (equals_ci(std::wstring_view(current, length), target)) {
-          return true;
-        }
-        current += length + 1;
-      }
-
-      return false;
-    }
-
-    class DevInfoHandle {
-    public:
-      explicit DevInfoHandle(HDEVINFO value):
-          handle(value) {}
-
-      DevInfoHandle(const DevInfoHandle &) = delete;
-      DevInfoHandle &operator=(const DevInfoHandle &) = delete;
-
-      DevInfoHandle(DevInfoHandle &&other) noexcept:
-          handle(other.handle) {
-        other.handle = INVALID_HANDLE_VALUE;
-      }
-
-      DevInfoHandle &operator=(DevInfoHandle &&other) noexcept {
-        if (this != &other) {
-          if (handle != INVALID_HANDLE_VALUE) {
-            SetupDiDestroyDeviceInfoList(handle);
-          }
-
-          handle = other.handle;
-          other.handle = INVALID_HANDLE_VALUE;
-        }
-
-        return *this;
-      }
-
-      ~DevInfoHandle() {
-        if (handle != INVALID_HANDLE_VALUE) {
-          SetupDiDestroyDeviceInfoList(handle);
-        }
-      }
-
-      HDEVINFO get() const {
-        return handle;
-      }
-
-      bool valid() const {
-        return handle != INVALID_HANDLE_VALUE;
-      }
-
-    private:
-      HDEVINFO handle;
-    };
-
-    bool load_device_property_multi_sz(HDEVINFO info, SP_DEVINFO_DATA &data, DWORD property, std::vector<wchar_t> &buffer) {
-      buffer.clear();
-
-      DWORD reg_type = 0;
-      DWORD required = 0;
-      if (!SetupDiGetDeviceRegistryPropertyW(info, &data, property, &reg_type, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return false;
-        }
-      }
-
-      if (required == 0) {
-        return false;
-      }
-
-      buffer.resize((required / sizeof(wchar_t)) + 1);
-      if (!SetupDiGetDeviceRegistryPropertyW(
-            info,
-            &data,
-            property,
-            &reg_type,
-            reinterpret_cast<PBYTE>(buffer.data()),
-            static_cast<DWORD>(buffer.size() * sizeof(wchar_t)),
-            &required
-          )) {
-        return false;
-      }
-
-      if (reg_type != REG_MULTI_SZ) {
-        return false;
-      }
-
-      if (buffer.empty() || buffer.back() != L'\0') {
-        buffer.push_back(L'\0');
-      }
-      if (buffer.size() < 2 || buffer[buffer.size() - 2] != L'\0') {
-        buffer.push_back(L'\0');
-      }
-
-      return true;
-    }
-
-    std::optional<std::wstring> load_device_property_string(HDEVINFO info, SP_DEVINFO_DATA &data, DWORD property) {
-      DWORD reg_type = 0;
-      DWORD required = 0;
-      if (!SetupDiGetDeviceRegistryPropertyW(info, &data, property, &reg_type, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return std::nullopt;
-        }
-      }
-
-      if (required == 0) {
-        return std::nullopt;
-      }
-
-      std::vector<wchar_t> buffer((required / sizeof(wchar_t)) + 1);
-      if (!SetupDiGetDeviceRegistryPropertyW(
-            info,
-            &data,
-            property,
-            &reg_type,
-            reinterpret_cast<PBYTE>(buffer.data()),
-            static_cast<DWORD>(buffer.size() * sizeof(wchar_t)),
-            &required
-          )) {
-        return std::nullopt;
-      }
-
-      if (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
-        return std::nullopt;
-      }
-
-      return std::wstring(buffer.data());
-    }
-
-    std::optional<std::wstring> extract_device_instance_id(HDEVINFO info, SP_DEVINFO_DATA &data) {
-      DWORD required = 0;
-      if (!SetupDiGetDeviceInstanceIdW(info, &data, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return std::nullopt;
-        }
-      }
-
-      if (required == 0) {
-        return std::nullopt;
-      }
-
-      std::wstring buffer(required, L'\0');
-      if (!SetupDiGetDeviceInstanceIdW(info, &data, buffer.data(), required, nullptr)) {
-        return std::nullopt;
-      }
-
-      buffer.resize(std::wcslen(buffer.c_str()));
-      if (buffer.empty()) {
-        return std::nullopt;
-      }
-
-      return buffer;
-    }
-
-    std::optional<std::wstring> find_sudovda_device_instance_id() {
-      DevInfoHandle info(SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT));
-      if (!info.valid()) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to acquire display device info set for SudoVDA lookup (error=" << err << ")";
-        return std::nullopt;
-      }
-
-      std::vector<wchar_t> hardware_ids;
-
-      for (DWORD index = 0;; ++index) {
-        SP_DEVINFO_DATA device_info {};
-        device_info.cbSize = sizeof(device_info);
-        if (!SetupDiEnumDeviceInfo(info.get(), index, &device_info)) {
-          const DWORD err = GetLastError();
-          if (err != ERROR_NO_MORE_ITEMS) {
-            BOOST_LOG(warning) << "SetupDiEnumDeviceInfo failed while scanning for SudoVDA (error=" << err << ")";
-          }
-          break;
-        }
-
-        bool matches = false;
-        if (load_device_property_multi_sz(info.get(), device_info, SPDRP_HARDWAREID, hardware_ids)) {
-          matches = multi_sz_contains_ci(hardware_ids, SUDOVDA_HARDWARE_ID);
-        }
-
-        if (!matches) {
-          if (auto friendly = load_device_property_string(info.get(), device_info, SPDRP_FRIENDLYNAME)) {
-            matches = equals_ci(*friendly, SUDOVDA_FRIENDLY_NAME_W);
-          }
-        }
-
-        if (!matches) {
-          continue;
-        }
-
-        if (auto instance_id = extract_device_instance_id(info.get(), device_info)) {
-          return instance_id;
-        }
-      }
-
-      return std::nullopt;
-    }
-
-    /**
-     * @brief Attempt to reinstall the SudoVDA driver by running the installer script.
-     *
-     * This is a last-resort recovery for when the device node is completely missing
-     * (e.g., removed during an upgrade and not recreated due to installer guard conditions).
-     * Only attempted once per process lifetime.
-     */
-    bool try_reinstall_sudovda_driver() {
-      if (g_reinstall_attempted.exchange(true, std::memory_order_acq_rel)) {
-        return false;
-      }
-
-      wchar_t module_path[MAX_PATH] = {};
-      if (!GetModuleFileNameW(nullptr, module_path, _countof(module_path))) {
-        BOOST_LOG(warning) << "SudoVDA reinstall: cannot resolve module path.";
-        return false;
-      }
-
-      fs::path exe_dir(module_path);
-      exe_dir = exe_dir.parent_path();
-      fs::path install_script = exe_dir / L"drivers" / L"sudovda" / L"install.ps1";
-
-      if (!fs::exists(install_script)) {
-        BOOST_LOG(warning) << "SudoVDA reinstall: installer script not found at " << platf::to_utf8(install_script.wstring());
-        return false;
-      }
-
-      BOOST_LOG(info) << "SudoVDA device node missing; attempting driver reinstall via " << platf::to_utf8(install_script.wstring());
-
-      std::wstring cmd = L"powershell.exe -NoLogo -NonInteractive -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" +
-                         install_script.wstring() + L"\"";
-
-      STARTUPINFOW si {};
-      si.cb = sizeof(si);
-      si.dwFlags = STARTF_USESHOWWINDOW;
-      si.wShowWindow = SW_HIDE;
-      PROCESS_INFORMATION pi {};
-
-      if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, exe_dir.wstring().c_str(), &si, &pi)) {
-        BOOST_LOG(warning) << "SudoVDA reinstall: failed to launch installer (error=" << GetLastError() << ").";
-        return false;
-      }
-
-      DWORD wait_result = WaitForSingleObject(pi.hProcess, 30000);
-      DWORD exit_code = 1;
-      if (wait_result == WAIT_OBJECT_0) {
-        GetExitCodeProcess(pi.hProcess, &exit_code);
-      }
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-
-      if (wait_result != WAIT_OBJECT_0 || exit_code != 0) {
-        BOOST_LOG(warning) << "SudoVDA reinstall: installer exited with code " << exit_code;
-        return false;
-      }
-
-      BOOST_LOG(info) << "SudoVDA reinstall: installer completed successfully; waiting for device enumeration.";
-      std::this_thread::sleep_for(std::chrono::seconds(2));
-      return find_sudovda_device_instance_id().has_value();
-    }
-
-    bool apply_device_state_change(HDEVINFO info_set, SP_DEVINFO_DATA &data, DWORD state_change) {
-      auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-      if (!borrowed_output_mutation) return false;
-      SP_PROPCHANGE_PARAMS params {};
-      params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
-      params.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
-      params.StateChange = state_change;
-      params.Scope = DICS_FLAG_GLOBAL;
-      params.HwProfile = 0;
-
-      if (!SetupDiSetClassInstallParamsW(info_set, &data, &params.ClassInstallHeader, sizeof(params))) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to stage property change for SudoVDA device (state=" << state_change << ", error=" << err << ")";
-        return false;
-      }
-
-      const BOOL invoked = SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, info_set, &data);
-      const DWORD err = invoked ? ERROR_SUCCESS : GetLastError();
-      (void) SetupDiSetClassInstallParamsW(info_set, &data, nullptr, 0);
-
-      if (!invoked) {
-        if (state_change == DICS_DISABLE && err == ERROR_NOT_DISABLEABLE) {
-          BOOST_LOG(info) << "SudoVDA device is not disableable (error=" << err << "); continuing with enable.";
-          return true;
-        }
-
-        BOOST_LOG(warning) << "Property change request rejected for SudoVDA device (state=" << state_change << ", error=" << err << ")";
-        return false;
-      }
-
-      return true;
-    }
-
-    /**
-     * @brief Check if a device is stuck in the disabled state (CM_PROB_DISABLED, code 22).
-     *
-     * This can happen when a previous DICS_DISABLE -> DICS_ENABLE cycle fails at the
-     * DICS_ENABLE step, leaving the device disabled with no automatic recovery.
-     */
-    bool is_device_disabled(const std::wstring &instance_id) {
-      DEVINST dev_inst = 0;
-      CONFIGRET cr = CM_Locate_DevNodeW(&dev_inst, const_cast<DEVINSTID_W>(instance_id.c_str()), CM_LOCATE_DEVNODE_NORMAL);
-      if (cr != CR_SUCCESS) {
-        // Device not found via normal lookup; try phantom because the device may be disabled and not enumerated.
-        cr = CM_Locate_DevNodeW(&dev_inst, const_cast<DEVINSTID_W>(instance_id.c_str()), CM_LOCATE_DEVNODE_PHANTOM);
-        if (cr != CR_SUCCESS) {
-          return false;
-        }
-      }
-
-      ULONG status = 0, problem = 0;
-      cr = CM_Get_DevNode_Status(&status, &problem, dev_inst, 0);
-      if (cr != CR_SUCCESS) {
-        return false;
-      }
-
-      // DN_HAS_PROBLEM with CM_PROB_DISABLED means the device is disabled
-      if ((status & DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED) {
-        return true;
-      }
-
-      return false;
-    }
-
-    /**
-     * @brief Attempt to re-enable a SudoVDA device that is stuck in the disabled state.
-     *
-     * Unlike restart_sudovda_device(), this only performs DICS_ENABLE (no disable first)
-     * since the device is already disabled.
-     */
-    bool try_reenable_disabled_device(const std::wstring &instance_id, std::stop_token stop_token) {
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      BOOST_LOG(warning) << "SudoVDA device is stuck disabled (CM_PROB_DISABLED); attempting re-enable.";
-
-      DevInfoHandle dev_set(SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES));
-      if (!dev_set.valid()) {
-        return false;
-      }
-
-      SP_DEVINFO_DATA device_info {};
-      device_info.cbSize = sizeof(device_info);
-      if (!SetupDiOpenDeviceInfoW(dev_set.get(), instance_id.c_str(), nullptr, 0, &device_info)) {
-        return false;
-      }
-
-      if (!apply_device_state_change(dev_set.get(), device_info, DICS_ENABLE)) {
-        BOOST_LOG(error) << "Failed to re-enable disabled SudoVDA device. A reboot may be required.";
-        return false;
-      }
-
-      // Give the device time to initialize after re-enable
-      if (wait_for_monitor_stop(stop_token, DEVICE_RESTART_SETTLE_DELAY * 2)) {
-        return false;
-      }
-
-      // Verify it's no longer disabled
-      if (is_device_disabled(instance_id)) {
-        BOOST_LOG(error) << "SudoVDA device still disabled after re-enable attempt. A reboot may be required.";
-        return false;
-      }
-
-      BOOST_LOG(info) << "SudoVDA device successfully re-enabled from disabled state.";
-      return true;
-    }
-
-    constexpr int ENABLE_RETRY_MAX = 2;
-
-    bool restart_sudovda_device(const std::wstring &instance_id) {
-      DevInfoHandle info(SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES));
-      if (!info.valid()) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to acquire global device info set for SudoVDA restart (error=" << err << ")";
-        return false;
-      }
-
-      SP_DEVINFO_DATA device_info {};
-      device_info.cbSize = sizeof(device_info);
-      if (!SetupDiOpenDeviceInfoW(info.get(), instance_id.c_str(), nullptr, 0, &device_info)) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to open SudoVDA instance " << platf::to_utf8(instance_id) << " (error=" << err << ")";
-        return false;
-      }
-
-      if (!apply_device_state_change(info.get(), device_info, DICS_DISABLE)) {
-        return false;
-      }
-
-      std::this_thread::sleep_for(DEVICE_RESTART_SETTLE_DELAY);
-
-      // Retry DICS_ENABLE to avoid leaving the device stuck disabled
-      for (int retry = 0; retry <= ENABLE_RETRY_MAX; ++retry) {
-        if (apply_device_state_change(info.get(), device_info, DICS_ENABLE)) {
-          return true;
-        }
-        if (retry < ENABLE_RETRY_MAX) {
-          BOOST_LOG(warning) << "DICS_ENABLE failed (attempt " << (retry + 1) << "/" << (ENABLE_RETRY_MAX + 1)
-                             << "); retrying after settle delay.";
-          std::this_thread::sleep_for(DEVICE_RESTART_SETTLE_DELAY);
-        }
-      }
-
-      BOOST_LOG(error) << "All DICS_ENABLE attempts failed after disable; device may be stuck disabled.";
-      return false;
     }
 
     struct ActiveVirtualDisplayTracker {
@@ -968,12 +426,11 @@ namespace VDISPLAY_SUDOVDA {
 
     std::optional<render_adapter_request_t> current_render_adapter_request() {
       std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-      if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE ||
-          !g_current_render_adapter_request ||
-          g_current_render_adapter_request->handle_generation != g_driver_handle_generation) {
+      render_adapter_request_t request;
+      if (!rust_sudovda_get_render_adapter(&request.handle_generation, &request.luid)) {
         return std::nullopt;
       }
-      return g_current_render_adapter_request;
+      return request;
     }
 
     bool render_adapter_request_matches(const render_adapter_request_t &expected) {
@@ -988,9 +445,7 @@ namespace VDISPLAY_SUDOVDA {
       const render_adapter_request_t &creation_request
     ) {
       std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-      if (!g_current_render_adapter_request ||
-          g_current_render_adapter_request->handle_generation != creation_request.handle_generation ||
-          !luid_equal(g_current_render_adapter_request->luid, creation_request.luid)) {
+      if (!render_adapter_request_matches(creation_request)) {
         BOOST_LOG(error) << "Cannot record SudoVDA render-adapter request provenance for guid="
                          << guid.string() << " because the creation-time request is no longer current.";
         return false;
@@ -1030,13 +485,12 @@ namespace VDISPLAY_SUDOVDA {
     ) {
       std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
       const auto provenance = g_render_adapter_request_provenance.find(guid.string());
+      const auto current = current_render_adapter_request();
       const bool matches =
-        SUDOVDA_DRIVER_HANDLE != INVALID_HANDLE_VALUE &&
-        g_current_render_adapter_request &&
-        g_current_render_adapter_request->handle_generation == g_driver_handle_generation &&
+        current &&
         provenance != g_render_adapter_request_provenance.end() &&
-        provenance->second.handle_generation == g_driver_handle_generation &&
-        luid_equal(provenance->second.luid, g_current_render_adapter_request->luid);
+        provenance->second.handle_generation == current->handle_generation &&
+        luid_equal(provenance->second.luid, current->luid);
       if (!matches) {
         BOOST_LOG(error) << "SudoVDA render-adapter request provenance is absent or stale for "
                          << context << " (guid=" << guid.string()
@@ -1052,13 +506,12 @@ namespace VDISPLAY_SUDOVDA {
     ) {
       std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
       const auto provenance = g_render_adapter_request_provenance.find(guid.string());
+      const auto current = current_render_adapter_request();
       const bool matches =
-        SUDOVDA_DRIVER_HANDLE != INVALID_HANDLE_VALUE &&
-        g_current_render_adapter_request &&
-        g_current_render_adapter_request->handle_generation == g_driver_handle_generation &&
-        luid_equal(g_current_render_adapter_request->luid, requested_luid) &&
+        current &&
+        luid_equal(current->luid, requested_luid) &&
         provenance != g_render_adapter_request_provenance.end() &&
-        provenance->second.handle_generation == g_driver_handle_generation &&
+        provenance->second.handle_generation == current->handle_generation &&
         luid_equal(provenance->second.luid, requested_luid);
       if (!matches) {
         BOOST_LOG(error) << "SudoVDA render-adapter request provenance does not match the configured request for "
@@ -2051,7 +1504,7 @@ namespace VDISPLAY_SUDOVDA {
       std::optional<std::wstring> monitor_friendly_device_name;
     };
 
-    std::optional<DisplayConfigIdentity> query_display_config_identity_inner(const VIRTUAL_DISPLAY_ADD_OUT &output) {
+    std::optional<DisplayConfigIdentity> query_display_config_identity_inner(const rust_sudovda_added_t &output) {
       const UINT flags = QDC_VIRTUAL_MODE_AWARE | QDC_DATABASE_CURRENT;
       UINT path_count = 0;
       UINT mode_count = 0;
@@ -2067,7 +1520,7 @@ namespace VDISPLAY_SUDOVDA {
 
       for (UINT i = 0; i < path_count; ++i) {
         const auto &path = paths[i];
-        if (!luid_equals(path.targetInfo.adapterId, output.AdapterLuid) || path.targetInfo.id != output.TargetId) {
+        if (!luid_equals(path.targetInfo.adapterId, LUID {output.adapter_luid_low, output.adapter_luid_high}) || path.targetInfo.id != output.target_id) {
           continue;
         }
 
@@ -2102,7 +1555,7 @@ namespace VDISPLAY_SUDOVDA {
       return std::nullopt;
     }
 
-    std::optional<DisplayConfigIdentity> query_display_config_identity(const VIRTUAL_DISPLAY_ADD_OUT &output) {
+    std::optional<DisplayConfigIdentity> query_display_config_identity(const rust_sudovda_added_t &output) {
       // Try without impersonation first (works if already in user context)
       if (auto result = query_display_config_identity_inner(output)) {
         return result;
@@ -2481,7 +1934,6 @@ namespace VDISPLAY_SUDOVDA {
     constexpr auto RECOVERY_POST_SUCCESS_GRACE = std::chrono::seconds(3);
     constexpr auto RECOVERY_MAX_ATTEMPTS_BACKOFF = std::chrono::seconds(5);
     constexpr auto RECOVERY_MAX_BACKOFF = std::chrono::seconds(60);
-    constexpr auto DRIVER_RECOVERY_WARMUP_DELAY = std::chrono::milliseconds(500);
 
     vdisplay_recovery::monitor_registry_t &recovery_monitors() {
       // A function-local registry is destroyed before later-initialized driver
@@ -3176,15 +2628,11 @@ namespace VDISPLAY_SUDOVDA {
   // {dff7fd29-5b75-41d1-9731-b32a17a17104}
   // static const GUID DEFAULT_DISPLAY_GUID = { 0xdff7fd29, 0x5b75, 0x41d1, { 0x97, 0x31, 0xb3, 0x2a, 0x17, 0xa1, 0x71, 0x04 } };
 
-  HANDLE SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
-
   std::optional<std::shared_ptr<void>> retain_borrow_native_resources() {
     std::lock_guard<std::recursive_mutex> lock(g_virtual_display_operation_mutex);
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE || SUDOVDA_DRIVER_HANDLE == nullptr) return std::shared_ptr<void> {};
-    HANDLE duplicate = nullptr;
-    if (!DuplicateHandle(GetCurrentProcess(), SUDOVDA_DRIVER_HANDLE, GetCurrentProcess(),
-                         &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS) || !duplicate || duplicate == INVALID_HANDLE_VALUE)
-      return std::nullopt;
+    void *duplicate = nullptr;
+    if (!rust_sudovda_duplicate_handle(&duplicate)) return std::nullopt;
+    if (!duplicate) return std::shared_ptr<void> {};
     return std::shared_ptr<void>(duplicate, [](void *handle) { CloseHandle(static_cast<HANDLE>(handle)); });
   }
 
@@ -3192,68 +2640,11 @@ namespace VDISPLAY_SUDOVDA {
     auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
     if (!borrowed_output_mutation) return ;
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    g_watchdog_stop_requested.store(true, std::memory_order_release);
-    stop_watchdog_thread();
-    g_current_render_adapter_request.reset();
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-      setWatchdogFeedingEnabled(false);
-      return;
-    }
-
-    setWatchdogFeedingEnabled(false);
-    g_watchdog_grace_deadline_ns.store(0, std::memory_order_release);
-    CloseHandle(SUDOVDA_DRIVER_HANDLE);
-
-    SUDOVDA_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
+    rust_sudovda_close();
   }
 
   void ensureVirtualDisplayRegistryDefaults() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return ;
-    constexpr const wchar_t *REG_PATH = L"SOFTWARE\\SudoMaker\\SudoVDA";
-    HKEY key = nullptr;
-    REGSAM access = KEY_WRITE;
-#ifdef KEY_WOW64_64KEY
-    access |= KEY_WOW64_64KEY;
-#endif
-    DWORD disposition = 0;
-    const LSTATUS status = RegCreateKeyExW(
-      HKEY_LOCAL_MACHINE,
-      REG_PATH,
-      0,
-      nullptr,
-      REG_OPTION_NON_VOLATILE,
-      access,
-      nullptr,
-      &key,
-      &disposition
-    );
-    if (status != ERROR_SUCCESS) {
-      BOOST_LOG(warning) << "Failed to create SudoVDA registry key (status=" << status << ")";
-      return;
-    }
-
-    auto set_dword = [key](const wchar_t *name, DWORD value) {
-      const DWORD data = value;
-      const LSTATUS set_status = RegSetValueExW(
-        key,
-        name,
-        0,
-        REG_DWORD,
-        reinterpret_cast<const BYTE *>(&data),
-        sizeof(data)
-      );
-      if (set_status != ERROR_SUCCESS) {
-        BOOST_LOG(warning) << "Failed to set SudoVDA registry value "
-                           << platf::to_utf8(std::wstring(name))
-                           << " (status=" << set_status << ")";
-      }
-    };
-
-    set_dword(L"sdrBits", 10);
-    set_dword(L"hdrBits", 12);
-
-    RegCloseKey(key);
+    rust_sudovda_set_registry_defaults();
   }
 
   static DRIVER_STATUS open_vdisplay_device_impl(
@@ -3261,69 +2652,7 @@ namespace VDISPLAY_SUDOVDA {
     bool allow_reinstall,
     bool allow_driver_recovery) {
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    if (stop_token.stop_requested()) {
-      return DRIVER_STATUS::FAILED;
-    }
-
-    // Recovery calls ensure_driver_is_ready_impl() before reopening. If its
-    // existing handle is still healthy, reusing it avoids overwriting the
-    // global handle and leaking the old kernel handle. If it is stale, close
-    // it before assigning a newly opened replacement below.
-    if (SUDOVDA_DRIVER_HANDLE != INVALID_HANDLE_VALUE) {
-      if (driver_handle_responsive(SUDOVDA_DRIVER_HANDLE)) {
-        return DRIVER_STATUS::OK;
-      }
-      closeVDisplayDevice();
-      if (stop_token.stop_requested()) {
-        return DRIVER_STATUS::FAILED;
-      }
-    }
-
-    uint32_t retryInterval = 20;
-    bool attempted_recovery = false;
-    while (true) {
-      if (stop_token.stop_requested()) {
-        return DRIVER_STATUS::FAILED;
-      }
-      SUDOVDA_DRIVER_HANDLE = OpenDevice(&SUVDA_INTERFACE_GUID);
-      if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-        if (retryInterval > 320) {
-          if (!attempted_recovery) {
-            attempted_recovery = true;
-            if (allow_driver_recovery &&
-                ensure_driver_is_ready_impl(RestartCooldownBehavior::wait, stop_token, allow_reinstall)) {
-              retryInterval = 20;
-              continue;
-            }
-          }
-
-          printf("[SUDOVDA] Open device failed!\n");
-          return DRIVER_STATUS::FAILED;
-        }
-        retryInterval *= 2;
-        if (wait_for_monitor_stop(stop_token, std::chrono::milliseconds(retryInterval))) {
-          return DRIVER_STATUS::FAILED;
-        }
-        continue;
-      }
-
-      break;
-    }
-
-    if (stop_token.stop_requested()) {
-      closeVDisplayDevice();
-      return DRIVER_STATUS::FAILED;
-    }
-
-    if (!CheckProtocolCompatible(SUDOVDA_DRIVER_HANDLE)) {
-      printf("[SUDOVDA] SUDOVDA protocol not compatible with driver!\n");
-      closeVDisplayDevice();
-      return DRIVER_STATUS::VERSION_INCOMPATIBLE;
-    }
-
-    ++g_driver_handle_generation;
-    g_current_render_adapter_request.reset();
-    return DRIVER_STATUS::OK;
+    return static_cast<DRIVER_STATUS>(rust_sudovda_open(allow_reinstall, allow_driver_recovery, VDISPLAY::to_rust_stop(stop_token)));
   }
 
   static DRIVER_STATUS open_vdisplay_device_with_status(
@@ -3349,125 +2678,8 @@ namespace VDISPLAY_SUDOVDA {
     std::stop_token stop_token,
     bool allow_reinstall
   ) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    if (stop_token.stop_requested()) {
-      return false;
-    }
-    if (driver_handle_responsive(SUDOVDA_DRIVER_HANDLE)) {
-      return true;
-    }
-
-    if (SUDOVDA_DRIVER_HANDLE != INVALID_HANDLE_VALUE) {
-      closeVDisplayDevice();
-    }
-
-    if (probe_driver_responsive_once()) {
-      return true;
-    }
-
-    // Check if the device is stuck in the disabled state (CM_PROB_DISABLED)
-    // before attempting a full restart cycle, which would make things worse.
-    {
-      auto instance_id = find_sudovda_device_instance_id();
-      if (instance_id && is_device_disabled(*instance_id)) {
-        if (try_reenable_disabled_device(*instance_id, stop_token)) {
-          if (stop_token.stop_requested()) {
-            return false;
-          }
-          if (probe_driver_responsive_once()) {
-            BOOST_LOG(info) << "SudoVDA driver responded after re-enabling disabled device.";
-            if (wait_for_monitor_stop(stop_token, DRIVER_RECOVERY_WARMUP_DELAY)) {
-              return false;
-            }
-            return true;
-          }
-        }
-      }
-    }
-
-    for (int attempt = 1; attempt <= DRIVER_RESTART_MAX_ATTEMPTS; ++attempt) {
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      std::chrono::milliseconds cooldown_remaining {0};
-      if (should_skip_restart_attempt(now, cooldown_remaining)) {
-        if (cooldown_behavior != RestartCooldownBehavior::wait) {
-          BOOST_LOG(warning) << "Skipping SudoVDA restart attempt due to recent failure (cooldown "
-                             << cooldown_remaining.count() << " ms remaining).";
-          return false;
-        }
-
-        BOOST_LOG(info) << "Delaying SudoVDA restart attempt for " << cooldown_remaining.count()
-                        << " ms due to restart cooldown.";
-        if (wait_for_monitor_stop(stop_token, cooldown_remaining)) {
-          return false;
-        }
-        if (probe_driver_responsive_once()) {
-          return true;
-        }
-      }
-
-      auto instance_id = find_sudovda_device_instance_id();
-      if (!instance_id) {
-        // Device node is completely missing. Attempt to reinstall the driver
-        // as a last resort before giving up (once per process lifetime).
-        if (!allow_reinstall) {
-          BOOST_LOG(warning) << "SudoVDA device node is missing during cancellation-aware recovery; refusing to reinstall it automatically.";
-          return false;
-        }
-        if (try_reinstall_sudovda_driver()) {
-          BOOST_LOG(info) << "SudoVDA device node restored via reinstall; retrying recovery.";
-          instance_id = find_sudovda_device_instance_id();
-        }
-        if (!instance_id) {
-          BOOST_LOG(error) << "Unable to locate SudoVDA adapter for recovery; streaming will continue with the active display. A reboot may be required.";
-          note_restart_failure(std::chrono::steady_clock::now());
-          return false;
-        }
-      }
-
-      BOOST_LOG(info) << "Attempting to restart SudoVDA adapter " << platf::to_utf8(*instance_id) << " (attempt "
-                      << attempt << '/' << DRIVER_RESTART_MAX_ATTEMPTS << ").";
-
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      if (!restart_sudovda_device(*instance_id)) {
-        BOOST_LOG(error) << "SudoVDA adapter restart failed; streaming will continue with the active display. A reboot may be required.";
-        note_restart_failure(std::chrono::steady_clock::now());
-        continue;
-      }
-      // Once restart_sudovda_device() has disabled the device it must complete
-      // its enable sequence, but cancellation is honored immediately after.
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-
-      const auto deadline = std::chrono::steady_clock::now() + DRIVER_RESTART_TIMEOUT;
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (stop_token.stop_requested()) {
-          return false;
-        }
-        if (probe_driver_responsive_once()) {
-          BOOST_LOG(info) << "SudoVDA driver responded after restart.";
-          if (wait_for_monitor_stop(stop_token, DRIVER_RECOVERY_WARMUP_DELAY)) {
-            return false;
-          }
-          return true;
-        }
-        if (wait_for_monitor_stop(stop_token, DRIVER_RESTART_POLL_INTERVAL)) {
-          return false;
-        }
-      }
-
-      BOOST_LOG(error) << "SudoVDA driver did not respond within the restart timeout; streaming will continue with the active display. A reboot may be required.";
-      note_restart_failure(std::chrono::steady_clock::now());
-    }
-
-    return false;
+    return rust_sudovda_ensure_ready(cooldown_behavior == RestartCooldownBehavior::wait, allow_reinstall, VDISPLAY::to_rust_stop(stop_token));
   }
 
   bool ensure_driver_is_ready() {
@@ -3483,135 +2695,19 @@ namespace VDISPLAY_SUDOVDA {
     if (stop_token.stop_requested()) {
       return false;
     }
-    stop_watchdog_thread();
+    rust_sudovda_stop_watchdog();
     if (stop_token.stop_requested()) {
       return false;
     }
 
     // Save the callback so recovery can restart the ping thread with the same callback.
     store_watchdog_fail_cb(failCb);
-    auto failure_cb = std::make_shared<std::function<void()>>(std::move(failCb));
-
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-      return false;
-    }
-
-    HANDLE ping_handle = INVALID_HANDLE_VALUE;
-    if (!DuplicateHandle(
-          GetCurrentProcess(),
-          SUDOVDA_DRIVER_HANDLE,
-          GetCurrentProcess(),
-          &ping_handle,
-          0,
-          FALSE,
-          DUPLICATE_SAME_ACCESS
-        )) {
-      printf("[SUDOVDA] Watchdog: Failed to duplicate driver handle.\n");
-      return false;
-    }
-    if (stop_token.stop_requested()) {
-      CloseHandle(ping_handle);
-      return false;
-    }
-
-    VIRTUAL_DISPLAY_GET_WATCHDOG_OUT watchdogOut;
-    if (GetWatchdogTimeout(ping_handle, watchdogOut)) {
-      printf("[SUDOVDA] Watchdog: Timeout %d, Countdown %d\n", watchdogOut.Timeout, watchdogOut.Countdown);
-    } else {
-      printf("[SUDOVDA] Watchdog fetch failed!\n");
-      CloseHandle(ping_handle);
-      return false;
-    }
-
-    if (!watchdogOut.Timeout) {
-      CloseHandle(ping_handle);
-      return !stop_token.stop_requested();
-    }
-
-    if (stop_token.stop_requested()) {
-      CloseHandle(ping_handle);
-      return false;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    const auto deadline = now + WATCHDOG_INIT_GRACE;
-    g_watchdog_stop_requested.store(false, std::memory_order_release);
-    g_watchdog_grace_deadline_ns.store(steady_ticks_from_time(deadline), std::memory_order_release);
-    g_watchdog_feed_requested.store(false, std::memory_order_release);
-
-    const auto interval_ms = std::max<long long>(static_cast<long long>(watchdogOut.Timeout) * 1000ll / 3ll, 100ll);
-    const auto sleep_duration = std::chrono::milliseconds(interval_ms);
-
-    std::thread ping_thread([sleep_duration, failure_cb = std::move(failure_cb), ping_handle, stop_token] {
-      auto close_ping_handle = [ping_handle]() {
-        if (ping_handle != INVALID_HANDLE_VALUE) {
-          CloseHandle(ping_handle);
-        }
-      };
-      const auto wait_for_watchdog_stop = [stop_token](std::chrono::steady_clock::duration duration) {
-        const auto deadline = std::chrono::steady_clock::now() + std::max(duration, std::chrono::steady_clock::duration::zero());
-        while (!stop_token.stop_requested() && !g_watchdog_stop_requested.load(std::memory_order_acquire)) {
-          const auto now = std::chrono::steady_clock::now();
-          if (now >= deadline) {
-            return false;
-          }
-          const auto remaining = deadline - now;
-          const auto sleep_for = std::max(
-            std::chrono::duration_cast<std::chrono::milliseconds>(remaining),
-            std::chrono::milliseconds(1)
-          );
-          std::this_thread::sleep_for(std::min(sleep_for, std::chrono::milliseconds(50)));
-        }
-        return true;
-      };
-      uint8_t fail_count = 0;
-      for (;;) {
-        if (stop_token.stop_requested() || g_watchdog_stop_requested.load(std::memory_order_acquire)) {
-          close_ping_handle();
-          return;
-        }
-
-        const auto now_tp = std::chrono::steady_clock::now();
-        bool should_feed = g_watchdog_feed_requested.load(std::memory_order_acquire);
-        if (!should_feed && within_grace_period(now_tp)) {
-          should_feed = true;
-        }
-
-        if (!should_feed) {
-          if (wait_for_watchdog_stop(sleep_duration)) {
-            close_ping_handle();
-            return;
-          }
-          continue;
-        }
-
-        if (!PingDriver(ping_handle)) {
-          fail_count += 1;
-          if (fail_count > 3) {
-            close_ping_handle();
-            if (!stop_token.stop_requested()) {
-              BOOST_LOG(error) << "SudoVDA watchdog ping failed repeatedly; dispatching failure recovery.";
-              dispatch_watchdog_fail_cb(failure_cb);
-            }
-            return;
-          }
-        } else {
-          fail_count = 0;
-        }
-
-        if (wait_for_watchdog_stop(sleep_duration)) {
-          close_ping_handle();
-          return;
-        }
-      }
-    });
-
-    {
-      std::lock_guard<std::mutex> lock(g_watchdog_thread_mutex);
-      g_watchdog_thread = std::move(ping_thread);
-    }
-
-    return true;
+    return rust_sudovda_start_watchdog(
+      [] {
+        dispatch_watchdog_fail_cb(std::make_shared<std::function<void()>>(copy_watchdog_fail_cb()));
+      },
+      VDISPLAY::to_rust_stop(stop_token)
+    );
   }
 
   bool startPingThread(std::function<void()> failCb) {
@@ -3619,13 +2715,7 @@ namespace VDISPLAY_SUDOVDA {
   }
 
   void setWatchdogFeedingEnabled(bool enable) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return ;
-    if (enable) {
-      const auto deadline = std::chrono::steady_clock::now() + WATCHDOG_INIT_GRACE;
-      g_watchdog_grace_deadline_ns.store(steady_ticks_from_time(deadline), std::memory_order_release);
-    }
-    g_watchdog_feed_requested.store(enable, std::memory_order_release);
+    rust_sudovda_set_feeding(enable);
   }
 
   bool setRenderAdapterByLuid(
@@ -3637,147 +2727,7 @@ namespace VDISPLAY_SUDOVDA {
     auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
     if (!borrowed_output_mutation) return false;
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-      return false;
-    }
-    if (g_current_render_adapter_request &&
-        g_current_render_adapter_request->handle_generation == g_driver_handle_generation &&
-        luid_equal(g_current_render_adapter_request->luid, adapter_luid)) {
-      BOOST_LOG(debug) << "SudoVDA render-adapter request for '"
-                       << platf::to_utf8(adapter_name)
-                       << "' is already current for this driver handle generation.";
-      return true;
-    }
-    // The SudoVDA IOCTL updates driver preference before all downstream work
-    // has completed, so a failure leaves the prior request state ambiguous.
-    g_current_render_adapter_request.reset();
-    if (!SetRenderAdapter(SUDOVDA_DRIVER_HANDLE, adapter_luid)) {
-      BOOST_LOG(warning) << "SudoVDA driver rejected exact render adapter '"
-                         << platf::to_utf8(adapter_name) << "'.";
-      return false;
-    }
-    g_current_render_adapter_request = render_adapter_request_t {
-      .handle_generation = g_driver_handle_generation,
-      .luid = adapter_luid,
-    };
-
-    BOOST_LOG(info)
-      << "SudoVDA virtual display render-adapter request accepted for '"
-      << platf::to_utf8(adapter_name)
-      << "' (dedicated=" << dedicated_video_memory / (1024ull * 1024ull)
-      << " MiB, shared=" << shared_system_memory / (1024ull * 1024ull)
-      << " MiB). This confirms the request, not the adapter later observed by AssignSwapChain.";
-    return true;
-  }
-
-  bool setRenderAdapterByName(const std::wstring &adapterName) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-      return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (!SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-      return false;
-    }
-
-    for (UINT index = 0;; ++index) {
-      Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-      const HRESULT enum_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
-      if (enum_result == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      if (FAILED(enum_result) || !adapter) {
-        BOOST_LOG(warning) << "DXGI adapter enumeration failed while resolving the configured SudoVDA adapter.";
-        return false;
-      }
-
-      DXGI_ADAPTER_DESC1 desc {};
-      if (FAILED(adapter->GetDesc1(&desc))) {
-        BOOST_LOG(warning) << "DXGI adapter description query failed while resolving the configured SudoVDA adapter.";
-        return false;
-      }
-      if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-        continue;
-      }
-
-      if (std::wstring_view(desc.Description) != adapterName) {
-        continue;
-      }
-
-      return setRenderAdapterByLuid(
-        desc.AdapterLuid,
-        desc.Description,
-        desc.DedicatedVideoMemory,
-        desc.SharedSystemMemory
-      );
-    }
-
-    return false;
-  }
-
-  bool setRenderAdapterWithMostDedicatedMemory() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
-      return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (!SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-      return false;
-    }
-
-    SIZE_T best_dedicated = 0;
-    SIZE_T best_shared = 0;
-    LUID best_luid {};
-    std::wstring best_name;
-    bool found = false;
-
-    for (UINT index = 0;; ++index) {
-      Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-      const HRESULT enum_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
-      if (enum_result == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      if (FAILED(enum_result) || !adapter) {
-        BOOST_LOG(warning) << "DXGI adapter enumeration failed during SudoVDA auto-selection.";
-        return false;
-      }
-
-      DXGI_ADAPTER_DESC1 desc {};
-      if (FAILED(adapter->GetDesc1(&desc))) {
-        BOOST_LOG(warning) << "DXGI adapter description query failed during SudoVDA auto-selection.";
-        return false;
-      }
-      if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-        continue;
-      }
-
-      SIZE_T dedicated = desc.DedicatedVideoMemory;
-      SIZE_T shared = desc.SharedSystemMemory;
-      if (!found || dedicated > best_dedicated || (dedicated == best_dedicated && shared > best_shared)) {
-        best_dedicated = dedicated;
-        best_shared = shared;
-        best_luid = desc.AdapterLuid;
-        best_name.assign(desc.Description);
-        found = true;
-      }
-    }
-
-    if (!found) {
-      return false;
-    }
-
-    return setRenderAdapterByLuid(
-      best_luid,
-      best_name,
-      best_dedicated,
-      best_shared
-    );
+    return rust_sudovda_set_render_adapter(&adapter_luid, adapter_name.c_str(), dedicated_video_memory, shared_system_memory);
   }
 
   bool renderAdapterRequestProvenanceMatches(
@@ -3912,7 +2862,7 @@ namespace VDISPLAY_SUDOVDA {
     }
 
     std::optional<exact_virtual_display_identity_t> wait_for_added_display_identity(
-      const VIRTUAL_DISPLAY_ADD_OUT &output,
+      const rust_sudovda_added_t &output,
       const uint32_t width,
       const uint32_t height,
       std::stop_token stop_token
@@ -3928,9 +2878,12 @@ namespace VDISPLAY_SUDOVDA {
           display_config_identity = std::move(current_identity);
         }
 
-        wchar_t added_name[CCHDEVICENAME] {};
-        if (GetAddedDisplayName(output, added_name) && added_name[0] != L'\0') {
-          added_gdi_name = std::wstring(added_name);
+        std::wstring added_name;
+        const auto write = [](void *context, const std::uint8_t *data, std::size_t length) {
+          static_cast<std::wstring *>(context)->assign(reinterpret_cast<const wchar_t *>(data), length / sizeof(wchar_t));
+        };
+        if (rust_sudovda_get_added_name(&output, &added_name, write) && !added_name.empty()) {
+          added_gdi_name = std::move(added_name);
         }
 
         const std::optional<std::string> monitor_path =
@@ -3987,8 +2940,8 @@ namespace VDISPLAY_SUDOVDA {
               if (exact_match && !equals_ci(exact_match->m_device_id, device.m_device_id)) {
                 BOOST_LOG(error)
                   << "AddVirtualDisplay output-bound identity matched multiple SudoVDA devices "
-                  << "(adapter_luid=" << output.AdapterLuid.HighPart << ':'
-                  << output.AdapterLuid.LowPart << ", target_id=" << output.TargetId << ").";
+                  << "(adapter_luid=" << output.adapter_luid_high << ':'
+                  << output.adapter_luid_low << ", target_id=" << output.target_id << ").";
                 return std::nullopt;
               }
               exact_match = &device;
@@ -4017,8 +2970,8 @@ namespace VDISPLAY_SUDOVDA {
 
       BOOST_LOG(error)
         << "Timed out resolving an exact active SudoVDA device identity from AddVirtualDisplay output "
-        << "(adapter_luid=" << output.AdapterLuid.HighPart << ':'
-        << output.AdapterLuid.LowPart << ", target_id=" << output.TargetId << ").";
+        << "(adapter_luid=" << output.adapter_luid_high << ':'
+        << output.adapter_luid_low << ", target_id=" << output.target_id << ").";
       return std::nullopt;
     }
 
@@ -4121,7 +3074,7 @@ namespace VDISPLAY_SUDOVDA {
       bool preserve_peer_displays,
       std::stop_token stop_token
     ) {
-      if (stop_token.stop_requested() || SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+      if (stop_token.stop_requested() || !rust_sudovda_is_open()) {
         return std::nullopt;
       }
 
@@ -4173,10 +3126,9 @@ namespace VDISPLAY_SUDOVDA {
         height, windows_build
       );
       const uint32_t requested_fps = refresh.requested_millihz;
-      VIRTUAL_DISPLAY_ADD_OUT output {};
+      rust_sudovda_added_t output {};
       BOOST_LOG(debug) << "Calling AddVirtualDisplay (driver handle present).";
-      if (!AddVirtualDisplay(SUDOVDA_DRIVER_HANDLE, width, height, requested_fps, guid, s_client_name, s_client_uid, output)) {
-        const DWORD error_code = GetLastError();
+      if (const DWORD error_code = rust_sudovda_add(width, height, requested_fps, &guid, s_client_name, s_client_uid, &output)) {
         BOOST_LOG(warning) << "AddVirtualDisplay failed: error=" << error_code << " guid=" << requested_uuid.string();
 
         if (replace_existing && !stop_token.stop_requested()) {
@@ -4381,7 +3333,7 @@ namespace VDISPLAY_SUDOVDA {
       if (exact_identity->display_name) {
         wprintf(L"[SUDOVDA] Virtual display added successfully: %ls\n", exact_identity->display_name->c_str());
       } else {
-        wprintf(L"[SUDOVDA] Virtual display added with exact device identity (target=%u).\n", output.TargetId);
+        wprintf(L"[SUDOVDA] Virtual display added with exact device identity (target=%u).\n", output.target_id);
       }
       printf("[SUDOVDA] Configuration: W: %d, H: %d, FPS: %d\n", width, height, requested_fps);
 
@@ -4452,7 +3404,7 @@ namespace VDISPLAY_SUDOVDA {
       if (stop_token.stop_requested()) {
         return std::nullopt;
       }
-      if (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE) {
+      if (!rust_sudovda_is_open()) {
         if (open_vdisplay_device_with_status(stop_token, allow_reinstall) != DRIVER_STATUS::OK) {
           BOOST_LOG(warning) << "Unable to open SudoVDA driver handle for virtual display creation.";
           return std::nullopt;
@@ -4742,12 +3694,12 @@ namespace VDISPLAY_SUDOVDA {
       }
     }
 
-    const bool initial_handle_invalid = (SUDOVDA_DRIVER_HANDLE == INVALID_HANDLE_VALUE);
+    const bool initial_handle_invalid = !rust_sudovda_is_open();
     const bool allow_reinstall = allow_driver_recovery && !stop_token.stop_possible();
     bool opened_handle = false;
 
     auto ensure_handle = [&]() -> bool {
-      if (SUDOVDA_DRIVER_HANDLE != INVALID_HANDLE_VALUE) {
+      if (rust_sudovda_is_open()) {
         return true;
       }
       if ((cancel_recovery_monitor && stop_token.stop_requested()) ||
@@ -4760,8 +3712,8 @@ namespace VDISPLAY_SUDOVDA {
     };
 
     auto perform_remove = [&]() -> std::pair<bool, DWORD> {
-      const bool removed = RemoveVirtualDisplay(SUDOVDA_DRIVER_HANDLE, guid);
-      DWORD error_code = removed ? ERROR_SUCCESS : GetLastError();
+      const DWORD error_code = rust_sudovda_remove(&guid);
+      const bool removed = error_code == ERROR_SUCCESS;
       if (removed) {
         track_virtual_display_removed(guid_to_uuid(guid));
         note_virtual_display_teardown();
@@ -4824,26 +3776,9 @@ namespace VDISPLAY_SUDOVDA {
     return remove_virtual_display_impl(guid, true, {});
   }
 
-  static bool is_sudovda_driver_installed_passive() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    // Status/enumeration paths must not repair a missing device node. Users can
-    // remove SudoVDA when they do not use virtual displays; reinstall only from
-    // explicit driver initialization/recovery.
-    if (driver_handle_responsive(SUDOVDA_DRIVER_HANDLE)) {
-      return true;
-    }
-
-    if (probe_driver_responsive_once()) {
-      return true;
-    }
-
-    return find_sudovda_device_instance_id().has_value();
-  }
-
   bool isSudaVDADriverInstalled() {
     std::lock_guard<std::recursive_mutex> operation_lock(g_virtual_display_operation_mutex);
-    return VDISPLAY::policy::passive_install_status(is_sudovda_driver_installed_passive());
+    return VDISPLAY::policy::passive_install_status(rust_sudovda_is_installed());
   }
 
   std::optional<std::string> resolveVirtualDisplayDeviceId(const std::wstring &display_name) {

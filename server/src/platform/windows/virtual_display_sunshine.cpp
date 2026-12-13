@@ -50,7 +50,6 @@
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
-#include <devguid.h>
 // DEFINE_DEVPROPKEY emits the property key only when INITGUID is set first.
 #include <initguid.h>
 #include <devpkey.h>
@@ -113,8 +112,6 @@ namespace VDISPLAY_SUNSHINE {
   bool startPingThread(std::function<void()> failCb);
   void setWatchdogFeedingEnabled(bool enable);
   bool setRenderAdapterByLuid(const LUID &adapter_luid, const std::wstring &adapter_name, std::uint64_t dedicated_video_memory, std::uint64_t shared_system_memory);
-  bool setRenderAdapterByName(const std::wstring &adapterName);
-  bool setRenderAdapterWithMostDedicatedMemory();
   bool renderAdapterRequestProvenanceMatches(
     const GUID &guid,
     const LUID &requested_luid,
@@ -214,14 +211,7 @@ namespace VDISPLAY_SUNSHINE {
 
   namespace {
     constexpr auto WATCHDOG_INIT_GRACE = std::chrono::seconds(30);
-    constexpr auto DRIVER_RESTART_TIMEOUT = std::chrono::seconds(5);
-    constexpr auto DRIVER_RESTART_POLL_INTERVAL = std::chrono::milliseconds(500);
-    constexpr auto DRIVER_RESTART_FAILURE_COOLDOWN = std::chrono::seconds(3);
-    constexpr int DRIVER_RESTART_MAX_ATTEMPTS = 3;
-    constexpr auto DEVICE_RESTART_SETTLE_DELAY = std::chrono::milliseconds(200);
     constexpr auto VIRTUAL_DISPLAY_TEARDOWN_COOLDOWN = std::chrono::milliseconds(250);
-    constexpr std::wstring_view SUNSHINE_DRIVER_HARDWARE_ID = L"root\\sunshinevirtualdisplay";
-    constexpr std::wstring_view SUNSHINE_DRIVER_FRIENDLY_NAME_W = L"Sunshine Virtual Display Driver";
     constexpr std::uint32_t DRIVER_LEASE_TIMEOUT_MS = 30000;
     constexpr std::uint16_t REQUIRED_DRIVER_PROTOCOL_MAJOR = sunshine_driver::kProtocolVersionMajor;
     constexpr std::uint16_t REQUIRED_DRIVER_PROTOCOL_MINOR = sunshine_driver::kMinimumCompatibleProtocolVersionMinor;
@@ -243,7 +233,6 @@ namespace VDISPLAY_SUNSHINE {
     std::atomic_bool g_watchdog_failure_callback_pending {false};
     bool g_watchdog_start_in_progress = false;
     std::atomic<std::int64_t> g_last_teardown_ns {0};
-    std::atomic<std::int64_t> g_last_restart_failure_ns {0};
     std::recursive_mutex g_virtual_display_operation_mutex;
     std::mutex g_ensure_display_acquire_mutex;
     std::mutex g_ensure_display_state_mutex;
@@ -484,24 +473,6 @@ namespace VDISPLAY_SUNSHINE {
       }
     }
 
-    bool should_skip_restart_attempt(std::chrono::steady_clock::time_point now, std::chrono::milliseconds &cooldown_remaining) {
-      const auto last_failure = g_last_restart_failure_ns.load(std::memory_order_acquire);
-      if (last_failure <= 0) {
-        return false;
-      }
-      const auto last_time = time_from_steady_ticks(last_failure);
-      const auto deadline = last_time + DRIVER_RESTART_FAILURE_COOLDOWN;
-      if (now >= deadline) {
-        return false;
-      }
-      cooldown_remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now);
-      return true;
-    }
-
-    void note_restart_failure(std::chrono::steady_clock::time_point now) {
-      g_last_restart_failure_ns.store(steady_ticks_from_time(now), std::memory_order_release);
-    }
-
     void log_control_failure(std::string_view operation, sunshine_driver::ControlStatus status, std::uint32_t native_error) {
       BOOST_LOG(debug) << operation << " failed: status=" << sunshine_driver::to_string(status)
                        << " native_error=" << native_error << '.';
@@ -603,375 +574,6 @@ namespace VDISPLAY_SUNSHINE {
       }
 
       return driver_transport_responsive(opened.transport.get());
-    }
-
-    bool equals_ci(std::wstring_view lhs, std::wstring_view rhs) {
-      if (lhs.size() != rhs.size()) {
-        return false;
-      }
-
-      for (size_t i = 0; i < lhs.size(); ++i) {
-        if (std::towlower(lhs[i]) != std::towlower(rhs[i])) {
-          return false;
-        }
-      }
-
-      return true;
-    }
-
-    bool multi_sz_contains_ci(const std::vector<wchar_t> &values, std::wstring_view target) {
-      if (values.empty()) {
-        return false;
-      }
-
-      const wchar_t *current = values.data();
-      while (*current != L'\0') {
-        const size_t length = std::wcslen(current);
-        if (equals_ci(std::wstring_view(current, length), target)) {
-          return true;
-        }
-        current += length + 1;
-      }
-
-      return false;
-    }
-
-    class DevInfoHandle {
-    public:
-      explicit DevInfoHandle(HDEVINFO value):
-          handle(value) {}
-
-      DevInfoHandle(const DevInfoHandle &) = delete;
-      DevInfoHandle &operator=(const DevInfoHandle &) = delete;
-
-      DevInfoHandle(DevInfoHandle &&other) noexcept:
-          handle(other.handle) {
-        other.handle = INVALID_HANDLE_VALUE;
-      }
-
-      DevInfoHandle &operator=(DevInfoHandle &&other) noexcept {
-        if (this != &other) {
-          if (handle != INVALID_HANDLE_VALUE) {
-            SetupDiDestroyDeviceInfoList(handle);
-          }
-
-          handle = other.handle;
-          other.handle = INVALID_HANDLE_VALUE;
-        }
-
-        return *this;
-      }
-
-      ~DevInfoHandle() {
-        if (handle != INVALID_HANDLE_VALUE) {
-          SetupDiDestroyDeviceInfoList(handle);
-        }
-      }
-
-      HDEVINFO get() const {
-        return handle;
-      }
-
-      bool valid() const {
-        return handle != INVALID_HANDLE_VALUE;
-      }
-
-    private:
-      HDEVINFO handle;
-    };
-
-    bool load_device_property_multi_sz(HDEVINFO info, SP_DEVINFO_DATA &data, DWORD property, std::vector<wchar_t> &buffer) {
-      buffer.clear();
-
-      DWORD reg_type = 0;
-      DWORD required = 0;
-      if (!SetupDiGetDeviceRegistryPropertyW(info, &data, property, &reg_type, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return false;
-        }
-      }
-
-      if (required == 0) {
-        return false;
-      }
-
-      buffer.resize((required / sizeof(wchar_t)) + 1);
-      if (!SetupDiGetDeviceRegistryPropertyW(
-            info,
-            &data,
-            property,
-            &reg_type,
-            reinterpret_cast<PBYTE>(buffer.data()),
-            static_cast<DWORD>(buffer.size() * sizeof(wchar_t)),
-            &required
-          )) {
-        return false;
-      }
-
-      if (reg_type != REG_MULTI_SZ) {
-        return false;
-      }
-
-      if (buffer.empty() || buffer.back() != L'\0') {
-        buffer.push_back(L'\0');
-      }
-      if (buffer.size() < 2 || buffer[buffer.size() - 2] != L'\0') {
-        buffer.push_back(L'\0');
-      }
-
-      return true;
-    }
-
-    std::optional<std::wstring> load_device_property_string(HDEVINFO info, SP_DEVINFO_DATA &data, DWORD property) {
-      DWORD reg_type = 0;
-      DWORD required = 0;
-      if (!SetupDiGetDeviceRegistryPropertyW(info, &data, property, &reg_type, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return std::nullopt;
-        }
-      }
-
-      if (required == 0) {
-        return std::nullopt;
-      }
-
-      std::vector<wchar_t> buffer((required / sizeof(wchar_t)) + 1);
-      if (!SetupDiGetDeviceRegistryPropertyW(
-            info,
-            &data,
-            property,
-            &reg_type,
-            reinterpret_cast<PBYTE>(buffer.data()),
-            static_cast<DWORD>(buffer.size() * sizeof(wchar_t)),
-            &required
-          )) {
-        return std::nullopt;
-      }
-
-      if (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
-        return std::nullopt;
-      }
-
-      return std::wstring(buffer.data());
-    }
-
-    std::optional<std::wstring> extract_device_instance_id(HDEVINFO info, SP_DEVINFO_DATA &data) {
-      DWORD required = 0;
-      if (!SetupDiGetDeviceInstanceIdW(info, &data, nullptr, 0, &required)) {
-        const DWORD err = GetLastError();
-        if (err != ERROR_INSUFFICIENT_BUFFER) {
-          return std::nullopt;
-        }
-      }
-
-      if (required == 0) {
-        return std::nullopt;
-      }
-
-      std::wstring buffer(required, L'\0');
-      if (!SetupDiGetDeviceInstanceIdW(info, &data, buffer.data(), required, nullptr)) {
-        return std::nullopt;
-      }
-
-      buffer.resize(std::wcslen(buffer.c_str()));
-      if (buffer.empty()) {
-        return std::nullopt;
-      }
-
-      return buffer;
-    }
-
-    std::optional<std::wstring> find_virtual_display_device_instance_id() {
-      DevInfoHandle info(SetupDiGetClassDevsW(&GUID_DEVCLASS_DISPLAY, nullptr, nullptr, DIGCF_PRESENT));
-      if (!info.valid()) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to acquire display device info set for Sunshine virtual display lookup (error=" << err << ")";
-        return std::nullopt;
-      }
-
-      std::vector<wchar_t> hardware_ids;
-
-      for (DWORD index = 0;; ++index) {
-        SP_DEVINFO_DATA device_info {};
-        device_info.cbSize = sizeof(device_info);
-        if (!SetupDiEnumDeviceInfo(info.get(), index, &device_info)) {
-          const DWORD err = GetLastError();
-          if (err != ERROR_NO_MORE_ITEMS) {
-            BOOST_LOG(warning) << "SetupDiEnumDeviceInfo failed while scanning for Sunshine virtual display device (error=" << err << ")";
-          }
-          break;
-        }
-
-        bool matches = false;
-        if (load_device_property_multi_sz(info.get(), device_info, SPDRP_HARDWAREID, hardware_ids)) {
-          matches = multi_sz_contains_ci(hardware_ids, SUNSHINE_DRIVER_HARDWARE_ID);
-        }
-
-        if (!matches) {
-          if (auto friendly = load_device_property_string(info.get(), device_info, SPDRP_FRIENDLYNAME)) {
-            matches = equals_ci(*friendly, SUNSHINE_DRIVER_FRIENDLY_NAME_W);
-          }
-        }
-
-        if (!matches) {
-          continue;
-        }
-
-        if (auto instance_id = extract_device_instance_id(info.get(), device_info)) {
-          return instance_id;
-        }
-      }
-
-      return std::nullopt;
-    }
-
-    bool apply_device_state_change(HDEVINFO info_set, SP_DEVINFO_DATA &data, DWORD state_change) {
-      auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-      if (!borrowed_output_mutation) return false;
-      SP_PROPCHANGE_PARAMS params {};
-      params.ClassInstallHeader.cbSize = sizeof(SP_CLASSINSTALL_HEADER);
-      params.ClassInstallHeader.InstallFunction = DIF_PROPERTYCHANGE;
-      params.StateChange = state_change;
-      params.Scope = DICS_FLAG_GLOBAL;
-      params.HwProfile = 0;
-
-      if (!SetupDiSetClassInstallParamsW(info_set, &data, &params.ClassInstallHeader, sizeof(params))) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to stage property change for Sunshine virtual display device (state=" << state_change << ", error=" << err << ")";
-        return false;
-      }
-
-      const BOOL invoked = SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, info_set, &data);
-      const DWORD err = invoked ? ERROR_SUCCESS : GetLastError();
-      (void) SetupDiSetClassInstallParamsW(info_set, &data, nullptr, 0);
-
-      if (!invoked) {
-        if (state_change == DICS_DISABLE && err == ERROR_NOT_DISABLEABLE) {
-          BOOST_LOG(info) << "Sunshine virtual display device is not disableable (error=" << err << "); continuing with enable.";
-          return true;
-        }
-
-        BOOST_LOG(warning) << "Property change request rejected for Sunshine virtual display device (state=" << state_change << ", error=" << err << ")";
-        return false;
-      }
-
-      return true;
-    }
-
-    /**
-     * @brief Check if a device is stuck in the disabled state (CM_PROB_DISABLED, code 22).
-     *
-     * This can happen when a previous DICS_DISABLE -> DICS_ENABLE cycle fails at the
-     * DICS_ENABLE step, leaving the device disabled with no automatic recovery.
-     */
-    bool is_device_disabled(const std::wstring &instance_id) {
-      DEVINST dev_inst = 0;
-      CONFIGRET cr = CM_Locate_DevNodeW(&dev_inst, const_cast<DEVINSTID_W>(instance_id.c_str()), CM_LOCATE_DEVNODE_NORMAL);
-      if (cr != CR_SUCCESS) {
-        // Device not found via normal lookup; try phantom because the device may be disabled and not enumerated.
-        cr = CM_Locate_DevNodeW(&dev_inst, const_cast<DEVINSTID_W>(instance_id.c_str()), CM_LOCATE_DEVNODE_PHANTOM);
-        if (cr != CR_SUCCESS) {
-          return false;
-        }
-      }
-
-      ULONG status = 0, problem = 0;
-      cr = CM_Get_DevNode_Status(&status, &problem, dev_inst, 0);
-      if (cr != CR_SUCCESS) {
-        return false;
-      }
-
-      // DN_HAS_PROBLEM with CM_PROB_DISABLED means the device is disabled
-      if ((status & DN_HAS_PROBLEM) && problem == CM_PROB_DISABLED) {
-        return true;
-      }
-
-      return false;
-    }
-
-    /**
-     * @brief Attempt to re-enable a Sunshine virtual display device that is stuck in the disabled state.
-     *
-     * Unlike restart_virtual_display_device(), this only performs DICS_ENABLE (no disable first)
-     * since the device is already disabled.
-     */
-    bool try_reenable_disabled_device(const std::wstring &instance_id, std::stop_token stop_token = {}) {
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      BOOST_LOG(warning) << "Sunshine virtual display device is stuck disabled (CM_PROB_DISABLED); attempting re-enable.";
-
-      DevInfoHandle dev_set(SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES));
-      if (!dev_set.valid()) {
-        return false;
-      }
-
-      SP_DEVINFO_DATA device_info {};
-      device_info.cbSize = sizeof(device_info);
-      if (!SetupDiOpenDeviceInfoW(dev_set.get(), instance_id.c_str(), nullptr, 0, &device_info)) {
-        return false;
-      }
-
-      if (!apply_device_state_change(dev_set.get(), device_info, DICS_ENABLE)) {
-        BOOST_LOG(error) << "Failed to re-enable disabled Sunshine virtual display device. A reboot may be required.";
-        return false;
-      }
-
-      // Give the device time to initialize after re-enable
-      if (wait_for_monitor_stop(stop_token, DEVICE_RESTART_SETTLE_DELAY * 2)) {
-        return false;
-      }
-
-      // Verify it's no longer disabled
-      if (is_device_disabled(instance_id)) {
-        BOOST_LOG(error) << "Sunshine virtual display device still disabled after re-enable attempt. A reboot may be required.";
-        return false;
-      }
-
-      BOOST_LOG(info) << "Sunshine virtual display device successfully re-enabled from disabled state.";
-      return true;
-    }
-
-    constexpr int ENABLE_RETRY_MAX = 2;
-
-    bool restart_virtual_display_device(const std::wstring &instance_id) {
-      DevInfoHandle info(SetupDiGetClassDevsW(nullptr, nullptr, nullptr, DIGCF_ALLCLASSES));
-      if (!info.valid()) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to acquire global device info set for Sunshine virtual display restart (error=" << err << ")";
-        return false;
-      }
-
-      SP_DEVINFO_DATA device_info {};
-      device_info.cbSize = sizeof(device_info);
-      if (!SetupDiOpenDeviceInfoW(info.get(), instance_id.c_str(), nullptr, 0, &device_info)) {
-        const DWORD err = GetLastError();
-        BOOST_LOG(warning) << "Failed to open Sunshine virtual display instance " << platf::to_utf8(instance_id) << " (error=" << err << ")";
-        return false;
-      }
-
-      if (!apply_device_state_change(info.get(), device_info, DICS_DISABLE)) {
-        return false;
-      }
-
-      std::this_thread::sleep_for(DEVICE_RESTART_SETTLE_DELAY);
-
-      // Retry DICS_ENABLE to avoid leaving the device stuck disabled
-      for (int retry = 0; retry <= ENABLE_RETRY_MAX; ++retry) {
-        if (apply_device_state_change(info.get(), device_info, DICS_ENABLE)) {
-          return true;
-        }
-        if (retry < ENABLE_RETRY_MAX) {
-          BOOST_LOG(warning) << "DICS_ENABLE failed (attempt " << (retry + 1) << "/" << (ENABLE_RETRY_MAX + 1)
-                             << "); retrying after settle delay.";
-          std::this_thread::sleep_for(DEVICE_RESTART_SETTLE_DELAY);
-        }
-      }
-
-      BOOST_LOG(error) << "All DICS_ENABLE attempts failed after disable; device may be stuck disabled.";
-      return false;
     }
 
     void erase_render_adapter_request_provenance(const uuid_util::uuid_t &guid);
@@ -4469,7 +4071,6 @@ namespace VDISPLAY_SUNSHINE {
     constexpr auto RECOVERY_POST_SUCCESS_GRACE = std::chrono::seconds(3);
     constexpr auto RECOVERY_MAX_ATTEMPTS_BACKOFF = std::chrono::seconds(5);
     constexpr auto RECOVERY_MAX_BACKOFF = std::chrono::seconds(60);
-    constexpr auto DRIVER_RECOVERY_WARMUP_DELAY = std::chrono::milliseconds(500);
 
     vdisplay_recovery::monitor_registry_t &recovery_monitors() {
       // Function-local lifetime ensures the fallback destructor runs before
@@ -5833,94 +5434,13 @@ namespace VDISPLAY_SUNSHINE {
       closeVDisplayDevice();
     }
 
-    if (probe_driver_responsive_once()) {
-      return true;
-    }
-
-    // Check if the device is stuck in the disabled state (CM_PROB_DISABLED)
-    // before attempting a full restart cycle, which would make things worse.
-    {
-      auto instance_id = find_virtual_display_device_instance_id();
-      if (instance_id && is_device_disabled(*instance_id)) {
-        if (try_reenable_disabled_device(*instance_id, stop_token)) {
-          if (probe_driver_responsive_once()) {
-            BOOST_LOG(info) << "Sunshine virtual display driver responded after re-enabling disabled device.";
-            if (wait_for_monitor_stop(stop_token, DRIVER_RECOVERY_WARMUP_DELAY)) {
-              return false;
-            }
-            return true;
-          }
-        }
-      }
-    }
-
-    for (int attempt = 1; attempt <= DRIVER_RESTART_MAX_ATTEMPTS; ++attempt) {
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      const auto now = std::chrono::steady_clock::now();
-      std::chrono::milliseconds cooldown_remaining {0};
-      if (should_skip_restart_attempt(now, cooldown_remaining)) {
-        if (cooldown_behavior != RestartCooldownBehavior::wait) {
-          BOOST_LOG(warning) << "Skipping Sunshine virtual display restart attempt due to recent failure (cooldown "
-                             << cooldown_remaining.count() << " ms remaining).";
-          return false;
-        }
-
-        BOOST_LOG(info) << "Delaying Sunshine virtual display restart attempt for " << cooldown_remaining.count()
-                        << " ms due to restart cooldown.";
-        if (wait_for_monitor_stop(stop_token, cooldown_remaining)) {
-          return false;
-        }
-        if (probe_driver_responsive_once()) {
-          return true;
-        }
-      }
-
-      auto instance_id = find_virtual_display_device_instance_id();
-      if (!instance_id) {
-        BOOST_LOG(error) << "Unable to locate Sunshine virtual display adapter for recovery; streaming will continue with the active display. A reboot may be required.";
-        note_restart_failure(std::chrono::steady_clock::now());
-        return false;
-      }
-
-      BOOST_LOG(info) << "Attempting to restart Sunshine virtual display adapter " << platf::to_utf8(*instance_id) << " (attempt "
-                      << attempt << '/' << DRIVER_RESTART_MAX_ATTEMPTS << ").";
-
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-      if (!restart_virtual_display_device(*instance_id)) {
-        BOOST_LOG(error) << "Sunshine virtual display adapter restart failed; streaming will continue with the active display. A reboot may be required.";
-        note_restart_failure(std::chrono::steady_clock::now());
-        continue;
-      }
-      if (stop_token.stop_requested()) {
-        return false;
-      }
-
-      const auto deadline = std::chrono::steady_clock::now() + DRIVER_RESTART_TIMEOUT;
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (stop_token.stop_requested()) {
-          return false;
-        }
-        if (probe_driver_responsive_once()) {
-          BOOST_LOG(info) << "Sunshine virtual display driver responded after restart.";
-          if (wait_for_monitor_stop(stop_token, DRIVER_RECOVERY_WARMUP_DELAY)) {
-            return false;
-          }
-          return true;
-        }
-        if (wait_for_monitor_stop(stop_token, DRIVER_RESTART_POLL_INTERVAL)) {
-          return false;
-        }
-      }
-
-      BOOST_LOG(error) << "Sunshine virtual display driver did not respond within the restart timeout; streaming will continue with the active display. A reboot may be required.";
-      note_restart_failure(std::chrono::steady_clock::now());
-    }
-
-    return false;
+    return rust_vdisplay_recover_sunshine(
+      [] {
+        return probe_driver_responsive_once();
+      },
+      cooldown_behavior == RestartCooldownBehavior::wait,
+      VDISPLAY::to_rust_stop(stop_token)
+    );
   }
 
   bool ensure_driver_is_ready() {
@@ -6297,107 +5817,6 @@ namespace VDISPLAY_SUNSHINE {
     );
   }
 
-  bool setRenderAdapterByName(const std::wstring &adapterName) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    const auto transport = control_transport_snapshot();
-    if (!transport || !transport->valid()) {
-      return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-      return false;
-    }
-
-    for (UINT index = 0;; ++index) {
-      Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-      const HRESULT enum_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
-      if (enum_result == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      if (FAILED(enum_result) || !adapter) {
-        BOOST_LOG(warning) << "DXGI adapter enumeration failed while resolving the configured virtual-display adapter.";
-        return false;
-      }
-
-      DXGI_ADAPTER_DESC1 desc {};
-      if (FAILED(adapter->GetDesc1(&desc))) {
-        BOOST_LOG(warning) << "DXGI adapter description query failed while resolving the configured virtual-display adapter.";
-        return false;
-      }
-      if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-        continue;
-      }
-      if (std::wstring_view(desc.Description) != adapterName) {
-        continue;
-      }
-
-      return set_render_adapter_luid(desc.AdapterLuid, desc.Description, desc.DedicatedVideoMemory, desc.SharedSystemMemory);
-    }
-
-    BOOST_LOG(warning) << "Sunshine virtual display render adapter named '"
-                       << platf::to_utf8(adapterName)
-                       << "' was not found.";
-    return false;
-  }
-
-  bool setRenderAdapterWithMostDedicatedMemory() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    const auto transport = control_transport_snapshot();
-    if (!transport || !transport->valid()) {
-      return false;
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-      return false;
-    }
-
-    SIZE_T best_dedicated = 0;
-    SIZE_T best_shared = 0;
-    LUID best_luid {};
-    std::wstring best_name;
-    bool found = false;
-
-    for (UINT index = 0;; ++index) {
-      Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-      const HRESULT enum_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
-      if (enum_result == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      if (FAILED(enum_result) || !adapter) {
-        BOOST_LOG(warning) << "DXGI adapter enumeration failed during virtual-display auto-selection.";
-        return false;
-      }
-
-      DXGI_ADAPTER_DESC1 desc {};
-      if (FAILED(adapter->GetDesc1(&desc))) {
-        BOOST_LOG(warning) << "DXGI adapter description query failed during virtual-display auto-selection.";
-        return false;
-      }
-      if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-        continue;
-      }
-
-      const SIZE_T dedicated = desc.DedicatedVideoMemory;
-      const SIZE_T shared = desc.SharedSystemMemory;
-      if (!found || dedicated > best_dedicated || (dedicated == best_dedicated && shared > best_shared)) {
-        best_dedicated = dedicated;
-        best_shared = shared;
-        best_luid = desc.AdapterLuid;
-        best_name.assign(desc.Description);
-        found = true;
-      }
-    }
-
-    if (!found) {
-      return false;
-    }
-
-    return set_render_adapter_luid(best_luid, best_name, best_dedicated, best_shared);
-  }
 
   bool apply_configured_render_adapter_preference(std::string_view context = "display ensure") {
     return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
@@ -8428,7 +7847,7 @@ namespace VDISPLAY_SUNSHINE {
       return true;
     }
 
-    return find_virtual_display_device_instance_id().has_value();
+    return rust_vdisplay_has_sunshine_node();
   }
 
   bool isVirtualDisplayDriverInstalled() {

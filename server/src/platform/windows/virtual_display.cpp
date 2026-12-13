@@ -45,8 +45,6 @@ namespace VDISPLAY_SUNSHINE {
     std::string_view context
   );
   bool setRenderAdapterByLuid(const LUID &adapter_luid, const std::wstring &adapter_name, std::uint64_t dedicated_video_memory, std::uint64_t shared_system_memory);
-  bool setRenderAdapterByName(const std::wstring &adapterName);
-  bool setRenderAdapterWithMostDedicatedMemory();
   void ensureVirtualDisplayRegistryDefaults();
   std::optional<VirtualDisplayCreationResult> createVirtualDisplay(
     const char *s_client_uid,
@@ -130,8 +128,6 @@ namespace VDISPLAY_SUDOVDA {
     std::string_view context
   );
   bool setRenderAdapterByLuid(const LUID &adapter_luid, const std::wstring &adapter_name, std::uint64_t dedicated_video_memory, std::uint64_t shared_system_memory);
-  bool setRenderAdapterByName(const std::wstring &adapterName);
-  bool setRenderAdapterWithMostDedicatedMemory();
   void ensureVirtualDisplayRegistryDefaults();
   std::optional<VirtualDisplayCreationResult> createVirtualDisplay(
     const char *s_client_uid,
@@ -273,18 +269,6 @@ namespace VDISPLAY {
                dedicated_video_memory,
                shared_system_memory
              );
-  }
-
-  bool setRenderAdapterByName(const std::wstring &adapterName) {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    return use_sunshine_driver() ? VDISPLAY_SUNSHINE::setRenderAdapterByName(adapterName) : VDISPLAY_SUDOVDA::setRenderAdapterByName(adapterName);
-  }
-
-  bool setRenderAdapterWithMostDedicatedMemory() {
-    auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
-    if (!borrowed_output_mutation) return false;
-    return use_sunshine_driver() ? VDISPLAY_SUNSHINE::setRenderAdapterWithMostDedicatedMemory() : VDISPLAY_SUDOVDA::setRenderAdapterWithMostDedicatedMemory();
   }
 
   bool applyConfiguredRenderAdapterPreference(const std::string_view context) {

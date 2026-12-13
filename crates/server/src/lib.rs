@@ -48,6 +48,8 @@ mod steam;
 mod stream;
 #[cfg(windows)]
 mod vdisplay;
+#[cfg(windows)]
+mod vdriver;
 mod webui;
 #[cfg(windows)]
 mod win;
@@ -1253,6 +1255,161 @@ unsafe extern "C" fn rust_color_profile_remove(
     system_wide: bool,
 ) -> vdisplay::ColorProfileResult {
     vdisplay::remove_color_profile(to_wide(path), to_wide(name), system_wide)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_vdisplay_recover_sunshine(
+    probe: extern "C" fn() -> bool,
+    wait_cooldown: bool,
+    stop: vdriver::Stop,
+) -> bool {
+    vdriver::recover_sunshine(|| probe(), wait_cooldown, &stop)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_vdisplay_has_sunshine_node() -> bool {
+    vdriver::has_sunshine_node()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_open(
+    allow_reinstall: bool,
+    allow_recovery: bool,
+    stop: vdriver::Stop,
+) -> i32 {
+    vdriver::open_sudovda(&stop, allow_reinstall, allow_recovery)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_close() {
+    vdriver::close_sudovda();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_is_open() -> bool {
+    vdriver::is_sudovda_open()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_ensure_ready(
+    wait_cooldown: bool,
+    allow_reinstall: bool,
+    stop: vdriver::Stop,
+) -> bool {
+    vdriver::ensure_sudovda_ready(wait_cooldown, &stop, allow_reinstall)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_is_installed() -> bool {
+    vdriver::is_sudovda_installed()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_duplicate_handle(handle: *mut *mut c_void) -> bool {
+    use std::os::windows::io::IntoRawHandle;
+    vdriver::duplicate_sudovda_handle()
+        .map(|duplicate| unsafe {
+            *handle = duplicate.map_or(ptr::null_mut(), IntoRawHandle::into_raw_handle);
+        })
+        .is_ok()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_stop_watchdog() {
+    vdriver::stop_sudovda_watchdog();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_start_watchdog(
+    failed: unsafe extern "C" fn(),
+    stop: vdriver::Stop,
+) -> bool {
+    vdriver::start_sudovda_watchdog(failed, stop)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_set_feeding(enable: bool) {
+    vdriver::set_sudovda_feeding(enable);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_set_render_adapter(
+    luid: *const windows::Win32::Foundation::LUID,
+    name: *const u16,
+    dedicated: u64,
+    shared: u64,
+) -> bool {
+    let name = String::from_utf16_lossy(to_wide(name));
+    vdriver::set_sudovda_render_adapter(unsafe { *luid }, &name, dedicated, shared)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_get_render_adapter(
+    generation: *mut u64,
+    luid: *mut windows::Win32::Foundation::LUID,
+) -> bool {
+    vdriver::get_sudovda_render_adapter()
+        .map(|request| unsafe { (*generation, *luid) = request })
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_add(
+    width: u32,
+    height: u32,
+    refresh_rate: u32,
+    guid: *const windows::core::GUID,
+    name: *const c_char,
+    serial: *const c_char,
+    added: *mut vdriver::AddedDisplay,
+) -> u32 {
+    vdriver::add_sudovda_display(
+        width,
+        height,
+        refresh_rate,
+        unsafe { *guid },
+        name,
+        serial,
+        unsafe { &mut *added },
+    )
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_remove(guid: *const windows::core::GUID) -> u32 {
+    vdriver::remove_sudovda_display(unsafe { *guid })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sudovda_get_added_name(
+    added: *const vdriver::AddedDisplay,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    vdriver::get_sudovda_added_name(unsafe { &*added })
+        .map(|name| unsafe { write(context, name.as_ptr().cast(), name.len() * 2) })
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sudovda_set_registry_defaults() {
+    vdriver::set_sudovda_registry_defaults();
 }
 
 #[unsafe(no_mangle)]

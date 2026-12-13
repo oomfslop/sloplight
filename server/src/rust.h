@@ -660,6 +660,46 @@ extern "C" {
   bool rust_color_profile_get(const wchar_t *monitor_path, bool system_wide, void *context, rust_write_bytes_t write);
   rust_color_profile_t rust_color_profile_add(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
   rust_color_profile_t rust_color_profile_remove(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
+
+  // A std::stop_token, released by Rust; null never stops
+  struct rust_stop_t {
+    void *token;
+    bool (*stopped)(void *token);
+    void (*release)(void *token);
+  };
+
+  // Re-enables or restarts our driver's device until probe answers
+  bool rust_vdisplay_recover_sunshine(bool (*probe)(), bool wait_cooldown, rust_stop_t stop);
+  bool rust_vdisplay_has_sunshine_node();
+
+  struct rust_sudovda_added_t {
+    std::uint32_t adapter_luid_low;
+    std::int32_t adapter_luid_high;
+    std::uint32_t target_id;
+  };
+
+  // 0, -1 if it failed, -2 if the driver's protocol is incompatible
+  int rust_sudovda_open(bool allow_reinstall, bool allow_recovery, rust_stop_t stop);
+  void rust_sudovda_close();
+  bool rust_sudovda_is_open();
+  bool rust_sudovda_ensure_ready(bool wait_cooldown, bool allow_reinstall, rust_stop_t stop);
+  // Never repairs a missing device node
+  bool rust_sudovda_is_installed();
+  // Null when closed; false if it can't be duplicated
+  bool rust_sudovda_duplicate_handle(void **handle);
+  void rust_sudovda_stop_watchdog();
+  // Pings the driver while fed or within 30 s of starting; failed runs on the watchdog thread
+  bool rust_sudovda_start_watchdog(void (*failed)(), rust_stop_t stop);
+  void rust_sudovda_set_feeding(bool enable);
+  bool rust_sudovda_set_render_adapter(const struct _LUID *luid, const wchar_t *name, std::uint64_t dedicated, std::uint64_t shared);
+  // The accepted request of the open handle
+  bool rust_sudovda_get_render_adapter(std::uint64_t *generation, struct _LUID *luid);
+  // The Win32 error, 0 on success
+  std::uint32_t rust_sudovda_add(std::uint32_t width, std::uint32_t height, std::uint32_t refresh_millihz, const struct _GUID *guid, const char *name, const char *serial, rust_sudovda_added_t *added);
+  std::uint32_t rust_sudovda_remove(const struct _GUID *guid);
+  // The GDI name of the added display's source
+  bool rust_sudovda_get_added_name(const rust_sudovda_added_t *added, void *context, rust_write_bytes_t write);
+  void rust_sudovda_set_registry_defaults();
 #endif
   struct rust_input_t;
 
