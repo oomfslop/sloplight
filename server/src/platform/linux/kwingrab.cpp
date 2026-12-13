@@ -34,8 +34,8 @@
 #include "cuda.h"
 #include "graphics.h"
 #include "pipewire.cpp"
-#include "private_display.h"
 #include "private_display_capture_policy.h"
+#include "src/rust.h"
 #include "wayland_observation.h"
 #include "src/platform/common.h"
 #include "src/video.h"
@@ -703,7 +703,7 @@ namespace platf {
   std::vector<std::string> kwin_display_names() {
     const bool retain_kms_capability =
       platf::linux_private_display_capture::retain_kms_capability(
-        config::video.capture.empty() && linux_private_display::kernel_pool_available()
+        config::video.capture.empty() && rust_linux_display_is_kernel_pool_available()
       );
     if (platf::linux_private_display_capture::use_dummy_compositor_names(
           has_elevated_privileges(false),

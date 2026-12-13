@@ -28,12 +28,12 @@ namespace display_helper_integration {
 
 #elif defined(__linux__)
 
-  #include "src/platform/linux/display_backend.h"
+  #include "src/platform/linux/display.h"
 
 namespace display_helper_integration {
   inline bool apply(const DisplayApplyRequest &request) {
     if (request.action == DisplayApplyAction::Revert) {
-      return platf::linux_display::backend().revert();
+      return rust_linux_display_revert();
     }
     if (!request.session) {
       return request.action == DisplayApplyAction::Skip;
@@ -41,12 +41,12 @@ namespace display_helper_integration {
     // Linux applies and verifies synchronously, then publishes the verified
     // HDR/readiness state back into the live launch session.
     return request.mutable_session &&
-           platf::linux_display::backend().apply_session(*request.mutable_session);
+           platf::linux_display::apply_session(*request.mutable_session);
   }
 
   inline bool revert(bool = false) {
     // Match Windows: success means the helper restore request was accepted.
-    return platf::linux_display::backend().revert();
+    return rust_linux_display_revert();
   }
 
   inline bool export_golden_restore() {
@@ -54,7 +54,7 @@ namespace display_helper_integration {
   }
 
   inline bool reset_persistence() {
-    return platf::linux_display::backend().reset_persistence();
+    return rust_linux_display_reset_persistence();
   }
 
   inline bool suppress_fallback() {
@@ -64,13 +64,13 @@ namespace display_helper_integration {
   inline std::string enumerate_devices_json(
     display_device::DeviceEnumerationDetail detail = display_device::DeviceEnumerationDetail::Minimal
   ) {
-    return platf::linux_display::backend().enumerate_devices_json(detail);
+    return platf::linux_display::enumerate_devices_json(detail);
   }
 
   inline std::optional<display_device::EnumeratedDeviceList> enumerate_devices(
     display_device::DeviceEnumerationDetail detail = display_device::DeviceEnumerationDetail::Minimal
   ) {
-    return platf::linux_display::backend().enumerate_devices(detail);
+    return platf::linux_display::enumerate_devices(detail);
   }
 }  // namespace display_helper_integration
 

@@ -1785,12 +1785,9 @@ namespace proc {
         display_helper_integration::stop_watchdog();
       }
 #elif defined(__linux__)
-      platf::linux_display::backend().cancel_scheduled_revert();
+      rust_linux_display_cancel_revert();
       if (config::video.dd.config_revert_delay.count() > 0) {
-        platf::linux_display::backend().schedule_revert(
-          config::video.dd.config_revert_delay,
-          "app-end delay"
-        );
+        rust_linux_display_schedule_revert(config::video.dd.config_revert_delay.count(), "app-end delay");
       } else {
         (void) display_helper_integration::revert();
       }

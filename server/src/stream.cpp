@@ -86,9 +86,8 @@ extern "C" {
   #include "platform/linux/misc.h"
   #include "platform/linux/routed_link.h"
   #include "drm_timing_trace.h"
-  #include "platform/linux/private_display.h"
   #include "platform/linux/wayland_hdr_compatibility.h"
-  #include "src/platform/linux/display_backend.h"
+  #include "src/rust.h"
 #endif
 
 #define IDX_RUMBLE_DATA 0
@@ -282,7 +281,7 @@ namespace stream {
     g_paused_display_cleanup_generation.fetch_add(1, std::memory_order_acq_rel);
     display_helper_integration::cancel_final_restore_display_removal();
 #elif defined(__linux__)
-    platf::linux_display::backend().cancel_scheduled_revert();
+    rust_linux_display_cancel_revert();
 #endif
   }
 
@@ -1696,20 +1695,14 @@ namespace stream {
       if (delay_virtual_display_cleanup_due_to_pause) {
         BOOST_LOG(info) << "Linux private display: stream paused; scheduling output restore in "
                         << paused_timeout_secs << "s.";
-        platf::linux_display::backend().schedule_revert(
-          std::chrono::seconds(paused_timeout_secs),
-          "paused-session timeout"
-        );
+        rust_linux_display_schedule_revert(std::chrono::milliseconds(std::chrono::seconds(paused_timeout_secs)).count(), "paused-session timeout");
       } else if (keep_virtual_display_due_to_pause) {
         BOOST_LOG(debug) << "Linux private display: keeping the private output active for resume.";
       } else {
         if (config::video.dd.config_revert_delay.count() > 0) {
-          platf::linux_display::backend().schedule_revert(
-            config::video.dd.config_revert_delay,
-            "stream-end delay"
-          );
+          rust_linux_display_schedule_revert(config::video.dd.config_revert_delay.count(), "stream-end delay");
         } else {
-          (void) platf::linux_display::backend().revert();
+          (void) rust_linux_display_revert();
         }
       }
 #else

@@ -277,7 +277,6 @@ if(SUNSHINE_ENABLE_GAMESCOPE)
     GEN_WAYLAND("${CMAKE_SOURCE_DIR}/src/platform/linux/protocols" "" vibeshine-capture-v1)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_session.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_display_backend.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescopegrab.cpp")
 endif()
 
@@ -387,14 +386,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${CMAKE_SOURCE_DIR}/src/platform/linux/gpu_snapshot.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/routed_link.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/routed_link.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/display_power.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/frame_limiter.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/display_backend.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_mode_client.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_mode_client.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display_restore_policy.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/private_display.cpp")
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/display.h"
+            "${CMAKE_SOURCE_DIR}/src/platform/linux/display.cpp")
 endif()
 
 list(APPEND PLATFORM_LIBRARIES

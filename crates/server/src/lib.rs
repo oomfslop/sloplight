@@ -27,11 +27,15 @@ mod dhclient;
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
 mod discovery;
+#[cfg(target_os = "linux")]
+mod display_power;
 #[cfg(windows)]
 mod displays;
 mod history;
 mod http;
 mod input;
+#[cfg(target_os = "linux")]
+mod linux_display;
 mod logs;
 #[cfg(windows)]
 mod lossless;
@@ -1122,6 +1126,260 @@ unsafe extern "C" fn rust_provider_scan(argc: c_int, argv: *const *const c_char)
         .map(|i| get_cstr(unsafe { *argv.add(i) }).into_owned())
         .collect();
     provider_scan::run_scanner(&args)
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_init(host: linux_display::Host) {
+    linux_display::init(host);
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_prepare(
+    session: *mut linux_display::Session,
+    no_active_sessions: bool,
+    allow_display_changes: bool,
+    output: *mut c_void,
+    error: *mut c_void,
+    write: WriteBytes,
+) {
+    let prepared = linux_display::prepare_session(
+        unsafe { &mut *session },
+        no_active_sessions,
+        allow_display_changes,
+    );
+    write_text(output, write, &prepared.output);
+    write_text(error, write, &prepared.error);
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_apply(session: *mut linux_display::Session) -> bool {
+    linux_display::apply_session(unsafe { &mut *session })
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_publish(session: *mut linux_display::Session) -> bool {
+    linux_display::publish_session_state(unsafe { &mut *session })
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_initialize() -> bool {
+    linux_display::initialize()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_revert() -> bool {
+    linux_display::revert()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_reset_persistence() -> bool {
+    linux_display::reset_persistence()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_schedule_revert(delay_ms: u64, reason: *const c_char) {
+    linux_display::schedule_revert(Duration::from_millis(delay_ms), to_str(reason).into_owned());
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_cancel_revert() {
+    linux_display::cancel_scheduled_revert();
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_shutdown_restore(drain: bool) {
+    linux_display::shutdown_restore_worker(drain);
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_terminate_all() -> linux_display::Termination {
+    linux_display::terminate_all()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_get_capabilities() -> linux_display::Capabilities {
+    linux_display::get_capabilities()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_enumerate(full: bool, context: *mut c_void, write: WriteBytes) -> bool {
+    linux_display::enumerate_devices(full)
+        .map(|devices| write_text(context, write, &devices.to_string()))
+        .is_some()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_get_capture_target(
+    requested: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    write_text(context, write, &linux_display::get_capture_target(&to_str(requested)));
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_is_private_output(output: *const c_char) -> bool {
+    linux_display::is_private_output(&to_str(output))
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_is_kernel_output(output: *const c_char) -> bool {
+    linux_display::is_kernel_output(&to_str(output))
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_is_kernel_pool_available() -> bool {
+    linux_display::is_kernel_pool_available()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_get_client_capacity() -> usize {
+    linux_display::get_client_output_capacity()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_get_client_output(
+    client: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    linux_display::get_client_output(&to_str(client))
+        .map(|output| write_text(context, write, &output))
+        .is_some()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_remote_reserve(client: *const c_char) -> bool {
+    linux_display::reserve_remote(&to_str(client))
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_remote_resolve_hdr(
+    client: *const c_char,
+    requested: bool,
+    policy: u8,
+) -> bool {
+    use linux_display::RemoteHdrPolicy;
+    let policy = match policy {
+        0 => RemoteHdrPolicy::Off,
+        1 => RemoteHdrPolicy::On,
+        2 => RemoteHdrPolicy::Preserve,
+        _ => RemoteHdrPolicy::Requested,
+    };
+    linux_display::resolve_remote_hdr(&to_str(client), requested, policy)
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_remote_apply(nodes: *const c_char) -> bool {
+    match serde_json::from_str(&to_str(nodes)) {
+        Ok(nodes) => linux_display::apply_remote_topology(nodes),
+        Err(e) => {
+            error!("Linux Remote Monitor: malformed composed topology: {e}");
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_remote_get_capture_output(
+    client: *const c_char,
+    width: c_int,
+    height: c_int,
+    refresh_hz: c_int,
+    hdr: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let mode = linux_display::RemoteMode { width, height, refresh_hz, hdr };
+    linux_display::get_remote_capture_output(&to_str(client), &mode)
+        .map(|output| write_text(context, write, &output))
+        .is_some()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_remote_remove(client: *const c_char) -> bool {
+    linux_display::remove_remote(&to_str(client))
+}
+
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct ObservedMode {
+    width: c_int,
+    height: c_int,
+    refresh_millihz: u32,
+    hdr: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_linux_display_observe_target(
+    shared_virtual: bool,
+    exact_id: *const c_char,
+    mode: *mut ObservedMode,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> *mut c_void {
+    let Some(observed) = linux_display::observe_target(shared_virtual, &to_str(exact_id)) else {
+        return ptr::null_mut();
+    };
+    unsafe {
+        *mode = ObservedMode {
+            width: observed.width,
+            height: observed.height,
+            refresh_millihz: observed.refresh_millihz,
+            hdr: observed.hdr,
+        }
+    };
+    write_text(context, write, &observed.capture_output);
+    Box::into_raw(Box::new(observed.hold)).cast()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_preserve_for_shutdown() {
+    linux_display::request_shutdown_preserve();
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_display_is_preserving_for_shutdown() -> bool {
+    linux_display::is_preserving_for_shutdown()
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_power_acquire() -> *mut c_void {
+    display_power::acquire().map_or(ptr::null_mut(), |hold| Box::into_raw(Box::new(hold)).cast())
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_power_release(hold: *mut c_void) {
+    drop(unsafe { Box::from_raw(hold.cast::<display_power::Hold>()) });
 }
 
 #[cfg(windows)]

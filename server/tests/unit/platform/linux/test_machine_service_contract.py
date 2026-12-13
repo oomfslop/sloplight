@@ -60,11 +60,11 @@ launcher = (linux / "vibeshine-session-exec.c").read_text()
 broker = (linux / "vibeshine-session-broker.c").read_text()
 steam_launcher = (linux / "vibeshine-steam-launch.cpp").read_text()
 session_execution = launcher + "\n" + broker
-private_display = (root / "src/platform/linux/private_display.cpp").read_text()
+private_display = (root.resolve().parent / "crates/server/src/linux_display.rs").read_text()
 display_power = (linux / "vibeshine-display-power.h").read_text()
 display_borrow = (linux / "vibeshine-display-borrow.h").read_text()
 display_borrow_relay = (linux / "vibeshine-display-borrow-relay.h").read_text()
-display_power_client = (root / "src/platform/linux/display_power.cpp").read_text()
+display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
 rtsp = (root / "src/rtsp.cpp").read_text()
 stream = (root / "src/stream.cpp").read_text()
 kmsgrab = (root / "src/platform/linux/kmsgrab.cpp").read_text()
@@ -308,79 +308,69 @@ for invariant in (
     "if (supervised_machine_host)",
     "pthread_sigmask(SIG_BLOCK",
     "sigwait(&termination_signal_set",
-    "request_process_shutdown_preserve()",
+    "rust_linux_display_preserve_for_shutdown()",
 ):
     require(main_source, invariant, "supervised machine-host shutdown ownership")
 forbid(main_source, "std::_Exit(EXIT_FAILURE);", "supervised machine-host shutdown ownership")
-require(private_display, "process_shutdown_preserve_requested()", "shutdown display handoff fence")
-require(nvhttp, "process_shutdown_preserve_requested()", "shutdown display handoff fence")
-require(private_display, "std::shared_mutex topology_mutation_gate", "shutdown topology mutation barrier")
-request_shutdown_body = private_display.split(
-    "void request_process_shutdown_preserve() noexcept {", 1
-)[1].split("\n  bool process_shutdown_preserve_requested()", 1)[0]
-shutdown_store_at = request_shutdown_body.index(
-    "preserve_for_process_shutdown.store(true, std::memory_order_release)"
-)
-shutdown_barrier_at = request_shutdown_body.index(
-    "std::unique_lock mutation_barrier {topology_mutation_gate}"
-)
-if shutdown_store_at >= shutdown_barrier_at:
+require(private_display, "is_preserving_for_shutdown()", "shutdown display handoff fence")
+require(nvhttp, "rust_linux_display_is_preserving_for_shutdown()", "shutdown display handoff fence")
+require(private_display, "static TOPOLOGY_MUTATION_GATE: RwLock<()>", "shutdown topology mutation barrier")
+request_shutdown_body = private_display.split("pub fn request_shutdown_preserve() {", 1)[1].split(
+    "\npub fn is_preserving_for_shutdown()", 1
+)[0]
+if request_shutdown_body.index("PRESERVE_FOR_SHUTDOWN.store(true, Ordering::Release)") >= request_shutdown_body.index(
+    "TOPOLOGY_MUTATION_GATE.write()"
+):
     raise AssertionError("shutdown must close topology admission before draining an admitted mutation")
 for mutation_name, end_marker, preserved_result in (
-    ("connect_managed_output", "bool disconnect_managed_output", "return false;"),
-    ("disconnect_managed_output", "std::string connector_sysfs_path", "return true;"),
+    ("connect_managed_output", "fn disconnect_managed_output", "return false;"),
+    ("disconnect_managed_output", "fn execute_configuration", "return true;"),
 ):
-    mutation_body = private_display.split(f"bool {mutation_name}", 1)[1].split(end_marker, 1)[0]
-    if mutation_body.count("process_shutdown_preserve_requested()") < 2:
+    mutation_body = private_display.split(f"fn {mutation_name}", 1)[1].split(end_marker, 1)[0]
+    if mutation_body.count("is_preserving_for_shutdown()") < 2:
         raise AssertionError(
             f"{mutation_name} must check shutdown before and after entering the shared mutation gate"
         )
-    first_fence_at = mutation_body.index("process_shutdown_preserve_requested()")
-    shared_gate_at = mutation_body.index("std::shared_lock")
-    require(mutation_body, "topology_mutation_gate", f"{mutation_name} shared mutation gate")
-    second_fence_at = mutation_body.index("process_shutdown_preserve_requested()", first_fence_at + 1)
+    first_fence_at = mutation_body.index("is_preserving_for_shutdown()")
+    shared_gate_at = mutation_body.index("TOPOLOGY_MUTATION_GATE.read()")
+    second_fence_at = mutation_body.index("is_preserving_for_shutdown()", first_fence_at + 1)
     if not first_fence_at < shared_gate_at < second_fence_at:
         raise AssertionError(f"{mutation_name} does not close post-shutdown reader admission")
     require(mutation_body, preserved_result, f"{mutation_name} shutdown result")
-doctor_body = private_display.split("command_result_t run_doctor", 1)[1].split(
-    "std::optional<json> query_configuration", 1
-)[0]
+doctor_body = private_display.split("fn run_doctor(", 1)[1].split("fn query_configuration", 1)[0]
 for invariant in (
-    "if (mutating)",
-    "process_shutdown_preserve_requested()",
-    "std::shared_lock {topology_mutation_gate}",
-    "g_subprocess_newv(",
-    "mutation_admission.unlock()",
-    "helper_process::communicate_until(process, deadline,",
+    "if mutating",
+    "is_preserving_for_shutdown()",
+    "TOPOLOGY_MUTATION_GATE.read()",
+    "display_power::spawn(",
+    "drop(admission)",
+    "display_power::communicate(child,",
 ):
     require(doctor_body, invariant, "bounded KScreen mutation admission")
 if not (
-    doctor_body.index("std::shared_lock {topology_mutation_gate}")
-    < doctor_body.index("g_subprocess_newv(")
-    < doctor_body.index("mutation_admission.unlock()")
-    < doctor_body.index("helper_process::communicate_until(process, deadline,")
+    doctor_body.index("TOPOLOGY_MUTATION_GATE.read()")
+    < doctor_body.index("display_power::spawn(")
+    < doctor_body.index("drop(admission)")
+    < doctor_body.index("display_power::communicate(child,")
 ):
     raise AssertionError("KScreen mutation admission remains held across its helper response")
-execute_body = private_display.split("bool execute_configuration", 1)[1].split(
-    "double floating_point", 1
-)[0]
+execute_body = private_display.split("fn execute_configuration", 1)[1].split("fn get_modes", 1)[0]
 require(execute_body, "run_doctor(arguments, true)", "fenced KScreen mutation spawn")
-forbid(execute_body, "std::shared_lock", "KScreen response outside mutation admission")
+forbid(execute_body, "TOPOLOGY_MUTATION_GATE", "KScreen response outside mutation admission")
 for operation, end_marker in (
-    ("revert", "bool reset_persistence"),
-    ("reset_persistence", "void schedule_revert"),
-    ("schedule_revert", "void cancel_scheduled_revert"),
+    ("revert", "pub fn reset_persistence"),
+    ("reset_persistence", "pub fn initialize"),
+    ("schedule_revert", "pub fn cancel_scheduled_revert"),
 ):
-    body = private_display.split(f"\n  {'void' if operation == 'schedule_revert' else 'bool'} {operation}(", 1)[1].split(end_marker, 1)[0]
+    body = private_display.split(f"\npub fn {operation}(", 1)[1].split(end_marker, 1)[0]
     require(body, "dispatch_restore(", f"asynchronous {operation} admission")
     forbid(body, "revert_locked(", f"no inline restoration in {operation}")
-    forbid(body, "manager.mutex", f"no display transaction lock in {operation}")
-forbid(private_display, ").detach()", "owned restore worker lifetime")
-require(doctor_body, "helper_budget_available(helper_reply_timeout)", "full helper drain budget")
-require(doctor_body, "helper_completion_unknown.store(true", "uncertain completion fences later mutations")
-if not doctor_body.index("helper_completion_unknown.store(true") < doctor_body.index("std::unique_lock mutation_barrier"):
+    forbid(body, "lock_state()", f"no display transaction lock in {operation}")
+require(doctor_body, "has_helper_budget(HELPER_REPLY_TIMEOUT)", "full helper drain budget")
+require(doctor_body, "HELPER_COMPLETION_UNKNOWN.store(true", "uncertain completion fences later mutations")
+if not doctor_body.index("HELPER_COMPLETION_UNKNOWN.store(true") < doctor_body.index("TOPOLOGY_MUTATION_GATE.write()"):
     raise AssertionError("standalone helper uncertainty must publish before draining the mutation gate")
-require(private_display, "helper_budget_available(connector_reply_timeout)", "full connector drain budget")
+require(private_display, "has_helper_budget(Duration::from_secs(8))", "full connector drain budget")
 require(display_borrow, "DISPLAY_BORROW_FTRUNCATE(fd,1)", "durable write-ahead display mutation marker")
 require(display_borrow, "DISPLAY_BORROW_FDATASYNC(fd)==0", "marker sync before native action")
 require(display_borrow, "flock(fd,LOCK_EX|LOCK_NB)", "single exclusive borrow/mutation admission")
@@ -400,10 +390,8 @@ if relay_worker.index("display_borrow_clear_uncertainty(mutation_lock)") > relay
 require(broker, "if (!worker_exited) return VIBESHINE_SESSION_COMPLETION_UNKNOWN", "no acknowledgement before reap")
 require(broker, "terminate_display_worker(worker, worker_exited, status, signal_cross_uid_worker)", "display cancellation before acknowledgement")
 require(broker, "display_mutating && (cancelled || WIFSIGNALED(status))", "interrupted compositor mutations remain uncertain")
-initialize_body = private_display.split("\n  bool initialize() {", 1)[1].split(
-    "\n  prepare_result_t prepare_session", 1
-)[0]
-require(initialize_body, "process_shutdown_preserve_requested()", "private-display startup shutdown fence")
+initialize_body = private_display.split("\nfn initialize_desktop() -> bool {", 1)[1].split("\npub struct Session", 1)[0]
+require(initialize_body, "is_preserving_for_shutdown()", "private-display startup shutdown fence")
 
 # Capture must not steal modesetting ownership from KWin during resume, on
 # either physical primary nodes or the virtual DRM card.
@@ -418,16 +406,16 @@ for forbidden in ("chvt", "ActivateSession", "SwitchTo", "RestartUnit", "SetBrig
 require(display_power, 'setenv("QT_QPA_PLATFORM", "wayland", 1)', "Wayland DPMS transport")
 display_power_compact = re.sub(r"\s+", "", display_power)
 require(display_power_compact, 'write(STDOUT_FILENO,"R",1)==1', "power readiness handshake")
-require(display_power_client, 'token == \'R\'', "power readiness consumption")
-require(display_power_client, "std::chrono::seconds(8)", "bounded power readiness")
-require(display_power_client, "std::weak_ptr<lease_t> shared_lease", "shared power broker admission")
+require(display_power_client, "token[0] == b'R'", "power readiness consumption")
+require(display_power_client, "Duration::from_secs(8)", "bounded power readiness")
+require(display_power_client, "static SHARED_LEASE: Mutex<Weak<HelperLease>>", "shared power broker admission")
 require(display_power_client, 'start_ready("display-wake")', "new launch wakes retained display")
 require(packaging, "vibeshine_steam_launch vibeshine_display_power", "capability-free power helper installation")
 require(rpm, "%attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibeshine-display-power", "COPR power helper payload")
-prepare = private_display.split("prepare_result_t prepare_session(", 1)[1]
-if prepare.index("display_power::acquire()") > prepare.index("session.virtual_display = false"):
+prepare = private_display.split("fn prepare_desktop_session(", 1)[1]
+if prepare.index("display_power::acquire()") > prepare.index("session.clear_virtual_display()"):
     raise AssertionError("power recovery must precede display topology preparation")
-if prepare.index("return result;") > prepare.index("cancel_scheduled_revert()"):
+if prepare.index("could not be woken for streaming") > prepare.index("cancel_scheduled_revert()"):
     raise AssertionError("failed power admission must preserve scheduled display cleanup")
 pending_handoff = rtsp.split("bool retain_pending_runtime_holds(", 1)[1].split("\n    void session_clear", 1)[0]
 require(pending_handoff, "it->second.session->unique_id != snapshot->unique_id", "pending-to-startup power handoff identity guard")
@@ -440,7 +428,7 @@ forbid(linux_misc, "display_power::acquire()", "retained shared runtime must not
 require(broker, '!strcmp(argv[1], "display-retain") && argc == 2', "fixed retained screen operation")
 require(display_power, "retained_inhibition_policies = 4u", "retained screen hold never inhibits suspend")
 require(display_power_client, 'start_ready("display-retain")', "retained screen hold is not the capture lease")
-require(private_display, "manager.retained_screen_hold.reset()", "restore releases retained screen hold")
+require(private_display, "self.retained_screen_hold = None", "restore releases retained screen hold")
 
 require(host, "readonly machine_profile=/var/lib/vibeshine", "machine host")
 require(host, '"HOME=$machine_profile"', "machine host HOME isolation")
@@ -522,9 +510,8 @@ for forbidden in ("execvp(", "execlp(", '"kscreen" &&', '"pactl" &&', '"parec" &
 require(broker, '!strcmp(identity->role, "desktop")', "desktop-only application launch")
 require(broker, 'execv("/usr/bin/steam", arguments);', "direct desktop Steam handoff")
 
-require(private_display, '? "display-query" : "display-apply"', "KScreen semantic routing")
-forbidden_broker_poll = "query_connector(output_name)"
-forbid(private_display, forbidden_broker_poll, "passive display readiness")
+require(private_display, 'if query { "display-query" } else { "display-apply" }', "KScreen semantic routing")
+forbid(private_display, 'format!("status', "passive display readiness")
 for verb in ("audio-set-default", "audio-list-sinks", "audio-get-default", "audio-create-null", "audio-remove-null", "audio-capture"):
     require(audio, verb, "audio semantic routing")
 forbid(audio, 'arguments.insert(arguments.begin(), "pactl")', "audio semantic routing")

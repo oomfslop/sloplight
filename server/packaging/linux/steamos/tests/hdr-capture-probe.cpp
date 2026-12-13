@@ -6,7 +6,7 @@
 #include "src/platform/common.h"
 #include "src/platform/linux/gamescopegrab.h"
 #include "src/platform/linux/graphics.h"
-#include "src/platform/linux/display_backend.h"
+#include "src/platform/linux/display.h"
 #include "src/rtsp.h"
 #include "src/video.h"
 
@@ -70,9 +70,8 @@ int main(int argc, char **argv) {
         session.client_requests_virtual_display = mode != mode_e::disabled;
         session.client_virtual_display_override = mode != mode_e::disabled;
         session.output_name_override = "DP-1";
-        const auto &backend = platf::linux_display::backend();
-        auto prepared = backend.prepare_session(session, !resume, !resume);
-        if (prepared.owns_output || !prepared.error.empty() ||
+        auto prepared = platf::linux_display::prepare_session(session, !resume, !resume);
+        if (!prepared.error.empty() ||
             prepared.output_name != "gamescope" || session.output_name_override != "gamescope" ||
             session.virtual_display || session.virtual_display_failed ||
             !session.virtual_display_device_id.empty() || session.virtual_display_hdr_enabled ||
@@ -81,9 +80,9 @@ int main(int argc, char **argv) {
             !rtsp_stream::effective_hdr_requested(session) ||
             config::video.virtual_display_mode != mode || config::video.virtual_display_layout != layout ||
             config::video.output_name != "Virtual-1" ||
-            !backend.initialize() || !backend.apply_session(session) || !backend.revert() ||
-            !backend.reset_persistence() || backend.capabilities().independent_outputs ||
-            backend.capture_target("Virtual-1") != "gamescope") {
+            !rust_linux_display_initialize() || !platf::linux_display::apply_session(session) || !rust_linux_display_revert() ||
+            !rust_linux_display_reset_persistence() || rust_linux_display_get_capabilities().independent_outputs ||
+            platf::linux_display::capture_target("Virtual-1") != "gamescope") {
           std::cerr << "Gamescope launch/resume routing failed\n";
           return 20;
         }

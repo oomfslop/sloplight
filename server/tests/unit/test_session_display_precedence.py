@@ -22,7 +22,7 @@ launch = (source / 'nvhttp.cpp').read_text()
 helpers = (source / 'platform/windows/display_helper_request_helpers.cpp').read_text()
 # Wiring guard: the builder behavior is exercised by test_component_display_helper_saved_placement.
 assert 'apply_saved_stream_layout(builder, saved, target->device_id, layout_flags.isolated)' in helpers
-linux = (source / 'platform/linux/private_display.cpp').read_text()
+linux = (source / 'platform/linux/display.cpp').read_text()
 start = linux.index('    auto effective_video = config::video;')
 linux_fields = linux[start:linux.index('    const auto parsed = display_device::parse_configuration', start)]
 

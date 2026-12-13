@@ -60,8 +60,7 @@
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
-  #include "src/platform/linux/private_display.h"
-  #include "src/platform/linux/display_backend.h"
+  #include "src/rust.h"
 
   #include <pthread.h>
 #endif
@@ -618,7 +617,7 @@ int main(int argc, char *argv[]) {
       }
       shutdown_signal_requested.store(true, std::memory_order_relaxed);
       if (supervised_machine_host) {
-        platf::linux_private_display::request_process_shutdown_preserve();
+        rust_linux_display_preserve_for_shutdown();
       }
       BOOST_LOG(info) << (signal_number == SIGINT ? "Interrupt handler called"sv : "Terminate handler called"sv);
       shutdown_event->raise(true);
@@ -874,15 +873,15 @@ int main(int argc, char *argv[]) {
 #endif
 
 #ifdef __linux__
-  (void) platf::linux_display::backend().initialize();
+  (void) rust_linux_display_initialize();
   auto linux_private_display_guard = util::fail_guard([supervised_machine_host]() {
     if (supervised_machine_host) {
-      platf::linux_private_display::request_process_shutdown_preserve();
-      platf::linux_private_display::shutdown_restore_worker(false);
+      rust_linux_display_preserve_for_shutdown();
+      rust_linux_display_shutdown_restore(false);
       return;
     }
-    (void) platf::linux_display::backend().revert();
-    platf::linux_private_display::shutdown_restore_worker(true);
+    (void) rust_linux_display_revert();
+    rust_linux_display_shutdown_restore(true);
   });
 #endif
 
@@ -1180,7 +1179,7 @@ int main(int argc, char *argv[]) {
 #ifdef __linux__
   if (supervised_machine_host) {
     shutdown_phase_state.set(shutdown_phase::phase_e::linux_private_display_preserve);
-    platf::linux_private_display::request_process_shutdown_preserve();
+    rust_linux_display_preserve_for_shutdown();
   }
   shutdown_phase_state.set(shutdown_phase::phase_e::termination_signal_monitor_stop);
   stop_termination_signal_monitor();

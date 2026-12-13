@@ -20,8 +20,8 @@
 #include "hdr_policy.h"
 #include "pipewire_cuda_policy.h"
 #include "pipewire_format.h"
-#include "private_display.h"
 #include "src/main.h"
+#include "src/rust.h"
 #include "src/platform/common.h"
 #include "src/video.h"
 #include "vaapi.h"
@@ -782,7 +782,7 @@ namespace pipewire {
         BOOST_LOG(info) << "[pipewire] Requested frame rate [" << framerate << "fps]";
       }
       mem_type = hwdevice_type;
-      source_is_private_display = platf::linux_private_display::is_private_output(display_name);
+      source_is_private_display = rust_linux_display_is_private_output(display_name.c_str());
 
       if (get_dmabuf_modifiers() < 0) {
         return -1;

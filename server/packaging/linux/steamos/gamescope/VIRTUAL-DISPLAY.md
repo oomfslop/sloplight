@@ -51,7 +51,7 @@ states. It does not validate full compositor compilation or actual menu pixels.
 
 ## Why selecting Virtual-1 is insufficient
 
-`src/platform/linux/gamescope_display_backend.cpp` explicitly routes sessions
+The Gamescope backend (`crates/server/src/linux_display.rs`) explicitly routes sessions
 to the existing Gamescope scene and clears their virtual-display request.
 The managed-display integration depends on KScreen/KWin for mode and topology
 changes; those APIs do not control Gaming Mode Gamescope.

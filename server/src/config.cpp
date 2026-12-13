@@ -50,7 +50,6 @@
 #include "version_compare.h"
 
 #ifdef __linux__
-  #include "platform/linux/private_display.h"
   #include "platform/linux/rtx_hdr_runtime.h"
 #endif
 
@@ -251,7 +250,7 @@ namespace config {
 #elif defined(__linux__)
       // Preserve upgrades on hosts that have not installed/provisioned a private
       // connector yet. An explicit mode or connector list remains authoritative.
-      if (!platf::linux_private_display::kernel_pool_available()) {
+      if (!rust_linux_display_is_kernel_pool_available()) {
         video.virtual_display_mode = video_t::virtual_display_mode_e::disabled;
       }
 #endif

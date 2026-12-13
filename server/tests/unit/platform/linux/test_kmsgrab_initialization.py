@@ -78,13 +78,10 @@ namespace fake {
   int desktop_width=0, enumerations=0, ram_attempts=0;
   std::atomic_bool pause_init=false, init_started=false, release_init=false;
 }
-namespace linux_private_display {
-bool kernel_pool_available() { return fake::pool; }
-bool is_private_output(const std::string& name) { return name=="Virtual-1"; }
-}
+bool rust_linux_display_is_kernel_pool_available() { return fake::pool; }
+bool rust_linux_display_is_private_output(const char* name) { return std::string(name)=="Virtual-1"; }
 namespace linux_display {
-struct backend_t { std::string capture_target(const std::string& name) { return name; } };
-backend_t& backend() { static backend_t b; return b; }
+std::string capture_target(const std::string& name) { return name; }
 }
 namespace kms {
   // The same mutex used by the compiled production entry points.

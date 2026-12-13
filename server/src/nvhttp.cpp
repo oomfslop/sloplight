@@ -78,12 +78,9 @@
   #include "platform/windows/virtual_display.h"
   #include "platform/windows/virtual_display_cleanup.h"
 #elif defined(__linux__)
-  #include "platform/linux/private_display.h"
+  #include "platform/linux/display.h"
   #include "platform/linux/routed_link.h"
   #include "platform/linux/mangohud_policy.h"
-  #include "src/platform/linux/display_backend.h"
-  #include "platform/linux/display_power.h"
-  #include "platform/linux/private_display_resume_policy.h"
 #endif
 
 #include "process.h"
@@ -461,12 +458,12 @@ namespace nvhttp {
 
       const auto active_stream_output = extend_active_stream ? config::get_active_output_name() : std::string {};
       const bool active_stream_uses_private =
-        !active_stream_output.empty() && platf::linux_private_display::is_private_output(active_stream_output);
+        !active_stream_output.empty() && rust_linux_display_is_private_output(active_stream_output.c_str());
       const auto managed_client_ids = remote_display_topology::instance().managed_client_identity_ids();
       std::vector<std::string> managed_outputs;
       managed_outputs.reserve(managed_client_ids.size());
       for (const auto &client_id : managed_client_ids) {
-        if (const auto output = platf::linux_private_display::output_for_client(client_id)) {
+        if (const auto output = platf::linux_display::output_for_client(client_id)) {
           managed_outputs.push_back(*output);
         }
       }
@@ -477,7 +474,7 @@ namespace nvhttp {
         if (device.m_device_id.empty() || device.m_display_name.empty() || !device.m_info) {
           continue;
         }
-        const bool is_private = platf::linux_private_display::is_private_output(device.m_device_id);
+        const bool is_private = rust_linux_display_is_private_output(device.m_device_id.c_str());
         if (is_private) {
           // Coordinator-managed normal/Remote Monitor identities are emitted by
           // compose_locked(). Only an older or shared private stream that is not
@@ -557,7 +554,7 @@ namespace nvhttp {
       if (!reservation.accepted) {
         // prepare_session() already leased the connector. No coordinator token
         // exists for the usual rollback guard to retire this rejected owner.
-        if (!platf::linux_private_display::remote_remove_owned_display(owner_uuid)) {
+        if (!rust_linux_display_remote_remove(owner_uuid.c_str())) {
           BOOST_LOG(error) << "Linux private display: failed to release the capacity-rejected client output.";
         }
         launch_session->normal_vdd_capacity_rejected = true;
@@ -567,20 +564,15 @@ namespace nvhttp {
 
       launch_session->normal_vdd_identity_token = reservation.token;
       launch_session->normal_vdd_identity_newly_reserved = reservation.newly_reserved;
-      const bool reapply_topology = platf::linux_private_display::resume_policy::requires_topology_reapply(
-        reservation.newly_reserved,
-        launch_session->virtual_display_needs_resume_apply
-      );
+      // Only a new normal-game identity or output is recomposed: replaying a retained topology can
+      // transiently modeset a fullscreen game to the raw client mode before its remapped mode applies
+      const bool reapply_topology = reservation.newly_reserved || launch_session->virtual_display_needs_resume_apply;
       if (reapply_topology) {
         const bool stream_active = has_stream_session_activity();
         refresh_remote_monitor_baseline(stream_active);
         const auto managed_ids = remote_display_topology::instance().managed_client_identity_ids();
         const auto monitor_ids = remote_display_topology::instance().protected_remote_monitor_client_ids();
-        if (platf::linux_private_display::resume_policy::can_use_session_apply_only(
-              stream_active,
-              managed_ids.size() == 1 && managed_ids.front() == owner_uuid,
-              !monitor_ids.empty()
-            )) {
+        if (!stream_active && managed_ids.size() == 1 && managed_ids.front() == owner_uuid && monitor_ids.empty()) {
           // Launch/resume applies and verifies the parsed session configuration
           // before admitting the stream. Composing its raw client mode first
           // doubles KScreen/HDR setup and may immediately undo mode overrides.
@@ -600,7 +592,7 @@ namespace nvhttp {
           const auto protected_clients = remote_display_topology::instance().protected_remote_monitor_client_ids();
           const bool topology_restored = can_retire && remote_display_topology::instance().reapply_composed_topology();
           if (topology_restored && std::find(protected_clients.begin(), protected_clients.end(), owner_uuid) == protected_clients.end()) {
-            (void) platf::linux_private_display::remote_remove_owned_display(owner_uuid);
+            (void) rust_linux_display_remote_remove(owner_uuid.c_str());
           }
         }
         launch_session->normal_vdd_identity_token = 0;
@@ -608,7 +600,7 @@ namespace nvhttp {
         launch_session->virtual_display_failed = true;
         return linux_normal_identity_result_e::topology_failed;
       }
-      if (!platf::linux_private_display::publish_current_session_state(*launch_session)) {
+      if (!platf::linux_display::publish_current_session_state(*launch_session)) {
         BOOST_LOG(error) << "Linux private display: composed output did not publish verified session state.";
         if (reservation.newly_reserved) {
           const bool can_retire = remote_display_topology::instance().rollback_normal_game_identity(
@@ -616,7 +608,7 @@ namespace nvhttp {
             reservation.token
           );
           if (can_retire && remote_display_topology::instance().reapply_composed_topology()) {
-            (void) platf::linux_private_display::remote_remove_owned_display(owner_uuid);
+            (void) rust_linux_display_remote_remove(owner_uuid.c_str());
           }
         }
         launch_session->normal_vdd_identity_token = 0;
@@ -642,22 +634,24 @@ namespace nvhttp {
       const auto protected_clients = remote_display_topology::instance().protected_remote_monitor_client_ids();
       const bool topology_restored = can_retire && remote_display_topology::instance().reapply_composed_topology();
       if (topology_restored && std::find(protected_clients.begin(), protected_clients.end(), owner_uuid) == protected_clients.end()) {
-        (void) platf::linux_private_display::remote_remove_owned_display(owner_uuid);
+        (void) rust_linux_display_remote_remove(owner_uuid.c_str());
       }
     }
 
     void register_remote_monitor_runtime() {
-      remote_session::register_exact_target_probe(platf::linux_private_display::observe_exact_target);
+      remote_session::register_exact_target_probe(platf::linux_display::observe_exact_target);
       remote_display_topology::instance().set_runtime_callbacks({
-        .create_or_reclaim = [](const std::string &client_uuid, const std::string &, const remote_display_topology::mode_t &mode) {
-          return platf::linux_private_display::remote_create_or_reclaim(client_uuid, mode);
+        .create_or_reclaim = [](const std::string &client_uuid, const std::string &, const remote_display_topology::mode_t &) {
+          return rust_linux_display_remote_reserve(client_uuid.c_str());
         },
-        .resolve_mode = platf::linux_private_display::remote_resolve_mode,
-        .apply_composed_topology = platf::linux_private_display::remote_apply_composed_topology,
-        .exact_target_has_current_mode_and_dxgi = platf::linux_private_display::remote_exact_capture_output,
-        .remove_owned_display = platf::linux_private_display::remote_remove_owned_display,
+        .resolve_mode = platf::linux_display::remote_resolve_mode,
+        .apply_composed_topology = platf::linux_display::remote_apply_composed_topology,
+        .exact_target_has_current_mode_and_dxgi = platf::linux_display::remote_exact_capture_output,
+        .remove_owned_display = [](const std::string &client_uuid) {
+          return rust_linux_display_remote_remove(client_uuid.c_str());
+        },
         .client_identity_capacity = [] {
-          return std::min(static_cast<std::size_t>(config::video.virtual_display_max_clients), platf::linux_private_display::client_output_capacity());
+          return std::min(static_cast<std::size_t>(config::video.virtual_display_max_clients), rust_linux_display_get_client_capacity());
         },
       });
       remote_display_topology::instance().set_plaintext_rtsp_warning_provider([](const std::string &) {
@@ -694,7 +688,7 @@ namespace nvhttp {
         },
         .shutdown = [] {
           remote_display_topology::instance().shutdown(
-            platf::linux_private_display::process_shutdown_preserve_requested()
+            rust_linux_display_is_preserving_for_shutdown()
           );
         },
       });
@@ -1970,7 +1964,7 @@ namespace nvhttp {
           BOOST_LOG(info) << "Deferring Linux private-display cleanup until the remaining managed client identities release ownership.";
           return;
         }
-        (void) platf::linux_display::backend().revert();
+        (void) rust_linux_display_revert();
       } catch (const std::exception &error) {
         BOOST_LOG(warning) << "Linux private-display cleanup failed: " << error.what();
       } catch (...) {
@@ -2493,7 +2487,7 @@ namespace nvhttp {
     }
 #ifdef __linux__
     // An existing compositor scene ignores virtual-display requests altogether.
-    if (!platf::linux_display::backend().capabilities().independent_outputs) return;
+    if (!rust_linux_display_get_capabilities().independent_outputs) return;
 #endif
     tree.put("root.clientWarning", "virtual_display_disabled_by_client");
   }
@@ -3014,7 +3008,7 @@ namespace nvhttp {
     state["VirtualDisplayFrameLimiterEnabled"] = limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
     state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
     // Independent monitor support is separate from compositor HDR capture.
-    const auto display_capabilities = platf::linux_display::backend().capabilities();
+    const auto display_capabilities = rust_linux_display_get_capabilities();
     state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
     state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
     state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
@@ -3582,7 +3576,7 @@ namespace nvhttp {
       launch_session->continuous_audio = false;
       if (launch_session->role == remote_session::role_e::monitor) {
 #ifdef __linux__
-        if (!monitor_target) launch_session->display_power_guard = platf::display_power::acquire();
+        if (!monitor_target) launch_session->display_power_guard = platf::linux_display::acquire_display_power();
         if (!monitor_target && !launch_session->display_power_guard) {
           tree.put("root.resume", 0);
           tree.put("root.<xmlattr>.status_code", 503);
@@ -3943,7 +3937,7 @@ launch_session->exact_target_hold.reset();
       return;
     }
 #elif defined(__linux__)
-    const auto prepared_display = platf::linux_display::backend().prepare_session(
+    const auto prepared_display = platf::linux_display::prepare_session(
       *launch_session,
       no_active_sessions,
       allow_display_changes
@@ -3958,7 +3952,7 @@ launch_session->exact_target_hold.reset();
       if (!has_stream_session_activity() && launch_session->virtual_display) {
         if (remote_display_topology::instance().generic_virtual_display_cleanup_allowed()) {
           BOOST_LOG(info) << "Launch aborted before session start; restoring Linux private display state.";
-          (void) platf::linux_display::backend().revert();
+          (void) rust_linux_display_revert();
         } else {
           BOOST_LOG(info) << "Launch aborted while another managed display identity remains; preserving its composed topology.";
         }
@@ -4135,7 +4129,7 @@ launch_session->exact_target_hold.reset();
 #ifdef _WIN32
     tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK);
 #elif defined(__linux__)
-    tree.put("root.VirtualDisplayDriverReady", platf::linux_display::backend().capabilities().independent_outputs_ready);
+    tree.put("root.VirtualDisplayDriverReady", rust_linux_display_get_capabilities().independent_outputs_ready);
 #else
     tree.put("root.VirtualDisplayDriverReady", false);
 #endif
@@ -4463,9 +4457,9 @@ launch_session->exact_target_hold.reset();
     // The application retains its normal display lease while paused. A new
     // TLS client resuming it must not create a second normal-game identity.
     const auto display_owner = proc::proc.active_session_guard();
-    launch_session->normal_vdd_owner_uuid = platf::linux_private_display::resume_policy::reservation_owner(
-      launch_session->client_uuid, display_owner.client_uuid, display_owner.normal_vdd_identity_token
-    );
+    launch_session->normal_vdd_owner_uuid = display_owner.normal_vdd_identity_token != 0 && !display_owner.client_uuid.empty() ?
+                                              display_owner.client_uuid :
+                                              launch_session->client_uuid;
 #endif
     if (joining_existing_game_output) {
       // A secondary game transport attaches to the display already owned by
@@ -4559,7 +4553,7 @@ launch_session->exact_target_hold.reset();
       return;
     }
 #elif defined(__linux__)
-    const auto prepared_display = platf::linux_display::backend().prepare_session(
+    const auto prepared_display = platf::linux_display::prepare_session(
       *launch_session,
       no_active_sessions,
       allow_session_display_changes
@@ -4574,7 +4568,7 @@ launch_session->exact_target_hold.reset();
       if (!has_stream_session_activity() && launch_session->virtual_display) {
         if (remote_display_topology::instance().generic_virtual_display_cleanup_allowed()) {
           BOOST_LOG(info) << "Resume aborted before session start; restoring Linux private display state.";
-          (void) platf::linux_display::backend().revert();
+          (void) rust_linux_display_revert();
         } else {
           BOOST_LOG(info) << "Resume aborted while another managed display identity remains; preserving its composed topology.";
         }
@@ -4608,12 +4602,10 @@ launch_session->exact_target_hold.reset();
       // change the active displays.
       const bool should_apply_display_request =
 #ifdef __linux__
-        platf::linux_private_display::resume_policy::requires_session_apply(
-          launch_session->virtual_display,
-          allow_session_display_changes,
-          launch_session->normal_vdd_identity_newly_reserved,
-          launch_session->virtual_display_recreated_on_demand || launch_session->virtual_display_needs_resume_apply
-        );
+        // Physical displays keep the apply gate; ready private outputs need no modeset on resume
+        launch_session->virtual_display ?
+          launch_session->normal_vdd_identity_newly_reserved || launch_session->virtual_display_recreated_on_demand || launch_session->virtual_display_needs_resume_apply :
+          allow_session_display_changes;
 #else
         allow_session_display_changes ||
         launch_session->virtual_display_recreated_on_demand ||
@@ -4757,7 +4749,7 @@ launch_session->exact_target_hold.reset();
 #ifdef _WIN32
     tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK);
 #elif defined(__linux__)
-    tree.put("root.VirtualDisplayDriverReady", platf::linux_display::backend().capabilities().independent_outputs_ready);
+    tree.put("root.VirtualDisplayDriverReady", rust_linux_display_get_capabilities().independent_outputs_ready);
 #else
     tree.put("root.VirtualDisplayDriverReady", false);
 #endif
@@ -5464,7 +5456,7 @@ launch_session->exact_target_hold.reset();
     if (const char *machine_host = std::getenv("VIBESHINE_MACHINE_HOST"); machine_host && machine_host[0] == '1' && machine_host[1] == '\0') {
       // Publish the handoff fence before any session destructor can recompose,
       // restore, or disconnect a compositor-owned output.
-      platf::linux_private_display::request_process_shutdown_preserve();
+      rust_linux_display_preserve_for_shutdown();
     }
 #endif
 

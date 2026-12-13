@@ -54,8 +54,7 @@
   #include <windows.h>
 #elif defined(__linux__)
   #include "platform/linux/capture_status.h"
-  #include "platform/linux/display_backend.h"
-  #include "platform/linux/private_display.h"
+  #include "rust.h"
 #endif
 
 using namespace std::literals;
@@ -102,7 +101,7 @@ namespace confighttp {
         {"managed_event_driven", managed_active},
         {"virtual_display_configured", config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled},
       };
-      const auto display_capabilities = platf::linux_display::backend().capabilities();
+      const auto display_capabilities = rust_linux_display_get_capabilities();
       const bool virtual_capable = display_capabilities.independent_outputs;
       const bool virtual_ready = display_capabilities.independent_outputs_ready;
       output["virtual_display"] = {
@@ -436,7 +435,7 @@ namespace confighttp {
           const auto label = device.value("friendly_name", device.value("display_name", id));
           if (id.empty()) continue;
 #ifdef __linux__
-          if (platf::linux_private_display::is_private_output(id)) continue;
+          if (rust_linux_display_is_private_output(id.c_str())) continue;
 #else
           if (boost::algorithm::icontains(label, "virtual display")) continue;
 #endif
@@ -520,7 +519,7 @@ namespace confighttp {
       out["physical_display_recovered"] = result.physical_display_recovered;
       out["watchdogs_stopped"] = true;
   #else
-      const auto result = platf::linux_private_display::terminate_all();
+      const auto result = rust_linux_display_terminate_all();
       out["status"] = result.virtual_displays_removed;
       out["virtual_displays_removed"] = result.virtual_displays_removed;
       out["topology_restored"] = result.topology_restored;

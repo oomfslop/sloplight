@@ -64,9 +64,8 @@
 #include "src/rust.h"
 #include "src/video.h"
 #ifdef __linux__
-  #include "src/platform/linux/display_backend.h"
+  #include "src/platform/linux/display.h"
   #include "src/platform/linux/display_restore_capture.h"
-  #include "src/platform/linux/private_display.h"
   #include "src/platform/linux/private_display_capture_policy.h"
   #include "src/platform/linux/process_group.h"
   #include "src/platform/linux/scoped_capability.h"
@@ -958,8 +957,8 @@ namespace platf {
       // KMS qualifies duplicate connector names with their DRM card path.
       const auto separator = name.find_last_of(':');
       const auto connector = separator == std::string::npos ? name : name.substr(separator + 1);
-      return !linux_private_display::is_private_output(connector) &&
-             !linux_private_display::is_kernel_output(connector);
+      return !rust_linux_display_is_private_output(connector.c_str()) &&
+             !rust_linux_display_is_kernel_output(connector.c_str());
     };
     const bool hdr_required = config.dynamicRange && !config.force_sdr;
     const auto try_backend = [&](const char *backend_name, auto enumerate, auto create_display) {
@@ -1000,11 +999,11 @@ namespace platf {
     (void) required_adapter;
     auto display_name = requested_display_name;
 #ifdef __linux__
-    display_name = linux_display::backend().capture_target(requested_display_name);
+    display_name = linux_display::capture_target(requested_display_name);
 #endif
     // Keep KMS as first element to check before dropping CAP_SYS_ADMIN
 #ifdef SUNSHINE_BUILD_DRM
-    const bool private_output = linux_private_display::is_private_output(display_name);
+    const bool private_output = rust_linux_display_is_private_output(display_name.c_str());
     const bool prefer_private_kms =
       !sources[source::KMS] && linux_private_display_capture::prefer_kms(
         config::video.capture.empty(), private_output
@@ -1039,7 +1038,7 @@ namespace platf {
       // A dormant private connector is activated immediately before encoder
       // probing. Refresh its connector-to-CRTC map so pre-login capture does
       // not reuse the physical-output enumeration recorded at startup.
-      if (linux_private_display::is_private_output(display_name)) {
+      if (rust_linux_display_is_private_output(display_name.c_str())) {
         (void) kms_display_names(hwdevice_type);
       }
       auto kms = kms_display(hwdevice_type, display_name, config);
@@ -1054,7 +1053,7 @@ namespace platf {
     // fallback may need it later. Compositor capture runs with it ineffective.
     if (has_elevated_privileges(false)) {
       bool retain_kms_capability = platf::linux_private_display_capture::retain_kms_capability(
-        config::video.capture.empty() && linux_private_display::kernel_pool_available()
+        config::video.capture.empty() && rust_linux_display_is_kernel_pool_available()
       );
 #if defined(SUNSHINE_BUILD_GAMESCOPE) && defined(SUNSHINE_BUILD_DRM)
       retain_kms_capability = retain_kms_capability || sources[source::GAMESCOPE];
@@ -1158,7 +1157,7 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_DRM
     if (config::video.capture.empty() && sources.none() &&
         config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
-        linux_private_display::kernel_pool_available()) {
+        rust_linux_display_is_kernel_pool_available()) {
       sources[source::KMS] = true;
       BOOST_LOG(info) << "Preferring KMS for managed virtual-display compatibility and low-latency capture."sv;
     }
