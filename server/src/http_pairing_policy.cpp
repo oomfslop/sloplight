@@ -11,8 +11,6 @@
 namespace nvhttp::pairing_policy {
 
   namespace {
-    constexpr std::size_t salt_hex_length = 32;
-
     std::string_view trim(std::string_view value) {
       const auto is_space = [](unsigned char character) {
         return std::isspace(character) != 0;
@@ -46,52 +44,6 @@ namespace nvhttp::pairing_policy {
       }
     }
     return "Sunshine";
-  }
-
-  bool valid_unique_id(const std::string_view value) {
-    return !value.empty() && value.size() <= max_unique_id_length &&
-           std::all_of(value.begin(), value.end(), [](const unsigned char character) {
-             return std::isalnum(character) || character == '-' || character == '_' || character == '.';
-           });
-  }
-
-  bool valid_hex_field(const std::string_view value, const std::size_t minimum, const std::size_t maximum) {
-    return value.size() >= minimum && value.size() <= maximum && value.size() % 2 == 0 &&
-           std::all_of(value.begin(), value.end(), [](const unsigned char character) {
-             return std::isxdigit(character) != 0;
-           });
-  }
-
-  admission_decision_t admit_pending_session(
-    const std::string_view unique_id,
-    const std::string_view client_certificate_hex,
-    const std::string_view salt_hex,
-    const std::size_t pending_sessions,
-    const bool replacing_existing,
-    const bool same_identity
-  ) {
-    // Pairing is accepted at the login screen too. Completing it still
-    // requires the Web UI login to submit the PIN, so the greeter gains no
-    // unauthenticated path; refusing here was a GameStream habit only.
-    if (!valid_unique_id(unique_id)) {
-      return {false, "Invalid uniqueid"};
-    }
-    if (!valid_hex_field(client_certificate_hex, 2)) {
-      return {false, "Invalid client certificate"};
-    }
-    if (!valid_hex_field(salt_hex, salt_hex_length, 128)) {
-      return {false, "Invalid pairing salt"};
-    }
-    // A same-uniqueid request from a different certificate is not a
-    // continuation: accepting it could swap the identity the operator is about
-    // to approve. The identical certificate may replace its own pending
-    // request, which lets a cancelled Moonlight attempt retry at once instead
-    // of waiting out the expiry; completing the pairing still requires that
-    // certificate's private key, so nothing else can hijack the slot.
-    if (pending_sessions >= max_pending_sessions && !(replacing_existing && same_identity)) {
-      return {false, "Too many pending pairing sessions"};
-    }
-    return {true, {}};
   }
 
 }  // namespace nvhttp::pairing_policy

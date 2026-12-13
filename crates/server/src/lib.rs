@@ -17,6 +17,7 @@ mod audio;
 mod auth;
 mod clients;
 mod config;
+mod desk;
 #[cfg_attr(windows, path = "discovery/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
@@ -28,6 +29,8 @@ mod logs;
 mod nvhttp;
 mod pairing;
 mod port_mapping;
+mod power;
+mod probe;
 mod process;
 mod remote_session;
 mod rtsp;
@@ -160,77 +163,6 @@ unsafe extern "C" fn rust_create_credentials(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_pairing_new(
-    salt: *const [u8; 16],
-    pin: *const c_char,
-) -> *mut pairing::Pairing {
-    Box::into_raw(Box::new(pairing::Pairing::new(
-        unsafe { &*salt },
-        &to_str(pin),
-    )))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_pairing_free(pairing: *mut pairing::Pairing) {
-    drop(unsafe { Box::from_raw(pairing) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_pairing_answer_client_challenge(
-    pairing: *mut pairing::Pairing,
-    challenge: *const u8,
-    length: usize,
-    server_cert_pem: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *const c_char {
-    let pairing = unsafe { &mut *pairing };
-    let challenge = unsafe { slice::from_raw_parts(challenge, length) };
-    report(
-        pairing.answer_client_challenge(challenge, &to_str(server_cert_pem)),
-        context,
-        write,
-    )
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_pairing_answer_server_challenge_response(
-    pairing: *mut pairing::Pairing,
-    response: *const u8,
-    length: usize,
-    server_key_pem: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *const c_char {
-    let pairing = unsafe { &mut *pairing };
-    let response = unsafe { slice::from_raw_parts(response, length) };
-    report(
-        pairing.answer_server_challenge_response(response, &to_str(server_key_pem)),
-        context,
-        write,
-    )
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_pairing_check_client_pairing_secret(
-    pairing: *mut pairing::Pairing,
-    secret: *const u8,
-    length: usize,
-    client_cert_pem: *const c_char,
-    paired: *mut bool,
-) -> *const c_char {
-    let pairing = unsafe { &mut *pairing };
-    let secret = unsafe { slice::from_raw_parts(secret, length) };
-    match pairing.check_client_pairing_secret(secret, &to_str(client_cert_pem)) {
-        Ok(result) => {
-            unsafe { *paired = result };
-            ptr::null()
-        }
-        Err(error) => error.as_ptr(),
-    }
-}
-
-#[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 unsafe extern "C" fn rust_http_serve(
     address: *const c_char,
@@ -241,7 +173,6 @@ unsafe extern "C" fn rust_http_serve(
     max_body: usize,
     context: *mut c_void,
     handle: http::HandleRequest,
-    closed: http::CloseConnection,
 ) -> *mut Service {
     let tls = if cert_pem.is_null() {
         None
@@ -254,15 +185,20 @@ unsafe extern "C" fn rust_http_serve(
             }
         }
     };
+    let route = if tls.is_some() {
+        nvhttp::route_https
+    } else {
+        nvhttp::route_http
+    };
     match http::serve(
         &to_str(address),
         port,
         tls,
         max_body,
         context,
-        None,
+        Some(route),
         handle,
-        closed,
+        None,
     ) {
         Ok(server) => into_handle(server),
         Err(e) => {
@@ -367,6 +303,19 @@ unsafe extern "C" fn rust_http_watch(
 
 fn parse_json_object(text: *const c_char) -> serde_json::Map<String, serde_json::Value> {
     serde_json::from_slice(unsafe { CStr::from_ptr(text) }.to_bytes()).unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_init(
+    platform: *const nvhttp::Platform,
+    cert_pem: *const c_char,
+    key_pem: *const c_char,
+) {
+    nvhttp::init(
+        unsafe { ptr::read(platform) },
+        to_str(cert_pem).into_owned(),
+        to_str(key_pem).into_owned(),
+    );
 }
 
 #[unsafe(no_mangle)]
@@ -718,26 +667,6 @@ unsafe extern "C" fn rust_clients_get_layout(context: *mut c_void, write: WriteB
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_set_layout(layout: *const c_char) {
     clients::set_layout(to_str(layout).into_owned());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_authenticate(
-    der: *const u8,
-    length: usize,
-    grant: *mut u64,
-) -> *const c_char {
-    let der = if length == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(der, length) }
-    };
-    match clients::authenticate(der) {
-        Ok(value) => {
-            unsafe { *grant = value };
-            ptr::null()
-        }
-        Err(error) => error.as_ptr(),
-    }
 }
 
 #[unsafe(no_mangle)]

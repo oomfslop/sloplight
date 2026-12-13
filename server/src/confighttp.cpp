@@ -8,14 +8,12 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
-#include <set>
 #include <stdexcept>
 #include <unordered_map>
 
 // lib includes
 #include <boost/algorithm/string.hpp>
 #include <boost/filesystem.hpp>
-#include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
 // local includes
@@ -81,23 +79,6 @@ namespace confighttp {
   }
 
   namespace {
-    void pass_string(void *context, rust_write_bytes_t write, std::string_view value) {
-      write(context, reinterpret_cast<const std::uint8_t *>(value.data()), value.size());
-    }
-
-    // Passes the query's JSON, or on failure its message and returns false
-    template<nlohmann::json (*Query)(const std::string &input)>
-    bool run(rust_str_t input, void *context, rust_write_bytes_t write) {
-      try {
-        pass_string(context, write, Query({input.data, input.length}).dump());
-        return true;
-      } catch (const std::exception &e) {
-        pass_string(context, write, e.what());
-      } catch (...) {
-        pass_string(context, write, "Internal server error");
-      }
-      return false;
-    }
 
     double round_to(double value, double factor) {
       return std::round(value * factor) / factor;
@@ -774,88 +755,6 @@ namespace confighttp {
 #endif
   }  // namespace
 
-  namespace {
-    std::size_t append_to_string(char *data, std::size_t size, std::size_t count, void *out) {
-      static_cast<std::string *>(out)->append(data, size * count);
-      return size * count;
-    }
-
-    std::size_t collect_relayed_header(char *data, std::size_t size, std::size_t count, void *out) {
-      std::string_view line(data, size * count);
-      // curl reports the headers of every response it reads, including 100 Continue
-      if (line.starts_with("HTTP/")) {
-        static_cast<http_server::headers_t *>(out)->clear();
-        return size * count;
-      }
-      const auto colon = line.find(':');
-      if (colon == std::string_view::npos) {
-        return size * count;
-      }
-      std::string name(line.substr(0, colon));
-      std::string value(line.substr(colon + 1));
-      boost::algorithm::trim(value);
-      static const std::set<std::string, std::less<>> dropped {"connection", "content-length", "set-cookie", "transfer-encoding", "keep-alive"};
-      if (!dropped.contains(boost::algorithm::to_lower_copy(name))) {
-        static_cast<http_server::headers_t *>(out)->emplace(std::move(name), std::move(value));
-      }
-      return size * count;
-    }
-
-  }  // namespace
-
-  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name) {
-    relayed_response_t out;
-    CURL *curl = curl_easy_init();
-    if (!curl) {
-      return out;
-    }
-    http::configure_curl_tls(curl);
-    // Loopback to this server, whose certificate is self-signed
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    const auto url = std::format("https://127.0.0.1:{}{}", net::map_port(PORT_HTTPS), path_and_query);
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 120000L);
-    if (!body.empty() || method == "POST" || method == "PUT" || method == "PATCH") {
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
-      curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
-    }
-
-    curl_slist *request_headers = nullptr;
-    static const std::set<std::string, std::less<>> forwarded {"accept", "accept-language", "content-type", "if-none-match", "if-modified-since", "range", "x-csrf-token"};
-    for (const auto &[name, value] : headers) {
-      if (forwarded.contains(boost::algorithm::to_lower_copy(name))) {
-        request_headers = curl_slist_append(request_headers, (name + ": " + value).c_str());
-      }
-    }
-    // Keeps curl from waiting for 100 Continue on large uploads
-    request_headers = curl_slist_append(request_headers, "Expect:");
-    if (std::string token; rust_webui_get_relay_token(client_uuid.c_str(), client_name.c_str(), &token, rust_write_string)) {
-      request_headers = curl_slist_append(request_headers, ("Authorization: Session " + token).c_str());
-    }
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, request_headers);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, append_to_string);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out.body);
-    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, collect_relayed_header);
-    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &out.headers);
-
-    if (const auto result = curl_easy_perform(curl); result == CURLE_OK) {
-      long status = 0;
-      curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-      out.status = static_cast<int>(status);
-    } else {
-      BOOST_LOG(warning) << "Web UI relay: " << method << ' ' << path_and_query << " failed: " << curl_easy_strerror(result);
-      out.headers.clear();
-      out.body.clear();
-    }
-    curl_slist_free_all(request_headers);
-    curl_easy_cleanup(curl);
-    return out;
-  }
-
   void init() {
     static constexpr rust_apps_platform_t platform {
       .validate_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
@@ -914,9 +813,6 @@ namespace confighttp {
       },
       .remote_allowed = [](rust_str_t address) {
         return net::from_address({address.data, address.length}) <= http::origin_web_ui_allowed;
-      },
-      .pin = [](rust_str_t pin, rust_str_t name) {
-        return nvhttp::pin({pin.data, pin.length}, {name.data, name.length});
       },
       .restart = [] {
         platf::restart();

@@ -515,11 +515,10 @@ pub struct Platform {
     lock_state: unsafe extern "C" fn(lock: bool),
     /// Whether the web UI may be used from the address
     remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
-    pin: unsafe extern "C" fn(pin: RawStr, name: RawStr) -> bool,
     restart: unsafe extern "C" fn(),
     /// Writes the paired clients as JSON
     list_clients: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
+    pub unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
     unpair_all_clients: unsafe extern "C" fn() -> bool,
     disconnect_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
     pub config_file: RawStr,
@@ -1114,10 +1113,6 @@ pub fn start(address: &str, port: u16, tls: TlsAcceptor) -> std::io::Result<Serv
     ) {
         drop(unsafe { Box::from_raw(request) });
     }
-    unsafe extern "C" fn ignore_close(_: *mut c_void, _: u64) {}
-    unsafe extern "C" fn route_request(info: *const RawRequest, request: *mut HttpRequest) -> bool {
-        route(unsafe { &*info }, request)
-    }
     // Configuration payloads may carry base64 artwork
     let server = http::serve(
         address,
@@ -1125,9 +1120,9 @@ pub fn start(address: &str, port: u16, tls: TlsAcceptor) -> std::io::Result<Serv
         Some(tls),
         16 << 20,
         std::ptr::null_mut(),
-        Some(route_request),
+        Some(|info, request| route(info, request)),
         drop_request,
-        ignore_close,
+        None,
     )?;
     let (stop, stopped) = mpsc::channel::<()>();
     let cleanup = thread::Builder::new()
@@ -1535,7 +1530,7 @@ fn submit_pin(info: &RawRequest, _: &str) -> Option<Reply> {
         Some(_) => return Some(reply_error(400, "PIN must be between 0000 and 9999")),
         None => return Some(reply_error(400, "Invalid PIN")),
     }
-    let status = unsafe { (platform().pin)(pin.as_str().into(), name.as_str().into()) };
+    let status = crate::pairing::submit_pin(&pin, &name);
     if !status {
         warn!("SavePin: no pending Moonlight pairing request accepted the submitted PIN");
     }

@@ -3,9 +3,6 @@
  * @brief Paused observation, serialization and worker lifetime regressions.
  */
 #include "src/paused_app_monitor.h"
-#include "src/power_action.h"
-
-#include <array>
 
 #include <atomic>
 #include <future>
@@ -178,59 +175,4 @@ TEST(PausedAppMonitor, StopJoinsInFlightPollBeforeResourcesCanBeDestroyed) {
   EXPECT_EQ(stopped.wait_for(5s), std::future_status::ready);
   stopped.get();
   EXPECT_EQ(polls, 1);
-}
-
-TEST(PausedAppMonitor, SleepAdmissionRetainsAppAndIndependentCaptureOrLeaseOwnership) {
-  namespace power = nvhttp::power_action;
-  application_t app;
-  app.id = -1;
-  power::activity_t transports;
-  int suspends = 0;
-  int status = 0;
-  power::service_t service(app.lifecycle);
-  const power::hooks_t hooks {
-    .authority = [] { return power::authority_t {"paired-client", true}; },
-    .supported = [] { return true; },
-    .activity = [&] {
-      auto activity = transports;
-      // Matches the NVHTTP hook: logical app ownership, not a recursive
-      // liveness poll, while the power service owns the lifecycle gate.
-      activity.app = app.id.load() > 0;
-      return activity;
-    },
-    .suspend_if_authorized = [&] { ++suspends; return true; },
-    .respond = [&](const power::response_t &response) { status = response.status; return true; },
-  };
-  const auto now = power::service_t::clock::now();
-  const auto capability = service.capabilities(hooks, now);
-  ASSERT_TRUE(capability.available);
-  const power::request_t request {"POST", capability.token, true};
-
-  app.id = 1;
-  app.alive = false;
-  EXPECT_FALSE(service.capabilities(hooks, now).available);
-  EXPECT_EQ(service.sleep(request, hooks, now), power::result_e::refused);
-  EXPECT_EQ(status, 409);
-  EXPECT_EQ(app.polls, 0);
-  EXPECT_EQ(suspends, 0);
-
-  EXPECT_EQ(app.observe(), -1);
-  EXPECT_EQ(app.cleanups, 1);
-  const std::array independent_owners {
-    &power::activity_t::pending, &power::activity_t::rtsp,
-    &power::activity_t::running, &power::activity_t::teardown,
-    &power::activity_t::remote_owner,
-  };
-  for (auto field : independent_owners) {
-    transports = {};
-    transports.*field = true;
-    EXPECT_FALSE(service.capabilities(hooks, now).available);
-    EXPECT_EQ(service.sleep(request, hooks, now), power::result_e::refused);
-    EXPECT_EQ(status, 409);
-  }
-  EXPECT_EQ(suspends, 0);
-  transports = {};
-  EXPECT_EQ(service.sleep(request, hooks, now), power::result_e::requested);
-  EXPECT_EQ(status, 202);
-  EXPECT_EQ(suspends, 1);
 }

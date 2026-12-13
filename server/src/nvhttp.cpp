@@ -16,8 +16,6 @@
 #include <filesystem>
 #include <format>
 #include <functional>
-#include <future>
-#include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -62,12 +60,11 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "nvhttp_dispatch.h"
-#include "power_action_http.h"
+#include "power_action.h"
 #include "remote_monitor_profile_policy.h"
 #include "remote_display_topology.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
-#include "pyrowave_udp_probe.h"
 #include "state_storage.h"
 #include "session_display_policy.h"
 #include "single_flight.h"
@@ -707,11 +704,6 @@ namespace nvhttp {
 
 
 
-
-  struct conf_intern_t {
-    std::string servercert;
-    std::string pkey;
-  } conf_intern;
 
 #ifdef _WIN32
   namespace {
@@ -2139,10 +2131,6 @@ namespace nvhttp {
     }
   }  // namespace
 
-  // uniqueID, session
-  std::unordered_map<std::string, pair_session_t> map_id_sess;
-  std::mutex pairing_sessions_mutex;
-  constexpr auto pairing_session_expiry = std::chrono::minutes(10);
   // Serialize layout writes with pairing removal, including the coordinator
   // update, so a validated concurrent PUT cannot resurrect a removed UUID.
   std::mutex display_layout_mutex;
@@ -2256,9 +2244,8 @@ namespace nvhttp {
   }
 
   std::optional<named_cert_t> get_remembered_tls_client_identity(req_https_t request) {
-    const auto grant = request ? std::static_pointer_cast<std::uint64_t>(request->get_connection_context()) : nullptr;
     std::string json;
-    if (!grant || !rust_clients_resolve(*grant, &json, rust_write_string)) {
+    if (!request || !request->grant || !rust_clients_resolve(request->grant, &json, rust_write_string)) {
       return std::nullopt;
     }
     return nlohmann::json::parse(json).get<named_cert_t>();
@@ -2378,50 +2365,6 @@ namespace nvhttp {
     }
   }
 #endif
-
-  power_action::service_t paired_power_actions {stream_lifecycle_gate};
-
-  power_action::hooks_t power_action_hooks(resp_https_t response, req_https_t request) {
-    return {
-      .authority = [request] {
-        const auto identity = resolve_client_identity_from_request(request);
-        return power_action::authority_t {identity.uuid, identity.allow_sleep};
-      },
-      .supported = power_action::native_sleep_supported,
-      .activity = [] {
-        return power_action::activity_t {
-          // This hook already holds the lifecycle gate. Logical ownership
-          // is sufficient for sleep admission; do not recursively poll it.
-          .app = proc::proc.current_app_id() > 0,
-          .pending = rtsp_stream::has_pending_launch_or_startup(),
-          .rtsp = rtsp_stream::session_count_no_cleanup() > 0,
-          .running = stream::session::running_sessions.load(std::memory_order_acquire) != 0,
-          .teardown = stream::session::teardown_sessions.load(std::memory_order_acquire) != 0,
-          .remote_owner = has_remote_role_owner(),
-        };
-      },
-      .suspend_if_authorized = [request] {
-        const auto identity = get_remembered_tls_client_identity(request);
-        if (!identity || !identity->allow_sleep) return false;
-        return power_action::native_sleep();
-      },
-      .respond = [response](const auto &value) { return power_action::write_response(response, value); },
-    };
-  }
-
-  void get_power_action_capabilities(resp_https_t response, req_https_t request) {
-    const auto hooks = power_action_hooks(response, request);
-    hooks.respond(paired_power_actions.capabilities(hooks));
-  }
-
-  void post_sleep(resp_https_t response, req_https_t request) {
-    const auto result = paired_power_actions.sleep(power_action::parse_request(*request), power_action_hooks(response, request));
-    if (result == power_action::result_e::response_failed) {
-      BOOST_LOG(warning) << "Sleep request was not executed because its acceptance response could not be flushed.";
-    } else if (result == power_action::result_e::native_failed) {
-      BOOST_LOG(warning) << "Sleep request was accepted but native sleep failed or client authorization was revoked before invocation.";
-    }
-  }
 
   std::unique_lock<std::mutex> acquire_stream_start_lifecycle_lock() {
     bool waited_for_teardown = false;
@@ -2960,122 +2903,6 @@ namespace nvhttp {
     return launch_session;
   }
 
-  void remove_session(const pair_session_t &sess) {
-    const std::string unique_id = sess.client.uniqueID;
-    map_id_sess.erase(unique_id);
-  }
-
-  /**
-   * @brief Answer the client still waiting on a pending pairing request and close that connection.
-   * @param session The pending session whose getservercert response is still open.
-   * @param status_code The HTTP-style status code to report.
-   * @param status_message The status message to report.
-   */
-  void close_pending_pairing_response(pair_session_t &session, const int status_code, const std::string_view status_message) {
-    pt::ptree tree;
-    tree.put("root.paired", 0);
-    tree.put("root.<xmlattr>.status_code", status_code);
-    tree.put("root.<xmlattr>.status_message", std::string(status_message));
-    std::ostringstream data;
-    pt::write_xml(data, tree);
-    auto &response = session.async_insert_pin.response;
-    try {
-      if (response) {
-        response->close_connection_after_response = true;
-        response->write(data.str());
-      }
-    } catch (const std::exception &error) {
-      BOOST_LOG(debug) << "Closing a pending pairing response failed: " << error.what();
-    } catch (...) {
-      BOOST_LOG(debug) << "Closing a pending pairing response failed";
-    }
-  }
-
-  void expire_pairing_sessions_locked(const std::chrono::steady_clock::time_point now) {
-    for (auto session = map_id_sess.begin(); session != map_id_sess.end();) {
-      if (now - session->second.created_at <= pairing_session_expiry) {
-        ++session;
-        continue;
-      }
-      close_pending_pairing_response(session->second, 408, "Pairing request expired"sv);
-      session = map_id_sess.erase(session);
-    }
-  }
-
-  void fail_pair(pair_session_t &sess, pt::ptree &tree, const std::string status_msg) {
-    tree.put("root.paired", 0);
-    tree.put("root.<xmlattr>.status_code", 400);
-    tree.put("root.<xmlattr>.status_message", status_msg);
-    remove_session(sess);  // Security measure, delete the session when something went wrong and force a re-pair
-  }
-
-  void getservercert(pair_session_t &sess, pt::ptree &tree, const std::string &pin) {
-    if (sess.pairing) {
-      fail_pair(sess, tree, "Out of order call to getservercert");
-      return;
-    }
-    const auto salt = util::from_hex<std::array<std::uint8_t, 16>>(std::string_view {sess.async_insert_pin.salt}.substr(0, 32), true);
-    sess.pairing.reset(rust_pairing_new(salt.data(), pin.c_str()));
-
-    tree.put("root.paired", 1);
-    tree.put("root.plaincert", util::hex_vec(conf_intern.servercert, true));
-    tree.put("root.<xmlattr>.status_code", 200);
-  }
-
-  void clientchallenge(pair_session_t &sess, pt::ptree &tree, const std::string &challenge) {
-    std::string response;
-    const char *error = sess.pairing ?
-                          rust_pairing_answer_client_challenge(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(challenge.data()), challenge.size(), conf_intern.servercert.c_str(), &response, rust_write_string) :
-                          "Out of order call to clientchallenge";
-    if (error) {
-      fail_pair(sess, tree, error);
-      return;
-    }
-    tree.put("root.paired", 1);
-    tree.put("root.challengeresponse", util::hex_vec(response, true));
-    tree.put("root.<xmlattr>.status_code", 200);
-  }
-
-  void serverchallengeresp(pair_session_t &sess, pt::ptree &tree, const std::string &encrypted_response) {
-    std::string secret;
-    const char *error = sess.pairing ?
-                          rust_pairing_answer_server_challenge_response(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(encrypted_response.data()), encrypted_response.size(), conf_intern.pkey.c_str(), &secret, rust_write_string) :
-                          "Out of order call to serverchallengeresp";
-    if (error) {
-      fail_pair(sess, tree, error);
-      return;
-    }
-    tree.put("root.pairingsecret", util::hex_vec(secret, true));
-    tree.put("root.paired", 1);
-    tree.put("root.<xmlattr>.status_code", 200);
-  }
-
-  void clientpairingsecret(pair_session_t &sess, pt::ptree &tree, const std::string &client_pairing_secret) {
-    auto &client = sess.client;
-    bool paired = false;
-    const char *error = sess.pairing ?
-                          rust_pairing_check_client_pairing_secret(sess.pairing.get(), reinterpret_cast<const std::uint8_t *>(client_pairing_secret.data()), client_pairing_secret.size(), client.cert.c_str(), &paired) :
-                          "Out of order call to clientpairingsecret";
-    if (error) {
-      fail_pair(sess, tree, error);
-      return;
-    }
-    if (paired) {
-      // The client is now successfully paired and will be authorized to connect
-      // in every machine session. Reject a duplicate or over-limit record
-      // before it can make the sole shared pairing database ambiguous.
-      if (!add_authorized_client(client.name, client.cert)) {
-        fail_pair(sess, tree, "Pairing database cannot accept this client");
-        return;
-      }
-    }
-    tree.put("root.paired", paired ? 1 : 0);
-    tree.put("root.<xmlattr>.status_code", 200);
-    // Success and cryptographic rejection both complete the sole immutable
-    // request. A later PIN must never target this certificate implicitly.
-    remove_session(sess);
-  }
-
   template<bool https>
   void print_req(req_https_t request) {
     BOOST_LOG(verbose) << "HTTP "sv << request->method << ' ' << request->path << " tunnel="sv << (https ? "HTTPS"sv : "NONE"sv);
@@ -3108,813 +2935,6 @@ namespace nvhttp {
     pt::write_xml(data, tree);
     response->write(data.str());
     response->close_connection_after_response = true;
-  }
-
-  template<bool https>
-  void unpair(resp_https_t response, req_https_t request) {
-    print_req<https>(request);
-    std::lock_guard pairing_lock {pairing_sessions_mutex};
-
-    pt::ptree tree;
-
-    auto fg = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-    });
-
-    auto args = request->parse_query_string();
-    auto unique_id = get_arg(args, "uniqueid", "");
-
-    bool removed = false;
-
-    if constexpr (https) {
-      if (auto uuid = get_client_uuid_from_request(request); !uuid.empty()) {
-        removed = unpair_client(uuid);
-      }
-    }
-
-    tree.put("root.unpaired", removed ? 1 : 0);
-    tree.put("root.<xmlattr>.status_code", 200);
-
-    // Pairing admission is immutable until the protocol completes or its
-    // bounded expiry fires. In particular, the unauthenticated HTTP endpoint
-    // must not erase the sole request that the next administrator PIN targets.
-    (void) unique_id;
-  }
-
-  template<bool https>
-  void pair(resp_https_t response, req_https_t request) {
-    print_req<https>(request);
-    std::lock_guard pairing_lock {pairing_sessions_mutex};
-
-    pt::ptree tree;
-
-    auto fg = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-    });
-
-    auto args = request->parse_query_string();
-    if (args.find("uniqueid"s) == std::end(args)) {
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Missing uniqueid parameter");
-
-      return;
-    }
-
-    auto uniqID {get_arg(args, "uniqueid")};
-    if (!pairing_policy::valid_unique_id(uniqID)) {
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Invalid uniqueid");
-      return;
-    }
-
-    expire_pairing_sessions_locked(std::chrono::steady_clock::now());
-
-    args_t::const_iterator it;
-    if (it = args.find("phrase"); it != std::end(args)) {
-      if (it->second == "getservercert"sv) {
-        const auto client_certificate = get_arg(args, "clientcert", "");
-        const auto salt = get_arg(args, "salt", "");
-        const auto existing = map_id_sess.find(uniqID);
-        const bool replacing = existing != std::end(map_id_sess);
-        // Moonlight retries with the same uniqueid and certificate after a
-        // cancelled or abandoned attempt. Only that exact identity may take
-        // over its own pending request; any other client waits for expiry.
-        const bool same_identity = replacing &&
-                                   pairing_policy::valid_hex_field(client_certificate, 2) &&
-                                   existing->second.client.cert == util::from_hex_vec(client_certificate, true);
-        const auto admission = pairing_policy::admit_pending_session(
-          uniqID,
-          client_certificate,
-          salt,
-          map_id_sess.size(),
-          replacing,
-          same_identity
-        );
-        if (!admission.accepted) {
-          tree.put("root.<xmlattr>.status_code", admission.failure_message == "Too many pending pairing sessions"sv ? 429 : 400);
-          tree.put("root.<xmlattr>.status_message", admission.failure_message);
-          return;
-        }
-        if (replacing) {
-          close_pending_pairing_response(existing->second, 409, "Pairing request replaced by a newer request from the same client"sv);
-          map_id_sess.erase(existing);
-        }
-        pair_session_t sess;
-
-        sess.client.uniqueID = std::move(uniqID);
-        sess.client.cert = util::from_hex_vec(client_certificate, true);
-
-        BOOST_LOG(verbose) << sess.client.cert;
-        auto session_id = sess.client.uniqueID;
-        auto [ptr, inserted] = map_id_sess.emplace(std::move(session_id), std::move(sess));
-        if (!inserted) {
-          tree.put("root.<xmlattr>.status_code", 429);
-          tree.put("root.<xmlattr>.status_message", "Too many pending pairing sessions");
-          return;
-        }
-
-        ptr->second.async_insert_pin.salt = salt;
-        if (config::sunshine.flags[config::flag::PIN_STDIN]) {
-          std::string pin;
-
-          std::cout << "Please insert pin: "sv;
-          std::getline(std::cin, pin);
-
-          getservercert(ptr->second, tree, pin);
-        } else {
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-          system_tray::update_tray_require_pin();
-#endif
-          ptr->second.async_insert_pin.response = std::move(response);
-
-          fg.disable();
-          return;
-        }
-      } else if (it->second == "pairchallenge"sv) {
-        tree.put("root.paired", 1);
-        tree.put("root.<xmlattr>.status_code", 200);
-        return;
-      }
-    }
-
-    auto sess_it = map_id_sess.find(uniqID);
-    if (sess_it == std::end(map_id_sess)) {
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Invalid uniqueid");
-
-      return;
-    }
-
-    if (it = args.find("clientchallenge"); it != std::end(args)) {
-      if (!pairing_policy::valid_hex_field(it->second, 2)) {
-        tree.put("root.<xmlattr>.status_code", 400);
-        tree.put("root.<xmlattr>.status_message", "Invalid client challenge");
-        return;
-      }
-      auto challenge = util::from_hex_vec(it->second, true);
-      clientchallenge(sess_it->second, tree, challenge);
-    } else if (it = args.find("serverchallengeresp"); it != std::end(args)) {
-      if (!pairing_policy::valid_hex_field(it->second, 2)) {
-        tree.put("root.<xmlattr>.status_code", 400);
-        tree.put("root.<xmlattr>.status_message", "Invalid server challenge response");
-        return;
-      }
-      auto encrypted_response = util::from_hex_vec(it->second, true);
-      serverchallengeresp(sess_it->second, tree, encrypted_response);
-    } else if (it = args.find("clientpairingsecret"); it != std::end(args)) {
-      if (!pairing_policy::valid_hex_field(it->second, 34)) {
-        tree.put("root.<xmlattr>.status_code", 400);
-        tree.put("root.<xmlattr>.status_message", "Invalid client pairing secret");
-        return;
-      }
-      auto pairingsecret = util::from_hex_vec(it->second, true);
-      clientpairingsecret(sess_it->second, tree, pairingsecret);
-    } else {
-      tree.put("root.<xmlattr>.status_code", 404);
-      tree.put("root.<xmlattr>.status_message", "Invalid pairing request");
-    }
-  }
-
-  bool pin(std::string pin, std::string name) {
-    std::lock_guard pairing_lock {pairing_sessions_mutex};
-    pt::ptree tree;
-    expire_pairing_sessions_locked(std::chrono::steady_clock::now());
-    if (map_id_sess.empty()) {
-      BOOST_LOG(warning) << "PIN submitted but no pending pairing session exists";
-      return false;
-    }
-
-    // ensure pin is 4 digits
-    if (pin.size() != 4) {
-      tree.put("root.paired", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put(
-        "root.<xmlattr>.status_message",
-        std::format("Pin must be 4 digits, {} provided", pin.size())
-      );
-      return false;
-    }
-
-    // ensure all pin characters are numeric
-    if (!std::all_of(pin.begin(), pin.end(), ::isdigit)) {
-      tree.put("root.paired", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Pin must be numeric");
-      return false;
-    }
-
-    if (map_id_sess.size() != 1 || map_id_sess.begin()->second.pairing) {
-      BOOST_LOG(warning) << "PIN submitted but no active pending pairing session is ready";
-      return false;
-    }
-    auto sess_it = map_id_sess.begin();
-
-    auto &sess = sess_it->second;
-    if (sess.async_insert_pin.salt.size() < 32) {
-      BOOST_LOG(warning) << "PIN submitted but pending pairing session has an invalid salt";
-      remove_session(sess);
-      return false;
-    }
-
-    getservercert(sess, tree, pin);
-
-    if (!name.empty()) {
-      if (is_placeholder_client_name(name)) {
-        BOOST_LOG(warning) << "PIN submitted with reserved client name '" << name << "'; refusing to pair with placeholder identity.";
-        remove_session(sess);
-        return false;
-      }
-      sess.client.name = name;
-    }
-
-    // response to the request for pin
-    std::ostringstream data;
-    pt::write_xml(data, tree);
-
-    auto &async_response = sess.async_insert_pin.response;
-    // Keep Content-Length on this delayed response; Moonlight waits for a complete body.
-    if (async_response) {
-      async_response->write(data.str());
-    } else {
-      BOOST_LOG(warning) << "PIN submitted but pending pairing session has no response channel";
-      remove_session(sess);
-      return false;
-    }
-
-    // reset async_response
-    async_response.reset();
-    // response to the current request
-    return true;
-  }
-
-  // Client permission bits as advertised by Apollo in serverinfo "Permission".
-  // Vibeshine has no per-permission model: every enabled paired client gets
-  // the Apollo defaults for input and app actions, and the clipboard bits
-  // follow the per-device clipboard grant.
-  namespace apollo_permission_e {
-    constexpr std::uint32_t input_controller = 1u << 8;
-    constexpr std::uint32_t input_touch = 1u << 9;
-    constexpr std::uint32_t input_pen = 1u << 10;
-    constexpr std::uint32_t input_mouse = 1u << 11;
-    constexpr std::uint32_t input_keyboard = 1u << 12;
-    constexpr std::uint32_t clipboard_set = 1u << 16;
-    constexpr std::uint32_t clipboard_read = 1u << 17;
-    constexpr std::uint32_t list_apps = 1u << 24;
-    constexpr std::uint32_t view_streams = 1u << 25;
-    constexpr std::uint32_t launch_apps = 1u << 26;
-    // Fork extension (not in Apollo): the client may list, inspect and stream
-    // individual host windows (app-window mode).
-    constexpr std::uint32_t app_windows = 1u << 30;
-    // Fork extension: the client may use the web UI through /admin
-    constexpr std::uint32_t admin = 1u << 31;
-    constexpr std::uint32_t paired_default = input_controller | input_touch | input_pen | input_mouse | input_keyboard |
-                                             list_apps | view_streams | launch_apps;
-  }  // namespace apollo_permission_e
-
-  // Apollo clipboard sync: GET returns the host clipboard as UTF-8 text, POST
-  // replaces it with the request body. Both require the per-device clipboard
-  // grant and an active stream from the same client.
-  // type=formats (Sloplight) carries every format instead (encoded as
-  // platf::get_clipboard_formats does), with the host clipboard sequence
-  // number in X-Clipboard-Sequence. GET with since=<that number> gets
-  // 204 while the host clipboard is unchanged.
-  namespace {
-    constexpr std::size_t clipboard_formats_max_bytes = 32U * 1024U * 1024U;
-
-    bool clipboard_request_allowed(resp_https_t &response, req_https_t &request, const char *action) {
-      const auto identity = resolve_client_identity_from_request(request);
-      if (identity.uuid.empty()) {
-        response->write(401);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      if (!identity.allow_clipboard) {
-        BOOST_LOG(info) << "Clipboard " << action << " denied for client [" << identity.name
-                        << "]: enable \"Allow clipboard sync\" for this device in the web UI.";
-        response->write(401);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      const auto args = request->parse_query_string();
-      if (const auto type = get_arg(args, "type", "text"); type != "text"sv && type != "formats"sv) {
-        response->write(400);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      const auto connected = rtsp_stream::get_all_session_client_uuids();
-      if (std::find(connected.begin(), connected.end(), identity.uuid) == connected.end()) {
-        BOOST_LOG(debug) << "Client [" << identity.name << "] asked for clipboard " << action << " without an active stream";
-        response->write(403);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      return true;
-    }
-  }  // namespace
-
-  void get_clipboard(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!clipboard_request_allowed(response, request, "read")) return;
-    const auto args = request->parse_query_string();
-    http_server::headers_t headers;
-    headers.emplace("Cache-Control", "no-store");
-    if (get_arg(args, "type", "text") != "formats"sv) {
-      headers.emplace("Content-Type", "text/plain; charset=utf-8");
-      response->write(200, platf::get_clipboard(), headers);
-      return;
-    }
-    const auto sequence = std::to_string(platf::get_clipboard_sequence());
-    headers.emplace("X-Clipboard-Sequence", sequence);
-    if (sequence != "0" && get_arg(args, "since", "") == sequence) {
-      response->write(204, headers);
-      return;
-    }
-    headers.emplace("Content-Type", "application/octet-stream");
-    response->write(200, platf::get_clipboard_formats(clipboard_formats_max_bytes), headers);
-  }
-
-  void set_clipboard(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!clipboard_request_allowed(response, request, "write")) return;
-    if (get_arg(request->parse_query_string(), "type", "text") != "formats"sv) {
-      if (!platf::set_clipboard(request->content.string())) {
-        BOOST_LOG(warning) << "Setting the host clipboard failed";
-        response->write(500);
-        response->close_connection_after_response = true;
-        return;
-      }
-      response->write(200);
-      return;
-    }
-    if (!platf::set_clipboard_formats(request->content.string())) {
-      BOOST_LOG(warning) << "Setting the host clipboard failed";
-      response->write(500);
-      response->close_connection_after_response = true;
-      return;
-    }
-    http_server::headers_t headers;
-    headers.emplace("X-Clipboard-Sequence", std::to_string(platf::get_clipboard_sequence()));
-    response->write(200, headers);
-  }
-
-  // App-window streaming support: list the host's windows, fetch an icon,
-  // act on a window. Gated by the per-device "allow_windows" grant.
-  namespace {
-    bool windows_request_allowed(resp_https_t &response, req_https_t &request, const char *what) {
-      const auto identity = resolve_client_identity_from_request(request);
-      if (identity.uuid.empty()) {
-        response->write(401);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      if (!identity.allow_windows) {
-        BOOST_LOG(info) << "Window " << what << " denied for client [" << identity.name
-                        << "]: enable \"Allow app-window streaming\" for this device in the web UI.";
-        response->write(401);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      if (!host_windows::supported()) {
-        response->write(501);
-        response->close_connection_after_response = true;
-        return false;
-      }
-      return true;
-    }
-
-    std::uint64_t parse_window_handle(const std::string &text) {
-      try {
-        return std::stoull(text, nullptr, 0);
-      } catch (...) {
-        return 0;
-      }
-    }
-
-    void write_json(resp_https_t &response, const nlohmann::json &body, int code = 200) {
-      http_server::headers_t headers;
-      headers.emplace("Content-Type", "application/json");
-      headers.emplace("Cache-Control", "no-store");
-      response->write(code, body.dump(), headers);
-    }
-  }  // namespace
-
-  /** The web UI for clients with the admin grant: /admin/<path> is the web UI's /<path> */
-  void relay_admin(resp_https_t response, req_https_t request) {
-    const auto identity = resolve_client_identity_from_request(request);
-    if (identity.uuid.empty() || !identity.allow_admin) {
-      if (!identity.uuid.empty()) {
-        BOOST_LOG(info) << "Web UI access denied for client [" << identity.name << "]: enable \"Allow web UI access\" for this device in the web UI.";
-      }
-      response->write(403);
-      response->close_connection_after_response = true;
-      return;
-    }
-    auto path = request->path.substr(std::string_view("/admin").size());
-    if (path.empty()) {
-      path = "/";
-    }
-    if (!request->query_string.empty()) {
-      path += '?' + request->query_string;
-    }
-    auto relayed = confighttp::relay_admin_request(request->method, path, request->header, request->content.string(), identity.uuid, identity.name);
-    response->write(relayed.status, relayed.body, relayed.headers);
-  }
-
-  /** The app launcher: what can be launched (Start menu apps, PATH programs) */
-  void get_launchables(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "launcher")) return;
-    const auto args = request->parse_query_string();
-    const auto list = app_launcher::list(get_arg(args, "refresh", "0") == "1");
-    nlohmann::json out = {{"status", list.ok}, {"apps", nlohmann::json::array()}, {"commands", nlohmann::json::array()}};
-    for (const auto &a : list.apps) out["apps"].push_back({{"name", a.name}, {"id", a.id}, {"icon", a.icon_key}});
-    for (const auto &c : list.commands) out["commands"].push_back({{"name", c.name}, {"path", c.path}});
-    write_json(response, out, list.ok ? 200 : 503);
-  }
-
-  /** Icons of the launcher's apps, many at once (keys=k1,k2,..): {"key": "<PNG, base64>"} */
-  void get_launchable_icons(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "launcher icons")) return;
-    const auto args = request->parse_query_string();
-    const auto keys = get_arg(args, "keys", "");
-    nlohmann::json out = nlohmann::json::object();
-    size_t start = 0;
-    while (start < keys.size()) {
-      size_t end = keys.find(',', start);
-      if (end == std::string::npos) end = keys.size();
-      const auto key = keys.substr(start, end - start);
-      start = end + 1;
-      if (const auto png = app_launcher::icon_png(key)) {
-        out[key] = crypto::base64_encode(*png);
-      }
-    }
-    write_json(response, out);
-  }
-
-  /** Launch an app of the list (id=) or a command line (command=) as the user */
-  void post_launch(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "launch")) return;
-    const auto args = request->parse_query_string();
-    const auto id = get_arg(args, "id", "");
-    const auto command = get_arg(args, "command", "");
-    std::string error;
-    const bool ok = !id.empty() ? app_launcher::launch_app(id, error) : app_launcher::launch_command(command, error);
-    nlohmann::json out = {{"status", ok}};
-    if (!ok) out["error"] = error;
-    write_json(response, out, ok ? 200 : 400);
-  }
-
-  void post_keyboard_language(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (resolve_client_identity_from_request(request).uuid.empty()) {
-      response->write(401);
-      response->close_connection_after_response = true;
-      return;
-    }
-    const auto args = request->parse_query_string();
-    std::string error;
-    const bool ok = keyboard_language::set(get_arg(args, "lang", ""), error);
-    nlohmann::json out = {{"status", ok}};
-    if (!ok) out["error"] = error;
-    // (a language the host has no layout for is no failure of the request)
-    write_json(response, out);
-  }
-
-  void get_host_windows(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "list")) return;
-    nlohmann::json out;
-    auto args = request->parse_query_string();
-    if (get_arg(args, "all", "0") == "1") {
-      out["all"] = host_windows::list_all();
-      write_json(response, out);
-      return;
-    }
-    out["windows"] = nlohmann::json::array();
-    for (const auto &w : host_windows::list()) {
-      char handle[32];
-      snprintf(handle, sizeof(handle), "0x%llx", static_cast<unsigned long long>(w.handle));
-      out["windows"].push_back({
-        {"hwnd", handle},
-        {"title", w.title},
-        {"process", w.process},
-        {"pid", w.pid},
-        {"rect", {w.rect[0], w.rect[1], w.rect[2], w.rect[3]}},
-        {"bounds", {w.bounds[0], w.bounds[1], w.bounds[2], w.bounds[3]}},
-        {"client", {w.client[0], w.client[1], w.client[2], w.client[3]}},
-        {"caption", w.caption},
-        {"borders", {w.borders[0], w.borders[1], w.borders[2], w.borders[3]}},
-        {"state", w.state},
-        {"focused", w.focused},
-        {"icon", w.icon_key},
-        {"monitor", w.monitor},
-        {"monitor_rect", {w.monitor_rect[0], w.monitor_rect[1], w.monitor_rect[2], w.monitor_rect[3]}},
-        {"dpi", w.dpi},
-      });
-    }
-    write_json(response, out);
-  }
-
-  void get_host_window_icon(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "icon")) return;
-    const auto args = request->parse_query_string();
-    const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
-    const auto png = handle ? host_windows::icon_png(handle) : std::string {};
-    if (png.empty()) {
-      response->write(404);
-      response->close_connection_after_response = true;
-      return;
-    }
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "image/png");
-    headers.emplace("Cache-Control", "private, max-age=3600");
-    response->write(200, png, headers);
-  }
-
-  void get_host_window_hittest(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "hit-test")) return;
-    const auto args = request->parse_query_string();
-    const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
-    if (!handle || !host_windows::exists(handle)) {
-      write_json(response, {{"hit", "none"}}, 404);
-      return;
-    }
-    // What the app says is under this frame-relative pixel.
-    int x = 0, y = 0;
-    try {
-      x = std::stoi(get_arg(args, "x", "0"));
-      y = std::stoi(get_arg(args, "y", "0"));
-    } catch (...) {
-    }
-    write_json(response, {{"hit", host_windows::hit_test_point(handle, x, y)}});
-  }
-
-  void post_host_window_action(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "action")) return;
-    const auto args = request->parse_query_string();
-    const auto handle = parse_window_handle(get_arg(args, "hwnd", ""));
-    auto num = [&](const char *name) {
-      try {
-        return std::stoi(get_arg(args, name, "0"));
-      } catch (...) {
-        return 0;
-      }
-    };
-    const auto op_name = get_arg(args, "op", "");
-    {
-      // Moves and resizes come many a second (drags): those at debug level
-      std::ostringstream trace;
-      trace << "Desk trace: client asks " << op_name << " of " << app_desk::describe_window(handle) << " (" << num("x") << ',' << num("y") << ' ' << num("w") << 'x' << num("h") << ')';
-      if (op_name == "adopt" || op_name == "resize") BOOST_LOG(debug) << trace.str();
-      else BOOST_LOG(info) << trace.str();
-    }
-    if (handle && (op_name == "adopt" || op_name == "release" || op_name == "park")) {
-      // Desk ops: move the window onto / off the client's desk.
-      const auto uuid = resolve_client_identity_from_request(request).uuid;
-      const bool ok = op_name == "adopt"   ? app_desk::adopt(uuid, handle, num("x"), num("y"), num("w"), num("h")) :
-                      op_name == "release" ? app_desk::release(uuid, handle) :
-                                             app_desk::park(uuid, handle);
-      write_json(response, {{"status", ok}}, ok ? 200 : 404);
-      return;
-    }
-    if (handle && op_name == "resize" && app_desk::resize(resolve_client_identity_from_request(request).uuid, handle, num("w"), num("h"))) {
-      write_json(response, {{"status", true}});
-      return;
-    }
-    host_windows::op_e op;
-    if (!handle || !host_windows::parse_op(op_name, op)) {
-      write_json(response, {{"status", false}, {"error", "hwnd and a valid op are required"}}, 400);
-      return;
-    }
-    const bool ok = host_windows::action(handle, op, num("x"), num("y"), num("w"), num("h"));
-    write_json(response, {{"status", ok}}, ok ? 200 : 404);
-  }
-
-  namespace {
-    nlohmann::json desk_json(const app_desk::desk_t &d) {
-      return {
-        {"display", d.display},
-        {"capture", d.capture},
-        {"capture_size", {d.capture_size[0], d.capture_size[1]}},
-        {"rect", {d.rect[0], d.rect[1], d.rect[2], d.rect[3]}},
-        {"fps", d.fps},
-        {"dpi", d.dpi},
-      };
-    }
-  }  // namespace
-
-  /**
-   * @brief The client's desk: `op=open&w&h&fps&dpi` creates (or retunes) its
-   * private display and answers with the display to stream; `op=resize` (same
-   * arguments) retunes it and the client's running stream follows in place
-   * (`resized`: how many streams do; 0: the client reconnects); `op=close`
-   * puts every adopted window back and lets the display idle out.
-   */
-  void post_desk(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-    if (!windows_request_allowed(response, request, "desk")) return;
-    const auto args = request->parse_query_string();
-    const auto uuid = resolve_client_identity_from_request(request).uuid;
-    const auto op = get_arg(args, "op", "");
-    auto num = [&](const char *name, int fallback) {
-      try {
-        const auto text = get_arg(args, name, "");
-        return text.empty() ? fallback : std::stoi(text);
-      } catch (...) {
-        return fallback;
-      }
-    };
-    if (op == "open" || op == "resize") {
-      app_desk::options_t options;
-      options.unfocused_divisor = num("unfocused", 1);
-      options.skip_covered = num("covered", 0) == 0;
-      options.atlas_w = num("atlas_w", 0);
-      options.atlas_h = num("atlas_h", 0);
-      options.background_qp = num("bgqp", 0);
-      options.efficient = num("efficient", 0) != 0;
-      options.quiet_idle = num("quiet", 0) != 0;
-      options.direct = num("direct", 0) != 0;
-      const auto desk = app_desk::open(uuid, num("w", 0), num("h", 0), num("fps", 60), num("dpi", 96), options);
-      if (!desk.valid) {
-        write_json(response, {{"status", false}, {"error", "the desk display could not be created"}}, 503);
-        return;
-      }
-      auto out = desk_json(desk);
-      out["status"] = true;
-      if (op == "resize") {
-        // The stream is the client's size (the display's mode may be larger)
-        const int w = num("w", 0) & ~1, h = num("h", 0) & ~1;
-        const int resized = stream::resize_desk_sessions(uuid, w, h);
-        BOOST_LOG(info) << "Desk resize: client " << uuid << " turned to " << w << 'x' << h << ", "
-                        << resized << " stream(s) follow in place" << (resized ? "" : " (none running: the client reconnects)");
-        out["resized"] = resized;
-      }
-      write_json(response, out);
-      return;
-    }
-    if (op == "close") {
-      app_desk::close(uuid);
-      write_json(response, {{"status", true}});
-      return;
-    }
-    if (op == "order") {
-      std::vector<std::uint64_t> top_first;
-      std::stringstream list(get_arg(args, "hwnds", ""));
-      std::string item;
-      while (std::getline(list, item, ',')) {
-        if (auto h = parse_window_handle(item)) top_first.push_back(h);
-      }
-      BOOST_LOG(info) << "Desk trace: client order " << get_arg(args, "hwnds", "") << (get_arg(args, "focus", "0") == "1" ? " +focus" : "")
-                      << " (foreground " << app_desk::describe_window(app_desk::foreground_window()) << ')';
-      const bool ok = app_desk::order(uuid, top_first, get_arg(args, "focus", "0") == "1");
-      write_json(response, {{"status", ok}}, ok ? 200 : 404);
-      return;
-    }
-    if (op == "pin") {
-      std::vector<std::uint64_t> back;
-      std::stringstream list(get_arg(args, "back", ""));
-      std::string item;
-      while (std::getline(list, item, ',')) {
-        if (auto h = parse_window_handle(item)) back.push_back(h);
-      }
-      std::vector<std::uint64_t> front;
-      std::stringstream fronts(get_arg(args, "front", ""));
-      while (std::getline(fronts, item, ',')) {
-        if (auto h = parse_window_handle(item)) front.push_back(h);
-      }
-      const bool ok = app_desk::pin(uuid, front, back);
-      write_json(response, {{"status", ok}}, ok ? 200 : 404);
-      return;
-    }
-    if (op == "get") {
-      const auto desk = app_desk::get(uuid);
-      if (!desk) {
-        write_json(response, {{"status", false}}, 404);
-        return;
-      }
-      auto out = desk_json(*desk);
-      out["status"] = true;
-      write_json(response, out);
-      return;
-    }
-    write_json(response, {{"status", false}, {"error", "op must be open, resize, close or get"}}, 400);
-  }
-
-  /**
-   * @brief Long-poll of everything on the client's desk. With `etag` and
-   * `wait` the reply is held back (up to one second) until the layout changes.
-   */
-  void get_desk_layout(resp_https_t response, req_https_t request) {
-    if (!windows_request_allowed(response, request, "desk layout")) return;
-    const auto args = request->parse_query_string();
-    const auto uuid = resolve_client_identity_from_request(request).uuid;
-    int wait_ms = 0;
-    std::uint64_t etag = 0;
-    try {
-      // (long waits: a client standing by with an empty desk)
-      wait_ms = std::clamp(std::stoi(get_arg(args, "wait", "0")), 0, 30000);
-      etag = std::stoull(get_arg(args, "etag", "0"));
-    } catch (...) {
-    }
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_ms);
-    app_desk::layout_t layout;
-    std::uint32_t taken = 0;
-    for (;;) {
-      layout = app_desk::layout(uuid);
-      // When this snapshot became true, on the frames' clock: after the atlas
-      // took its slots, so no frame before it shows them. A picture that
-      // changed place is drawn there from one of the next compositions on;
-      // until then frames still have it (too) where it was (the atlas leaves
-      // it there a while), so the new places are dated a little later.
-      taken = stream::video_clock_now();
-      if (layout.moved) {
-        const auto desk = app_desk::get(uuid);
-        const int fps = desk && desk->fps > 0 ? desk->fps : 60;
-        // (frames; "delay" overrides it for experiments)
-        double frames = 0;  // frames carry their layout number now
-        try {
-          frames = std::clamp(std::stod(get_arg(args, "delay", "0")), 0.0, 30.0);
-        } catch (...) {
-        }
-        taken += static_cast<std::uint32_t>(90000 * frames / fps);
-      }
-      if (!layout.valid || layout.etag != etag || std::chrono::steady_clock::now() >= deadline) break;
-      // An empty desk changes when a window is adopted: looked at less often
-      std::this_thread::sleep_for(std::chrono::milliseconds(layout.windows.empty() ? 40 : 4));
-    }
-    if (!layout.valid) {
-      write_json(response, {{"gone", true}}, 404);
-      return;
-    }
-    nlohmann::json out {
-      {"windows", nlohmann::json::array()},
-      {"etag", std::to_string(layout.etag)},
-      {"ts", taken},
-      {"cursor", layout.cursor},
-      {"atlas_us", layout.atlas_us},
-      {"seq", layout.seq},
-      {"pointer_lock", layout.pointer_lock ? [&] {
-         char handle[32];
-         snprintf(handle, sizeof(handle), "0x%llx", static_cast<unsigned long long>(layout.pointer_lock));
-         return std::string(handle);
-       }() : std::string()},
-      {"hard_repacks", layout.hard_repacks},
-      {"ghosts", layout.ghosts},
-    };
-#ifdef _WIN32
-    {
-      // Diagnostics: cells kept at earlier pixels (windows not as laid out
-      // yet, background windows at a lower frame rate)
-      const auto h = desk_hold::stats();
-      out["hold"] = {{"frames", h.frames}, {"matched", h.matched}, {"known", h.known}, {"held", h.held}, {"refreshed", h.refreshed}, {"unlike", h.unlike}, {"unnumbered", h.unnumbered}, {"rect", {h.x, h.y, h.w, h.h}}, {"fps", h.fps}, {"regions", h.regions}, {"seq", h.seq}};
-    }
-#endif
-    for (const auto &w : layout.windows) {
-      char handle[32], owner[32];
-      snprintf(handle, sizeof(handle), "0x%llx", static_cast<unsigned long long>(w.handle));
-      snprintf(owner, sizeof(owner), "0x%llx", static_cast<unsigned long long>(w.owner));
-      out["windows"].push_back({
-        {"hwnd", handle},
-        {"owner", owner},
-        {"pid", w.pid},
-        {"process", w.process},
-        {"title", w.title},
-        {"kind", w.kind},
-        {"rect", {w.rect[0], w.rect[1], w.rect[2], w.rect[3]}},
-        {"state", w.state},
-        {"focused", w.focused},
-        {"caption", w.caption},
-        {"radius", w.radius},
-        {"min", {w.min_size[0], w.min_size[1]}},
-        {"max", {w.max_size[0], w.max_size[1]}},
-        {"resizable", w.resizable},
-        {"step", {w.resize_step[0], w.resize_step[1]}},
-        {"step_base", {w.resize_base[0], w.resize_base[1]}},
-        {"z", w.z},
-        {"icon", w.icon_key},
-        {"slot", {w.slot[0], w.slot[1], w.slot[2], w.slot[3]}},
-        {"alpha_slot", {w.alpha_slot[0], w.alpha_slot[1]}},
-        {"alpha_scale", w.alpha_scale},
-        {"alpha_strips", w.alpha_strips},
-        {"stable", w.stable},
-        {"scale", w.scale},
-        {"pieces", w.pieces},
-      });
-    }
-    write_json(response, out);
   }
 
   // {id, owner, generation, app?: {id, uuid, title, art_version}}
@@ -5875,223 +4895,282 @@ launch_session->exact_target_hold.reset();
     rust_nvhttp_appasset(request->get_handle(), appid.c_str(), util::from_view(appid), get_arg(args, "appuuid", "").c_str(), proc::proc.running());
   }
 
-  void setBitrate(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
+  namespace {
+    constexpr std::size_t clipboard_formats_max_bytes = 32U * 1024U * 1024U;
 
-    pt::ptree tree;
-    auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-    });
+    // Set while the servers run
+    std::function<bool(std::string_view operation, std::function<void(bool canceled)> task)> submit_mutation;
 
-    const auto identity = resolve_client_identity_from_request(request);
-    if (identity.uuid.empty()) {
-      BOOST_LOG(warning) << "Bitrate change rejected: could not resolve a paired client identity"sv;
-      tree.put("root.bitrate", 0);
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Client not recognized");
-      return;
+    std::string format_handle(std::uint64_t handle) {
+      return std::format("0x{:x}", handle);
     }
 
-    auto args = request->parse_query_string();
-    const int requested = (int) util::from_view(get_arg(args, "bitrate", "0"));
-    if (requested <= 0) {
-      tree.put("root.bitrate", 0);
-      tree.put("root.<xmlattr>.status_code", 400);
-      tree.put("root.<xmlattr>.status_message", "Missing or invalid bitrate parameter");
-      return;
+    nlohmann::json get_desk_json(const app_desk::desk_t &desk) {
+      return {
+        {"display", desk.display},
+        {"capture", desk.capture},
+        {"capture_size", desk.capture_size},
+        {"rect", desk.rect},
+        {"fps", desk.fps},
+        {"dpi", desk.dpi},
+      };
     }
 
-    // Clamp to the host bitrate ceiling. max_bitrate == 0 means "unlimited" in config, so also
-    // enforce an absolute ceiling to keep the value sane and avoid overflow downstream
-    // (bitrate_kbps * 1000 must fit the encoder's 32-bit rate-control fields).
-    constexpr int absolute_max_bitrate_kbps = 500000;  // 500 Mbps
-    int applied = requested;
-    if (config::video.max_bitrate > 0 && applied > config::video.max_bitrate) {
-      applied = config::video.max_bitrate;
-    }
-    if (applied > absolute_max_bitrate_kbps) {
-      applied = absolute_max_bitrate_kbps;
-    }
-    if (applied != requested) {
-      BOOST_LOG(info) << "Clamped requested bitrate "sv << requested << " kbps to "sv << applied << " kbps"sv;
-    }
-
-    const int updated = stream::set_bitrate_for_sessions(identity.uuid, applied);
-    if (updated <= 0) {
-      BOOST_LOG(warning) << "Bitrate change requested by ["sv << identity.name << "] but no matching active session was found"sv;
-      tree.put("root.bitrate", 0);
-      tree.put("root.<xmlattr>.status_code", 404);
-      tree.put("root.<xmlattr>.status_message", "No active session for this client");
-      return;
-    }
-
-    BOOST_LOG(info) << "Client ["sv << identity.name << "] set runtime bitrate to "sv << applied << " kbps ("sv << updated << " session(s))"sv;
-    tree.put("root.bitrate", applied);
-    tree.put("root.<xmlattr>.status_code", 200);
-  }
-
-  void getAbrCapabilities(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-
-    // Server-side adaptive bitrate decisioning is not implemented. Reporting it unsupported makes
-    // Foundation-compatible clients (e.g. Moonlight V+) drive their own local ABR controller, which
-    // applies decisions through the runtime /bitrate endpoint above.
-    const std::string body = R"({"supported":false,"version":1,"features":["runtime_bitrate"]})";
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "application/json");
-    response->write(200, body, headers);
-    response->close_connection_after_response = true;
-  }
-
-  struct pyrowave_probe_state_t {
-    resp_https_t response;
-    std::size_t remaining;
-  };
-
-  void sendPyroWaveProbeChunk(const std::shared_ptr<pyrowave_probe_state_t> &state) {
-    static const std::string chunk(1024U * 1024U, '\x5a');
-    const auto bytes = std::min(state->remaining, chunk.size());
-    state->response->write(chunk.data(), bytes);
-    state->remaining -= bytes;
-    if (state->remaining > 0) {
-      state->response->send([state](bool sent) {
-        if (sent) sendPyroWaveProbeChunk(state);
-      });
-    }
-    // The response destructor sends the final buffered chunk.
-  }
-
-  void getPyroWaveBandwidthProbe(resp_https_t response, req_https_t request) {
-    // Fixed-size download over the normal pinned, mutually authenticated HTTPS
-    // connection. The client measures actual host-to-client transfer time.
-    const auto identity = resolve_client_identity_from_request(request);
-    if (identity.uuid.empty()) {
-      response->write(403, "Paired client required");
-      response->close_connection_after_response = true;
-      return;
-    }
-    static std::mutex quota_mutex;
-    static std::unordered_map<std::string, std::pair<std::chrono::steady_clock::time_point, unsigned>> quotas;
-    {
-      std::lock_guard lock {quota_mutex};
-      auto &quota = quotas[identity.uuid];
-      const auto now = std::chrono::steady_clock::now();
-      if (quota.first == std::chrono::steady_clock::time_point {} || now - quota.first >= 1min) {
-        quota = {now, 0};
+    nlohmann::json get_desk_layout(const std::string &client) {
+      const auto layout = app_desk::layout(client);
+      // When the snapshot became true, on the frames' clock: after the atlas took its slots
+      nlohmann::json out {
+        {"valid", layout.valid},
+        {"etag", layout.etag},
+        {"moved", layout.moved},
+        {"ts", stream::video_clock_now()},
+        {"windows", nlohmann::json::array()},
+        {"cursor", layout.cursor},
+        {"atlas_us", layout.atlas_us},
+        {"seq", layout.seq},
+        {"pointer_lock", layout.pointer_lock ? format_handle(layout.pointer_lock) : std::string()},
+        {"hard_repacks", layout.hard_repacks},
+        {"ghosts", layout.ghosts},
+      };
+      if (layout.moved) {
+        const auto desk = app_desk::get(client);
+        out["fps"] = desk && desk->fps > 0 ? desk->fps : 60;
       }
-      if (quota.second >= 8) {
-        response->write(429, "Probe rate limit reached");
-        response->close_connection_after_response = true;
-        return;
+  #ifdef _WIN32
+      // Diagnostics: cells kept at earlier pixels (windows not as laid out yet, background
+      // windows at a lower frame rate)
+      const auto h = desk_hold::stats();
+      out["hold"] = {{"frames", h.frames}, {"matched", h.matched}, {"known", h.known}, {"held", h.held}, {"refreshed", h.refreshed}, {"unlike", h.unlike}, {"unnumbered", h.unnumbered}, {"rect", {h.x, h.y, h.w, h.h}}, {"fps", h.fps}, {"regions", h.regions}, {"seq", h.seq}};
+  #endif
+      for (const auto &w : layout.windows) {
+        out["windows"].push_back({
+          {"hwnd", format_handle(w.handle)},
+          {"owner", format_handle(w.owner)},
+          {"pid", w.pid},
+          {"process", w.process},
+          {"title", w.title},
+          {"kind", w.kind},
+          {"rect", w.rect},
+          {"state", w.state},
+          {"focused", w.focused},
+          {"caption", w.caption},
+          {"radius", w.radius},
+          {"min", w.min_size},
+          {"max", w.max_size},
+          {"resizable", w.resizable},
+          {"step", w.resize_step},
+          {"step_base", w.resize_base},
+          {"z", w.z},
+          {"icon", w.icon_key},
+          {"slot", w.slot},
+          {"alpha_slot", w.alpha_slot},
+          {"alpha_scale", w.alpha_scale},
+          {"alpha_strips", w.alpha_strips},
+          {"stable", w.stable},
+          {"scale", w.scale},
+          {"pieces", w.pieces},
+        });
       }
-      ++quota.second;
+      return out;
     }
-    constexpr std::size_t probe_bytes = 32U * 1024U * 1024U;
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "application/octet-stream");
-    headers.emplace("Cache-Control", "no-store");
-    headers.emplace("Content-Length", std::to_string(probe_bytes));
-    response->write(200, headers);
-    response->close_connection_after_response = true;
-    sendPyroWaveProbeChunk(std::make_shared<pyrowave_probe_state_t>(pyrowave_probe_state_t {response, probe_bytes}));
-  }
 
-  void getPyroWaveUdpProbe(resp_https_t response, req_https_t request) {
-    if (resolve_client_identity_from_request(request).uuid.empty()) {
-      response->write(403, "Paired client required");
-      return;
+    nlohmann::json call_desk(const std::string &input) {
+      const auto args = nlohmann::json::parse(input);
+      const auto call = args.at("call").get<std::string>();
+      const auto client = args.value("client", std::string {});
+      const auto handle = args.value("hwnd", std::uint64_t {0});
+      const auto number = [&](const char *name) {
+        return args.value(name, 0);
+      };
+      const auto with_error = [](bool ok, const std::string &error) {
+        nlohmann::json out {{"status", ok}};
+        if (!ok) {
+          out["error"] = error;
+        }
+        return out;
+      };
+      if (call == "list_windows") {
+        if (args.at("all").get<bool>()) {
+          return {{"all", host_windows::list_all()}};
+        }
+        nlohmann::json windows = nlohmann::json::array();
+        for (const auto &w : host_windows::list()) {
+          windows.push_back({
+            {"hwnd", format_handle(w.handle)},
+            {"title", w.title},
+            {"process", w.process},
+            {"pid", w.pid},
+            {"rect", w.rect},
+            {"bounds", w.bounds},
+            {"client", w.client},
+            {"caption", w.caption},
+            {"borders", w.borders},
+            {"state", w.state},
+            {"focused", w.focused},
+            {"icon", w.icon_key},
+            {"monitor", w.monitor},
+            {"monitor_rect", w.monitor_rect},
+            {"dpi", w.dpi},
+          });
+        }
+        return {{"windows", windows}};
+      }
+      if (call == "hit_test_window") {
+        return host_windows::exists(handle) ? nlohmann::json(host_windows::hit_test_point(handle, number("x"), number("y"))) : nlohmann::json();
+      }
+      if (call == "describe_window") {
+        return app_desk::describe_window(args.value("foreground", false) ? app_desk::foreground_window() : handle);
+      }
+      if (call == "act_on_window") {
+        host_windows::op_e op;
+        if (!host_windows::parse_op(args.at("op").get<std::string>(), op)) {
+          return nullptr;
+        }
+        return host_windows::action(handle, op, number("x"), number("y"), number("w"), number("h"));
+      }
+      if (call == "desk_adopt") {
+        return app_desk::adopt(client, handle, number("x"), number("y"), number("w"), number("h"));
+      }
+      if (call == "desk_release") {
+        return app_desk::release(client, handle);
+      }
+      if (call == "desk_park") {
+        return app_desk::park(client, handle);
+      }
+      if (call == "desk_resize") {
+        return app_desk::resize(client, handle, number("w"), number("h"));
+      }
+      if (call == "open_desk") {
+        const auto &options = args.at("options");
+        app_desk::options_t desk_options;
+        desk_options.unfocused_divisor = options.at("unfocused_divisor");
+        desk_options.skip_covered = options.at("skip_covered");
+        desk_options.atlas_w = options.at("atlas_w");
+        desk_options.atlas_h = options.at("atlas_h");
+        desk_options.background_qp = options.at("background_qp");
+        desk_options.efficient = options.at("efficient");
+        desk_options.quiet_idle = options.at("quiet_idle");
+        desk_options.direct = options.at("direct");
+        const auto desk = app_desk::open(client, number("w"), number("h"), number("fps"), number("dpi"), desk_options);
+        return desk.valid ? get_desk_json(desk) : nlohmann::json();
+      }
+      if (call == "resize_desk_streams") {
+        return stream::resize_desk_sessions(client, number("w"), number("h"));
+      }
+      if (call == "close_desk") {
+        app_desk::close(client);
+        return nullptr;
+      }
+      if (call == "order_desk") {
+        return app_desk::order(client, args.at("hwnds").get<std::vector<std::uint64_t>>(), args.at("focus").get<bool>());
+      }
+      if (call == "pin_desk") {
+        return app_desk::pin(client, args.at("front").get<std::vector<std::uint64_t>>(), args.at("back").get<std::vector<std::uint64_t>>());
+      }
+      if (call == "get_desk") {
+        const auto desk = app_desk::get(client);
+        return desk ? get_desk_json(*desk) : nlohmann::json();
+      }
+      if (call == "get_desk_layout") {
+        return get_desk_layout(client);
+      }
+      if (call == "list_launchables") {
+        const auto list = app_launcher::list(args.at("refresh").get<bool>());
+        nlohmann::json out = {{"status", list.ok}, {"apps", nlohmann::json::array()}, {"commands", nlohmann::json::array()}};
+        for (const auto &a : list.apps) {
+          out["apps"].push_back({{"name", a.name}, {"id", a.id}, {"icon", a.icon_key}});
+        }
+        for (const auto &c : list.commands) {
+          out["commands"].push_back({{"name", c.name}, {"path", c.path}});
+        }
+        return out;
+      }
+      if (call == "launch") {
+        const auto id = args.at("id").get<std::string>();
+        std::string error;
+        const bool ok = !id.empty() ? app_launcher::launch_app(id, error) : app_launcher::launch_command(args.at("command").get<std::string>(), error);
+        return with_error(ok, error);
+      }
+      if (call == "set_keyboard_language") {
+        std::string error;
+        const bool ok = keyboard_language::set(args.at("lang").get<std::string>(), error);
+        return with_error(ok, error);
+      }
+      throw std::invalid_argument("Unknown desk call " + call);
     }
-    auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
-    // One bounded probe at a time; never contend with a running stream.
-    static std::mutex probe_mutex;
-    std::unique_lock lock(probe_mutex, std::try_to_lock);
-    if (!lock.owns_lock() || has_stream_session_activity()) {
-      response->write(400, "Stop streaming before testing bandwidth");
-      return;
-    }
-    const auto args = request->parse_query_string();
-    const auto parse = [&](const char *key) {
-      const auto value = get_arg(args, key, "");
-      if (value.empty() || value.size() > 7 || value.find_first_not_of("0123456789") != std::string::npos) return 0;
-      return std::stoi(value);
+
+    const rust_nvhttp_platform_t rust_platform {
+      .run_mutation = [](rust_str_t operation, void *task, void (*run)(void *task, bool canceled)) {
+        return submit_mutation && submit_mutation({operation.data, operation.length}, [task, run](bool canceled) {
+                 run(task, canceled);
+               });
+      },
+      .run_idle = [](bool probe, void *context, void (*run)(void *context)) {
+        if (probe) {
+          auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
+          if (has_stream_session_activity()) {
+            return false;
+          }
+          run(context);
+          return true;
+        }
+        std::unique_lock gate(stream_lifecycle_gate, std::try_to_lock);
+        if (!gate.owns_lock()) {
+          return false;
+        }
+        // An app retained for Resume counts; its liveness isn't polled while the gate is held
+        const bool activity[] {
+          proc::proc.current_app_id() > 0,
+          rtsp_stream::has_pending_launch_or_startup(),
+          rtsp_stream::session_count_no_cleanup() > 0,
+          stream::session::running_sessions.load(std::memory_order_acquire) != 0,
+          stream::session::teardown_sessions.load(std::memory_order_acquire) != 0,
+          has_remote_role_owner(),
+        };
+        if (std::ranges::any_of(activity, std::identity {})) {
+          return false;
+        }
+        run(context);
+        return true;
+      },
+      .add_client = [](rust_str_t name, rust_str_t cert) {
+        return add_authorized_client({name.data, name.length}, {cert.data, cert.length});
+      },
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+      .require_pin = system_tray::update_tray_require_pin,
+#else
+      .require_pin = nullptr,
+#endif
+      .has_session = [](rust_str_t client) {
+        const auto connected = rtsp_stream::get_all_session_client_uuids();
+        return std::ranges::find(connected, std::string_view {client.data, client.length}) != connected.end();
+      },
+      .set_bitrate = [](rust_str_t client, int kbps) {
+        return stream::set_bitrate_for_sessions({client.data, client.length}, kbps);
+      },
+      .sleep_supported = power_action::native_sleep_supported,
+      .sleep = power_action::native_sleep,
+      .get_clipboard = [](bool formats, void *context, rust_write_bytes_t write) {
+        confighttp::pass_string(context, write, formats ? platf::get_clipboard_formats(clipboard_formats_max_bytes) : platf::get_clipboard());
+      },
+      .get_clipboard_sequence = platf::get_clipboard_sequence,
+      .set_clipboard = [](bool formats, rust_str_t content) {
+        return formats ? platf::set_clipboard_formats({content.data, content.length}) : platf::set_clipboard({content.data, content.length});
+      },
+      .windows_supported = host_windows::supported,
+      .get_window_icon = [](std::uint64_t handle, void *context, rust_write_bytes_t write) {
+        confighttp::pass_string(context, write, host_windows::icon_png(handle));
+      },
+      .get_launchable_icon = [](rust_str_t key, void *context, rust_write_bytes_t write) {
+        const auto png = app_launcher::icon_png({key.data, key.length});
+        if (png) {
+          confighttp::pass_string(context, write, *png);
+        }
+        return png.has_value();
+      },
+      .desk = confighttp::run<call_desk>,
     };
-    const int kbps = parse("kbps"), port = parse("port"), packetsize = parse("packetsize");
-    const auto token = get_arg(args, "token", "");
-    const auto handshake = get_arg(args, "handshake", "0");
-    // Optional frame-shaped schedule (PyroWaveUdpProbeBurstVersion 1). Both or
-    // neither; the pace can never be below the average rate it must carry.
-    const bool burst = !get_arg(args, "fps", "").empty() || !get_arg(args, "pacekbps", "").empty();
-    const int fps = burst ? parse("fps") : 0, pace_kbps = burst ? parse("pacekbps") : 0;
-    if (kbps < 5000 || kbps > 3000000 || port < 1024 || port > 65535 ||
-        packetsize < 256 || packetsize > 1392 || token.size() != 32 ||
-        token.find_first_not_of("0123456789abcdef") != std::string::npos ||
-        (handshake != "0" && handshake != "1") ||
-        (burst && (fps < 10 || fps > 500 || pace_kbps < kbps || pace_kbps > 9999999))) {
-      response->write(400, "Invalid UDP probe parameters");
-      return;
-    }
-    bool announced = false;
-    try {
-      auto timer = platf::create_high_precision_timer();
-      if (!timer || !*timer) throw std::runtime_error("Could not create the UDP pacing timer");
-      const auto result = pyrowave::probe::send(request->local_endpoint().address(),
-        {request->remote_endpoint().address(), static_cast<unsigned short>(port)}, kbps, packetsize, token,
-        [&](auto due) {
-          const auto now = std::chrono::steady_clock::now();
-          if (due > now) timer->sleep_for(std::chrono::duration_cast<std::chrono::nanoseconds>(due - now));
-        }, handshake == "1" ? std::function<void(unsigned short)>([&](unsigned short udp_port) {
-            // Flush the paired HTTPS headers before awaiting the UDP token.
-            // Connection-close framing leaves the XML body unfinished until
-            // the handshake and the measured transfer have both completed.
-            response->close_connection_after_response = true;
-            http_server::headers_t headers;
-            headers.emplace("Content-Type", "application/xml");
-            headers.emplace("Cache-Control", "no-store");
-            headers.emplace("Connection", "close");
-            headers.emplace("X-PyroWave-Udp-Port", std::to_string(udp_port));
-            response->write(200, headers);
-            response->send();
-            announced = true;
-          }) : std::function<void(unsigned short)> {},
-        pyrowave::probe::burst_t {fps, std::uint64_t(pace_kbps) * 1000});
-      pt::ptree tree;
-      tree.put("root.<xmlattr>.status_code", 200);
-      tree.put("root.expected", result.expected);
-      tree.put("root.sent", result.sent);
-      tree.put("root.elapsedMs", result.elapsed_ms);
-      tree.put("root.sendRetries", result.send_retries);
-      tree.put("root.lastSendError", result.last_send_error);
-      BOOST_LOG(info) << "PyroWave UDP probe: "sv << kbps << " kbps"sv
-                      << (fps ? " as " + std::to_string(fps) + " FPS frames paced at " + std::to_string(pace_kbps) + " kbps" : std::string())
-                      << ", sent "sv << result.sent << '/' << result.expected << " in "sv << result.elapsed_ms << " ms"sv
-                      << ", "sv << result.send_retries << " packets retried after a full send buffer"sv
-                      << (result.last_send_error ? ", last send error " + std::to_string(result.last_send_error) : std::string());
-      std::ostringstream body;
-      pt::write_xml(body, tree);
-      if (announced) response->write(body.str().data(), body.str().size());
-      else response->write(body.str());
-    }
-    catch (const std::exception &error) {
-      BOOST_LOG(warning) << "PyroWave UDP probe failed: " << error.what();
-      if (announced) {
-        pt::ptree tree;
-        tree.put("root.<xmlattr>.status_code", 500);
-        tree.put("root.<xmlattr>.status_message", error.what());
-        std::ostringstream body;
-        pt::write_xml(body, tree);
-        response->write(body.str().data(), body.str().size());
-      }
-      else response->write(500, "UDP probe failed");
-    }
-  }
-
-  void setup(const std::string &pkey, const std::string &cert) {
-    conf_intern.pkey = pkey;
-    conf_intern.servercert = cert;
-  }
+  }  // namespace
 
   void start() {
     platf::set_thread_name("nvhttp");
@@ -6126,7 +5205,7 @@ launch_session->exact_target_hold.reset();
 
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
-    setup(pkey, cert);
+    rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
 
     // resume doesn't always get the parameter "localAudioPlayMode"
     // launch will store it in host_audio
@@ -6141,39 +5220,12 @@ launch_session->exact_target_hold.reset();
     // work, and on a single FIFO worker that made the host undiscoverable until restart.
     thread_pool_util::ThreadPool discovery_route_pool;
     discovery_route_pool.start(1);
-    // App-window layout long-polls park a worker for up to a second each; keep
-    // them off the single-worker pools (one poll per streamed window).
-    thread_pool_util::ThreadPool layout_route_pool;
-    layout_route_pool.start(32);
     hardware_metrics::service_t metrics_service {[] {
       return platf::create_host_stats_provider();
     }};
     thread_pool_util::ThreadPool metrics_route_pool;
     metrics_route_pool.start(1);
     auto metrics_busy = std::make_shared<std::atomic_bool>(false);
-
-    https_server.admit = [](const resp_https_t &resp, const req_https_t &req) {
-      if (req->get_connection_context()) {
-        return true;
-      }
-      std::uint64_t grant = 0;
-      const char *error = rust_clients_authenticate(reinterpret_cast<const std::uint8_t *>(req->peer_certificate.data()), req->peer_certificate.size(), &grant);
-      if (!error) {
-        req->set_connection_context(std::make_shared<std::uint64_t>(grant));
-        BOOST_LOG(verbose) << "Authenticated an enabled paired TLS client.";
-        return true;
-      }
-      BOOST_LOG(warning) << "SSL Verification error :: " << error;
-      pt::ptree tree;
-      tree.put("root.<xmlattr>.status_code"s, 401);
-      tree.put("root.<xmlattr>.query"s, req->path);
-      tree.put("root.<xmlattr>.status_message"s, "The client is not authorized. Certificate verification failed."s);
-      std::ostringstream data;
-      pt::write_xml(data, tree);
-      resp->write(data.str());
-      resp->close_connection_after_response = true;
-      return false;
-    };
 
     auto run_on_blocking_pool = [](thread_pool_util::ThreadPool &pool, auto task) {
       pool.push([task = std::move(task)]() mutable {
@@ -6212,8 +5264,7 @@ launch_session->exact_target_hold.reset();
 #ifdef _WIN32
       const bool terminal_fenced = std::string_view(operation) == "launch" ||
                                    std::string_view(operation) == "resume" ||
-                                   std::string_view(operation) == "cancel" ||
-                                   std::string_view(operation) == "SleepAccepted";
+                                   std::string_view(operation) == "cancel";
       if (terminal_fenced) {
         if (trace_observer) {
           dispatch::run_start(*mutation_admission, submit, response, operation, std::move(task), std::move(trace_observer));
@@ -6245,6 +5296,35 @@ launch_session->exact_target_hold.reset();
       run_on_blocking_pool(discovery_route_pool, std::move(task));
     };
 
+    // The routes Rust answers share the worker and the admission of launch, resume and cancel
+    submit_mutation = [&blocking_route_pool, run_on_blocking_pool, mutation_admission
+#if defined(__linux__) && !defined(_WIN32)
+                       , linux_handoff
+#endif
+    ]([[maybe_unused]] std::string_view operation, std::function<void(bool canceled)> task) {
+      auto submit = [&blocking_route_pool, run_on_blocking_pool](auto admitted) {
+        run_on_blocking_pool(blocking_route_pool, std::move(admitted));
+      };
+#if defined(__linux__) && !defined(_WIN32)
+      return linux_handoff->submit(handoff::operation_e::other, submit, [task] {
+        task(false);
+      }) == handoff::result_e::admitted;
+#else
+  #ifdef _WIN32
+      if (operation == "SleepAccepted") {
+        bool admitted = false;
+        host_stream_control::submit_start([&](auto guarded) {
+          admitted = mutation_admission->try_submit(submit, std::move(guarded));
+        }, [task] { task(false); }, [task] { task(true); });
+        return admitted;
+      }
+  #endif
+      return mutation_admission->try_submit(submit, [task] {
+        task(false);
+      });
+#endif
+    };
+
     https_server.default_resource["GET"] = not_found<true>;
     https_server.default_resource["POST"] = not_found<true>;
     https_server.resource["^/serverinfo$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
@@ -6274,14 +5354,6 @@ launch_session->exact_target_hold.reset();
           hardware_metrics_query(metrics_service, std::move(resp), std::move(req));
         });
       };
-    https_server.resource["^/pair/?$"]["GET"] = [](auto resp, auto req) {
-      pair<true>(resp, req);
-    };
-    https_server.resource["^/pair/?$"]["POST"] = [](auto resp, auto req) {
-      pair<true>(resp, req);
-    };
-    https_server.resource["^/unpair/?$"]["GET"] = unpair<true>;
-    https_server.resource["^/unpair/?$"]["POST"] = unpair<true>;
     https_server.resource["^/applist$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
       run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
         applist(std::move(resp), std::move(req));
@@ -6366,69 +5438,6 @@ launch_session->exact_target_hold.reset();
         cancel(std::move(resp), std::move(req));
       });
     };
-    https_server.resource["^/bitrate$"]["GET"] = [run_blocking_nvhttp](auto response, auto request) {
-      run_blocking_nvhttp(response, "bitrate", [response, request = std::move(request)]() mutable {
-        setBitrate(std::move(response), std::move(request));
-      });
-    };
-    https_server.resource["^/api/abr/capabilities$"]["GET"] = getAbrCapabilities;
-    https_server.resource["^/actions/clipboard$"]["GET"] = [run_blocking_nvhttp](auto response, auto request) {
-      run_blocking_nvhttp(response, "clipboard", [response, request] { get_clipboard(response, request); });
-    };
-    https_server.resource["^/actions/clipboard$"]["POST"] = [run_blocking_nvhttp](auto response, auto request) {
-      run_blocking_nvhttp(response, "clipboard", [response, request] { set_clipboard(response, request); });
-    };
-    https_server.resource["^/actions/windows$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
-      run_discovery_nvhttp([response, request] { get_host_windows(response, request); });
-    };
-    https_server.resource["^/actions/window-icon$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
-      run_discovery_nvhttp([response, request] { get_host_window_icon(response, request); });
-    };
-    https_server.resource["^/actions/launchables$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
-      run_discovery_nvhttp([response, request] { get_launchables(response, request); });
-    };
-    https_server.resource["^/actions/launchable-icons$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
-      run_discovery_nvhttp([response, request] { get_launchable_icons(response, request); });
-    };
-    https_server.resource["^/actions/keyboard-language$"]["POST"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { post_keyboard_language(response, request); });
-    };
-    https_server.resource["^/actions/launch$"]["POST"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { post_launch(response, request); });
-    };
-    // Window queries and actions never touch the launch/resume gate: a slow
-    // host window must not make launches answer "busy" or hold other requests.
-    https_server.resource["^/actions/window-hittest$"]["GET"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { get_host_window_hittest(response, request); });
-    };
-    https_server.resource["^/actions/window$"]["POST"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { post_host_window_action(response, request); });
-    };
-    https_server.resource["^/actions/desk$"]["POST"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { post_desk(response, request); });
-    };
-    thread_pool_util::ThreadPool admin_route_pool;
-    admin_route_pool.start(4);
-    for (const char *method : {"GET", "POST", "PUT", "PATCH", "DELETE"}) {
-      https_server.resource["^/admin(/.*)?$"][method] = [&admin_route_pool, run_on_blocking_pool](auto response, auto request) {
-        run_on_blocking_pool(admin_route_pool, [response, request] { relay_admin(response, request); });
-      };
-    }
-    https_server.resource["^/actions/desk-layout$"]["GET"] = [&layout_route_pool, run_on_blocking_pool](auto response, auto request) {
-      run_on_blocking_pool(layout_route_pool, [response, request] { get_desk_layout(response, request); });
-    };
-    https_server.resource["^/power-actions/v1$"]["GET"] = [run_discovery_nvhttp](auto response, auto request) {
-      run_discovery_nvhttp([response, request] { get_power_action_capabilities(response, request); });
-    };
-    https_server.resource["^/power-actions/v1/sleep$"]["POST"] = [run_blocking_nvhttp](auto response, auto request) {
-      run_blocking_nvhttp(response, "SleepAccepted", [response, request] { post_sleep(response, request); });
-    };
-    https_server.resource["^/pyrowave-bandwidth-probe$"]["GET"] = getPyroWaveBandwidthProbe;
-    https_server.resource["^/pyrowave-udp-probe$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
-      run_blocking_nvhttp(resp, "pyrowaveprobe", [resp, req = std::move(req)]() mutable {
-        getPyroWaveUdpProbe(std::move(resp), std::move(req));
-      });
-    };
 
     http_server.default_resource["GET"] = not_found<false>;
     http_server.default_resource["POST"] = not_found<false>;
@@ -6437,14 +5446,6 @@ launch_session->exact_target_hold.reset();
         serverinfo<false>(std::move(resp), std::move(req));
       });
     };
-    http_server.resource["^/pair/?$"]["GET"] = [](auto resp, auto req) {
-      pair<false>(resp, req);
-    };
-    http_server.resource["^/pair/?$"]["POST"] = [](auto resp, auto req) {
-      pair<false>(resp, req);
-    };
-    http_server.resource["^/unpair/?$"]["GET"] = unpair<false>;
-    http_server.resource["^/unpair/?$"]["POST"] = unpair<false>;
 
     const auto bind_address = net::get_bind_address(address_family);
     if (!https_server.start(bind_address, port_https, clipboard_formats_max_bytes + 1024U * 1024U, cert.c_str(), pkey.c_str(), true) ||
@@ -6456,19 +5457,6 @@ launch_session->exact_target_hold.reset();
     platf::hotkey::start_end_stream_hotkey();
     auto stop_hotkey = util::fail_guard([] { platf::hotkey::stop_end_stream_hotkey(); });
 #endif
-    std::jthread pairing_expiry_worker([](std::stop_token stop_token) {
-      platf::set_thread_name("pair_expiry");
-      while (!stop_token.stop_requested()) {
-        for (int interval = 0; interval < 10 && !stop_token.stop_requested(); ++interval) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-        if (stop_token.stop_requested()) {
-          break;
-        }
-        std::lock_guard pairing_lock {pairing_sessions_mutex};
-        expire_pairing_sessions_locked(std::chrono::steady_clock::now());
-      }
-    });
 
     // Wait for any event
     shutdown_event->view();
@@ -6488,11 +5476,9 @@ launch_session->exact_target_hold.reset();
     platf::hotkey::stop_end_stream_hotkey();
     stop_hotkey.disable();
 #endif
-    pairing_expiry_worker.request_stop();
-    pairing_expiry_worker.join();
-
     https_server.stop();
     http_server.stop();
+    submit_mutation = {};
     blocking_route_pool.stop();
     blocking_route_pool.join();
     discovery_route_pool.stop();

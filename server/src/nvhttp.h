@@ -60,13 +60,6 @@ namespace nvhttp {
    */
   void start();
 
-  /**
-   * @brief Setup the nvhttp server.
-   * @param pkey
-   * @param cert
-   */
-  void setup(const std::string &pkey, const std::string &cert);
-
   // Remote Input has no retained resource; its catalogue ownership ends with
   // the exact transport generation that created it.
   void notify_remote_input_transport_lost(std::string_view client_uuid, std::uint64_t generation);
@@ -76,93 +69,6 @@ namespace nvhttp {
   // under stream_lifecycle_mutex() so a fresh remote-role launch cannot enter
   // between this check and a guarded display mutation.
   bool has_remote_role_owner();
-
-
-
-  struct pair_session_t {
-    std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
-
-    struct {
-      std::string uniqueID = {};
-      std::string cert = {};
-      std::string name = {};
-    } client;
-
-    std::unique_ptr<rust_pairing_t, rust_pairing_deleter_t> pairing;
-
-    struct {
-      std::shared_ptr<http_server::response_t> response;
-      std::string salt = {};
-    } async_insert_pin;
-  };
-
-  /**
-   * @brief removes the temporary pairing session
-   * @param sess
-   */
-  void remove_session(const pair_session_t &sess);
-
-  /**
-   * @brief Pair, phase 1
-   *
-   * Moonlight will send a salt and client certificate, we'll also need the user provided pin.
-   *
-   * PIN and SALT will be used to derive a shared AES key that needs to be stored
-   * in order to be used to decrypt_symmetric in the next phases.
-   *
-   * At this stage we only have to send back our public certificate.
-   */
-  void getservercert(pair_session_t &sess, boost::property_tree::ptree &tree, const std::string &pin);
-
-  /**
-   * @brief Pair, phase 2
-   *
-   * Using the AES key that we generated in phase 1 we have to decrypt the client challenge,
-   *
-   * We generate a SHA256 hash with the following:
-   *  - Decrypted challenge
-   *  - Server certificate signature
-   *  - Server secret: a randomly generated secret
-   *
-   * The hash + server_challenge will then be AES encrypted and sent as the `challengeresponse` in the returned XML
-   */
-  void clientchallenge(pair_session_t &sess, boost::property_tree::ptree &tree, const std::string &challenge);
-
-  /**
-   * @brief Pair, phase 3
-   *
-   * Moonlight will send back a `serverchallengeresp`: an AES encrypted client hash,
-   * we have to send back the `pairingsecret`:
-   * using our private key we have to sign the certificate_signature + server_secret (generated in phase 2)
-   */
-  void serverchallengeresp(pair_session_t &sess, boost::property_tree::ptree &tree, const std::string &encrypted_response);
-
-  /**
-   * @brief Pair, phase 4 (final)
-   *
-   * We now have to use everything we exchanged before in order to verify and finally pair the clients
-   *
-   * We'll check the client_hash obtained at phase 3, it should contain the following:
-   *   - The original server_challenge
-   *   - The signature of the X509 client_cert
-   *   - The unencrypted client_pairing_secret
-   * We'll check that SHA256(server_challenge + client_public_cert_signature + client_secret) == client_hash
-   *
-   * Then using the client certificate public key we should be able to verify that
-   * the client secret has been signed by Moonlight
-   */
-  void clientpairingsecret(pair_session_t &sess, std::shared_ptr<safe::queue_t<crypto::x509_t>> &add_cert, boost::property_tree::ptree &tree, const std::string &client_pairing_secret);
-
-  /**
-   * @brief Compare the user supplied pin to the Moonlight pin.
-   * @param pin The user supplied pin.
-   * @param name The user supplied name.
-   * @return `true` if the pin is correct, `false` otherwise.
-   * @examples
-   * bool pin_status = nvhttp::pin("1234", "laptop");
-   * @examples_end
-   */
-  bool pin(std::string pin, std::string name);
 
   /**
    * @brief Pick the client label used for display-facing behavior.

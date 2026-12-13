@@ -42,15 +42,13 @@ namespace http_server {
     });
   }
 
-  request_t::request_t(request_handle_t handle, const rust_http_request_info_t &info, std::shared_ptr<connection_contexts_t> contexts):
+  request_t::request_t(request_handle_t handle, const rust_http_request_info_t &info):
       method(to_string(info.method)),
       path(to_string(info.path)),
       query_string(to_string(info.query)),
       content(to_string(info.body)),
-      peer_certificate(to_string(info.peer_certificate)),
+      grant(info.grant),
       handle(std::move(handle)),
-      contexts(std::move(contexts)),
-      connection(info.connection),
       remote(create_endpoint(info.remote_address, info.remote_port)),
       local(create_endpoint(info.local_address, info.local_port)) {
     for (std::size_t i = 0; i < info.header_count; ++i) {
@@ -58,21 +56,6 @@ namespace http_server {
     }
     for (std::size_t i = 0; i < info.query_pair_count; ++i) {
       query.emplace(to_string(info.query_pairs[i].name), to_string(info.query_pairs[i].value));
-    }
-  }
-
-  std::shared_ptr<void> request_t::get_connection_context() const {
-    std::lock_guard lock {contexts->mutex};
-    const auto it = contexts->values.find(connection);
-    return it == contexts->values.end() ? nullptr : it->second;
-  }
-
-  void request_t::set_connection_context(std::shared_ptr<void> context) {
-    std::lock_guard lock {contexts->mutex};
-    if (context) {
-      contexts->values[connection] = std::move(context);
-    } else {
-      contexts->values.erase(connection);
     }
   }
 
@@ -127,7 +110,7 @@ namespace http_server {
     for (const auto &[pattern, methods] : resource) {
       routes.emplace_back(std::regex(pattern), &methods);
     }
-    service.reset(rust_http_serve(address.c_str(), port, cert_pem, key_pem, client_certificates, max_body, this, handle, close));
+    service.reset(rust_http_serve(address.c_str(), port, cert_pem, key_pem, client_certificates, max_body, this, handle));
     return service != nullptr;
   }
 
@@ -138,7 +121,7 @@ namespace http_server {
   void server_t::handle(void *context, rust_http_request_t *raw_request, const rust_http_request_info_t *info) {
     auto *server = static_cast<server_t *>(context);
     request_handle_t handle {raw_request, rust_http_free};
-    auto request = std::make_shared<request_t>(handle, *info, server->contexts);
+    auto request = std::make_shared<request_t>(handle, *info);
     auto response = std::make_shared<response_t>(std::move(handle));
     try {
       server->dispatch(response, request);
@@ -149,20 +132,7 @@ namespace http_server {
     }
   }
 
-  void server_t::close(void *context, std::uint64_t connection) {
-    auto *server = static_cast<server_t *>(context);
-    std::shared_ptr<void> released;
-    std::lock_guard lock {server->contexts->mutex};
-    if (const auto it = server->contexts->values.find(connection); it != server->contexts->values.end()) {
-      released = std::move(it->second);
-      server->contexts->values.erase(it);
-    }
-  }
-
   void server_t::dispatch(const std::shared_ptr<response_t> &response, const std::shared_ptr<request_t> &request) {
-    if (admit && !admit(response, request)) {
-      return;
-    }
     for (const auto &[regex, methods] : routes) {
       const auto handler = methods->find(request->method);
       if (handler != methods->end() && std::regex_match(request->path, request->path_match, regex)) {

@@ -23,6 +23,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 crc32fast = "1.5"
 enet = { path = "../enet" }
 gamestream = { path = "../gamestream" }
+hex = "0.4.3"
 http-body-util = "0.1"
 httpdate = "1"
 hyper = { version = "1", features = ["http1", "server"] }

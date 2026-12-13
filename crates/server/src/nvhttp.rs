@@ -1,12 +1,20 @@
-use log::info;
+use std::collections::HashMap;
+use std::ffi::{c_int, c_void};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use log::{debug, info, trace, warn};
 use serde_json::{Map, Value, json};
 
 use crate::apps::{self, App};
 use crate::apps_api::write_bytes;
-use crate::http::{Callback, HttpRequest, RawHeader};
+use crate::clients::{self, Client};
+use crate::http::{Callback, HttpRequest, RawHeader, RawRequest, RawStr};
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
+use crate::{WriteBytes, config, pairing, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -439,4 +447,599 @@ pub fn appasset(
         .or_else(|| read("box.png"))
         .unwrap_or_default();
     send(request, 200, &[("Content-Type", "image/png")], &image);
+}
+
+/// Called on the route threads
+#[repr(C)]
+pub struct Platform {
+    /// Runs the task on the worker of the stream mutations, false if another one holds it.
+    /// `canceled`: the host end-stream shortcut dropped the task.
+    run_mutation: unsafe extern "C" fn(
+        operation: RawStr,
+        task: *mut c_void,
+        run: unsafe extern "C" fn(task: *mut c_void, canceled: bool),
+    ) -> bool,
+    /// Runs `run` holding the stream lifecycle gate unless streams are active, returning whether
+    /// it ran. A probe waits for the gate, a power action doesn't.
+    pub run_idle: unsafe extern "C" fn(
+        probe: bool,
+        context: *mut c_void,
+        run: unsafe extern "C" fn(context: *mut c_void),
+    ) -> bool,
+    /// Adds a paired client under its display name
+    pub add_client: unsafe extern "C" fn(name: RawStr, cert: RawStr) -> bool,
+    /// Tells the tray a PIN is awaited, null without one
+    pub require_pin: Option<unsafe extern "C" fn()>,
+    /// Whether the client has an RTSP session
+    has_session: unsafe extern "C" fn(client: RawStr) -> bool,
+    /// Returns how many of the client's sessions now stream at the bitrate
+    set_bitrate: unsafe extern "C" fn(client: RawStr, kbps: c_int) -> c_int,
+    pub sleep_supported: unsafe extern "C" fn() -> bool,
+    pub sleep: unsafe extern "C" fn() -> bool,
+    /// UTF-8 text, else every format as platf::get_clipboard_formats encodes them
+    get_clipboard: unsafe extern "C" fn(formats: bool, context: *mut c_void, write: WriteBytes),
+    get_clipboard_sequence: unsafe extern "C" fn() -> u32,
+    set_clipboard: unsafe extern "C" fn(formats: bool, content: RawStr) -> bool,
+    pub windows_supported: unsafe extern "C" fn() -> bool,
+    /// Passes a PNG, nothing if there's none
+    pub get_window_icon: unsafe extern "C" fn(handle: u64, context: *mut c_void, write: WriteBytes),
+    pub get_launchable_icon:
+        unsafe extern "C" fn(key: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
+    /// {call, ...}: host windows, desks, the launcher and the keyboard language
+    pub desk: webui::Query,
+}
+
+static PLATFORM: OnceLock<Platform> = OnceLock::new();
+static CREDENTIALS: OnceLock<(String, String)> = OnceLock::new();
+static DISCOVERY_LANE: Mutex<()> = Mutex::new(());
+
+pub fn init(platform: Platform, cert_pem: String, key_pem: String) {
+    let _ = PLATFORM.set(platform);
+    let _ = CREDENTIALS.set((cert_pem, key_pem));
+}
+
+pub fn platform() -> &'static Platform {
+    PLATFORM.get().expect("rust_nvhttp_init wasn't called")
+}
+
+pub fn get_cert_pem() -> &'static str {
+    &CREDENTIALS.get().unwrap().0
+}
+
+pub fn get_key_pem() -> &'static str {
+    &CREDENTIALS.get().unwrap().1
+}
+
+/// The paired client of an admitted connection, unless it was disabled or unpaired since
+pub fn get_identity(info: &RawRequest) -> Option<Client> {
+    (info.grant != 0)
+        .then(|| clients::resolve(info.grant))
+        .flatten()
+}
+
+pub fn put_status(root: &mut Map<String, Value>, code: u16, message: Option<&str>) {
+    let attributes = root.entry("<xmlattr>").or_insert_with(|| json!({}));
+    attributes["status_code"] = code.into();
+    if let Some(message) = message {
+        attributes["status_message"] = message.into();
+    }
+}
+
+pub fn send_xml(request: &mut HttpRequest, root: Map<String, Value>, close: bool) {
+    let tree = Map::from_iter([("root".to_owned(), Value::Object(root))]);
+    let body = render_xml(&tree);
+    if close {
+        send(request, 200, &[], body.as_bytes());
+    } else {
+        request.respond(200, &[], body.as_bytes());
+    }
+}
+
+pub fn send_status(request: &mut HttpRequest, status: u16, close: bool) {
+    if close {
+        send(request, status, &[], b"");
+    } else {
+        request.respond(status, &[], b"");
+    }
+}
+
+pub fn send_json(request: &mut HttpRequest, status: u16, body: &Value) {
+    let headers = [
+        ("Content-Type", "application/json"),
+        ("Cache-Control", "no-store"),
+    ];
+    request.respond(status, &headers, &webui::dump(body));
+}
+
+pub fn log_request(info: &RawRequest) {
+    trace!("HTTP {} {}", info.method(), info.path());
+}
+
+/// `util::from_view`: digits by position, whatever the characters are
+fn read_digits(text: &[u8]) -> i64 {
+    let Some((first, rest)) = text.split_first() else {
+        return 0;
+    };
+    let digit = |c: &u8| i64::from(*c as i8) - i64::from(b'0');
+    let (mut value, mut scale) = (0i64, 1i64);
+    for c in rest.iter().rev() {
+        value = value.wrapping_add(digit(c).wrapping_mul(scale));
+        scale = scale.wrapping_mul(10);
+    }
+    if *first == b'-' {
+        value.wrapping_neg()
+    } else {
+        value.wrapping_add(digit(first).wrapping_mul(scale))
+    }
+}
+
+type Handler = fn(&RawRequest, Box<HttpRequest>);
+
+enum Lane {
+    Inline,
+    /// One at a time, like the discovery routes
+    Discovery,
+    Thread,
+    /// On the worker of the stream mutations, answering this element when busy
+    Mutation(&'static str),
+}
+
+fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> {
+    use crate::{desk, power, probe};
+    let relayed = matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE");
+    Some(match (method, path) {
+        ("GET" | "POST", "/pair" | "/pair/") => (Lane::Inline, pairing::pair),
+        ("GET" | "POST", "/unpair" | "/unpair/") => (Lane::Inline, pairing::unpair),
+        _ if !https => return None,
+        ("GET", "/bitrate") => (Lane::Mutation("bitrate"), set_bitrate),
+        ("GET", "/api/abr/capabilities") => (Lane::Inline, get_abr_capabilities),
+        ("GET", "/actions/clipboard") => (Lane::Mutation("clipboard"), get_clipboard),
+        ("POST", "/actions/clipboard") => (Lane::Mutation("clipboard"), set_clipboard),
+        ("GET", "/actions/windows") => (Lane::Discovery, desk::list_windows),
+        ("GET", "/actions/window-icon") => (Lane::Discovery, desk::get_window_icon),
+        ("GET", "/actions/launchables") => (Lane::Discovery, desk::list_launchables),
+        ("GET", "/actions/launchable-icons") => (Lane::Discovery, desk::get_launchable_icons),
+        ("POST", "/actions/keyboard-language") => (Lane::Thread, desk::set_keyboard_language),
+        ("POST", "/actions/launch") => (Lane::Thread, desk::launch),
+        // Never behind the launch gate: a slow host window must not hold other requests
+        ("GET", "/actions/window-hittest") => (Lane::Thread, desk::hit_test_window),
+        ("POST", "/actions/window") => (Lane::Thread, desk::act_on_window),
+        ("POST", "/actions/desk") => (Lane::Thread, desk::update_desk),
+        ("GET", "/actions/desk-layout") => (Lane::Thread, desk::get_desk_layout),
+        ("GET", "/power-actions/v1") => (Lane::Discovery, power::get_capabilities),
+        ("POST", "/power-actions/v1/sleep") => (Lane::Mutation("SleepAccepted"), power::sleep),
+        ("GET", "/pyrowave-bandwidth-probe") => (Lane::Inline, send_bandwidth_probe),
+        ("GET", "/pyrowave-udp-probe") => (Lane::Mutation("pyrowaveprobe"), probe::send_udp_probe),
+        _ if relayed && (path == "/admin" || path.starts_with("/admin/")) => {
+            (Lane::Thread, relay_admin)
+        }
+        _ => return None,
+    })
+}
+
+/// The 503 of a route whose worker is taken
+fn reply_unavailable(request: &mut HttpRequest, element: &str, message: &str) {
+    let mut root = Map::new();
+    root.insert(element.into(), 0.into());
+    put_status(&mut root, 503, Some(message));
+    send_xml(request, root, true);
+}
+
+fn run(info: &RawRequest, request: Box<HttpRequest>, lane: Lane, handler: Handler) {
+    let operation = match lane {
+        Lane::Inline => return handler(info, request),
+        Lane::Mutation(operation) => operation,
+        Lane::Discovery => {
+            let info = info.copy();
+            thread::spawn(move || {
+                let _lane = DISCOVERY_LANE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                handler(&info, request);
+            });
+            return;
+        }
+        Lane::Thread => {
+            let info = info.copy();
+            thread::spawn(move || handler(&info, request));
+            return;
+        }
+    };
+    // Some(canceled) runs it, None answers that the worker is busy
+    type Task = Box<dyn FnOnce(Option<bool>) + Send>;
+    unsafe extern "C" fn run_task(task: *mut c_void, canceled: bool) {
+        let task = unsafe { Box::from_raw(task.cast::<Task>()) };
+        task(Some(canceled));
+    }
+    let info = info.copy();
+    let task: Task = Box::new(move |canceled| {
+        let mut request = request;
+        let message = match canceled {
+            Some(false) => return handler(&info, request),
+            Some(true) => {
+                "Stream request canceled by the host end-stream shortcut. Submit a new request."
+            }
+            None => {
+                "Another stream operation is still running. Retry after it completes; if this persists, check the host GPU and system-sleep logs."
+            }
+        };
+        reply_unavailable(&mut request, operation, message);
+    });
+    let task = Box::into_raw(Box::new(task));
+    if !unsafe { (platform().run_mutation)(operation.into(), task.cast(), run_task) } {
+        let task = unsafe { Box::from_raw(task) };
+        task(None);
+    }
+}
+
+fn route(info: &RawRequest, request: *mut HttpRequest, https: bool) -> bool {
+    let Some((lane, handler)) = find_route(info.method(), info.path(), https) else {
+        return false;
+    };
+    run(info, unsafe { Box::from_raw(request) }, lane, handler);
+    true
+}
+
+pub fn route_http(info: &mut RawRequest, request: *mut HttpRequest) -> bool {
+    route(info, request, false)
+}
+
+/// Admits paired clients only, then answers the routes here
+pub fn route_https(info: &mut RawRequest, request: *mut HttpRequest) -> bool {
+    if info.grant == 0 {
+        match clients::authenticate(info.peer_certificate()) {
+            Ok(grant) => {
+                trace!("Authenticated an enabled paired TLS client.");
+                info.grant = grant;
+            }
+            Err(error) => {
+                warn!("SSL Verification error :: {}", error.to_string_lossy());
+                let mut root = Map::new();
+                root.insert(
+                    "<xmlattr>".into(),
+                    json!({
+                        "status_code": 401,
+                        "query": info.path(),
+                        "status_message": "The client is not authorized. Certificate verification failed.",
+                    }),
+                );
+                send_xml(unsafe { &mut *request }, root, true);
+                drop(unsafe { Box::from_raw(request) });
+                return true;
+            }
+        }
+    }
+    route(info, request, true)
+}
+
+fn set_bitrate(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let mut root = Map::new();
+    let answer = |root: &mut Map<String, Value>, bitrate: i32, code, message| {
+        root.insert("bitrate".into(), bitrate.into());
+        put_status(root, code, message);
+    };
+    let Some(client) = get_identity(info) else {
+        warn!("Bitrate change rejected: could not resolve a paired client identity");
+        answer(&mut root, 0, 403, Some("Client not recognized"));
+        return send_xml(&mut request, root, true);
+    };
+    let requested = read_digits(info.get_query("bitrate").unwrap_or(b"0")) as i32;
+    if requested <= 0 {
+        answer(
+            &mut root,
+            0,
+            400,
+            Some("Missing or invalid bitrate parameter"),
+        );
+        return send_xml(&mut request, root, true);
+    }
+    // 0 is unlimited, and the encoders' rate control takes bits per second in 32 bits
+    let max_bitrate = config::get_setting("video", "max_bitrate")
+        .as_i64()
+        .unwrap_or(0);
+    let mut applied = requested;
+    if max_bitrate > 0 && i64::from(applied) > max_bitrate {
+        applied = max_bitrate as i32;
+    }
+    applied = applied.min(500_000);
+    if applied != requested {
+        info!("Clamped requested bitrate {requested} kbps to {applied} kbps");
+    }
+    let set_bitrate = platform().set_bitrate;
+    let updated = unsafe { set_bitrate(client.uuid.as_str().into(), applied) };
+    if updated <= 0 {
+        warn!(
+            "Bitrate change requested by [{}] but no matching active session was found",
+            client.name
+        );
+        answer(&mut root, 0, 404, Some("No active session for this client"));
+        return send_xml(&mut request, root, true);
+    }
+    info!(
+        "Client [{}] set runtime bitrate to {applied} kbps ({updated} session(s))",
+        client.name
+    );
+    answer(&mut root, applied, 200, None);
+    send_xml(&mut request, root, true);
+}
+
+/// Adaptive bitrate is up to the client, which applies its decisions through /bitrate
+fn get_abr_capabilities(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let body = br#"{"supported":false,"version":1,"features":["runtime_bitrate"]}"#;
+    send(
+        &mut request,
+        200,
+        &[("Content-Type", "application/json")],
+        body,
+    );
+}
+
+/// Whether a client with the clipboard grant and a stream asks for every format
+fn check_clipboard(info: &RawRequest, request: &mut HttpRequest, action: &str) -> Option<bool> {
+    let Some(client) = get_identity(info) else {
+        send_status(request, 401, true);
+        return None;
+    };
+    if !client.allow_clipboard {
+        info!(
+            "Clipboard {action} denied for client [{}]: enable \"Allow clipboard sync\" for this device in the web UI.",
+            client.name
+        );
+        send_status(request, 401, true);
+        return None;
+    }
+    let formats = match info.get_query("type").unwrap_or(b"text") {
+        b"text" => false,
+        b"formats" => true,
+        _ => {
+            send_status(request, 400, true);
+            return None;
+        }
+    };
+    if !unsafe { (platform().has_session)(client.uuid.as_str().into()) } {
+        debug!(
+            "Client [{}] asked for clipboard {action} without an active stream",
+            client.name
+        );
+        send_status(request, 403, true);
+        return None;
+    }
+    Some(formats)
+}
+
+/// Apollo's clipboard sync: the host clipboard as UTF-8 text. type=formats has every format and
+/// the host clipboard's sequence number, and since=<it> gets 204 while it's unchanged.
+fn get_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let Some(formats) = check_clipboard(info, &mut request, "read") else {
+        return;
+    };
+    let mut content = Vec::new();
+    let get = platform().get_clipboard;
+    if !formats {
+        unsafe { get(false, (&raw mut content).cast(), write_bytes) };
+        let headers = [
+            ("Cache-Control", "no-store"),
+            ("Content-Type", "text/plain; charset=utf-8"),
+        ];
+        return request.respond(200, &headers, &content);
+    }
+    let sequence = unsafe { (platform().get_clipboard_sequence)() }.to_string();
+    let mut headers = vec![
+        ("Cache-Control", "no-store"),
+        ("X-Clipboard-Sequence", sequence.as_str()),
+    ];
+    if sequence != "0" && info.get_query("since") == Some(sequence.as_bytes()) {
+        return request.respond(204, &headers, b"");
+    }
+    unsafe { get(true, (&raw mut content).cast(), write_bytes) };
+    headers.push(("Content-Type", "application/octet-stream"));
+    request.respond(200, &headers, &content);
+}
+
+fn set_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let Some(formats) = check_clipboard(info, &mut request, "write") else {
+        return;
+    };
+    if !unsafe { (platform().set_clipboard)(formats, info.body().into()) } {
+        warn!("Setting the host clipboard failed");
+        return send_status(&mut request, 500, true);
+    }
+    if !formats {
+        return send_status(&mut request, 200, false);
+    }
+    let sequence = unsafe { (platform().get_clipboard_sequence)() }.to_string();
+    request.respond(200, &[("X-Clipboard-Sequence", &sequence)], b"");
+}
+
+/// The web UI for clients with the admin grant: /admin/<path> is the web UI's /<path>, signed
+/// in as the web UI user
+fn relay_admin(info: &RawRequest, mut request: Box<HttpRequest>) {
+    let client = get_identity(info);
+    let Some(client) = client.filter(|client| client.allow_admin) else {
+        if let Some(client) = get_identity(info) {
+            info!(
+                "Web UI access denied for client [{}]: enable \"Allow web UI access\" for this device in the web UI.",
+                client.name
+            );
+        }
+        return send_status(&mut request, 403, true);
+    };
+    // Without its dot segments, as libcurl requests it
+    let parts: Vec<_> = info.path()["/admin".len()..].split('/').skip(1).collect();
+    let mut segments = Vec::new();
+    for (index, part) in parts.iter().enumerate() {
+        match *part {
+            "." | ".." => {
+                if *part == ".." {
+                    segments.pop();
+                }
+                if index + 1 == parts.len() {
+                    segments.push("");
+                }
+            }
+            part => segments.push(part),
+        }
+    }
+    let mut path = format!("/{}", segments.join("/"));
+    if !info.query().is_empty() {
+        path.push('?');
+        path.push_str(&String::from_utf8_lossy(info.query()));
+    }
+    let (status, headers, body) = forward_to_web_ui(info, &path, &client);
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    request.respond(status, &headers, &body);
+}
+
+/// The web UI's answer to the request, 502 if there's none
+fn forward_to_web_ui(
+    info: &RawRequest,
+    path: &str,
+    client: &Client,
+) -> (u16, Vec<(String, String)>, Vec<u8>) {
+    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+        // Loopback to this server, whose certificate is self-signed
+        let tls = ureq::tls::TlsConfig::builder()
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .disable_verification(true)
+            .build();
+        ureq::Agent::config_builder()
+            .tls_config(tls)
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .proxy(None)
+            .user_agent(ureq::config::AutoHeaderValue::None)
+            .timeout_connect(Some(Duration::from_secs(3)))
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .new_agent()
+    });
+    const FORWARDED: [&str; 7] = [
+        "accept",
+        "accept-language",
+        "content-type",
+        "if-none-match",
+        "if-modified-since",
+        "range",
+        "x-csrf-token",
+    ];
+    const DROPPED: [&str; 5] = [
+        "connection",
+        "content-length",
+        "set-cookie",
+        "transfer-encoding",
+        "keep-alive",
+    ];
+    let method = info.method();
+    let port = config::get_setting("sunshine", "port")
+        .as_i64()
+        .unwrap_or(0)
+        + 1;
+    let mut builder = ureq::http::Request::builder()
+        .method(method)
+        .uri(format!("https://127.0.0.1:{port}{path}"));
+    let mut has_content_type = false;
+    for (name, value) in info.get_headers() {
+        let lower = name.to_ascii_lowercase();
+        if FORWARDED
+            .iter()
+            .any(|forwarded| forwarded.as_bytes() == lower)
+        {
+            has_content_type |= lower == b"content-type";
+            builder = builder.header(name, value);
+        }
+    }
+    if let Some(token) = webui::get_relay_token(&client.uuid, &client.name) {
+        builder = builder.header("Authorization", format!("Session {token}"));
+    }
+    let body = info.body();
+    let with_body = !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH");
+    // As libcurl does for a body without a type
+    if with_body && !has_content_type {
+        builder = builder.header("Content-Type", "application/x-www-form-urlencoded");
+    }
+    let response = builder
+        .body(body.to_vec())
+        .map_err(ureq::Error::from)
+        .and_then(|request| AGENT.run(request))
+        .and_then(|mut response| {
+            let body = response
+                .body_mut()
+                .with_config()
+                .limit(u64::MAX)
+                .read_to_vec()?;
+            Ok((response, body))
+        });
+    match response {
+        Ok((response, body)) => {
+            let headers = response
+                .headers()
+                .iter()
+                .filter(|(name, _)| !DROPPED.contains(&name.as_str()))
+                .map(|(name, value)| {
+                    let value = String::from_utf8_lossy(value.as_bytes());
+                    (name.to_string(), value.trim().to_owned())
+                })
+                .collect();
+            (response.status().as_u16(), headers, body)
+        }
+        Err(e) => {
+            warn!("Web UI relay: {method} {path} failed: {e}");
+            (502, Vec::new(), Vec::new())
+        }
+    }
+}
+
+/// A fixed-size download over the pinned, mutually authenticated connection: the client times it
+fn send_bandwidth_probe(info: &RawRequest, mut request: Box<HttpRequest>) {
+    static QUOTAS: LazyLock<Mutex<HashMap<String, (Instant, u32)>>> = LazyLock::new(Mutex::default);
+    let Some(client) = get_identity(info) else {
+        return send(&mut request, 403, &[], b"Paired client required");
+    };
+    {
+        let mut quotas = QUOTAS.lock().unwrap_or_else(PoisonError::into_inner);
+        let quota = quotas.entry(client.uuid).or_insert((Instant::now(), 0));
+        if quota.0.elapsed() >= Duration::from_secs(60) {
+            *quota = (Instant::now(), 0);
+        }
+        if quota.1 >= 8 {
+            return send(&mut request, 429, &[], b"Probe rate limit reached");
+        }
+        quota.1 += 1;
+    }
+    fn send_chunk(request: Arc<Mutex<Box<HttpRequest>>>, remaining: usize) {
+        let length = remaining.min(1 << 20);
+        let remaining = remaining - length;
+        let next = request.clone();
+        let sent = Callback::from_fn(move |sent| {
+            if sent && remaining > 0 {
+                send_chunk(next, remaining);
+            }
+        });
+        let headers = [
+            ("Content-Type", "application/octet-stream"),
+            ("Cache-Control", "no-store"),
+            ("Content-Length", "33554432"),
+        ]
+        .map(|(name, value)| RawHeader {
+            name: name.into(),
+            value: value.into(),
+        });
+        let mut request = request.lock().unwrap_or_else(PoisonError::into_inner);
+        request.write(
+            200,
+            &headers,
+            true,
+            &vec![0x5a; length],
+            remaining == 0,
+            sent,
+        );
+    }
+    send_chunk(Arc::new(Mutex::new(request)), 32 << 20);
 }

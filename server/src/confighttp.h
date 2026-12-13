@@ -14,7 +14,7 @@
 
 // local includes
 #include "config_http_policy.h"
-#include "http_server.h"
+#include "rust.h"
 
 namespace confighttp {
 
@@ -25,19 +25,23 @@ namespace confighttp {
   void init();
   void start();
 
-  struct relayed_response_t {
-    int status = 502;
-    http_server::headers_t headers;
-    std::string body;
-  };
+  inline void pass_string(void *context, rust_write_bytes_t write, std::string_view value) {
+    write(context, reinterpret_cast<const std::uint8_t *>(value.data()), value.size());
+  }
 
-  /**
-   * @brief Serve a request to the web UI for a paired client with the admin grant,
-   * signed in as the web UI user.
-   * @param path_and_query Path on the web UI server, with its query string.
-   * @param client_uuid Paired client the request comes from (one session per client).
-   */
-  relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name);
+  // Passes the query's JSON, or on failure its message and returns false
+  template<nlohmann::json (*Query)(const std::string &input)>
+  bool run(rust_str_t input, void *context, rust_write_bytes_t write) {
+    try {
+      pass_string(context, write, Query({input.data, input.length}).dump());
+      return true;
+    } catch (const std::exception &e) {
+      pass_string(context, write, e.what());
+    } catch (...) {
+      pass_string(context, write, "Internal server error");
+    }
+    return false;
+  }
 
   // Writes the apps file and refreshes the client-visible app cache/list
   // Sorts entries by name for a stable UI.

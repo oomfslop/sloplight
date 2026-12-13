@@ -5658,6 +5658,7 @@ dependencies = [
  "crc32fast",
  "enet",
  "gamestream",
+ "hex",
  "http-body-util",
  "httpdate",
  "hyper",

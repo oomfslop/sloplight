@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::num::NonZeroU64;
 use std::sync::{Mutex, MutexGuard};
 
 use log::{error, info, warn};
@@ -16,14 +17,14 @@ fn is_false(value: &bool) -> bool {
 
 #[derive(Clone, Serialize)]
 pub struct Client {
-    name: String,
+    pub name: String,
     cert: String,
-    uuid: String,
+    pub uuid: String,
     enabled: bool,
-    allow_sleep: bool,
-    allow_clipboard: bool,
-    allow_windows: bool,
-    allow_admin: bool,
+    pub allow_sleep: bool,
+    pub allow_clipboard: bool,
+    pub allow_windows: bool,
+    pub allow_admin: bool,
     requested_resolution_only: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
     hdr_profile: String,
@@ -72,7 +73,7 @@ impl Client {
             last_seen: None,
             config_overrides: BTreeMap::new(),
             der,
-            grant: rand::random(),
+            grant: rand::random::<NonZeroU64>().get(),
         }
     }
 
@@ -104,7 +105,7 @@ impl Client {
                 .filter(|(key, _)| !key.is_empty())
                 .map(|(key, value)| (key.to_owned(), text(value)))
                 .collect(),
-            grant: rand::random(),
+            grant: rand::random::<NonZeroU64>().get(),
         })
     }
 }
@@ -350,7 +351,7 @@ pub fn set(paths: Option<&Paths>, uuid: &str, field: &str, value: bool) -> Optio
     let client = clients.find(uuid)?;
     let previous = std::mem::replace(get_flag(client, field)?, value);
     if field == "enabled" && !value {
-        client.grant = rand::random();
+        client.grant = rand::random::<NonZeroU64>().get();
     }
     let saved = clients.persist(paths);
     if !saved && value {

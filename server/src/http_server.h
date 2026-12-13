@@ -13,7 +13,6 @@
 #include <istream>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -32,11 +31,6 @@ namespace http_server {
 
   using headers_t = std::unordered_multimap<std::string, std::string, case_insensitive_hash, case_insensitive_equal>;
 
-  struct connection_contexts_t {
-    std::mutex mutex;
-    std::unordered_map<std::uint64_t, std::shared_ptr<void>> values;
-  };
-
   using request_handle_t = std::shared_ptr<rust_http_request_t>;
 
   class request_t {
@@ -53,7 +47,7 @@ namespace http_server {
       }
     };
 
-    request_t(request_handle_t handle, const rust_http_request_info_t &info, std::shared_ptr<connection_contexts_t> contexts);
+    request_t(request_handle_t handle, const rust_http_request_info_t &info);
 
     std::string method;
     std::string path;
@@ -61,7 +55,7 @@ namespace http_server {
     headers_t header;
     content_t content;
     std::smatch path_match;
-    std::string peer_certificate;
+    std::uint64_t grant;  ///< of the paired client the connection was admitted for, 0 if none
 
     headers_t parse_query_string() const {
       return query;
@@ -75,8 +69,6 @@ namespace http_server {
       return local;
     }
 
-    std::shared_ptr<void> get_connection_context() const;
-    void set_connection_context(std::shared_ptr<void> context);
     bool connected() const;
 
     rust_http_request_t *get_handle() const {
@@ -88,8 +80,6 @@ namespace http_server {
   private:
     request_handle_t handle;
     headers_t query;
-    std::shared_ptr<connection_contexts_t> contexts;
-    std::uint64_t connection;
     boost::asio::ip::tcp::endpoint remote;
     boost::asio::ip::tcp::endpoint local;
   };
@@ -136,18 +126,15 @@ namespace http_server {
   public:
     std::map<std::string, std::map<std::string, handler_t>> resource;
     std::map<std::string, handler_t> default_resource;
-    std::function<bool(const std::shared_ptr<response_t> &, const std::shared_ptr<request_t> &)> admit;
 
     bool start(const std::string &address, std::uint16_t port, std::size_t max_body, const char *cert_pem = nullptr, const char *key_pem = nullptr, bool client_certificates = false);
     void stop();
 
   private:
     static void handle(void *context, rust_http_request_t *request, const rust_http_request_info_t *info);
-    static void close(void *context, std::uint64_t connection);
     void dispatch(const std::shared_ptr<response_t> &response, const std::shared_ptr<request_t> &request);
 
     std::vector<std::pair<std::regex, const std::map<std::string, handler_t> *>> routes;
-    std::shared_ptr<connection_contexts_t> contexts = std::make_shared<connection_contexts_t>();
     rust_service_t service;
   };
 }  // namespace http_server

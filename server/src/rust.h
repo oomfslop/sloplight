@@ -25,14 +25,6 @@ extern "C" {
   using rust_write_bytes_t = void (*)(void *context, const std::uint8_t *data, std::size_t length);
   bool rust_create_credentials(const char *common_name, void *certificate, void *key, rust_write_bytes_t write);
 
-  struct rust_pairing_t;
-  rust_pairing_t *rust_pairing_new(const std::uint8_t *salt, const char *pin);
-  void rust_pairing_free(rust_pairing_t *pairing);
-  // Each step returns a static error message or null, and passes its answer to write.
-  const char *rust_pairing_answer_client_challenge(rust_pairing_t *pairing, const std::uint8_t *challenge, std::size_t length, const char *server_cert_pem, void *context, rust_write_bytes_t write);
-  const char *rust_pairing_answer_server_challenge_response(rust_pairing_t *pairing, const std::uint8_t *response, std::size_t length, const char *server_key_pem, void *context, rust_write_bytes_t write);
-  const char *rust_pairing_check_client_pairing_secret(rust_pairing_t *pairing, const std::uint8_t *secret, std::size_t length, const char *client_cert_pem, bool *paired);
-
   struct rust_str_t {
     const char *data;
     std::size_t length;
@@ -58,14 +50,15 @@ extern "C" {
     std::uint16_t local_port;
     rust_str_t peer_certificate;
     std::uint64_t connection;
+    std::uint64_t grant;  ///< the pairing grant the connection was admitted under, 0 if none
   };
 
   struct rust_http_request_t;
   using rust_http_done_t = void (*)(void *context, bool ok);
-  // Answers the request and returns true if it's one of its routes, taking the request
-  // Returns null if the server can't start. Without a certificate it serves plain HTTP.
-  // Requests go to handle, which owns them until rust_http_free; info is valid during the call only.
-  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info), void (*closed)(void *context, std::uint64_t connection));
+  // Serves the GameStream routes Rust answers: returns null if the server can't start. Without a
+  // certificate it serves plain HTTP, with one it admits paired clients only. The other requests
+  // go to handle, which owns them until rust_http_free; info is valid during the call only.
+  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info));
   // The status, headers and close are used by the first call only. sent gets whether the data reached the connection.
   void rust_http_write(rust_http_request_t *request, std::uint16_t status, const rust_http_header_t *headers, std::size_t header_count, bool close, const char *data, std::size_t length, bool last, void *context, rust_http_done_t sent);
   bool rust_http_connected(const rust_http_request_t *request);
@@ -73,6 +66,40 @@ extern "C" {
   void rust_http_watch(const rust_http_request_t *request, std::uint64_t timeout_ms, void *context, rust_http_done_t ended);
   // Answers 500 if nothing was written
   void rust_http_free(rust_http_request_t *request);
+
+  // Takes the query parameters of a GET as a JSON object, else the body (the nvhttp desk: {call, ...}),
+  // and passes JSON. On failure it passes an error message and returns false.
+  using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
+
+  // Called on the route threads
+  struct rust_nvhttp_platform_t {
+    // Runs the task on the worker of the stream mutations, false if another one holds it.
+    // canceled: the host end-stream shortcut dropped the task.
+    bool (*run_mutation)(rust_str_t operation, void *task, void (*run)(void *task, bool canceled));
+    // Runs run holding the stream lifecycle gate unless streams are active, returning whether it ran.
+    // A probe waits for the gate, a power action doesn't.
+    bool (*run_idle)(bool probe, void *context, void (*run)(void *context));
+    // Adds a paired client under its display name
+    bool (*add_client)(rust_str_t name, rust_str_t cert);
+    void (*require_pin)();  ///< null without a tray
+    bool (*has_session)(rust_str_t client);  ///< an RTSP session
+    // Returns how many of the client's sessions now stream at the bitrate
+    int (*set_bitrate)(rust_str_t client, int kbps);
+    bool (*sleep_supported)();
+    bool (*sleep)();
+    // UTF-8 text, else every format as platf::get_clipboard_formats encodes them
+    void (*get_clipboard)(bool formats, void *context, rust_write_bytes_t write);
+    std::uint32_t (*get_clipboard_sequence)();
+    bool (*set_clipboard)(bool formats, rust_str_t content);
+    bool (*windows_supported)();
+    // Passes a PNG, nothing if there's none
+    void (*get_window_icon)(std::uint64_t handle, void *context, rust_write_bytes_t write);
+    bool (*get_launchable_icon)(rust_str_t key, void *context, rust_write_bytes_t write);
+    rust_webui_query_t desk;  ///< host windows, desks, the launcher and the keyboard language
+  };
+
+  // Before the servers start; cert_pem and key_pem are the server's identity
+  void rust_nvhttp_init(const rust_nvhttp_platform_t *platform, const char *cert_pem, const char *key_pem);
 
   // These answer an nvhttp request, closing its connection.
   // tree is a JSON object like {"root": {"<xmlattr>": {...}, ...}}, answered as GameStream XML.
@@ -240,7 +267,6 @@ extern "C" {
   void rust_clients_get_layout(void *context, rust_write_bytes_t write);
   void rust_clients_set_layout(const char *layout);
   // grant identifies the authorization until the client is disabled or unpaired
-  const char *rust_clients_authenticate(const std::uint8_t *der, std::size_t length, std::uint64_t *grant);
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 
   void rust_apps_init(const rust_apps_platform_t *platform);
@@ -255,16 +281,11 @@ extern "C" {
     rust_str_t data;
   };
 
-  // Takes the query parameters of a GET as a JSON object, else the body, and passes JSON. On
-  // failure it passes an error message and returns false.
-  using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
-
   struct rust_webui_platform_t {
     const rust_web_file_t *files;  ///< the built web UI, sorted by path
     std::size_t file_count;
     void (*lock_state)(bool lock);  ///< statefile::state_mutex()
     bool (*remote_allowed)(rust_str_t address);
-    bool (*pin)(rust_str_t pin, rust_str_t name);
     void (*restart)();
     // Passes the paired clients as JSON
     void (*list_clients)(void *context, rust_write_bytes_t write);
@@ -693,12 +714,6 @@ struct rust_service_deleter_t {
 };
 
 using rust_service_t = std::unique_ptr<void, rust_service_deleter_t>;
-
-struct rust_pairing_deleter_t {
-  void operator()(rust_pairing_t *pairing) const {
-    rust_pairing_free(pairing);
-  }
-};
 
 struct rust_stream_session_deleter_t {
   void operator()(rust_stream_session_t *session) const {

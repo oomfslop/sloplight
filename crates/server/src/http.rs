@@ -4,6 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, ready};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -85,6 +86,8 @@ pub struct RawRequest {
     local_port: u16,
     peer_certificate: RawStr,
     connection: u64,
+    /// The pairing grant the connection was admitted under, 0 until then
+    pub grant: u64,
 }
 
 impl RawRequest {
@@ -98,6 +101,30 @@ impl RawRequest {
 
     pub fn body(&self) -> &[u8] {
         unsafe { self.body.as_bytes() }
+    }
+
+    pub fn query(&self) -> &[u8] {
+        unsafe { self.query.as_bytes() }
+    }
+
+    pub fn peer_certificate(&self) -> &[u8] {
+        unsafe { self.peer_certificate.as_bytes() }
+    }
+
+    /// As the socket reports it, unlike get_remote_address
+    pub fn get_peer_address(&self) -> &str {
+        unsafe { std::str::from_utf8_unchecked(self.remote_address.as_bytes()) }
+    }
+
+    pub fn get_local_address(&self) -> &str {
+        unsafe { std::str::from_utf8_unchecked(self.local_address.as_bytes()) }
+    }
+
+    pub fn get_headers(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
+        let headers = unsafe { std::slice::from_raw_parts(self.headers, self.header_count) };
+        headers
+            .iter()
+            .map(|header| unsafe { (header.name.as_bytes(), header.value.as_bytes()) })
     }
 
     pub fn get_header(&self, name: &str) -> Option<String> {
@@ -164,6 +191,7 @@ impl RawRequest {
             local_port: self.local_port,
             peer_certificate: copy(&self.peer_certificate),
             connection: self.connection,
+            grant: self.grant,
         };
         OwnedRequest {
             _buffers: buffers,
@@ -189,8 +217,9 @@ impl std::ops::Deref for OwnedRequest {
     }
 }
 
-/// Answers the request and returns true if it's one of its routes, taking the request
-pub type Route = unsafe extern "C" fn(info: *const RawRequest, request: *mut HttpRequest) -> bool;
+/// Answers the request and returns true if it's one of its routes, taking the request. It may
+/// admit the connection by setting the grant.
+pub type Route = fn(info: &mut RawRequest, request: *mut HttpRequest) -> bool;
 
 pub type HandleRequest =
     unsafe extern "C" fn(context: *mut c_void, request: *mut HttpRequest, info: *const RawRequest);
@@ -201,7 +230,7 @@ struct Callbacks {
     context: *mut c_void,
     route: Option<Route>,
     handle: HandleRequest,
-    closed: CloseConnection,
+    closed: Option<CloseConnection>,
 }
 
 unsafe impl Send for Callbacks {}
@@ -217,6 +246,16 @@ unsafe impl Send for Callback {}
 impl Callback {
     pub fn new(context: *mut c_void, done: Option<Done>) -> Self {
         Callback { context, done }
+    }
+
+    pub fn from_fn(done: impl FnOnce(bool) + Send + 'static) -> Self {
+        type Boxed = Box<dyn FnOnce(bool) + Send>;
+        unsafe extern "C" fn call(context: *mut c_void, ok: bool) {
+            let done = unsafe { Box::from_raw(context.cast::<Boxed>()) };
+            done(ok);
+        }
+        let done: Boxed = Box::new(done);
+        Callback::new(Box::into_raw(Box::new(done)).cast(), Some(call))
     }
 
     pub fn call(mut self, ok: bool) {
@@ -497,13 +536,16 @@ struct Connection {
     remote: SocketAddr,
     local: SocketAddr,
     peer_certificate: Vec<u8>,
+    grant: AtomicU64,
 }
 
 struct CloseGuard(Arc<Callbacks>, u64);
 
 impl Drop for CloseGuard {
     fn drop(&mut self) {
-        unsafe { (self.0.closed)(self.0.context, self.1) };
+        if let Some(closed) = self.0.closed {
+            unsafe { closed(self.0.context, self.1) };
+        }
     }
 }
 
@@ -559,7 +601,7 @@ pub fn serve(
     context: *mut c_void,
     route: Option<Route>,
     handle: HandleRequest,
-    closed: CloseConnection,
+    closed: Option<CloseConnection>,
 ) -> io::Result<Server> {
     let callbacks = Arc::new(Callbacks {
         context,
@@ -605,6 +647,7 @@ async fn serve_connection(
             remote,
             local,
             peer_certificate: Vec::new(),
+            grant: AtomicU64::new(0),
         };
         serve_http(stream, connection, max_body, callbacks).await;
         return;
@@ -631,6 +674,7 @@ async fn serve_connection(
         remote,
         local,
         peer_certificate: peer_certificate.unwrap_or_default(),
+        grant: AtomicU64::new(0),
     };
     serve_http(stream, connection, max_body, callbacks).await
 }
@@ -711,7 +755,7 @@ fn call_handler(
         .collect();
     let remote_address = connection.remote.ip().to_string();
     let local_address = connection.local.ip().to_string();
-    let info = RawRequest {
+    let mut info = RawRequest {
         method: head.method.as_str().into(),
         path: head.uri.path().into(),
         query: query.into(),
@@ -726,11 +770,14 @@ fn call_handler(
         local_port: connection.local.port(),
         peer_certificate: connection.peer_certificate.as_slice().into(),
         connection: connection.id,
+        grant: connection.grant.load(Ordering::Relaxed),
     };
-    if let Some(route) = callbacks.route
-        && unsafe { route(&info, request) }
-    {
-        return;
+    if let Some(route) = callbacks.route {
+        let handled = route(&mut info, request);
+        connection.grant.store(info.grant, Ordering::Relaxed);
+        if handled {
+            return;
+        }
     }
     unsafe { (callbacks.handle)(callbacks.context, request, &info) };
 }
