@@ -55,6 +55,7 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [target.'cfg(windows)'.dependencies]
 quick-xml = "0.41"
 windows = { version = "0.62", features = [
+    "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",

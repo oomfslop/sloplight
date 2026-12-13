@@ -1,4 +1,5 @@
 #include "src/platform/windows/display_helper_borrow_native.h"
+#include "src/rust.h"
 #include "virtual_display.h"
 #include "src/platform/windows/virtual_display_refresh_policy.h"
 
@@ -1562,9 +1563,9 @@ namespace VDISPLAY_SUDOVDA {
       if (!borrowed_output_mutation) return false;
       bool api_success = false;
       if (profile_name && !profile_name->empty()) {
-        const auto result = VDISPLAY::remove_advanced_color_profile(
-          device_path,
-          fs::path(*profile_name).filename().wstring(),
+        const auto result = rust_color_profile_remove(
+          device_path.c_str(),
+          fs::path(*profile_name).filename().c_str(),
           is_system_wide_profile_scope(scope)
         );
         api_success = result.success;
@@ -1585,15 +1586,12 @@ namespace VDISPLAY_SUDOVDA {
     ) {
       auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
       if (!borrowed_output_mutation) return false;
-      return VDISPLAY::associate_hdr_profile(
-        device_path,
-        profile_filename,
-        is_system_wide_profile_scope(scope),
-        [&](LSTATUS *status) {
-          return write_color_profile_to_registry(device_path, profile_filename, scope, status);
-        },
-        out_status
-      );
+      const auto result = rust_color_profile_add(device_path.c_str(), profile_filename.c_str(), is_system_wide_profile_scope(scope));
+      if (out_status) {
+        *out_status = result.status;
+      }
+      // A failed supported API must never be replaced by a registry-only association.
+      return result.api_available ? result.success : write_color_profile_to_registry(device_path, profile_filename, scope, out_status);
     }
 
     void apply_hdr_profile_if_available(
@@ -4556,10 +4554,7 @@ namespace VDISPLAY_SUDOVDA {
           if ((!result->monitor_device_path || result->monitor_device_path->empty()) && !has_virtual_target_identity) {
             BOOST_LOG(warning) << "Virtual display scale: virtual target identity was unavailable; Windows scale was not applied.";
           } else if (result->monitor_device_path) {
-            const auto scale_result = VDISPLAY::set_display_scale_percent(
-              *result->monitor_device_path,
-              scale_percent
-            );
+            const auto scale_result = rust_vdisplay_set_scale(result->monitor_device_path->c_str(), scale_percent);
             if (scale_result.applied) {
               BOOST_LOG(info) << "Virtual display scale: requested " << scale_result.requested_percent
                               << "%, recommended " << scale_result.recommended_percent

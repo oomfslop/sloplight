@@ -1818,7 +1818,7 @@ namespace nvhttp {
         // joins the desktop, so windows keep their scale moving onto it.
         int session_scale_percent = launch_session->display_scale_percent;
         if (session_scale_percent <= 0 && config::video.dd.virtual_display_scale_percent == virtual_display_scale::match_primary_display) {
-          session_scale_percent = static_cast<int>(VDISPLAY::get_primary_display_scale_percent().value_or(0));
+          session_scale_percent = static_cast<int>(rust_vdisplay_get_primary_scale());
           BOOST_LOG(info) << "Virtual display scale: matching the primary display at " << session_scale_percent << "%.";
         }
         VDISPLAY::set_client_scale_percent(session_scale_percent);
@@ -3553,8 +3553,8 @@ namespace nvhttp {
           if (client_settings &&
               !client_settings->hdr_profile.empty() &&
               !overrides.contains("rtx_hdr_peak_brightness")) {
-            if (const auto profile_peak = VDISPLAY::hdr_profile_peak_luminance_nits(client_settings->hdr_profile)) {
-              overrides.insert_or_assign("rtx_hdr_peak_brightness", std::to_string(std::clamp<std::uint32_t>(*profile_peak, 400, 2000)));
+            if (std::uint32_t profile_peak; rust_hdr_profile_peak_nits(client_settings->hdr_profile.c_str(), &profile_peak)) {
+              overrides.insert_or_assign("rtx_hdr_peak_brightness", std::to_string(std::clamp<std::uint32_t>(profile_peak, 400, 2000)));
             }
           }
 #endif
@@ -3803,13 +3803,13 @@ launch_session->exact_target_hold.reset();
         if (client_settings &&
             !client_settings->hdr_profile.empty() &&
             !overrides.contains("rtx_hdr_peak_brightness")) {
-          if (const auto profile_peak = VDISPLAY::hdr_profile_peak_luminance_nits(client_settings->hdr_profile)) {
-            const auto effective_peak = std::clamp<std::uint32_t>(*profile_peak, 400, 2000);
+          if (std::uint32_t profile_peak; rust_hdr_profile_peak_nits(client_settings->hdr_profile.c_str(), &profile_peak)) {
+            const auto effective_peak = std::clamp<std::uint32_t>(profile_peak, 400, 2000);
             overrides.insert_or_assign("rtx_hdr_peak_brightness", std::to_string(effective_peak));
             if (dispatch::include_request_identity_log_fields(trace_id)) {
               BOOST_LOG(info) << "HDR peak: using " << effective_peak << " nits from MHC2 profile '"
                               << client_settings->hdr_profile << "'"
-                              << (*profile_peak == effective_peak ? "." : " (clamped to supported range).");
+                              << (profile_peak == effective_peak ? "." : " (clamped to supported range).");
             } else {
               BOOST_LOG(info) << "HDR peak: using the paired client's selected calibration profile.";
             }

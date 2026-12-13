@@ -1,4 +1,5 @@
 #include "virtual_display_cleanup.h"
+#include "src/rust.h"
 
 #ifdef _WIN32
 
@@ -254,7 +255,7 @@ namespace platf::virtual_display_cleanup {
       display_device::ImpersonatingDisplayDevice device {win_dd};
       const auto physical = [](const display_device::EnumeratedDevice &output) {
         return !output.m_device_id.empty() &&
-               !VDISPLAY::is_virtual_display_monitor_path(platf::from_utf8(output.m_monitor_device_path)) &&
+               !rust_vdisplay_is_monitor_path(platf::from_utf8(output.m_monitor_device_path).c_str()) &&
                !(output.m_edid && (output.m_edid->m_manufacturer_id == "SDD" || output.m_edid->m_manufacturer_id == "SMK"));
       };
       const auto active = [&](const auto &outputs) {

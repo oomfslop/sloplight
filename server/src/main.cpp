@@ -46,6 +46,7 @@
   #include <shobjidl.h>
 
   #include "src/display_helper_integration.h"
+  #include "src/platform/windows/display_helper_borrow_native.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
@@ -428,6 +429,16 @@ int main(int argc, char *argv[]) {
 
 #ifdef _WIN32
   platf::frame_limiter_nvcp::restore_pending_overrides();
+  rust_vdisplay_init(
+    []() -> void * {
+      using display_helper::borrow::native_mutation_scope_t;
+      auto scope = native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+      return scope ? new native_mutation_scope_t(std::move(scope)) : nullptr;
+    },
+    [](void *scope) {
+      delete static_cast<display_helper::borrow::native_mutation_scope_t *>(scope);
+    }
+  );
   rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
     std::error_code ec;
     STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, nullptr, ec);

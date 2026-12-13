@@ -622,6 +622,44 @@ extern "C" {
   bool rust_rtss_warm_up();
   bool rust_rtss_is_configured();
   bool rust_rtss_process_running();
+
+  // enter: the display mutation scope shared with the display helper, null when it's closed
+  void rust_vdisplay_init(void *(*enter_mutation)(), void (*leave_mutation)(void *scope));
+  // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
+  bool rust_vdisplay_is_monitor_path(const wchar_t *path);
+  // The primary display's Windows scale (our virtual displays skipped, else the last physical one seen); 0 if unknown
+  std::uint32_t rust_vdisplay_get_primary_scale();
+
+  struct rust_display_scale_t {
+    bool target_found;
+    bool queried;
+    bool applied;
+    std::uint32_t requested_percent;
+    std::uint32_t recommended_percent;
+    std::uint32_t previous_percent;
+    std::uint32_t current_percent;
+    std::uint32_t max_percent;  ///< the largest scale Windows offers for this display
+    std::int32_t status;
+  };
+
+  // Sets the exact Windows scale of one of our active virtual displays
+  rust_display_scale_t rust_vdisplay_set_scale(const wchar_t *monitor_path, std::uint32_t percent);
+  // The MHC2 peak luminance of a Windows HDR calibration profile
+  bool rust_hdr_profile_peak_nits(const char *selection, std::uint32_t *nits);
+
+  struct rust_color_profile_t {
+    bool api_available;
+    bool target_found;
+    bool attempted;
+    bool success;
+    std::int32_t association_status;  ///< HRESULT
+    std::int32_t status;  ///< add: the outcome as a Win32 error
+  };
+
+  // Advanced Color associations of the display's default HDR profile
+  bool rust_color_profile_get(const wchar_t *monitor_path, bool system_wide, void *context, rust_write_bytes_t write);
+  rust_color_profile_t rust_color_profile_add(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
+  rust_color_profile_t rust_color_profile_remove(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
 #endif
   struct rust_input_t;
 

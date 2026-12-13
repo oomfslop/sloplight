@@ -46,6 +46,8 @@ mod rtss;
 mod state;
 mod steam;
 mod stream;
+#[cfg(windows)]
+mod vdisplay;
 mod webui;
 #[cfg(windows)]
 mod win;
@@ -1178,6 +1180,79 @@ extern "C" fn rust_rtss_is_configured() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rust_rtss_process_running() -> bool {
     rtss::is_process_running()
+}
+
+#[cfg(windows)]
+fn to_wide<'a>(s: *const u16) -> &'a [u16] {
+    unsafe { slice::from_raw_parts(s, windows::core::PCWSTR(s).len()) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_vdisplay_init(enter: vdisplay::EnterMutation, leave: vdisplay::LeaveMutation) {
+    vdisplay::init(enter, leave);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_is_monitor_path(path: *const u16) -> bool {
+    vdisplay::is_virtual_display_monitor_path(to_wide(path))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_vdisplay_get_primary_scale() -> u32 {
+    vdisplay::get_primary_scale_percent().unwrap_or(0)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_set_scale(
+    path: *const u16,
+    percent: u32,
+) -> vdisplay::ScaleResult {
+    vdisplay::set_scale_percent(to_wide(path), percent)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_hdr_profile_peak_nits(selection: *const c_char, nits: *mut u32) -> bool {
+    vdisplay::get_hdr_profile_peak_nits(&to_str(selection))
+        .map(|peak| unsafe { *nits = peak })
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_color_profile_get(
+    path: *const u16,
+    system_wide: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    vdisplay::get_color_profile(to_wide(path), system_wide)
+        .map(|profile| unsafe { write(context, profile.as_ptr().cast(), profile.len() * 2) })
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_color_profile_add(
+    path: *const u16,
+    name: *const u16,
+    system_wide: bool,
+) -> vdisplay::ColorProfileResult {
+    vdisplay::add_color_profile(to_wide(path), to_wide(name), system_wide)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_color_profile_remove(
+    path: *const u16,
+    name: *const u16,
+    system_wide: bool,
+) -> vdisplay::ColorProfileResult {
+    vdisplay::remove_color_profile(to_wide(path), to_wide(name), system_wide)
 }
 
 #[unsafe(no_mangle)]

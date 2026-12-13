@@ -1,4 +1,5 @@
 #include "src/platform/windows/display_helper_borrow_native.h"
+#include "src/rust.h"
 #include "virtual_display.h"
 #include "virtual_display_catalog_policy.h"
 #include "frame_push_capture_policy.h"
@@ -1746,9 +1747,9 @@ namespace VDISPLAY_SUNSHINE {
       if (!borrowed_output_mutation) return false;
       bool api_success = false;
       if (profile_name && !profile_name->empty()) {
-        const auto result = VDISPLAY::remove_advanced_color_profile(
-          device_path,
-          fs::path(*profile_name).filename().wstring(),
+        const auto result = rust_color_profile_remove(
+          device_path.c_str(),
+          fs::path(*profile_name).filename().c_str(),
           is_system_wide_profile_scope(scope)
         );
         api_success = result.success;
@@ -1769,15 +1770,12 @@ namespace VDISPLAY_SUNSHINE {
     ) {
       auto borrowed_output_mutation = display_helper::borrow::native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
       if (!borrowed_output_mutation) return false;
-      return VDISPLAY::associate_hdr_profile(
-        device_path,
-        profile_filename,
-        is_system_wide_profile_scope(scope),
-        [&](LSTATUS *status) {
-          return write_color_profile_to_registry(device_path, profile_filename, scope, status);
-        },
-        out_status
-      );
+      const auto result = rust_color_profile_add(device_path.c_str(), profile_filename.c_str(), is_system_wide_profile_scope(scope));
+      if (out_status) {
+        *out_status = result.status;
+      }
+      // A failed supported API must never be replaced by a registry-only association.
+      return result.api_available ? result.success : write_color_profile_to_registry(device_path, profile_filename, scope, out_status);
     }
 
     void apply_hdr_profile_if_available(
@@ -7207,7 +7205,7 @@ namespace VDISPLAY_SUNSHINE {
       create_request.height = height;
       // Keep the driver's normal monitor dimensions. Encoding DPI in the
       // physical size can make Windows classify the display as a handheld.
-      // Apply requested scaling through set_display_scale_percent after activation.
+      // Apply requested scaling through rust_vdisplay_set_scale after activation.
       create_request.refresh_rate_millihz = descriptor_fps;
       if (!VDISPLAY::catalog_policy::set_create_policy(client, create_request, requested_resolution_only)) {
         allow_driver_recovery = false;
@@ -7930,7 +7928,7 @@ namespace VDISPLAY_SUNSHINE {
         if (scale_percent > 0) {
 
           auto apply_scale_to_path = [scale_percent](const std::wstring &path, const bool report_missing_target = true) {
-            const auto scale_result = VDISPLAY::set_display_scale_percent(path, scale_percent);
+            const auto scale_result = rust_vdisplay_set_scale(path.c_str(), scale_percent);
             if (scale_result.applied) {
               BOOST_LOG(info) << "Virtual display scale: requested " << scale_result.requested_percent
                               << "%, recommended " << scale_result.recommended_percent

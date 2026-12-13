@@ -3,6 +3,7 @@
  * @brief One private virtual display per client that mirrors the client's screen.
  */
 #include "app_desk.h"
+#include "src/rust.h"
 
 #include "host_windows.h"
 #include "logging.h"
@@ -1155,14 +1156,14 @@ namespace app_desk {
     // The scale can only be set on an attached display; apply it now and
     // wait for it to show, then report what the desk really runs at.
     if (monitor_dpi(find_monitor(desk.device)) != dpi && !desk.monitor_path.empty()) {
-      auto r = VDISPLAY::set_display_scale_percent(desk.monitor_path, static_cast<std::uint32_t>(dpi * 100 / 96));
+      auto r = rust_vdisplay_set_scale(desk.monitor_path.c_str(), static_cast<std::uint32_t>(dpi * 100 / 96));
       BOOST_LOG(info) << "Desk: scale " << dpi * 100 / 96 << "% requested: found=" << r.target_found << " applied=" << r.applied << " current=" << r.current_percent
                       << " recommended=" << r.recommended_percent << " max=" << r.max_percent << " status=" << r.status;
       if (!r.applied && r.max_percent > 0 && r.max_percent < static_cast<std::uint32_t>(dpi * 100 / 96)) {
         // More than Windows takes at this size: the most it does
         dpi = static_cast<int>(r.max_percent * 96 / 100);
         desk.info.dpi = dpi;
-        r = VDISPLAY::set_display_scale_percent(desk.monitor_path, r.max_percent);
+        r = rust_vdisplay_set_scale(desk.monitor_path.c_str(), r.max_percent);
         BOOST_LOG(info) << "Desk: scale " << r.requested_percent << "% (Windows' largest here) applied=" << r.applied << " current=" << r.current_percent;
       }
     }
