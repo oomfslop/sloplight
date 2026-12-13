@@ -25,6 +25,7 @@ mod history;
 mod http;
 mod input;
 mod logs;
+mod nvhttp;
 mod pairing;
 mod port_mapping;
 mod process;
@@ -360,6 +361,39 @@ unsafe extern "C" fn rust_http_watch(
     unsafe { &*request }.watch(
         Duration::from_millis(timeout_ms),
         http::Callback::new(context, Some(ended)),
+    );
+}
+
+fn parse_json_object(text: *const c_char) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::from_slice(unsafe { CStr::from_ptr(text) }.to_bytes()).unwrap_or_default()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_reply(
+    request: *mut http::HttpRequest,
+    tree: *const c_char,
+    resume_trace: u64,
+) {
+    nvhttp::reply(
+        unsafe { &mut *request },
+        &parse_json_object(tree),
+        resume_trace,
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_serverinfo(request: *mut http::HttpRequest, state: *const c_char) {
+    nvhttp::serverinfo(unsafe { &mut *request }, &parse_json_object(state).into());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_applist(
+    request: *mut http::HttpRequest,
+    catalogue: *const c_char,
+) {
+    nvhttp::applist(
+        unsafe { &mut *request },
+        &parse_json_object(catalogue).into(),
     );
 }
 

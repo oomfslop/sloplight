@@ -74,6 +74,15 @@ extern "C" {
   // Answers 500 if nothing was written
   void rust_http_free(rust_http_request_t *request);
 
+  // These answer an nvhttp request, closing its connection.
+  // tree is a JSON object like {"root": {"<xmlattr>": {...}, ...}}, answered as GameStream XML.
+  // A nonzero resume_trace logs the write as that Resume trace.
+  void rust_nvhttp_reply(rust_http_request_t *request, const char *tree, std::uint64_t resume_trace);
+  // state: the serverinfo fields that aren't fixed, and identity and encoder capabilities
+  void rust_nvhttp_serverinfo(rust_http_request_t *request, const char *state);
+  // catalogue: {hdr, apps: [{title, uuid, id, art_version, has_process?}]}
+  void rust_nvhttp_applist(rust_http_request_t *request, const char *catalogue);
+
   struct rust_rtsp_launch_t {
     void *handle;  ///< passed back to the callbacks until released
     const std::uint8_t *key;  ///< 16 bytes, null for plaintext RTSP

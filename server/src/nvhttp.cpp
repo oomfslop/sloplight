@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -2232,6 +2233,23 @@ namespace nvhttp {
 
   remote_session::cached_game_tiles_t cached_running_game_tiles;
 
+  // A GameStream XML reply, built with boost::property_tree style puts
+  struct reply_t {
+    nlohmann::ordered_json tree = nlohmann::ordered_json::object();
+
+    void put(std::string_view path, nlohmann::ordered_json value) {
+      auto *node = &tree;
+      for (const auto part : std::views::split(path, '.')) {
+        node = &(*node)[std::string(part.begin(), part.end())];
+      }
+      *node = std::move(value);
+    }
+
+    void send(const req_https_t &request, std::uint64_t resume_trace = 0) const {
+      rust_nvhttp_reply(request->get_handle(), tree.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str(), resume_trace);
+    }
+  };
+
   std::string get_arg(const args_t &args, const char *name, const char *default_value = nullptr) {
     auto it = args.find(name);
     if (it == std::end(args)) {
@@ -2610,10 +2628,9 @@ namespace nvhttp {
    * @param session Prepared session with immutable request-time warning intent.
    * @param joining_existing Whether an existing capture output is being joined.
    */
-  void add_client_display_warning(pt::ptree &tree, const rtsp_stream::launch_session_t &session, bool joining_existing) {
+  void add_client_display_warning(reply_t &tree, const rtsp_stream::launch_session_t &session, bool joining_existing) {
     if (!session.client_display_warning_requested || joining_existing ||
-        session.role != remote_session::role_e::game || session.virtual_display || session.virtual_display_failed ||
-        tree.get<int>("root.<xmlattr>.status_code", 0) != 200) {
+        session.role != remote_session::role_e::game || session.virtual_display || session.virtual_display_failed) {
       return;
     }
 #ifdef __linux__
@@ -4006,59 +4023,43 @@ namespace nvhttp {
   void serverinfo(resp_https_t response, req_https_t request) {
     print_req<https>(request);
 
-    int pair_status = 0;
+    named_cert_t identity;
     bool metrics_supported = false;
-    bool sleep_allowed = false;
-    // Apollo-compatible client permission mask (see apollo_permission_e).
-    // Artemis and the Sloplight client read it from the "Permission" element to decide
-    // which host features (clipboard sync, server commands) to offer.
-    std::uint32_t apollo_permissions = 0;
     if constexpr (https) {
-      const auto identity = resolve_client_identity_from_request(request);
-      pair_status = !identity.uuid.empty();
+      identity = resolve_client_identity_from_request(request);
       metrics_supported = hardware_metrics::advertised(hardware_metrics_access(request));
-      sleep_allowed = identity.allow_sleep;
-      if (pair_status) {
-        apollo_permissions = apollo_permission_e::paired_default;
-        if (identity.allow_clipboard) {
-          apollo_permissions |= apollo_permission_e::clipboard_set | apollo_permission_e::clipboard_read;
-        }
-        if (identity.allow_windows && host_windows::supported()) {
-          apollo_permissions |= apollo_permission_e::app_windows;
-        }
-        if (identity.allow_admin) {
-          apollo_permissions |= apollo_permission_e::admin;
-        }
-      }
     }
+    const bool paired = !identity.uuid.empty();
+    const auto local_endpoint = request->local_endpoint();
 
-    auto local_endpoint = request->local_endpoint();
-
-    pt::ptree tree;
-
-    tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.hostname", config::nvhttp.sunshine_name);
-
-    tree.put("root.appversion", VERSION);
-    tree.put("root.GfeVersion", GFE_VERSION);
-    // appversion stays the emulated GFE version: Moonlight-based clients pick protocol features from it.
-    tree.put("root.ServerSoftware", PROJECT_NAME);
-    tree.put("root.ServerSoftwareVersion", PROJECT_VERSION);
-    tree.put("root.SloplightVersion", 1);
-    tree.put("root.Permission", std::to_string(apollo_permissions));
-    tree.put("root.uniqueid", http::unique_id);
-    tree.put("root.HttpsPort", net::map_port(PORT_HTTPS));
-    tree.put("root.HardwareMetricsVersion", metrics_supported ? 1 : 0);
-    if constexpr (https) {
-      if (pair_status) {
-        tree.put("root.PowerActionVersion", 1);
-        tree.put("root.SleepSupported", power_action::native_sleep_supported() ? 1 : 0);
-        tree.put("root.SleepAllowed", sleep_allowed ? 1 : 0);
-      }
-    }
-    tree.put("root.ExternalPort", net::map_port(PORT_HTTP));
-    // /cancel?keep_app=1 ends the session without quitting the app
-    tree.put("root.KeepAppOnCancel", 1);
+    nlohmann::json state {
+      {"https", https},
+      {"paired", paired},
+      {"allow_clipboard", identity.allow_clipboard},
+      {"allow_windows", identity.allow_windows && host_windows::supported()},
+      {"allow_admin", identity.allow_admin},
+      {"hostname", config::nvhttp.sunshine_name},
+      {"ServerSoftware", PROJECT_NAME},
+      {"ServerSoftwareVersion", PROJECT_VERSION},
+      {"SloplightVersion", 1},
+      {"uniqueid", http::unique_id},
+      {"HttpsPort", net::map_port(PORT_HTTPS)},
+      {"HardwareMetricsVersion", metrics_supported ? 1 : 0},
+      {"SleepSupported", power_action::native_sleep_supported() ? 1 : 0},
+      {"SleepAllowed", identity.allow_sleep ? 1 : 0},
+      {"ExternalPort", net::map_port(PORT_HTTP)},
+      // Moonlight clients track LAN IPv6 addresses separately from LocalIP which is expected to
+      // always be an IPv4 address. If we return that same IPv6 address here, it will clobber the
+      // stored LAN IPv4 address. To avoid this, we need to return an IPv4 address in this field
+      // when we get a request over IPv6.
+      //
+      // HACK: We should return the IPv4 address of local interface here, but we don't currently
+      // have that implemented. For now, we will emulate the behavior of GFE+GS-IPv6-Forwarder,
+      // which returns 127.0.0.1 as LocalIP for IPv6 connections. Moonlight clients with IPv6
+      // support know to ignore this bogus address.
+      {"LocalIP", local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped() ? "127.0.0.1" : net::addr_to_normalized_string(local_endpoint.address())},
+      {"PyroWaveCriticalFecPercentage", config::stream.pyrowave_critical_fec_percentage},
+    };
     // Optional Moonlight extension. These describe integration/configuration,
     // not proof that a particular game's limiter was successfully applied.
     // Virtual-display limiting is independent of the manual limiter switch.
@@ -4068,65 +4069,44 @@ namespace nvhttp {
       config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
       config::frame_limiter.virtual_display_limiter_enabled();
 #ifdef _WIN32
-    tree.put("root.FrameLimiterSupported", 1);
-    tree.put("root.FrameLimiterEnabled", automatic_virtual_limiter || (config::frame_limiter.enable &&
+    state["FrameLimiterSupported"] = 1;
+    state["FrameLimiterEnabled"] = automatic_virtual_limiter || (config::frame_limiter.enable &&
       !boost::iequals(config::frame_limiter.provider, "none") &&
-      !boost::iequals(config::frame_limiter.provider, "disabled")) ? 1 : 0);
-    tree.put("root.VirtualDisplayFrameLimiterEnabled", config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0);
-    tree.put("root.FrameLimiterFpsLimitMilliHz", config::frame_limiter.fps_limit_millihz);
-#elif defined(__linux__)
-    const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
-    tree.put("root.FrameLimiterSupported", 1);
-    tree.put("root.FrameLimiterEnabled", limiter_provider_selected && (config::frame_limiter.enable || automatic_virtual_limiter) ? 1 : 0);
-    tree.put("root.VirtualDisplayFrameLimiterEnabled", limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0);
-    tree.put("root.FrameLimiterFpsLimitMilliHz", config::frame_limiter.fps_limit_millihz);
-#else
-    tree.put("root.FrameLimiterSupported", 0);
-    tree.put("root.FrameLimiterEnabled", 0);
-    tree.put("root.VirtualDisplayFrameLimiterEnabled", 0);
-    tree.put("root.FrameLimiterFpsLimitMilliHz", 0);
-#endif
-
-#ifdef _WIN32
+      !boost::iequals(config::frame_limiter.provider, "disabled")) ? 1 : 0;
+    state["VirtualDisplayFrameLimiterEnabled"] = config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
+    state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
     // Artemis discovers virtual-display support from /serverinfo before launch.
     // Driver readiness remains a separate runtime state so it can offer recovery
     // when the Windows device is present but unavailable.
-    tree.put("root.VirtualDisplayCapable", true);
-    tree.put("root.VirtualDisplayDriverReady", proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK);
-    tree.put("root.VirtualDisplayHDRCapable", true);
+    state["VirtualDisplayCapable"] = true;
+    state["VirtualDisplayDriverReady"] = proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
+    state["VirtualDisplayHDRCapable"] = true;
 #elif defined(__linux__)
+    const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
+    state["FrameLimiterSupported"] = 1;
+    state["FrameLimiterEnabled"] = limiter_provider_selected && (config::frame_limiter.enable || automatic_virtual_limiter) ? 1 : 0;
+    state["VirtualDisplayFrameLimiterEnabled"] = limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
+    state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
     // Independent monitor support is separate from compositor HDR capture.
     const auto display_capabilities = platf::linux_display::backend().capabilities();
-    tree.put("root.VirtualDisplayCapable", display_capabilities.independent_outputs);
-    tree.put("root.VirtualDisplayDriverReady", display_capabilities.independent_outputs_ready);
-    tree.put("root.VirtualDisplayHDRCapable", display_capabilities.independent_outputs_hdr);
+    state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
+    state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
+    state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
 #else
-    tree.put("root.VirtualDisplayCapable", false);
-    tree.put("root.VirtualDisplayDriverReady", false);
-    tree.put("root.VirtualDisplayHDRCapable", false);
+    (void) automatic_virtual_limiter;
+    state["FrameLimiterSupported"] = 0;
+    state["FrameLimiterEnabled"] = 0;
+    state["VirtualDisplayFrameLimiterEnabled"] = 0;
+    state["FrameLimiterFpsLimitMilliHz"] = 0;
+    state["VirtualDisplayCapable"] = false;
+    state["VirtualDisplayDriverReady"] = false;
+    state["VirtualDisplayHDRCapable"] = false;
 #endif
 
     // Only include the MAC address for requests sent from paired clients over HTTPS.
     // For HTTP requests, use a placeholder MAC address that Moonlight knows to ignore.
     if constexpr (https) {
-      tree.put("root.mac", platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address())));
-    } else {
-      tree.put("root.mac", "00:00:00:00:00:00");
-    }
-
-    // Moonlight clients track LAN IPv6 addresses separately from LocalIP which is expected to
-    // always be an IPv4 address. If we return that same IPv6 address here, it will clobber the
-    // stored LAN IPv4 address. To avoid this, we need to return an IPv4 address in this field
-    // when we get a request over IPv6.
-    //
-    // HACK: We should return the IPv4 address of local interface here, but we don't currently
-    // have that implemented. For now, we will emulate the behavior of GFE+GS-IPv6-Forwarder,
-    // which returns 127.0.0.1 as LocalIP for IPv6 connections. Moonlight clients with IPv6
-    // support know to ignore this bogus address.
-    if (local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped()) {
-      tree.put("root.LocalIP", "127.0.0.1");
-    } else {
-      tree.put("root.LocalIP", net::addr_to_normalized_string(local_endpoint.address()));
+      state["mac"] = platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address()));
     }
 
 #ifdef _WIN32
@@ -4134,75 +4114,25 @@ namespace nvhttp {
 #else
     const auto advertised_video = video::advertised_encoder_capabilities(true);
 #endif
-
-    tree.put("root.MaxLumaPixelsHEVC", advertised_video.hevc_mode > 1 ? "1869449984" : "0");
-
-    uint32_t codec_mode_flags = SCM_H264;
-    if (advertised_video.yuv444_for_codec[0]) {
-      codec_mode_flags |= SCM_H264_HIGH8_444;
-    }
-    if (advertised_video.hevc_mode >= 2) {
-      codec_mode_flags |= SCM_HEVC;
-      if (advertised_video.yuv444_for_codec[1]) {
-        codec_mode_flags |= SCM_HEVC_REXT8_444;
-      }
-    }
-    if (advertised_video.hevc_mode >= 3) {
-      codec_mode_flags |= SCM_HEVC_MAIN10;
-      if (advertised_video.yuv444_for_codec[1]) {
-        codec_mode_flags |= SCM_HEVC_REXT10_444;
-      }
-    }
-    if (advertised_video.av1_mode >= 2) {
-      codec_mode_flags |= SCM_AV1_MAIN8;
-      if (advertised_video.yuv444_for_codec[2]) {
-        codec_mode_flags |= SCM_AV1_HIGH8_444;
-      }
-    }
-    if (advertised_video.av1_mode >= 3) {
-      codec_mode_flags |= SCM_AV1_MAIN10;
-      if (advertised_video.yuv444_for_codec[2]) {
-        codec_mode_flags |= SCM_AV1_HIGH10_444;
-      }
-    }
-    // PyroWave encodes 8/10-bit and 4:2:0/4:4:4 alike, whatever encoder was selected above.
+    state["hevc_mode"] = advertised_video.hevc_mode;
+    state["av1_mode"] = advertised_video.av1_mode;
     // pyrowave_mode is 2 only when the probe passed and the pyrowave option is enabled.
-    if (advertised_video.pyrowave_mode >= 2) {
-      codec_mode_flags |= SCM_MASK_PYROWAVE;
-    }
-    tree.put("root.ServerCodecModeSupport", codec_mode_flags);
+    state["pyrowave_mode"] = advertised_video.pyrowave_mode;
+    state["yuv444"] = {advertised_video.yuv444_for_codec[0], advertised_video.yuv444_for_codec[1], advertised_video.yuv444_for_codec[2]};
 
     // This is the host's outbound physical link, not measured end-to-end
     // throughput. Unknown, wireless, and virtual routes report zero.
-    if (pair_status && advertised_video.pyrowave_mode >= 2) {
-      std::uint64_t link_bps = 0;
 #if defined(_WIN32) || defined(__linux__)
-      link_bps = platf::routed_link_bps(local_endpoint.address(), request->remote_endpoint().address());
-#endif
-      tree.put("root.PyroWaveHostLinkMbps", link_bps / 1'000'000);
-      tree.put("root.PyroWaveBandwidthProbeBytes", 32U * 1024U * 1024U);
-      tree.put("root.PyroWaveWireBudgetVersion", 1);
-      tree.put("root.PyroWaveUdpProbeVersion", 1);
-      tree.put("root.PyroWaveUdpHandshakeVersion", 1);
-      // UDP probe accepts fps/pacekbps, and RTSP accepts a calibrated pyrowavePaceMbps.
-      tree.put("root.PyroWaveUdpProbeBurstVersion", 1);
-      tree.put("root.PyroWaveCriticalFecPercentage", config::stream.pyrowave_critical_fec_percentage);
-      tree.put("root.PyroWaveMinParityShards", 2);
+    if (paired && advertised_video.pyrowave_mode >= 2) {
+      state["link_bps"] = platf::routed_link_bps(local_endpoint.address(), request->remote_endpoint().address());
     }
+#endif
 
     auto current_appid = proc::proc.running();
     auto current_app = proc::proc.resolve_app(current_appid);
     const auto active_session = proc::proc.active_session_guard();
-    remote_role_gate_snapshot_t remote_gate;
-    remote_session::caller_t caller;
-    if constexpr (https) {
-      const auto identity = resolve_client_identity_from_request(request);
-      remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
-      caller.uuid = identity.uuid;
-      caller.paired = !identity.uuid.empty();
-    } else {
-      remote_gate = remote_role_gate_snapshot_for_client({});
-    }
+    const auto remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
+    const remote_session::caller_t caller {.uuid = identity.uuid, .paired = paired};
     const remote_session::game_t game {
       .running = current_appid > 0,
       .owner_uuid = active_session.client_uuid,
@@ -4217,7 +4147,6 @@ namespace nvhttp {
         replacement_confirmation_active = remote_session::app_replacement_confirmation_active(caller.uuid, game.generation);
       }
     }
-    tree.put("root.PairStatus", pair_status);
     // Before a special owner exists, advertise the host as free so selecting
     // Remote Input or Remote Monitor does not trigger Moonlight's generic
     // replace-running-app warning. The launch handler distinguishes attach,
@@ -4230,18 +4159,11 @@ namespace nvhttp {
       remote_gate.active,
       replacement_confirmation_active
     );
-    tree.put("root.currentgame", expose_active_game ? current_appid : 0);
-    tree.put("root.currentgameuuid", expose_active_game && current_app ? current_app->uuid : "");
-    tree.put("root.state", expose_active_game ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
+    state["currentgame"] = expose_active_game ? current_appid : 0;
+    state["currentgameuuid"] = expose_active_game && current_app ? current_app->uuid : "";
+    state["state"] = expose_active_game ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE";
 
-    std::ostringstream data;
-
-    pt::write_xml(data, tree);
-    http_server::headers_t headers;
-    headers.emplace("Cache-Control", "no-store, no-cache, must-revalidate");
-    headers.emplace("Pragma", "no-cache");
-    response->write(200, data.str(), headers);
-    response->close_connection_after_response = true;
+    rust_nvhttp_serverinfo(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
 
   nlohmann::json get_all_clients() {
@@ -4332,23 +4254,6 @@ namespace nvhttp {
   void applist(resp_https_t response, req_https_t request) {
     print_req<true>(request);
 
-    pt::ptree tree;
-
-    auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      http_server::headers_t headers;
-      headers.emplace("Cache-Control", "no-store, no-cache, must-revalidate");
-      headers.emplace("Pragma", "no-cache");
-      response->write(200, data.str(), headers);
-      response->close_connection_after_response = true;
-    });
-
-    auto &apps = tree.add_child("root", pt::ptree {});
-
-    apps.put("<xmlattr>.status_code", 200);
-
 #ifdef _WIN32
     const auto advertised_video = advertised_encoder_capabilities_for_http();
 #else
@@ -4388,33 +4293,31 @@ namespace nvhttp {
       return false;
     });
 
+    nlohmann::json apps = nlohmann::json::array();
     for (const auto &entry : projection.catalogue) {
-      pt::ptree app;
-
-      app.put("IsHdrSupported"s, (advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3) ? 1 : 0);
-      app.put("AppTitle"s, entry.title);
-      app.put("UUID", entry.uuid);
-      app.put("ID", entry.id);
+      nlohmann::json app {{"title", entry.title}, {"uuid", entry.uuid}, {"id", entry.id}};
       const auto configured = std::find_if(configured_apps.begin(), configured_apps.end(), [&entry](const auto &candidate) { return candidate.uuid == entry.uuid; });
       if (entry.synthetic) {
         if (remote_session::identify(entry.id, entry.uuid) == remote_session::control_e::running_game && current_app) {
           cached_running_game_tiles.remember(identity.uuid, entry.id, game.app);
-          app.put("ArtVersion", current_app->art_version);
+          app["art_version"] = current_app->art_version;
         } else {
-          app.put("ArtVersion", configured == configured_apps.end() ? "remote-session-v6" : configured->art_version);
+          app["art_version"] = configured == configured_apps.end() ? "remote-session-v6" : configured->art_version;
         }
       } else {
-        app.put("ArtVersion", configured == configured_apps.end() ? "" : configured->art_version);
+        app["art_version"] = configured == configured_apps.end() ? "" : configured->art_version;
       }
       if (configured != configured_apps.end() && remote_session::identify(entry.id, entry.uuid) == remote_session::control_e::none) {
         // Without a process (Desktop) quitting loses nothing, so clients may do it freely
         const bool has_process = !configured->cmd.empty() || !configured->detached.empty() || !configured->steam_id.empty() || !configured->lutris_id.empty() ||
                                  !configured->game_paths.empty();
-        app.put("HasProcess", has_process ? 1 : 0);
+        app["has_process"] = has_process;
       }
 
-      apps.push_back(std::make_pair("App", std::move(app)));
+      apps.push_back(std::move(app));
     }
+    const nlohmann::json catalogue {{"hdr", advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3}, {"apps", std::move(apps)}};
+    rust_nvhttp_applist(request->get_handle(), catalogue.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
 
   void resume(bool &host_audio, resp_https_t response, req_https_t request, int current_appid, bool normal_app_transition = true, bool launched_from_applist = false, std::uint64_t trace_id = 0);
@@ -4424,7 +4327,7 @@ namespace nvhttp {
   // private display). It never starts or stops an application, never touches
   // display configuration and never joins the shared desktop producer, so any
   // number of them can run next to each other and next to a normal session.
-  bool try_launch_window_session(pt::ptree &tree, const args_t &args, req_https_t request, const named_cert_t &identity, std::uint64_t trace_id) {
+  bool try_launch_window_session(reply_t &tree, const args_t &args, req_https_t request, const named_cert_t &identity, std::uint64_t trace_id) {
     if (get_arg(args, "desk", "0") != "1") return false;
     tree.put("root.resume", 0);
     if (!identity.allow_windows || !host_windows::supported()) {
@@ -4478,22 +4381,16 @@ namespace nvhttp {
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     audio::display_change_hold_t request_audio_hold {audio::capture_before_display_change};
-    pt::ptree tree;
+    reply_t tree;
     bool revert_display_configuration {false};
     auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      if (tree.empty()) {
+      if (tree.tree.empty()) {
         BOOST_LOG(error) << EMPTY_PROPERTY_TREE_ERROR_MSG;
       }
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
-
       if (revert_display_configuration) {
         display_helper_integration::revert();
       }
+      tree.send(request);
     });
 
     auto args = request->parse_query_string();
@@ -5484,33 +5381,16 @@ launch_session->exact_target_hold.reset();
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     audio::display_change_hold_t request_audio_hold {audio::capture_before_display_change};
-    pt::ptree tree;
+    reply_t tree;
     bool revert_display_configuration {false};
     auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      if (tree.empty()) {
+      if (tree.tree.empty()) {
         BOOST_LOG(error) << EMPTY_PROPERTY_TREE_ERROR_MSG;
       }
-
-      pt::write_xml(data, tree);
-      const auto response_body = data.str();
-      const auto status_code = tree.get("root.<xmlattr>.status_code", 200);
-      if (trace_id != 0) {
-        BOOST_LOG(info) << "NVHTTP Resume trace #" << trace_id
-                        << " handler response status=" << status_code
-                        << "; response write call starting.";
-      }
-      response->write(response_body);
-      response->close_connection_after_response = true;
-      if (trace_id != 0) {
-        BOOST_LOG(info) << "NVHTTP Resume trace #" << trace_id
-                        << " response write call returned; this records the server write boundary, not client receipt.";
-      }
-
       if (revert_display_configuration) {
         display_helper_integration::revert();
       }
+      tree.send(request, trace_id);
     });
 
     // proc_t::terminate() leaves the app id at -1 and nothing resets it to 0, so any
@@ -6123,13 +6003,9 @@ launch_session->exact_target_hold.reset();
     stream::session::cleanup_reservation_t cleanup_reservation;
 #endif
 
-    pt::ptree tree;
+    reply_t tree;
     auto g = util::fail_guard([&]() {
-      std::ostringstream data;
-
-      pt::write_xml(data, tree);
-      response->write(data.str());
-      response->close_connection_after_response = true;
+      tree.send(request);
     });
 
     const auto identity = resolve_client_identity_from_request(request);
