@@ -117,11 +117,75 @@ impl RawRequest {
     }
 
     pub fn get_query(&self, name: &str) -> Option<&[u8]> {
+        self.get_query_pairs()
+            .find(|(pair, _)| *pair == name.as_bytes())
+            .map(|(_, value)| value)
+    }
+
+    pub fn get_query_pairs(&self) -> impl Iterator<Item = (&[u8], &[u8])> {
         let pairs = unsafe { std::slice::from_raw_parts(self.query_pairs, self.query_pair_count) };
         pairs
             .iter()
-            .find(|pair| unsafe { pair.name.as_bytes() } == name.as_bytes())
-            .map(|pair| unsafe { pair.value.as_bytes() })
+            .map(|pair| unsafe { (pair.name.as_bytes(), pair.value.as_bytes()) })
+    }
+
+    /// A copy that outlives the call the request came with
+    pub fn copy(&self) -> OwnedRequest {
+        let mut buffers: Vec<Box<[u8]>> = Vec::new();
+        let mut copy = |value: &RawStr| {
+            let buffer: Box<[u8]> = unsafe { value.as_bytes() }.into();
+            let copied = RawStr::from(&*buffer);
+            buffers.push(buffer);
+            copied
+        };
+        let mut copy_pairs = |pairs: *const RawHeader, count: usize| -> Vec<RawHeader> {
+            unsafe { std::slice::from_raw_parts(pairs, count) }
+                .iter()
+                .map(|pair| RawHeader {
+                    name: copy(&pair.name),
+                    value: copy(&pair.value),
+                })
+                .collect()
+        };
+        let headers = copy_pairs(self.headers, self.header_count);
+        let query_pairs = copy_pairs(self.query_pairs, self.query_pair_count);
+        let info = RawRequest {
+            method: copy(&self.method),
+            path: copy(&self.path),
+            query: copy(&self.query),
+            query_pairs: query_pairs.as_ptr(),
+            query_pair_count: query_pairs.len(),
+            headers: headers.as_ptr(),
+            header_count: headers.len(),
+            body: copy(&self.body),
+            remote_address: copy(&self.remote_address),
+            remote_port: self.remote_port,
+            local_address: copy(&self.local_address),
+            local_port: self.local_port,
+            peer_certificate: copy(&self.peer_certificate),
+            connection: self.connection,
+        };
+        OwnedRequest {
+            _buffers: buffers,
+            _pairs: [headers, query_pairs],
+            info,
+        }
+    }
+}
+
+pub struct OwnedRequest {
+    _buffers: Vec<Box<[u8]>>,
+    _pairs: [Vec<RawHeader>; 2],
+    info: RawRequest,
+}
+
+unsafe impl Send for OwnedRequest {}
+
+impl std::ops::Deref for OwnedRequest {
+    type Target = RawRequest;
+
+    fn deref(&self) -> &RawRequest {
+        &self.info
     }
 }
 

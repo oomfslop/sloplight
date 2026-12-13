@@ -140,7 +140,8 @@ fn exists(path: &str) -> bool {
     fs::exists(path).unwrap_or(false)
 }
 
-fn load_auth_state() -> Option<Value> {
+/// The web UI's state file, None if it can't be read
+pub fn load_auth_state() -> Option<Value> {
     let paths = get_paths();
     let path = &paths.vibeshine;
     if !exists(path) && !exists(&state::backup(path)) {
@@ -153,7 +154,7 @@ fn load_auth_state() -> Option<Value> {
     }
 }
 
-fn save_auth_state(key: &str, value: Value) {
+pub fn save_auth_state(key: &str, value: Value) -> bool {
     let paths = get_paths();
     let path = &paths.vibeshine;
     let _lock = lock_state();
@@ -161,17 +162,17 @@ fn save_auth_state(key: &str, value: Value) {
         match state::load(&paths, path, false) {
             (Load::Loaded, tree) => tree,
             _ => {
-                error!("Refusing to write the web UI tokens after failing to read {path}");
-                return;
+                error!("Refusing to write {key} after failing to read {path}");
+                return false;
             }
         }
     } else {
         json!({})
     };
     state::get_root(&mut tree).insert(key.into(), value);
-    if let Err(e) = state::write(&paths, path, &to_property_tree(tree)) {
-        error!("Couldn't write the web UI tokens: {}", e.to_string_lossy());
-    }
+    state::write(&paths, path, &to_property_tree(tree))
+        .inspect_err(|e| error!("Couldn't write {key}: {}", e.to_string_lossy()))
+        .is_ok()
 }
 
 /// Loads the credentials file, false if it can't be used

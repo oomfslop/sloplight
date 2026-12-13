@@ -115,7 +115,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/httpcommon.h"
         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/config_http_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/confighttp_logs.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_steam.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_lutris.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp_rtss.cpp"

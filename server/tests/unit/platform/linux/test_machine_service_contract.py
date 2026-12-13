@@ -70,7 +70,6 @@ stream = (root / "src/stream.cpp").read_text()
 kmsgrab = (root / "src/platform/linux/kmsgrab.cpp").read_text()
 audio = (root / "src/platform/linux/audio.cpp").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
-confighttp = (root / "src/confighttp.cpp").read_text()
 linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
 main_source = (root / "src/main.cpp").read_text()
 sysusers = (linux / "vibeshine.sysusers").read_text()
@@ -401,8 +400,6 @@ if relay_worker.index("display_borrow_clear_uncertainty(mutation_lock)") > relay
 require(broker, "if (!worker_exited) return VIBESHINE_SESSION_COMPLETION_UNKNOWN", "no acknowledgement before reap")
 require(broker, "terminate_display_worker(worker, worker_exited, status, signal_cross_uid_worker)", "display cancellation before acknowledgement")
 require(broker, "display_mutating && (cancelled || WIFSIGNALED(status))", "interrupted compositor mutations remain uncertain")
-for method, handler in (("GET", "getClientDisplayLayout"), ("PUT", "putClientDisplayLayout")):
-    require(confighttp, f'register_blocking_api_route("^/api/clients/display-layout$", "{method}", {handler})', "display queries outside HTTPS loop")
 initialize_body = private_display.split("\n  bool initialize() {", 1)[1].split(
     "\n  prepare_result_t prepare_session", 1
 )[0]
@@ -558,13 +555,6 @@ require(erase_all_body, "instance().set_layout(nlohmann::json {})", "erase-all r
 erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("bool update_device_info", 1)[0]
 require(erase_all_body, "acquire_stream_start_lifecycle_lock()", "bulk paired-client admission barrier")
 require(erase_all_body, "return save_state()", "bulk paired-client revocation durability")
-unpair_all_api_body = confighttp.split("void unpairAll", 1)[1].split("void getConfig", 1)[0]
-require(
-    unpair_all_api_body,
-    "const bool persisted = nvhttp::erase_all_clients()",
-    "bulk paired-client revocation result",
-)
-require(unpair_all_api_body, 'output_tree["status"] = persisted', "bulk paired-client revocation result")
 
 revoke_body = nvhttp.split("void revoke_paired_client_access", 1)[1].split("bool set_client_enabled", 1)[0]
 barrier_position = revoke_body.index("acquire_stream_start_lifecycle_lock()")

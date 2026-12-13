@@ -200,8 +200,8 @@ namespace session_history {
 
   // ── Read API (called from confighttp.cpp) ──────────────────────────
 
-  std::vector<session_summary_t> list_sessions(int limit = 25, int offset = 0);
-  std::optional<session_detail_t> get_session_detail(const std::string &uuid, bool include_all = false);
+  // The database the web UI reads, empty if none
+  std::string read_db_path();
   std::vector<active_session_t> get_active_sessions();
   history_status_t get_history_status();
   enum class delete_result_e {

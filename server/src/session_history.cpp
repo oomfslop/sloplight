@@ -184,12 +184,8 @@ namespace session_history {
     }
   }
 
-  std::vector<session_summary_t> list_sessions(int limit, int offset) {
-    return writer::list_sessions(limit, offset);
-  }
-
-  std::optional<session_detail_t> get_session_detail(const std::string &uuid, bool include_all) {
-    return writer::get_session_detail(uuid, include_all);
+  std::string read_db_path() {
+    return writer::db_path();
   }
 
   std::vector<active_session_t> get_active_sessions() {

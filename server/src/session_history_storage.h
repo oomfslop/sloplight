@@ -50,7 +50,6 @@ namespace session_history::storage {
   void tighten_history_db_permissions(const std::filesystem::path &db_path);
 
   bool open_write_db(const std::string &db_path, db_ptr &out_db);
-  bool open_read_db(const std::string &db_path, db_ptr &out_db);
   bool open_memory_db(db_ptr &out_db);
   bool apply_schema_and_migrations(sqlite3 *db, int schema_version);
 
@@ -67,13 +66,5 @@ namespace session_history::storage {
 #ifdef SUNSHINE_TESTS
   bool force_set_end_time(sqlite3 *db, const std::string &uuid, double end_time_unix);
 #endif
-
-  std::vector<session_summary_t> read_session_summaries(sqlite3 *db, int limit, int offset);
-  std::optional<session_detail_t> read_session_detail(
-    sqlite3 *db,
-    const std::string &uuid,
-    bool include_all,
-    int default_detail_sample_limit,
-    int default_detail_event_limit);
 
 }  // namespace session_history::storage

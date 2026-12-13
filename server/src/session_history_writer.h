@@ -32,8 +32,7 @@ namespace session_history::writer {
   bool enqueue_sample(session_sample_t sample);
   bool enqueue_prune();
 
-  std::vector<session_summary_t> list_sessions(int limit = 25, int offset = 0);
-  std::optional<session_detail_t> get_session_detail(const std::string &uuid, bool include_all = false);
+  std::string db_path();
   delete_result_e delete_session(const std::string &uuid);
   history_status_t get_status();
 

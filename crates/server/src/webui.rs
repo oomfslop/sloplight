@@ -1,11 +1,10 @@
-//! The web UI server: its files, authentication and CSRF checks, and the endpoints that need
-//! little of the C++ server. Requests for the remaining C++ endpoints pass the CSRF check here,
-//! then go to the C++ handlers, which authenticate through `authenticate`.
+//! The web UI server: its files, routes, authentication and CSRF checks. Live platform and
+//! session state comes from the C++ server through `Platform`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_int, c_void};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -18,13 +17,15 @@ use serde_json::{Value, json};
 use crate::apps::parse_int_prefix;
 use crate::apps_api::{self, get_str};
 use crate::auth::{self, Issued};
-use crate::http::{HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, to_str};
+use tokio_rustls::TlsAcceptor;
+
+use crate::http::{self, HttpRequest, RawRequest, RawStr};
+use crate::{WriteBytes, api, history, logs};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
 const COOKIE_ATTRIBUTES: &str = "Path=/; HttpOnly; SameSite=Strict; Secure; Priority=High";
-const PLATFORM_NAME: &str = if cfg!(windows) {
+pub const PLATFORM_NAME: &str = if cfg!(windows) {
     "windows"
 } else if cfg!(target_os = "macos") {
     "macos"
@@ -34,7 +35,7 @@ const PLATFORM_NAME: &str = if cfg!(windows) {
     "linux"
 };
 /// What curl_easy_escape leaves alone
-const COOKIE_SAFE: &AsciiSet = &NON_ALPHANUMERIC
+pub const COOKIE_SAFE: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -62,31 +63,425 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; base-uri 'self'; conn
 
 type Handler = fn(&RawRequest, &str) -> Option<Reply>;
 
-const ROUTES: [(&str, &str, Handler); 19] = [
-    ("GET", "/api/csrf-token", get_csrf_token),
-    ("POST", "/api/auth/login", login),
-    ("POST", "/api/auth/refresh", refresh),
-    ("POST", "/api/auth/logout", logout),
-    ("GET", "/api/auth/status", get_auth_status),
-    ("GET", "/api/auth/sessions", list_sessions),
+/// Where a route runs: on the server thread, or on one of the workers that keep slow display
+/// and metadata queries from stalling it, and each other
+#[derive(Clone, Copy, PartialEq)]
+enum Lane {
+    Inline,
+    Display,
+    Metadata,
+}
+
+const WINDOWS: bool = cfg!(windows);
+const LINUX: bool = cfg!(target_os = "linux");
+
+/// Method, pattern, whether this platform has it, lane, handler
+const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
+    ("GET", "/api/csrf-token", true, Lane::Inline, get_csrf_token),
+    ("POST", "/api/auth/login", true, Lane::Inline, login),
+    ("POST", "/api/auth/refresh", true, Lane::Inline, refresh),
+    ("POST", "/api/auth/logout", true, Lane::Inline, logout),
+    (
+        "GET",
+        "/api/auth/status",
+        true,
+        Lane::Inline,
+        get_auth_status,
+    ),
+    (
+        "GET",
+        "/api/auth/sessions",
+        true,
+        Lane::Inline,
+        list_sessions,
+    ),
     (
         "DELETE",
         "/api/auth/sessions/([A-Fa-f0-9]+)",
+        true,
+        Lane::Inline,
         revoke_session,
     ),
-    ("POST", "/api/token", create_api_token),
-    ("GET", "/api/tokens", list_api_tokens),
-    ("GET", "/api/token/routes", list_token_routes),
-    ("DELETE", "/api/token/([a-fA-F0-9]+)", revoke_api_token),
-    ("POST", "/api/password", save_password),
-    ("GET", "/api/configLocale", get_locale),
-    ("POST", "/api/pin", submit_pin),
-    ("POST", "/api/restart", restart),
-    ("GET", "/api/clients/list", list_clients),
-    ("POST", "/api/clients/unpair", unpair_client),
-    ("POST", "/api/clients/unpair-all", unpair_all_clients),
-    ("POST", "/api/clients/disconnect", disconnect_client),
+    ("POST", "/api/token", true, Lane::Inline, create_api_token),
+    ("GET", "/api/tokens", true, Lane::Inline, list_api_tokens),
+    (
+        "GET",
+        "/api/token/routes",
+        true,
+        Lane::Inline,
+        list_token_routes,
+    ),
+    (
+        "DELETE",
+        "/api/token/([a-fA-F0-9]+)",
+        true,
+        Lane::Inline,
+        revoke_api_token,
+    ),
+    ("POST", "/api/password", true, Lane::Inline, save_password),
+    ("GET", "/api/configLocale", true, Lane::Inline, get_locale),
+    ("POST", "/api/pin", true, Lane::Inline, submit_pin),
+    ("POST", "/api/restart", true, Lane::Inline, restart),
+    ("GET", "/api/clients/list", true, Lane::Inline, list_clients),
+    (
+        "POST",
+        "/api/clients/unpair",
+        true,
+        Lane::Inline,
+        unpair_client,
+    ),
+    (
+        "POST",
+        "/api/clients/unpair-all",
+        true,
+        Lane::Inline,
+        unpair_all_clients,
+    ),
+    (
+        "POST",
+        "/api/clients/disconnect",
+        true,
+        Lane::Inline,
+        disconnect_client,
+    ),
+    ("GET", "/api/logs", true, Lane::Inline, api::get_logs),
+    ("GET", "/api/browse", true, Lane::Inline, api::browse),
+    (
+        "POST",
+        "/api/apps/rtx_hdr/live",
+        WINDOWS || LINUX,
+        Lane::Inline,
+        api::update_rtx_hdr_live,
+    ),
+    ("GET", "/api/config", true, Lane::Inline, api::get_config),
+    ("POST", "/api/config", true, Lane::Inline, api::save_config),
+    (
+        "PATCH",
+        "/api/config",
+        true,
+        Lane::Inline,
+        api::patch_config,
+    ),
+    (
+        "GET",
+        "/api/metadata",
+        true,
+        Lane::Metadata,
+        api::get_metadata,
+    ),
+    (
+        "GET",
+        "/api/service/startup",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_service_startup, "", None),
+    ),
+    (
+        "POST",
+        "/api/service/startup",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().set_service_startup, JSON, None),
+    ),
+    (
+        "POST",
+        "/api/reset-display-device-persistence",
+        true,
+        Lane::Display,
+        |info, _| api::forward(info, Some(platform().reset_display_persistence), JSON, None),
+    ),
+    (
+        "POST",
+        "/api/display/terminate_virtual",
+        WINDOWS || LINUX,
+        Lane::Display,
+        |info, _| {
+            api::forward(
+                info,
+                platform().terminate_virtual_display,
+                JSON,
+                Some("no-store"),
+            )
+        },
+    ),
+    (
+        "POST",
+        "/api/display/export_golden",
+        WINDOWS,
+        Lane::Display,
+        |info, _| api::forward(info, platform().export_golden, JSON, None),
+    ),
+    (
+        "GET",
+        "/api/display/golden_status",
+        WINDOWS,
+        Lane::Display,
+        api::get_golden_status,
+    ),
+    (
+        "DELETE",
+        "/api/display/golden",
+        WINDOWS,
+        Lane::Inline,
+        api::delete_golden,
+    ),
+    (
+        "GET",
+        "/api/display-devices",
+        true,
+        Lane::Display,
+        |info, _| api::forward(info, Some(platform().list_display_devices), "", None),
+    ),
+    (
+        "GET",
+        "/api/framegen/edid-refresh",
+        WINDOWS,
+        Lane::Display,
+        |info, _| api::forward(info, platform().get_edid_refresh, "", None),
+    ),
+    (
+        "GET",
+        "/api/health/vigem",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_vigem_health, "", None),
+    ),
+    (
+        "GET",
+        "/api/health/vulkan-hdr-layer",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_vulkan_hdr_layer, "", None),
+    ),
+    (
+        "POST",
+        "/api/health/vulkan-hdr-layer/register",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().register_vulkan_hdr_layer, "", None),
+    ),
+    (
+        "GET",
+        "/api/health/crashdump",
+        WINDOWS,
+        Lane::Inline,
+        logs::get_crash_dump,
+    ),
+    (
+        "POST",
+        "/api/health/crashdump/dismiss",
+        WINDOWS,
+        Lane::Inline,
+        logs::dismiss_crash_dump,
+    ),
+    (
+        "GET",
+        "/api/clients/display-layout",
+        true,
+        Lane::Display,
+        |info, _| {
+            api::forward(
+                info,
+                Some(platform().get_display_layout),
+                "",
+                Some("no-store"),
+            )
+        },
+    ),
+    (
+        "PUT",
+        "/api/clients/display-layout",
+        true,
+        Lane::Display,
+        |info, _| {
+            api::forward(
+                info,
+                Some(platform().set_display_layout),
+                JSON,
+                Some("no-store"),
+            )
+        },
+    ),
+    (
+        "GET",
+        "/api/clients/hdr-profiles",
+        true,
+        Lane::Inline,
+        api::list_hdr_profiles,
+    ),
+    (
+        "POST",
+        "/api/clients/update",
+        true,
+        Lane::Inline,
+        api::update_client,
+    ),
+    ("POST", "/api/apps/close", true, Lane::Inline, |info, _| {
+        api::forward(info, Some(platform().close_app), JSON, None)
+    }),
+    (
+        "GET",
+        "/api/session/status",
+        true,
+        Lane::Inline,
+        |info, _| api::forward(info, Some(platform().get_session_status), "", None),
+    ),
+    ("GET", "/api/host/stats", true, Lane::Inline, |info, _| {
+        api::forward(info, Some(platform().get_host_stats), "", None)
+    }),
+    ("GET", "/api/host/info", true, Lane::Inline, |info, _| {
+        api::forward(info, Some(platform().get_host_info), "", None)
+    }),
+    (
+        "GET",
+        "/api/rtsp/sessions",
+        true,
+        Lane::Inline,
+        |info, _| api::forward(info, Some(platform().list_rtsp_sessions), "", None),
+    ),
+    (
+        "GET",
+        "/api/history/sessions",
+        true,
+        Lane::Inline,
+        history::list,
+    ),
+    (
+        "GET",
+        "/api/history/sessions/active",
+        true,
+        Lane::Inline,
+        |info, _| api::forward(info, Some(platform().list_active_sessions), "", None),
+    ),
+    (
+        "GET",
+        "/api/history/sessions/([A-Fa-f0-9-]+)",
+        true,
+        Lane::Inline,
+        history::get,
+    ),
+    (
+        "DELETE",
+        "/api/history/sessions/([A-Fa-f0-9-]+)",
+        true,
+        Lane::Inline,
+        history::delete,
+    ),
+    (
+        "POST",
+        "/api/covers/upload",
+        true,
+        Lane::Inline,
+        api::upload_cover,
+    ),
+    (
+        "GET",
+        "/api/covers/([0-9]+)",
+        true,
+        Lane::Inline,
+        api::get_cover,
+    ),
+    (
+        "GET",
+        "/api/vigembus/status",
+        true,
+        Lane::Inline,
+        api::get_vigembus,
+    ),
+    (
+        "POST",
+        "/api/vigembus/install",
+        true,
+        Lane::Inline,
+        api::install_vigembus,
+    ),
+    (
+        "GET",
+        "/api/frame-limiter/status",
+        WINDOWS || LINUX,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_frame_limiter, "", None),
+    ),
+    ("GET", "/api/steam/status", true, Lane::Inline, |info, _| {
+        api::forward(info, Some(platform().steam[0]), "", None)
+    }),
+    ("GET", "/api/steam/games", true, Lane::Inline, |info, _| {
+        api::forward(info, Some(platform().steam[1]), "", None)
+    }),
+    (
+        "POST",
+        "/api/steam/force_sync",
+        true,
+        Lane::Inline,
+        |info, _| api::forward(info, Some(platform().steam[2]), JSON, None),
+    ),
+    (
+        "POST",
+        "/api/steam/launch",
+        true,
+        Lane::Inline,
+        |info, _| api::forward(info, Some(platform().steam[3]), JSON, None),
+    ),
+    (
+        "GET",
+        "/api/lutris/status",
+        LINUX,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().lutris[0], "", None),
+    ),
+    (
+        "GET",
+        "/api/lutris/games",
+        LINUX,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().lutris[1], "", None),
+    ),
+    (
+        "POST",
+        "/api/lutris/force_sync",
+        LINUX,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().lutris[2], JSON, None),
+    ),
+    (
+        "POST",
+        "/api/lutris/launch",
+        LINUX,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().lutris[3], JSON, None),
+    ),
+    (
+        "GET",
+        "/api/rtss/status",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_rtss, "", None),
+    ),
+    (
+        "GET",
+        "/api/lossless_scaling/status",
+        WINDOWS,
+        Lane::Inline,
+        |info, _| api::forward(info, platform().get_lossless_scaling, "", None),
+    ),
+    ("GET", "/api/logs/export", true, Lane::Display, logs::export),
+    (
+        "GET",
+        "/api/logs/export_crash/manifest",
+        WINDOWS,
+        Lane::Display,
+        logs::get_crash_bundle_manifest,
+    ),
+    (
+        "GET",
+        "/api/logs/export_crash",
+        WINDOWS,
+        Lane::Display,
+        logs::export_crash_bundle,
+    ),
 ];
+
+pub const JSON: &str = "application/json";
 
 const APPS_ROUTES: [(&str, &str); 6] = [
     ("GET", "/api/apps"),
@@ -106,11 +501,10 @@ pub struct WebFile {
     data: RawStr,
 }
 
-#[repr(C)]
-pub struct RawRoute {
-    pattern: *const c_char,
-    method: *const c_char,
-}
+/// Takes the query parameters of a GET as a JSON object, else the body, and passes JSON. On
+/// failure it passes an error message and returns false.
+pub type Query =
+    unsafe extern "C" fn(input: RawStr, context: *mut c_void, write: WriteBytes) -> bool;
 
 #[repr(C)]
 pub struct Platform {
@@ -128,6 +522,60 @@ pub struct Platform {
     unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
     unpair_all_clients: unsafe extern "C" fn() -> bool,
     disconnect_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
+    pub config_file: RawStr,
+    pub appdata: RawStr,
+    /// Version, commit, prerelease, branch and release date
+    pub build: [RawStr; 5],
+    /// Applies the saved settings now if `hot` or nothing streams, else once the streams end.
+    /// Returns whether they were applied now.
+    pub apply_config: unsafe extern "C" fn(hot: bool) -> bool,
+    pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool)>,
+    /// Sets `enabled` or an `allow_*` grant of a paired client, returning whether it was saved
+    pub set_client_flag: unsafe extern "C" fn(uuid: RawStr, field: RawStr, value: bool) -> bool,
+    /// Takes {uuid, hdr_profile} or {uuid, device: {the update_device_info arguments}}
+    pub update_client: Query,
+    /// Takes {export}: {current, directory, recent}, flushed for an export
+    pub list_logs: Query,
+    /// {path, status}: the database the history reads, empty if none
+    pub get_history: Query,
+    /// Returns session_history::delete_result_e
+    pub delete_history_session: unsafe extern "C" fn(uuid: RawStr) -> c_int,
+    pub get_metadata: Query,
+    pub get_session_status: Query,
+    pub get_host_stats: Query,
+    pub get_host_info: Query,
+    pub list_rtsp_sessions: Query,
+    pub list_active_sessions: Query,
+    pub close_app: Query,
+    pub list_display_devices: Query,
+    pub reset_display_persistence: Query,
+    pub get_display_layout: Query,
+    pub set_display_layout: Query,
+    /// Status, games, force sync, launch
+    pub steam: [Query; 4],
+    pub lutris: [Option<Query>; 4],
+    /// Takes {uuid, overrides}
+    pub update_rtx_hdr_live: Option<Query>,
+    pub terminate_virtual_display: Option<Query>,
+    pub get_frame_limiter: Option<Query>,
+    /// {user_roaming, user_local}: the active user's app data, {appdata, local_appdata,
+    /// common_appdata}: this process's, {temp, system, windows}: its directories, and drives
+    pub get_folders: Option<Query>,
+    /// {maintenance_available, restore_task_state, streaming}
+    pub get_golden_display: Option<Query>,
+    pub export_golden: Option<Query>,
+    pub get_edid_refresh: Option<Query>,
+    pub get_vigem_health: Option<Query>,
+    pub get_vulkan_hdr_layer: Option<Query>,
+    pub register_vulkan_hdr_layer: Option<Query>,
+    pub get_vigembus: Option<Query>,
+    pub install_vigembus: Option<Query>,
+    pub get_service_startup: Option<Query>,
+    pub set_service_startup: Option<Query>,
+    pub get_rtss: Option<Query>,
+    pub get_lossless_scaling: Option<Query>,
+    /// Converts an image file to a 96 DPI PNG
+    pub convert_to_png: Option<unsafe extern "C" fn(source: RawStr, destination: RawStr) -> bool>,
 }
 
 unsafe impl Send for Platform {}
@@ -137,11 +585,11 @@ static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static COMPILED_ROUTES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ROUTES
         .iter()
-        .map(|(_, pattern, _)| Regex::new(&format!("^{pattern}$")).unwrap())
+        .map(|(_, pattern, ..)| Regex::new(&format!("^{pattern}$")).unwrap())
         .collect()
 });
-/// The C++ handlers' routes: method, pattern without anchors, regex
-static CPP_ROUTES: OnceLock<Vec<(String, String, Regex)>> = OnceLock::new();
+static DISPLAY_LANE: Mutex<()> = Mutex::new(());
+static METADATA_LANE: Mutex<()> = Mutex::new(());
 static CSRF_TOKENS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(Mutex::default);
 static RELAY_TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
@@ -150,7 +598,7 @@ pub fn init(platform: Platform) {
     let _ = PLATFORM.set(platform);
 }
 
-fn platform() -> &'static Platform {
+pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_webui_init wasn't called")
 }
 
@@ -222,6 +670,10 @@ pub fn dump(tree: &Value) -> Vec<u8> {
 }
 
 pub fn send_json(tree: &Value, cache_control: Option<&str>, origin: &str) -> Reply {
+    send_json_bytes(dump(tree), cache_control, origin)
+}
+
+pub fn send_json_bytes(body: Vec<u8>, cache_control: Option<&str>, origin: &str) -> Reply {
     let mut headers = vec![("Content-Type", "application/json; charset=utf-8".into())];
     if let Some(cache_control) = cache_control {
         headers.push(("Cache-Control", cache_control.into()));
@@ -230,11 +682,11 @@ pub fn send_json(tree: &Value, cache_control: Option<&str>, origin: &str) -> Rep
     Reply {
         status: 200,
         headers,
-        body: dump(tree),
+        body,
     }
 }
 
-fn reply_json(tree: Value) -> Option<Reply> {
+pub fn reply_json(tree: Value) -> Option<Reply> {
     Some(send_json(&tree, None, &get_origin()))
 }
 
@@ -253,7 +705,7 @@ pub fn reply_error(status: u16, message: &str) -> Reply {
     }
 }
 
-fn reply_not_found() -> Reply {
+pub fn reply_not_found_with(message: &str) -> Reply {
     Reply {
         status: 404,
         headers: vec![
@@ -262,8 +714,12 @@ fn reply_not_found() -> Reply {
             ("X-Frame-Options", "DENY".into()),
             ("Content-Security-Policy", "frame-ancestors 'none';".into()),
         ],
-        body: dump(&json!({ "status_code": 404, "error": "Not Found" })),
+        body: dump(&json!({ "status_code": 404, "error": message })),
     }
+}
+
+fn reply_not_found() -> Reply {
+    reply_not_found_with("Not Found")
 }
 
 fn reply_auth_error(status: u16, message: &str) -> Reply {
@@ -437,7 +893,7 @@ fn get_request_authorization(info: &RawRequest) -> String {
     )
 }
 
-fn authenticate(info: &RawRequest) -> Result<(), Reply> {
+pub fn authenticate(info: &RawRequest) -> Result<(), Reply> {
     check(
         &info.get_remote_address(),
         &get_request_authorization(info),
@@ -446,7 +902,7 @@ fn authenticate(info: &RawRequest) -> Result<(), Reply> {
     )
 }
 
-fn check_content_type(info: &RawRequest, expected: &str) -> Result<(), Reply> {
+pub fn check_content_type(info: &RawRequest, expected: &str) -> Result<(), Reply> {
     let Some(content_type) = info.get_header("Content-Type") else {
         return Err(reply_error(400, "Content type not provided"));
     };
@@ -509,7 +965,7 @@ pub fn authorize(info: &RawRequest, csrf: bool, content_type: &str) -> Result<()
     authenticate(info)
 }
 
-fn parse_body(info: &RawRequest) -> Result<Value, Reply> {
+pub fn parse_body(info: &RawRequest) -> Result<Value, Reply> {
     serde_json::from_slice(info.body()).map_err(|e| reply_error(400, &e.to_string()))
 }
 
@@ -588,34 +1044,45 @@ pub fn route(info: &RawRequest, request: *mut HttpRequest) -> bool {
     let (method, path) = (info.method(), info.path());
     debug!("HTTP {method} {path}");
     let found = ROUTES.iter().zip(COMPILED_ROUTES.iter()).find_map(
-        |((route_method, _, handler), regex)| {
-            let captures = regex.captures(path).filter(|_| *route_method == method)?;
-            Some((*handler, captures.get(1).map_or("", |c| c.as_str())))
+        |((route_method, _, available, lane, handler), regex)| {
+            let captures = regex
+                .captures(path)
+                .filter(|_| *available && *route_method == method)?;
+            Some((*lane, *handler, captures.get(1).map_or("", |c| c.as_str())))
         },
     );
-    let reply = if let Some((handler, capture)) = found {
-        match is_mutating(method).then(|| check_csrf(info)) {
-            Some(Err(reply)) => Some(reply),
-            _ => handler(info, capture),
-        }
-    } else if CPP_ROUTES
-        .get()
-        .into_iter()
-        .flatten()
-        .any(|(route_method, _, regex)| route_method == method && regex.is_match(path))
-    {
-        match is_mutating(method).then(|| check_csrf(info)) {
-            Some(Err(reply)) => Some(reply),
-            _ => return false,
-        }
-    } else if method == "GET" {
-        Some(serve_web_ui(path))
-    } else if is_mutating(method) {
-        Some(reply_error(400, "Bad Request"))
-    } else {
-        return false;
-    };
     let mut request = unsafe { Box::from_raw(request) };
+    let reply = match found {
+        Some((lane, handler, capture)) => match is_mutating(method).then(|| check_csrf(info)) {
+            Some(Err(reply)) => Some(reply),
+            _ if lane == Lane::Inline => handler(info, capture),
+            _ => match authenticate(info) {
+                Err(reply) => Some(reply),
+                Ok(()) => {
+                    let lane = if lane == Lane::Display {
+                        &DISPLAY_LANE
+                    } else {
+                        &METADATA_LANE
+                    };
+                    let info = info.copy();
+                    let capture = capture.to_owned();
+                    thread::spawn(move || {
+                        let reply = {
+                            let _lane = lane.lock().unwrap_or_else(PoisonError::into_inner);
+                            handler(&info, &capture)
+                        };
+                        if let Some(reply) = reply {
+                            reply.send(&mut request);
+                        }
+                    });
+                    return true;
+                }
+            },
+        },
+        None if method == "GET" => Some(serve_web_ui(path)),
+        None if is_mutating(method) => Some(reply_error(400, "Bad Request")),
+        None => None,
+    };
     if let Some(reply) = reply {
         reply.send(&mut request);
     }
@@ -623,6 +1090,7 @@ pub fn route(info: &RawRequest, request: *mut HttpRequest) -> bool {
 }
 
 pub struct Service {
+    _server: http::Server,
     stop: Option<mpsc::Sender<()>>,
     cleanup: Option<JoinHandle<()>>,
 }
@@ -636,22 +1104,31 @@ impl Drop for Service {
     }
 }
 
-/// Loads the tokens and expires sessions hourly. routes are the C++ handlers'.
-pub fn start(routes: &[RawRoute]) -> Service {
-    let _ = CPP_ROUTES.set(
-        routes
-            .iter()
-            .filter_map(|route| {
-                let pattern = to_str(route.pattern);
-                let regex = Regex::new(&pattern)
-                    .inspect_err(|e| warn!("Invalid route {pattern}: {e}"))
-                    .ok()?;
-                let path = pattern.trim_start_matches('^').trim_end_matches('$');
-                Some((to_str(route.method).into_owned(), path.into(), regex))
-            })
-            .collect(),
-    );
+/// Loads the tokens, expires sessions hourly and serves the web UI
+pub fn start(address: &str, port: u16, tls: TlsAcceptor) -> std::io::Result<Service> {
     auth::load_tokens();
+    unsafe extern "C" fn drop_request(
+        _: *mut c_void,
+        request: *mut HttpRequest,
+        _: *const RawRequest,
+    ) {
+        drop(unsafe { Box::from_raw(request) });
+    }
+    unsafe extern "C" fn ignore_close(_: *mut c_void, _: u64) {}
+    unsafe extern "C" fn route_request(info: *const RawRequest, request: *mut HttpRequest) -> bool {
+        route(unsafe { &*info }, request)
+    }
+    // Configuration payloads may carry base64 artwork
+    let server = http::serve(
+        address,
+        port,
+        Some(tls),
+        16 << 20,
+        std::ptr::null_mut(),
+        Some(route_request),
+        drop_request,
+        ignore_close,
+    )?;
     let (stop, stopped) = mpsc::channel::<()>();
     let cleanup = thread::Builder::new()
         .name("webui-cleanup".into())
@@ -663,10 +1140,11 @@ pub fn start(routes: &[RawRoute]) -> Service {
             }
         })
         .ok();
-    Service {
+    Ok(Service {
+        _server: server,
         stop: Some(stop),
         cleanup,
-    }
+    })
 }
 
 /// A session for a paired client relaying to the web UI, None without credentials
@@ -920,12 +1398,11 @@ fn list_token_routes(info: &RawRequest, _: &str) -> Option<Reply> {
         return Some(reply);
     }
     let mut catalog: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let cpp_routes = CPP_ROUTES.get().into_iter().flatten();
     for (method, path) in ROUTES
         .iter()
-        .map(|(method, path, _)| (*method, *path))
+        .filter(|(_, _, available, ..)| *available)
+        .map(|(method, path, ..)| (*method, *path))
         .chain(APPS_ROUTES)
-        .chain(cpp_routes.map(|(method, path, _)| (method.as_str(), path.as_str())))
         .filter(|(_, path)| path.starts_with("/api/") && !path.starts_with("/api/auth/"))
     {
         catalog.entry(path).or_default().insert(method);

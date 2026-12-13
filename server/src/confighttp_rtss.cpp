@@ -29,11 +29,6 @@
 
 namespace confighttp {
 
-  // Forward declarations for helpers defined in confighttp.cpp
-  bool authenticate(resp_https_t response, req_https_t request);
-  void print_req(const req_https_t &request);
-  void send_response(resp_https_t response, const nlohmann::json &output_tree);
-
   using lossless_paths::default_steam_lossless_path;
   using lossless_paths::discover_lossless_candidates;
   using lossless_paths::resolve_lossless_candidate;
@@ -84,12 +79,7 @@ namespace confighttp {
     }
   }  // namespace
 
-  void getRtssStatus(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-
+  nlohmann::json get_rtss(const std::string &) {
     nlohmann::json out;
     auto rtss = platf::rtss_get_status();
     auto fl = platf::frame_limiter_get_status();
@@ -222,24 +212,15 @@ namespace confighttp {
     }
     out["message"] = message;
 
-    send_response(response, out);
+    return out;
   }
 
-  void getFrameLimiterStatus(resp_https_t response, req_https_t request) {
-    getRtssStatus(std::move(response), std::move(request));
+  nlohmann::json get_frame_limiter(const std::string &input) {
+    return get_rtss(input);
   }
 
-  void getLosslessScalingStatus(resp_https_t response, req_https_t request) try {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
-
-    auto query = request->parse_query_string();
-    std::string override_path;
-    if (auto it = query.find("path"); it != query.end()) {
-      override_path = it->second;
-    }
+  nlohmann::json get_lossless_scaling(const std::string &input) try {
+    const std::string override_path = nlohmann::json::parse(input).value("path", "");
 
     auto to_path = [](const std::string &utf8) -> std::optional<std::filesystem::path> {
       if (utf8.empty()) {
@@ -335,13 +316,13 @@ namespace confighttp {
       out["status"] = "path-not-found";
     }
 
-    send_response(response, out);
+    return out;
   } catch (const std::exception &e) {
     BOOST_LOG(warning) << "Lossless Scaling status check failed: " << e.what();
-    send_response(response, make_lossless_status_unavailable_response());
+    return make_lossless_status_unavailable_response();
   } catch (...) {
     BOOST_LOG(warning) << "Lossless Scaling status check failed with an unknown exception";
-    send_response(response, make_lossless_status_unavailable_response());
+    return make_lossless_status_unavailable_response();
   }
 
 }  // namespace confighttp
@@ -359,15 +340,7 @@ namespace confighttp {
 
 namespace confighttp {
 
-  bool authenticate(resp_https_t response, req_https_t request);
-  void print_req(const req_https_t &request);
-  void send_response(resp_https_t response, const nlohmann::json &output_tree);
-
-  void getFrameLimiterStatus(resp_https_t response, req_https_t request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-    print_req(request);
+  nlohmann::json get_frame_limiter(const std::string &) {
 
     const auto path = boost::process::v1::search_path("mangohud");
     const bool available = !path.empty();
@@ -376,7 +349,7 @@ namespace confighttp {
     const bool proton_overlay_selected =
       platf::mangohud::proton_overlay_provider_selected(config::frame_limiter.provider);
     const bool active = config::frame_limiter.enable && ((selected && available) || proton_selected);
-    send_response(response, {
+    return {
       {"enabled", config::frame_limiter.enable},
       {"configured_provider", config::frame_limiter.provider.empty() ? "auto" : config::frame_limiter.provider},
       {"active_provider", active ?
@@ -397,7 +370,7 @@ namespace confighttp {
                     "The Proton DXVK/VKD3D frame limiter is selected for managed Steam games and supported external Proton D3D9-12 launches during a stream." : available ?
                     "MangoHUD is installed and ready for launched games." :
                     "MangoHUD was not found in PATH; install it to enable Linux frame limiting."}
-    });
+    };
   }
 
 }  // namespace confighttp

@@ -138,7 +138,7 @@ namespace http_server {
     std::map<std::string, handler_t> default_resource;
     std::function<bool(const std::shared_ptr<response_t> &, const std::shared_ptr<request_t> &)> admit;
 
-    bool start(const std::string &address, std::uint16_t port, std::size_t max_body, const char *cert_pem = nullptr, const char *key_pem = nullptr, bool client_certificates = false, rust_http_route_t route = nullptr);
+    bool start(const std::string &address, std::uint16_t port, std::size_t max_body, const char *cert_pem = nullptr, const char *key_pem = nullptr, bool client_certificates = false);
     void stop();
 
   private:

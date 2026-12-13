@@ -5,16 +5,9 @@
 #pragma once
 
 // standard includes
-#include <chrono>
-#include <filesystem>
-#include <functional>
-#include <map>
-#include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 
 // third-party includes
 #include <nlohmann/json.hpp>
@@ -23,14 +16,13 @@
 #include "config_http_policy.h"
 #include "http_server.h"
 
-
 namespace confighttp {
 
   constexpr auto PORT_HTTPS = policy::https_port_offset;
-  using resp_https_t = std::shared_ptr<http_server::response_t>;
-  using req_https_t = std::shared_ptr<http_server::request_t>;
 
   std::string get_web_ui_url(std::string_view path = {});
+  // Before the apps are loaded
+  void init();
   void start();
 
   struct relayed_response_t {
@@ -47,23 +39,29 @@ namespace confighttp {
    */
   relayed_response_t relay_admin_request(const std::string &method, const std::string &path_and_query, const http_server::headers_t &headers, const std::string &body, const std::string &client_uuid, const std::string &client_name);
 
-  // Answers the request if it's refused
-  bool authenticate(resp_https_t response, req_https_t request);
-
-  void browseDirectory(resp_https_t response, req_https_t request);
-  bool is_browsable_executable(const std::filesystem::directory_entry &entry, const std::filesystem::file_status &status);
-  nlohmann::json build_browse_entries(const std::filesystem::path &dir_path, const std::string &type_str);
-#ifdef _WIN32
-  nlohmann::json get_windows_drives();
-#endif
-
   // Writes the apps file and refreshes the client-visible app cache/list
   // Sorts entries by name for a stable UI.
   // Callers that perform a read-modify-write transaction should hold this
   // recursive mutex from the initial read through refresh.
   std::recursive_mutex &apps_file_mutex();
   void refresh_client_apps_cache(const nlohmann::json &file_tree);
-  // Before the apps are loaded
-  void init();
+
+  // Web UI queries take the query parameters of a GET as a JSON object, else the request body,
+  // and throw the message of a bad request.
+  nlohmann::json get_steam_status(const std::string &input);
+  nlohmann::json get_steam_games(const std::string &input);
+  nlohmann::json sync_steam(const std::string &input);
+  nlohmann::json launch_steam(const std::string &input);
+  nlohmann::json get_lutris_status(const std::string &input);
+  nlohmann::json get_lutris_games(const std::string &input);
+  nlohmann::json sync_lutris(const std::string &input);
+  nlohmann::json launch_lutris(const std::string &input);
+#if defined(_WIN32) || defined(__linux__)
+  nlohmann::json get_frame_limiter(const std::string &input);
+#endif
+#ifdef _WIN32
+  nlohmann::json get_rtss(const std::string &input);
+  nlohmann::json get_lossless_scaling(const std::string &input);
+#endif
 
 }  // namespace confighttp

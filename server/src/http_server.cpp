@@ -122,12 +122,12 @@ namespace http_server {
     body.clear();
   }
 
-  bool server_t::start(const std::string &address, std::uint16_t port, std::size_t max_body, const char *cert_pem, const char *key_pem, bool client_certificates, rust_http_route_t route) {
+  bool server_t::start(const std::string &address, std::uint16_t port, std::size_t max_body, const char *cert_pem, const char *key_pem, bool client_certificates) {
     routes.clear();
     for (const auto &[pattern, methods] : resource) {
       routes.emplace_back(std::regex(pattern), &methods);
     }
-    service.reset(rust_http_serve(address.c_str(), port, cert_pem, key_pem, client_certificates, max_body, this, route, handle, close));
+    service.reset(rust_http_serve(address.c_str(), port, cert_pem, key_pem, client_certificates, max_body, this, handle, close));
     return service != nullptr;
   }
 

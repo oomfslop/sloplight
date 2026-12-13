@@ -70,8 +70,6 @@ namespace session_history::writer {
 
     constexpr int MAX_HISTORY_SESSIONS = 50;
     constexpr std::size_t MAX_PENDING_WRITE_COMMANDS = 4096;
-    constexpr int DEFAULT_DETAIL_SAMPLE_LIMIT = 1800;
-    constexpr int DEFAULT_DETAIL_EVENT_LIMIT = 500;
     constexpr int MAX_SAMPLES_PER_SESSION = 7200;
     constexpr int MAX_EVENTS_PER_SESSION = 2000;
     constexpr int SESSION_HISTORY_SCHEMA_VERSION = 7;
@@ -115,25 +113,6 @@ namespace session_history::writer {
     queue_limits_t current_queue_limits() {
       std::lock_guard lk {g_limits_mutex};
       return g_queue_limits;
-    }
-
-    storage::db_ptr open_request_read_db() {
-      std::filesystem::path db_path;
-      {
-        std::lock_guard lk {g_db_mutex};
-        db_path = g_history_db_path;
-      }
-      if (db_path.empty()) {
-        return {};
-      }
-
-      storage::db_ptr read_db;
-      if (!storage::open_read_db(db_path.string(), read_db)) {
-        return {};
-      }
-      sqlite3_busy_timeout(read_db.get(), 3000);
-      storage::exec(read_db.get(), "PRAGMA foreign_keys = ON");
-      return read_db;
     }
 
     storage::prune_options_t current_prune_options() {
@@ -611,36 +590,9 @@ namespace session_history::writer {
     return enqueue(std::move(cmd));
   }
 
-  std::vector<session_summary_t> list_sessions(int limit, int offset) {
-    if (auto read_db = open_request_read_db()) {
-      return storage::read_session_summaries(read_db.get(), limit, offset);
-    }
-
+  std::string db_path() {
     std::lock_guard lk {g_db_mutex};
-    auto *db = g_write_db.get();
-    if (!db) return {};
-    return storage::read_session_summaries(db, limit, offset);
-  }
-
-  std::optional<session_detail_t> get_session_detail(const std::string &uuid, bool include_all) {
-    if (auto read_db = open_request_read_db()) {
-      return storage::read_session_detail(
-        read_db.get(),
-        uuid,
-        include_all,
-        DEFAULT_DETAIL_SAMPLE_LIMIT,
-        DEFAULT_DETAIL_EVENT_LIMIT);
-    }
-
-    std::lock_guard lk {g_db_mutex};
-    auto *db = g_write_db.get();
-    if (!db) return std::nullopt;
-    return storage::read_session_detail(
-      db,
-      uuid,
-      include_all,
-      DEFAULT_DETAIL_SAMPLE_LIMIT,
-      DEFAULT_DETAIL_EVENT_LIMIT);
+    return g_history_db_path.string();
   }
 
   delete_result_e delete_session(const std::string &uuid) {

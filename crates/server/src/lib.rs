@@ -10,6 +10,7 @@ use std::{panic, ptr, slice};
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
+mod api;
 mod apps;
 mod apps_api;
 mod audio;
@@ -20,8 +21,10 @@ mod config;
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
 mod discovery;
+mod history;
 mod http;
 mod input;
+mod logs;
 mod pairing;
 mod port_mapping;
 mod process;
@@ -235,7 +238,6 @@ unsafe extern "C" fn rust_http_serve(
     client_certificates: bool,
     max_body: usize,
     context: *mut c_void,
-    route: Option<http::Route>,
     handle: http::HandleRequest,
     closed: http::CloseConnection,
 ) -> *mut Service {
@@ -256,7 +258,7 @@ unsafe extern "C" fn rust_http_serve(
         tls,
         max_body,
         context,
-        route,
+        None,
         handle,
         closed,
     ) {
@@ -906,46 +908,17 @@ unsafe extern "C" fn rust_webui_init(platform: *const webui::Platform) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_webui_start(
-    routes: *const webui::RawRoute,
-    count: usize,
-) -> *mut Service {
-    let routes = if count == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(routes, count) }
-    };
-    into_handle(webui::start(routes))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_webui_route(
-    info: *const http::RawRequest,
-    request: *mut http::HttpRequest,
-) -> bool {
-    webui::route(unsafe { &*info }, request)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_webui_authenticate(
-    request: *mut http::HttpRequest,
     address: *const c_char,
-    authorization: *const c_char,
-    cookies: *const c_char,
-    path: *const c_char,
-    method: *const c_char,
-) -> bool {
-    let get = |value: *const c_char| (!value.is_null()).then(|| to_str(value).into_owned());
-    let authorization = webui::get_authorization(get(authorization), get(cookies).as_deref());
-    match webui::check(
-        &to_str(address),
-        &authorization,
-        &to_str(path),
-        &to_str(method),
-    ) {
-        Ok(()) => true,
-        Err(reply) => {
-            reply.send(unsafe { &mut *request });
-            false
+    port: u16,
+    cert_pem: *const c_char,
+    key_pem: *const c_char,
+) -> *mut Service {
+    let tls = http::create_tls_acceptor(&to_str(cert_pem), &to_str(key_pem), false);
+    match tls.and_then(|tls| Ok(webui::start(&to_str(address), port, tls)?)) {
+        Ok(service) => into_handle(service),
+        Err(e) => {
+            error!("Couldn't serve the web UI on port {port}: {e}");
+            ptr::null_mut()
         }
     }
 }

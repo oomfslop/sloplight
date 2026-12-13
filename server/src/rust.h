@@ -63,11 +63,9 @@ extern "C" {
   struct rust_http_request_t;
   using rust_http_done_t = void (*)(void *context, bool ok);
   // Answers the request and returns true if it's one of its routes, taking the request
-  using rust_http_route_t = bool (*)(const rust_http_request_info_t *info, rust_http_request_t *request);
   // Returns null if the server can't start. Without a certificate it serves plain HTTP.
-  // Requests the route, if any, doesn't take go to handle, which owns them until rust_http_free;
-  // info is valid during the call only.
-  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, rust_http_route_t route, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info), void (*closed)(void *context, std::uint64_t connection));
+  // Requests go to handle, which owns them until rust_http_free; info is valid during the call only.
+  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info), void (*closed)(void *context, std::uint64_t connection));
   // The status, headers and close are used by the first call only. sent gets whether the data reached the connection.
   void rust_http_write(rust_http_request_t *request, std::uint16_t status, const rust_http_header_t *headers, std::size_t header_count, bool close, const char *data, std::size_t length, bool last, void *context, rust_http_done_t sent);
   bool rust_http_connected(const rust_http_request_t *request);
@@ -209,10 +207,9 @@ extern "C" {
     rust_str_t data;
   };
 
-  struct rust_webui_route_t {
-    const char *pattern;
-    const char *method;
-  };
+  // Takes the query parameters of a GET as a JSON object, else the body, and passes JSON. On
+  // failure it passes an error message and returns false.
+  using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
 
   struct rust_webui_platform_t {
     const rust_web_file_t *files;  ///< the built web UI, sorted by path
@@ -226,15 +223,58 @@ extern "C" {
     bool (*unpair_client)(rust_str_t uuid);
     bool (*unpair_all_clients)();
     bool (*disconnect_client)(rust_str_t uuid);
+    rust_str_t config_file;
+    rust_str_t appdata;
+    rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
+    // Applies the saved settings now if hot or nothing streams, else once the streams end.
+    // Returns whether they were applied now.
+    bool (*apply_config)(bool hot);
+    void (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
+    // Sets enabled or an allow_* grant of a paired client, returning whether it was saved
+    bool (*set_client_flag)(rust_str_t uuid, rust_str_t field, bool value);
+    rust_webui_query_t update_client;  ///< {uuid, hdr_profile} or {uuid, device: the update_device_info arguments}
+    rust_webui_query_t list_logs;  ///< {export}: {current, directory, recent}, flushed for an export
+    rust_webui_query_t get_history;  ///< {path, status}: the database the history reads, empty if none
+    int (*delete_history_session)(rust_str_t uuid);  ///< session_history::delete_result_e
+    rust_webui_query_t get_metadata;
+    rust_webui_query_t get_session_status;
+    rust_webui_query_t get_host_stats;
+    rust_webui_query_t get_host_info;
+    rust_webui_query_t list_rtsp_sessions;
+    rust_webui_query_t list_active_sessions;
+    rust_webui_query_t close_app;
+    rust_webui_query_t list_display_devices;
+    rust_webui_query_t reset_display_persistence;
+    rust_webui_query_t get_display_layout;
+    rust_webui_query_t set_display_layout;
+    rust_webui_query_t steam[4];  ///< status, games, force sync, launch
+    // The rest are null where the platform lacks them
+    rust_webui_query_t lutris[4];
+    rust_webui_query_t update_rtx_hdr_live;  ///< {uuid, overrides}
+    rust_webui_query_t terminate_virtual_display;
+    rust_webui_query_t get_frame_limiter;
+    // {user_roaming, user_local}: the active user's app data, {appdata, local_appdata, common_appdata}:
+    // this process's, {temp, system, windows}: its directories, and drives
+    rust_webui_query_t get_folders;
+    rust_webui_query_t get_golden_display;  ///< {maintenance_available, restore_task_state, streaming}
+    rust_webui_query_t export_golden;
+    rust_webui_query_t get_edid_refresh;
+    rust_webui_query_t get_vigem_health;
+    rust_webui_query_t get_vulkan_hdr_layer;
+    rust_webui_query_t register_vulkan_hdr_layer;
+    rust_webui_query_t get_vigembus;
+    rust_webui_query_t install_vigembus;
+    rust_webui_query_t get_service_startup;
+    rust_webui_query_t set_service_startup;
+    rust_webui_query_t get_rtss;
+    rust_webui_query_t get_lossless_scaling;
+    // Converts an image file to a 96 DPI PNG
+    bool (*convert_to_png)(rust_str_t source, rust_str_t destination);
   };
 
   void rust_webui_init(const rust_webui_platform_t *platform);
-  // Loads the web UI tokens until stopped. routes are the C++ handlers', which get their
-  // requests after the CSRF check.
-  void *rust_webui_start(const rust_webui_route_t *routes, std::size_t count);
-  bool rust_webui_route(const rust_http_request_info_t *info, rust_http_request_t *request);
-  // Answers the request if it's refused. authorization and cookies are the headers, null if absent.
-  bool rust_webui_authenticate(rust_http_request_t *request, const char *address, const char *authorization, const char *cookies, const char *path, const char *method);
+  // Loads the web UI tokens and serves the web UI until stopped, null if it can't
+  void *rust_webui_start(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem);
   // Callers hold statefile::state_mutex() around rust_webui_load_credentials and _save_credentials.
   // False if the credentials file can't be used.
   bool rust_webui_load_credentials();

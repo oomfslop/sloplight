@@ -14,7 +14,7 @@ use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text}
 #[repr(C)]
 pub struct Platform {
     /// Writes the path a configured image is served from, false for the default image
-    validate_image:
+    pub validate_image:
         unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
     /// Writes the SHA-256 of an image file in hex
     hash_image: unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
