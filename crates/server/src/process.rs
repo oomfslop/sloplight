@@ -8,10 +8,13 @@ use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::WriteBytes;
 use crate::apps::{PrepCmd, get_string, write_string};
 use crate::http::RawStr;
+#[cfg(windows)]
+use crate::lossless;
 
 /// Called with the stream lifecycle lock held. A child is a bp::child the platform made.
 #[repr(C)]
@@ -58,8 +61,6 @@ pub struct Platform {
     path_is_within: unsafe extern "C" fn(path: RawStr, directory: RawStr) -> bool,
     shows_windows: unsafe extern "C" fn(directory: RawStr) -> bool,
     start_focus: unsafe extern "C" fn(kind: RawStr, id: RawStr, dirs: *const RawStr, count: usize),
-    capture_lossless_baseline: unsafe extern "C" fn(),
-    start_lossless: unsafe extern "C" fn(install_dir: RawStr, pid: u32),
     shutdown_requested: unsafe extern "C" fn() -> bool,
 }
 
@@ -113,7 +114,8 @@ pub struct App {
     steam_install_dir: String,
     lutris_id: String,
     lutris_directory: String,
-    lossless: bool,
+    /// Lossless Scaling's options, null without it
+    lossless: Value,
 }
 
 struct Child(*mut c_void);
@@ -293,10 +295,10 @@ impl Session {
             self.prepared += 1;
         }
 
-        let mut lossless_pending = self.app.lossless;
+        let mut lossless_pending = !self.app.lossless.is_null();
         let mut lossless_dir = String::new();
         if lossless_pending {
-            unsafe { (platform().capture_lossless_baseline)() };
+            lossless::capture_baseline();
         }
 
         for cmd in &self.app.detached {
@@ -313,7 +315,7 @@ impl Session {
             let pid = child.get_pid();
             child.detach();
             if lossless_pending {
-                unsafe { (platform().start_lossless)(lossless_dir.as_str().into(), pid) };
+                lossless::start(&self.app.lossless, &lossless_dir, pid);
                 lossless_pending = false;
             }
         }
@@ -421,7 +423,7 @@ impl Session {
                 lossless_dir.clone_from(&self.app.working_dir);
             }
             let pid = self.main.as_ref().map_or(0, Child::get_pid);
-            unsafe { (platform().start_lossless)(lossless_dir.as_str().into(), pid) };
+            lossless::start(&self.app.lossless, &lossless_dir, pid);
         }
 
         let app = &self.app;
@@ -701,4 +703,11 @@ pub fn get_state() -> State {
         tracked: TRACKED.load(Relaxed),
         pid: PID.load(Relaxed),
     }
+}
+
+#[cfg(not(windows))]
+mod lossless {
+    pub fn capture_baseline() {}
+
+    pub fn start(_: &serde_json::Value, _: &str, _: u32) {}
 }

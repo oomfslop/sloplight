@@ -48,8 +48,8 @@
   #include "src/display_helper_integration.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/rtss_integration.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
+  #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
   #include "src/platform/windows/virtual_display_cleanup.h"
 #elif defined(__linux__)
@@ -428,7 +428,40 @@ int main(int argc, char *argv[]) {
 
 #ifdef _WIN32
   platf::frame_limiter_nvcp::restore_pending_overrides();
-  platf::rtss_restore_pending_overrides();
+  rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
+    std::error_code ec;
+    STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, nullptr, ec);
+    if (ec) {
+      BOOST_LOG(warning) << "Failed to allocate startup info for RTSS launch"sv;
+      return nullptr;
+    }
+    startup_info.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+    startup_info.StartupInfo.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION process_info {};
+    const bool launched = platf::launch_process_with_impersonation(
+      true,
+      {cmd.data, cmd.length},
+      utf_utils::from_utf8({working_dir.data, working_dir.length}),
+      EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
+      startup_info,
+      process_info,
+      ec
+    );
+    if (startup_info.lpAttributeList) {
+      platf::free_proc_thread_attr_list(startup_info.lpAttributeList);
+    }
+    if (!launched) {
+      if (ec) {
+        BOOST_LOG(warning) << "Failed to launch RTSS via impersonation: "sv << ec.message();
+      } else {
+        BOOST_LOG(warning) << "Failed to launch RTSS via impersonation"sv;
+      }
+      return nullptr;
+    }
+    CloseHandle(process_info.hThread);
+    return process_info.hProcess;
+  });
+  rust_rtss_audit_pending_recovery();
 #endif
 
   if (!config::sunshine.cmd.name.empty()) {

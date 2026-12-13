@@ -1,0 +1,97 @@
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use std::path::PathBuf;
+
+use log::{debug, warn};
+use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, HANDLE};
+use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION_TYPE, TokenElevationType};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+
+pub fn own(handle: HANDLE) -> OwnedHandle {
+    unsafe { OwnedHandle::from_raw_handle(handle.0) }
+}
+
+pub fn borrow(handle: &OwnedHandle) -> HANDLE {
+    HANDLE(std::os::windows::io::AsRawHandle::as_raw_handle(handle))
+}
+
+/// Like GetEnvironmentVariableW: none for an unset or empty variable
+pub fn get_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The non-elevated token of the active console session's user
+pub fn get_user_token(log: bool) -> Option<OwnedHandle> {
+    let session = unsafe { WTSGetActiveConsoleSessionId() };
+    if session == 0xFFFF_FFFF {
+        if log {
+            warn!(
+                "There isn't an active user session, therefore it is not possible to execute commands under the users profile."
+            );
+        }
+        return None;
+    }
+    let mut token = HANDLE::default();
+    if unsafe { WTSQueryUserToken(session, &mut token) }.is_err() {
+        if log {
+            debug!(
+                "QueryUserToken failed, this would prevent commands from launching under the users profile."
+            );
+        }
+        return None;
+    }
+    let token = own(token);
+    let mut elevation = TOKEN_ELEVATION_TYPE::default();
+    let mut size = 0;
+    if let Err(e) = unsafe {
+        GetTokenInformation(
+            borrow(&token),
+            TokenElevationType,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+            &mut size,
+        )
+    } {
+        if log {
+            debug!(
+                "Retrieving token information failed: {}",
+                e.code().0 & 0xFFFF
+            );
+        }
+        return None;
+    }
+    Some(token)
+}
+
+/// The IDs of the processes with one of the executable names, in snapshot order, and whether
+/// the snapshot was read to its end
+pub fn find_process_ids(names: &[&str]) -> (Vec<u32>, bool) {
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return (Vec::new(), false);
+    };
+    let snapshot = own(snapshot);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    let mut next = unsafe { Process32FirstW(borrow(&snapshot), &mut entry) };
+    while next.is_ok() {
+        let length = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
+        let name = OsString::from_wide(&entry.szExeFile[..length]);
+        if names
+            .iter()
+            .any(|expected| name.to_string_lossy().eq_ignore_ascii_case(expected))
+        {
+            ids.push(entry.th32ProcessID);
+        }
+        next = unsafe { Process32NextW(borrow(&snapshot), &mut entry) };
+    }
+    (ids, unsafe { GetLastError() } == ERROR_NO_MORE_FILES)
+}

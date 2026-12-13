@@ -41,6 +41,7 @@
 
 #ifdef _WIN32
   #include "platform/windows/display_helper_v2/win_scheduled_task_manager.h"
+  #include "platform/windows/frame_limiter.h"
   #include "platform/windows/image_convert.h"
   #include "platform/windows/ipc/misc_utils.h"
   #include "platform/windows/misc.h"
@@ -745,6 +746,18 @@ namespace confighttp {
       }
       return describe_service_startup(service_ctrl::set_service_startup(body["automatic"].get<bool>()));
     }
+
+    nlohmann::json get_frame_limiter_state(const std::string &) {
+      const auto status = platf::frame_limiter_get_status();
+      return {
+        {"enabled", status.enabled},
+        {"configured_provider", platf::frame_limiter_provider_to_string(status.configured_provider)},
+        {"active_provider", platf::frame_limiter_provider_to_string(status.active_provider)},
+        {"nvidia_available", status.nvidia_available},
+        {"nvcp_ready", status.nvcp_ready},
+        {"disable_vsync", status.disable_vsync},
+      };
+    }
 #endif
   }  // namespace
 
@@ -885,11 +898,14 @@ namespace confighttp {
 #if defined(_WIN32) || defined(__linux__)
       .update_rtx_hdr_live = run<update_rtx_hdr_live>,
       .terminate_virtual_display = run<terminate_virtual_display>,
-      .get_frame_limiter = run<get_frame_limiter>,
 #else
       .update_rtx_hdr_live = nullptr,
       .terminate_virtual_display = nullptr,
-      .get_frame_limiter = nullptr,
+#endif
+#ifdef _WIN32
+      .get_frame_limiter_state = run<get_frame_limiter_state>,
+#else
+      .get_frame_limiter_state = nullptr,
 #endif
 #ifdef _WIN32
       .get_folders = run<get_folders>,
@@ -903,8 +919,6 @@ namespace confighttp {
       .install_vigembus = run<install_vigembus>,
       .get_service_startup = run<get_service_startup>,
       .set_service_startup = run<set_service_startup>,
-      .get_rtss = run<get_rtss>,
-      .get_lossless_scaling = run<get_lossless_scaling>,
       .convert_to_png = [](rust_str_t source, rust_str_t destination) {
         const std::string source_path {source.data, source.length};
         const std::string destination_path {destination.data, destination.length};

@@ -16,7 +16,8 @@ use crate::config;
 use crate::http::RawRequest;
 use crate::webui::{
     COOKIE_SAFE, JSON, Query, Reply, authenticate, check_content_type, dump, get_origin,
-    parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json_bytes,
+    parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json,
+    send_json_bytes,
 };
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
@@ -1271,4 +1272,124 @@ pub fn install_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
         "status": false,
         "error": "ViGEmBus installation is only available on Windows",
     }))
+}
+
+fn reply_authenticated(
+    info: &RawRequest,
+    get: impl FnOnce() -> Result<Value, String>,
+) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    Some(match get() {
+        Ok(tree) => send_json(&tree, None, &get_origin()),
+        Err(error) => reply_error(400, &error),
+    })
+}
+
+#[cfg(windows)]
+pub fn get_rtss(info: &RawRequest, _: &str) -> Option<Reply> {
+    reply_authenticated(info, || {
+        let query = platform().get_frame_limiter_state.ok_or("Not supported")?;
+        Ok(crate::rtss::describe(call_json(query, &json!({}))?))
+    })
+}
+
+#[cfg(not(windows))]
+pub fn get_rtss(_: &RawRequest, _: &str) -> Option<Reply> {
+    None
+}
+
+pub fn get_frame_limiter(info: &RawRequest, path: &str) -> Option<Reply> {
+    if cfg!(windows) {
+        return get_rtss(info, path);
+    }
+    reply_authenticated(info, || Ok(get_mangohud_limiter()))
+}
+
+/// The Linux frame limiter, MangoHud or Proton's
+fn get_mangohud_limiter() -> Value {
+    let setting = |name| config::get_setting("frame_limiter", name);
+    let provider = setting("provider").as_str().unwrap_or_default().to_owned();
+    let normalized: String = provider
+        .chars()
+        .filter(|c| {
+            !matches!(
+                c,
+                '-' | '_' | '+' | ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'
+            )
+        })
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let selected = normalized == "mangohud";
+    let overlay = matches!(
+        normalized.as_str(),
+        "" | "auto" | "mangohudproton" | "protonmangohud"
+    );
+    let proton = overlay || normalized == "proton";
+    let path = std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .map(|directory| directory.join("mangohud"))
+            .find(|path| fs::metadata(path).is_ok_and(|metadata| is_executable(path, &metadata)))
+    });
+    let available = path.is_some();
+    let enabled = setting("enable").as_bool().unwrap_or(false);
+    let active = enabled && ((selected && available) || proton);
+    let millihz = setting("fps_limit_millihz").as_u64().unwrap_or(0);
+    let message = match (overlay, proton, available) {
+        (true, _, true) => {
+            "The MangoHUD overlay and Proton DXVK/VKD3D limiter are available for managed Steam games and supported external Proton launches during a stream."
+        }
+        (true, _, false) => {
+            "The Proton DXVK/VKD3D limiter is ready, but MangoHUD was not found in PATH; the overlay will be unavailable."
+        }
+        (false, true, _) => {
+            "The Proton DXVK/VKD3D frame limiter is selected for managed Steam games and supported external Proton D3D9-12 launches during a stream."
+        }
+        (false, false, true) => "MangoHUD is installed and ready for launched games.",
+        (false, false, false) => {
+            "MangoHUD was not found in PATH; install it to enable Linux frame limiting."
+        }
+    };
+    json!({
+        "enabled": enabled,
+        "configured_provider": if provider.is_empty() { "auto" } else { provider.as_str() },
+        "active_provider": if !active {
+            "none"
+        } else if overlay && available {
+            "mangohud-proton"
+        } else if proton {
+            "proton"
+        } else {
+            "mangohud"
+        },
+        "fps_limit": millihz as f64 / 1000.0,
+        "fps_limit_millihz": millihz,
+        "overlay_preset": setting("mangohud_preset"),
+        "always_show_graph": setting("mangohud_always_show_graph"),
+        "limiter_method": setting("mangohud_limiter_method"),
+        "mangohud_available": available,
+        "resolved_path": path.map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+        "message": message,
+    })
+}
+
+pub fn get_lossless_scaling(info: &RawRequest, _: &str) -> Option<Reply> {
+    #[cfg(windows)]
+    {
+        let mut input = Map::new();
+        for (name, value) in info.get_query_pairs() {
+            input
+                .entry(String::from_utf8_lossy(name))
+                .or_insert_with(|| String::from_utf8_lossy(value).into());
+        }
+        reply_authenticated(info, || {
+            Ok(crate::lossless::get_status(&Value::Object(input)))
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = info;
+        None
+    }
 }

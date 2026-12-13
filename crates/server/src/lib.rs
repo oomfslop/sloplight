@@ -27,6 +27,8 @@ mod history;
 mod http;
 mod input;
 mod logs;
+#[cfg(windows)]
+mod lossless;
 mod lutris;
 mod nvhttp;
 mod pairing;
@@ -39,10 +41,14 @@ mod provider_scan;
 mod providers;
 mod remote_session;
 mod rtsp;
+#[cfg(windows)]
+mod rtss;
 mod state;
 mod steam;
 mod stream;
 mod webui;
+#[cfg(windows)]
+mod win;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
@@ -1096,6 +1102,82 @@ unsafe extern "C" fn rust_provider_scan(argc: c_int, argv: *const *const c_char)
         .map(|i| get_cstr(unsafe { *argv.add(i) }).into_owned())
         .collect();
     provider_scan::run_scanner(&args)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_lossless_stop() {
+    lossless::stop();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_lossless_resolve_executable(
+    configured: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let configured = unsafe { CStr::from_ptr(configured) }.to_string_lossy();
+    let Some(path) = lossless::resolve_executable(&configured) else {
+        return false;
+    };
+    let path = path.to_string_lossy();
+    unsafe { write(context, path.as_ptr(), path.len()) };
+    true
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_init(launch: rtss::Launch) {
+    rtss::init(launch);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_rtss_streaming_start(
+    enabled: bool,
+    frame_limit_type: *const c_char,
+    numerator: c_int,
+    denominator: c_int,
+) -> u8 {
+    let frame_limit_type = unsafe { CStr::from_ptr(frame_limit_type) }.to_string_lossy();
+    rtss::start_streaming(enabled, &frame_limit_type, numerator, denominator)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_streaming_stop(keep_process_running: bool) {
+    rtss::stop_streaming(keep_process_running);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_audit_pending_recovery() -> bool {
+    rtss::audit_pending_recovery()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_hooks_stalled() -> bool {
+    rtss::are_hooks_stalled()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_warm_up() -> bool {
+    rtss::warm_up()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_is_configured() -> bool {
+    rtss::get_status().is_configured()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_rtss_process_running() -> bool {
+    rtss::is_process_running()
 }
 
 #[unsafe(no_mangle)]

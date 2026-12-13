@@ -118,16 +118,17 @@ namespace {
  int stops=0;
  bool stalled=false;
  std::string applied_sync;
- auto rtss_result=platf::rtss_apply_result::applied;
+ std::uint8_t rtss_result=1;
+}
+extern "C" {
+ bool rust_rtss_is_configured() { return true; }
+ bool rust_rtss_audit_pending_recovery() { return false; }
+ std::uint8_t rust_rtss_streaming_start(bool, const char *type, int, int) { applied_sync=type; return rtss_result; }
+ bool rust_rtss_hooks_stalled() { return stalled; }
+ void rust_rtss_streaming_stop(bool) {}
+ bool rust_rtss_warm_up() { return true; }
 }
 namespace platf {
- bool rtss_is_configured() { return true; }
- rtss_recovery_audit_result rtss_audit_pending_recovery() { return rtss_recovery_audit_result::clear; }
- rtss_apply_result rtss_streaming_start(int, int) { applied_sync=config::rtss.frame_limit_type; return rtss_result; }
- bool rtss_hooks_stalled() { return stalled; }
- void rtss_streaming_stop(bool) {}
- bool rtss_warmup_process() { return true; }
- rtss_status_t rtss_get_status() { return {}; }
  namespace frame_limiter_nvcp {
   bool is_available() { return true; }
   bool streaming_start(int fps, bool limit, bool disable_limit, bool vsync, bool, bool) {
@@ -259,10 +260,10 @@ int main() {
  check(policy,"front edge sync");
  // RTSS's safe fallback keeps the selected sync policy and restores it on stop.
  gpus={amd,nvidia}; config::video.adapter_pnp_id=nvidia.pnp;
- rtss_result=rtss_apply_result::safe_to_fallback;
+ rtss_result=0;
  check(policy,"nvidia reflex");
  assert(calls.size()==1 && calls.back().limit);
- rtss_result=rtss_apply_result::retained_exclusive;
+ rtss_result=2;
  check(policy,"nvidia reflex");
  assert(calls.size()==1 && calls.back().disable_limit);
  std::cout << adapter_scenarios << " selected-adapter and explicit-option lifecycle scenarios passed\n";

@@ -47,14 +47,4 @@ namespace confighttp {
   // recursive mutex from the initial read through refresh.
   std::recursive_mutex &apps_file_mutex();
 
-  // Web UI queries take the query parameters of a GET as a JSON object, else the request body,
-  // and throw the message of a bad request.
-#if defined(_WIN32) || defined(__linux__)
-  nlohmann::json get_frame_limiter(const std::string &input);
-#endif
-#ifdef _WIN32
-  nlohmann::json get_rtss(const std::string &input);
-  nlohmann::json get_lossless_scaling(const std::string &input);
-#endif
-
 }  // namespace confighttp

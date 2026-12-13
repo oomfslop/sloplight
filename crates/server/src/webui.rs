@@ -400,7 +400,7 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         "/api/frame-limiter/status",
         WINDOWS || LINUX,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_frame_limiter, "", None),
+        api::get_frame_limiter,
     ),
     ("GET", "/api/steam/status", true, Lane::Inline, |info, _| {
         api::answer_json(info, "", steam::get_status)
@@ -455,14 +455,14 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         "/api/rtss/status",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_rtss, "", None),
+        api::get_rtss,
     ),
     (
         "GET",
         "/api/lossless_scaling/status",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_lossless_scaling, "", None),
+        api::get_lossless_scaling,
     ),
     ("GET", "/api/logs/export", true, Lane::Display, logs::export),
     (
@@ -553,7 +553,9 @@ pub struct Platform {
     /// Takes {uuid, overrides}
     pub update_rtx_hdr_live: Option<Query>,
     pub terminate_virtual_display: Option<Query>,
-    pub get_frame_limiter: Option<Query>,
+    /// {enabled, configured_provider, active_provider, nvidia_available, nvcp_ready,
+    /// disable_vsync}
+    pub get_frame_limiter_state: Option<Query>,
     /// {user_roaming, user_local}: the active user's app data, {appdata, local_appdata,
     /// common_appdata}: this process's, {temp, system, windows}: its directories, and drives
     pub get_folders: Option<Query>,
@@ -568,8 +570,6 @@ pub struct Platform {
     pub install_vigembus: Option<Query>,
     pub get_service_startup: Option<Query>,
     pub set_service_startup: Option<Query>,
-    pub get_rtss: Option<Query>,
-    pub get_lossless_scaling: Option<Query>,
     /// Converts an image file to a 96 DPI PNG
     pub convert_to_png: Option<unsafe extern "C" fn(source: RawStr, destination: RawStr) -> bool>,
 }

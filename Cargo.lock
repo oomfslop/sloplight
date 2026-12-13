@@ -5669,6 +5669,7 @@ dependencies = [
  "log",
  "opusic-sys",
  "percent-encoding",
+ "quick-xml",
  "rand 0.8.8",
  "regex",
  "ring",

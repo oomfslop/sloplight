@@ -1692,7 +1692,6 @@ namespace stream {
       }
 
       VDISPLAY::restorePhysicalHdrProfiles();
-      platf::rtss_set_sync_limiter_override(std::nullopt);
 #elif defined(__linux__)
       if (delay_virtual_display_cleanup_due_to_pause) {
         BOOST_LOG(info) << "Linux private display: stream paused; scheduling output restore in "

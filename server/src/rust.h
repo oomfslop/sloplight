@@ -317,7 +317,8 @@ extern "C" {
     // The rest are null where the platform lacks them
     rust_webui_query_t update_rtx_hdr_live;  ///< {uuid, overrides}
     rust_webui_query_t terminate_virtual_display;
-    rust_webui_query_t get_frame_limiter;
+    // {enabled, configured_provider, active_provider, nvidia_available, nvcp_ready, disable_vsync}
+    rust_webui_query_t get_frame_limiter_state;
     // {user_roaming, user_local}: the active user's app data, {appdata, local_appdata, common_appdata}:
     // this process's, {temp, system, windows}: its directories, and drives
     rust_webui_query_t get_folders;
@@ -331,8 +332,6 @@ extern "C" {
     rust_webui_query_t install_vigembus;
     rust_webui_query_t get_service_startup;
     rust_webui_query_t set_service_startup;
-    rust_webui_query_t get_rtss;
-    rust_webui_query_t get_lossless_scaling;
     // Converts an image file to a 96 DPI PNG
     bool (*convert_to_png)(rust_str_t source, rust_str_t destination);
   };
@@ -588,13 +587,12 @@ extern "C" {
     bool (*path_is_within)(rust_str_t path, rust_str_t directory);
     bool (*shows_windows)(rust_str_t directory);
     void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
-    void (*capture_lossless_baseline)();
-    void (*start_lossless)(rust_str_t install_dir, std::uint32_t pid);
     bool (*shutdown_requested)();
   };
   void rust_process_init(const rust_process_platform_t *platform);
   // Takes the app to launch as JSON: {name, cmd, working_dir, elevated, auto_detach, wait_all, exit_timeout,
-  // prep_cmds, detached, game_paths, steam_id, steam_install_dir, lutris_id, lutris_directory, lossless}
+  // prep_cmds, detached, game_paths, steam_id, steam_install_dir, lutris_id, lutris_directory, lossless},
+  // lossless being Lossless Scaling's options (Windows)
   void rust_process_prepare(const char *app);
   // Runs the prep commands, then the detached ones and the app's
   bool rust_process_launch();
@@ -603,6 +601,28 @@ extern "C" {
   // Ends the app's processes unless kept running, then undoes the prep commands
   void rust_process_terminate(bool keep_app_running);
   rust_process_state_t rust_process_get_state();
+#ifdef _WIN32
+  // Stops watching for the game and restores Lossless Scaling's profile
+  void rust_lossless_stop();
+  // The Lossless Scaling executable: the configured one, else the first found
+  bool rust_lossless_resolve_executable(const char *configured, void *context, rust_write_bytes_t write);
+
+  // Launches the command as the console user, hidden and outside our job; null on failure
+  void rust_rtss_init(void *(*launch)(rust_str_t cmd, rust_str_t working_dir));
+  // 0 if another limiter may be used, 1 if applied, 2 if RTSS may still limit without the
+  // requested rate confirmed, so no other limiter may be enabled
+  std::uint8_t rust_rtss_streaming_start(bool enabled, const char *frame_limit_type, int numerator, int denominator);
+  // Restores the settings changed at stream start; keeping RTSS running suits pause/resume
+  void rust_rtss_streaming_stop(bool keep_process_running);
+  // Resolves a recovery snapshot of an earlier stream; true if RTSS must stay the only limiter
+  bool rust_rtss_audit_pending_recovery();
+  // Whether the latest stream start abandoned the RTSS hooks after their deadline
+  bool rust_rtss_hooks_stalled();
+  // Starts RTSS ahead of a game launch so its hooks attach before the game starts
+  bool rust_rtss_warm_up();
+  bool rust_rtss_is_configured();
+  bool rust_rtss_process_running();
+#endif
   struct rust_input_t;
 
   struct rust_input_viewport_t {

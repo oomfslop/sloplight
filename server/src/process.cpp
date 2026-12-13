@@ -63,9 +63,6 @@
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/focus_utils.h"
   #include "platform/windows/ipc/misc_utils.h"
-  #include "platform/windows/lossless_scaling.h"
-  #include "platform/windows/lossless_scaling_paths.h"
-  #include "platform/windows/lossless_scaling_policy.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display_cleanup.h"
 
@@ -153,71 +150,6 @@ namespace proc {
       "rtx_hdr_middle_gray"sv,
       "rtx_hdr_peak_brightness"sv,
     };
-
-#ifdef _WIN32
-    std::optional<std::filesystem::path> lossless_to_path(const std::string &utf8) {
-      if (utf8.empty()) {
-        return std::nullopt;
-      }
-      try {
-        return std::filesystem::path(platf::dxgi::utf8_to_wide(utf8));
-      } catch (...) {
-      }
-      try {
-        std::u8string utf8_bytes;
-        utf8_bytes.reserve(utf8.size());
-        for (unsigned char ch : utf8) {
-          utf8_bytes.push_back(static_cast<char8_t>(ch));
-        }
-        return std::filesystem::path(utf8_bytes);
-      } catch (...) {
-        return std::nullopt;
-      }
-    }
-
-    std::string lossless_path_to_utf8(const std::filesystem::path &path) {
-      try {
-        return platf::dxgi::wide_to_utf8(path.wstring());
-      } catch (...) {
-        return std::string();
-      }
-    }
-
-    std::optional<std::filesystem::path> resolve_lossless_executable_path() {
-      auto configured_path = lossless_to_path(config::lossless_scaling.exe_path);
-      if (configured_path) {
-        auto resolved_configured = lossless_paths::resolve_lossless_candidate(*configured_path);
-        if (resolved_configured) {
-          return resolved_configured;
-        }
-
-        std::error_code ec;
-        auto ext = configured_path->extension().wstring();
-        std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) {
-          return std::towlower(ch);
-        });
-        if (ext == L".exe" && std::filesystem::is_regular_file(*configured_path, ec)) {
-          return configured_path->lexically_normal();
-        }
-
-        BOOST_LOG(warning) << "Lossless Scaling: configured executable path is invalid, not falling back to default: "
-                           << config::lossless_scaling.exe_path;
-        return std::nullopt;
-      }
-
-      auto default_path = lossless_paths::default_steam_lossless_path();
-      std::optional<std::filesystem::path> default_opt;
-      if (!default_path.empty()) {
-        default_opt = default_path;
-      }
-
-      auto candidates = lossless_paths::discover_lossless_candidates(configured_path, std::nullopt, default_opt);
-      if (!candidates.empty()) {
-        return candidates.front();
-      }
-      return std::nullopt;
-    }
-#endif
 
 #ifdef __linux__
     bool nvidia_present_layer_installed() {
@@ -455,9 +387,6 @@ namespace proc {
     }
 
 #ifdef _WIN32
-    constexpr auto k_lossless_observation_duration = std::chrono::seconds(10);
-    constexpr auto k_lossless_poll_interval = std::chrono::milliseconds(250);
-
     std::optional<DWORD> foreground_window_process_id() {
       HWND hwnd = GetForegroundWindow();
       if (!hwnd) {
@@ -515,302 +444,6 @@ namespace proc {
       return std::find(pids.begin(), pids.end(), pid) != pids.end();
     }
 
-    struct lossless_process_candidate {
-      DWORD pid = 0;
-      ULONGLONG start_cpu = 0;
-      ULONGLONG last_cpu = 0;
-      SIZE_T peak_working_set = 0;
-      std::wstring path;
-      std::chrono::steady_clock::time_point first_seen;
-      std::chrono::steady_clock::time_point last_seen;
-    };
-
-    struct lossless_selection {
-      DWORD pid = 0;
-      std::wstring path_wide;
-      std::string path_utf8;
-      std::string directory_utf8;
-    };
-
-    std::vector<DWORD> enumerate_process_ids_snapshot() {
-      DWORD needed = 0;
-      std::vector<DWORD> pids(1024);
-      while (true) {
-        if (!EnumProcesses(pids.data(), static_cast<DWORD>(pids.size() * sizeof(DWORD)), &needed)) {
-          return {};
-        }
-        if (needed < pids.size() * sizeof(DWORD)) {
-          pids.resize(needed / sizeof(DWORD));
-          break;
-        }
-        pids.resize(pids.size() * 2);
-      }
-      return pids;
-    }
-
-    std::unordered_set<DWORD> capture_process_baseline_for_lossless() {
-      std::unordered_set<DWORD> result;
-      auto snapshot = enumerate_process_ids_snapshot();
-      result.reserve(snapshot.size());
-      for (auto pid : snapshot) {
-        if (pid != 0) {
-          result.insert(pid);
-        }
-      }
-      return result;
-    }
-
-    bool sample_process_usage(DWORD pid, ULONGLONG &cpu_time, SIZE_T &working_set) {
-      HANDLE handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid);
-      if (!handle) {
-        handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-      }
-      if (!handle) {
-        return false;
-      }
-      FILETIME creation {}, exit_time {}, kernel {}, user {};
-      BOOL got_times = GetProcessTimes(handle, &creation, &exit_time, &kernel, &user);
-      PROCESS_MEMORY_COUNTERS_EX pmc {};
-      BOOL got_mem = GetProcessMemoryInfo(handle, reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&pmc), sizeof(pmc));
-      CloseHandle(handle);
-      if (!got_times) {
-        return false;
-      }
-      ULARGE_INTEGER kernel_int {};
-      kernel_int.HighPart = kernel.dwHighDateTime;
-      kernel_int.LowPart = kernel.dwLowDateTime;
-      ULARGE_INTEGER user_int {};
-      user_int.HighPart = user.dwHighDateTime;
-      user_int.LowPart = user.dwLowDateTime;
-      cpu_time = kernel_int.QuadPart + user_int.QuadPart;
-      working_set = got_mem ? pmc.WorkingSetSize : 0;
-      return true;
-    }
-
-    std::optional<std::wstring> query_process_image_path_optional(DWORD pid) {
-      std::wstring path;
-      if (platf::focus::get_process_image_path(pid, path)) {
-        return path;
-      }
-      return std::nullopt;
-    }
-
-    std::wstring normalize_lowercase_path(const std::wstring &path) {
-      std::wstring normalized = path;
-      for (auto &ch : normalized) {
-        if (ch == L'/') {
-          ch = L'\\';
-        }
-        ch = static_cast<wchar_t>(std::towlower(ch));
-      }
-      return normalized;
-    }
-
-    bool path_matches_preferred(const std::wstring &path, const std::wstring &preferred_normalized) {
-      if (preferred_normalized.empty()) {
-        return false;
-      }
-      auto normalized = normalize_lowercase_path(path);
-      if (normalized.size() < preferred_normalized.size()) {
-        return false;
-      }
-      if (normalized.compare(0, preferred_normalized.size(), preferred_normalized) != 0) {
-        return false;
-      }
-      if (normalized.size() == preferred_normalized.size()) {
-        return true;
-      }
-      return normalized[preferred_normalized.size()] == L'\\';
-    }
-
-    std::optional<lossless_selection> detect_lossless_candidate(const std::unordered_set<DWORD> &baseline, DWORD root_pid, const std::wstring &preferred_normalized, std::atomic_bool &stop_flag) {
-      std::unordered_map<DWORD, lossless_process_candidate> candidates;
-      auto deadline = std::chrono::steady_clock::now() + k_lossless_observation_duration;
-
-      SYSTEM_INFO sys_info {};
-      GetSystemInfo(&sys_info);
-      double cpu_count = sys_info.dwNumberOfProcessors > 0 ? static_cast<double>(sys_info.dwNumberOfProcessors) : 1.0;
-
-      while (std::chrono::steady_clock::now() < deadline) {
-        if (stop_flag.load(std::memory_order_acquire)) {
-          return std::nullopt;
-        }
-
-        auto now = std::chrono::steady_clock::now();
-        auto snapshot = enumerate_process_ids_snapshot();
-        for (auto pid : snapshot) {
-          if (pid == 0 || baseline.find(pid) != baseline.end()) {
-            continue;
-          }
-          auto &entry = candidates[pid];
-          if (entry.pid == 0) {
-            entry.pid = pid;
-            entry.first_seen = now;
-            entry.last_seen = now;
-          }
-          ULONGLONG cpu_time = 0;
-          SIZE_T working_set = 0;
-          if (!sample_process_usage(pid, cpu_time, working_set)) {
-            if (entry.start_cpu == 0) {
-              candidates.erase(pid);
-            }
-            continue;
-          }
-          if (entry.start_cpu == 0) {
-            entry.start_cpu = cpu_time;
-          }
-          entry.last_cpu = cpu_time;
-          entry.last_seen = now;
-          if (working_set > entry.peak_working_set) {
-            entry.peak_working_set = working_set;
-          }
-          if (entry.path.empty()) {
-            if (auto path = query_process_image_path_optional(pid)) {
-              entry.path = std::move(*path);
-            }
-          }
-        }
-
-        std::this_thread::sleep_for(k_lossless_poll_interval);
-      }
-
-      if (stop_flag.load(std::memory_order_acquire)) {
-        return std::nullopt;
-      }
-
-      if (candidates.empty()) {
-        return std::nullopt;
-      }
-
-      double max_cpu_ratio = 0.0;
-      double max_mem = 0.0;
-
-      struct candidate_score {
-        DWORD pid;
-        std::wstring path;
-        double cpu_ratio;
-        double mem_mb;
-        bool preferred_match;
-      };
-
-      std::vector<candidate_score> scores;
-      scores.reserve(candidates.size());
-
-      for (auto &[pid, candidate] : candidates) {
-        if (candidate.start_cpu == 0 || candidate.last_cpu < candidate.start_cpu) {
-          continue;
-        }
-        if (candidate.last_seen <= candidate.first_seen) {
-          continue;
-        }
-        if (candidate.path.empty()) {
-          if (auto refreshed = query_process_image_path_optional(pid)) {
-            candidate.path = std::move(*refreshed);
-          }
-        }
-        if (candidate.path.empty()) {
-          continue;
-        }
-        double elapsed = std::chrono::duration<double>(candidate.last_seen - candidate.first_seen).count();
-        if (elapsed <= 0.1) {
-          elapsed = 0.1;
-        }
-        double cpu_seconds = static_cast<double>(candidate.last_cpu - candidate.start_cpu) / 10000000.0;
-        if (cpu_seconds < 0.0) {
-          cpu_seconds = 0.0;
-        }
-        double cpu_ratio = cpu_seconds / (elapsed * cpu_count);
-        if (cpu_ratio < 0.0) {
-          cpu_ratio = 0.0;
-        }
-        double mem_mb = static_cast<double>(candidate.peak_working_set) / (1024.0 * 1024.0);
-        bool matches = path_matches_preferred(candidate.path, preferred_normalized);
-        scores.push_back({pid, candidate.path, cpu_ratio, mem_mb, matches});
-        max_cpu_ratio = std::max(max_cpu_ratio, cpu_ratio);
-        max_mem = std::max(max_mem, mem_mb);
-      }
-
-      if (scores.empty()) {
-        return std::nullopt;
-      }
-
-      bool cpu_low = max_cpu_ratio < 0.08;
-      double cpu_weight = cpu_low ? 0.5 : 0.7;
-      double mem_weight = 1.0 - cpu_weight;
-
-      auto ensure_dir_prefix = [](std::wstring value) {
-        if (!value.empty() && value.back() != L'\\') {
-          value.push_back(L'\\');
-        }
-        return normalize_lowercase_path(value);
-      };
-
-      std::wstring windows_dir_norm;
-      {
-        wchar_t windows_dir[MAX_PATH] = {};
-        UINT len = GetWindowsDirectoryW(windows_dir, ARRAYSIZE(windows_dir));
-        if (len > 0 && len < ARRAYSIZE(windows_dir)) {
-          windows_dir_norm = ensure_dir_prefix(std::wstring(windows_dir, len));
-        }
-      }
-
-      auto has_prefix = [](const std::wstring &value, const std::wstring &prefix) {
-        return !prefix.empty() && value.size() >= prefix.size() && value.compare(0, prefix.size(), prefix) == 0;
-      };
-
-      const candidate_score *best = nullptr;
-      double best_score = -1.0;
-
-      for (const auto &score : scores) {
-        double cpu_norm = max_cpu_ratio > 0.0 ? score.cpu_ratio / max_cpu_ratio : 0.0;
-        double mem_norm = max_mem > 0.0 ? score.mem_mb / max_mem : 0.0;
-        double combined = (cpu_weight * cpu_norm) + (mem_weight * mem_norm);
-        if (score.preferred_match) {
-          combined += 0.2;
-        }
-        if (score.pid == root_pid) {
-          combined += score.preferred_match ? 0.05 : -0.05;
-        }
-        combined += std::min(score.cpu_ratio, 1.0) * 0.15;
-
-        if (!windows_dir_norm.empty()) {
-          auto normalized_path = normalize_lowercase_path(score.path);
-          bool system_path = has_prefix(normalized_path, windows_dir_norm);
-          if (system_path) {
-            combined -= 0.2;
-          }
-          if (system_path && score.cpu_ratio < 0.02 && score.mem_mb < 48.0) {
-            combined -= 0.05;
-          }
-        } else if (score.cpu_ratio < 0.015 && score.mem_mb < 32.0) {
-          combined -= 0.05;
-        }
-
-        if (combined > best_score) {
-          best_score = combined;
-          best = &score;
-        }
-      }
-
-      if (!best) {
-        return std::nullopt;
-      }
-
-      lossless_selection selection;
-      selection.pid = best->pid;
-      selection.path_wide = best->path;
-      selection.path_utf8 = platf::dxgi::wide_to_utf8(best->path);
-      std::filesystem::path fs_path(best->path);
-      auto parent = fs_path.parent_path();
-      if (!parent.empty()) {
-        selection.directory_utf8 = platf::dxgi::wide_to_utf8(parent.wstring());
-      }
-
-      BOOST_LOG(debug) << "Lossless Scaling: candidate PID=" << selection.pid << " exe=" << selection.path_utf8
-                       << " cpu=" << best->cpu_ratio << " memMB=" << best->mem_mb;
-
-      return selection;
-    }
 #endif
   }  // namespace
 
@@ -903,19 +536,9 @@ namespace proc {
       _virtual_display_active(other._virtual_display_active),
 #endif
       _pipe(std::move(other._pipe))
-#ifdef _WIN32
-      ,
-      _lossless_thread(std::move(other._lossless_thread)),
-      _lossless_profile_applied(other._lossless_profile_applied),
-      _lossless_backup(other._lossless_backup),
-      _lossless_last_install_dir(std::move(other._lossless_last_install_dir)),
-      _lossless_last_exe_path(std::move(other._lossless_last_exe_path))
-#endif
   {
 #ifdef _WIN32
-    _lossless_stop_requested.store(other._lossless_stop_requested.load(std::memory_order_acquire), std::memory_order_release);
     _deferred_launch = other._deferred_launch.load(std::memory_order_acquire);
-    other._lossless_profile_applied = false;
 #endif
   }
 
@@ -923,7 +546,7 @@ namespace proc {
     if (this != &other) {
       std::scoped_lock lk(_apps_mutex, other._apps_mutex);
 #ifdef _WIN32
-      stop_lossless_scaling_support();
+      rust_lossless_stop();
 #endif
       catalog::move_state(catalog_state(), other.catalog_state());
       _app_launch_time = other._app_launch_time;
@@ -940,151 +563,12 @@ namespace proc {
       _pipe = std::move(other._pipe);
 #ifdef _WIN32
       _deferred_launch = other._deferred_launch.load(std::memory_order_acquire);
-      _lossless_thread = std::move(other._lossless_thread);
-      _lossless_stop_requested.store(other._lossless_stop_requested.load(std::memory_order_acquire), std::memory_order_release);
-      _lossless_profile_applied = other._lossless_profile_applied;
-      _lossless_backup = other._lossless_backup;
-      _lossless_last_install_dir = std::move(other._lossless_last_install_dir);
-      _lossless_last_exe_path = std::move(other._lossless_last_exe_path);
       _virtual_display_guid = other._virtual_display_guid;
       _virtual_display_active = other._virtual_display_active;
-      other._lossless_profile_applied = false;
 #endif
     }
     return *this;
   }
-
-#ifdef _WIN32
-  void proc_t::start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const platf::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid) {
-    stop_lossless_scaling_support();
-    _lossless_stop_requested.store(false, std::memory_order_release);
-
-    _lossless_thread = std::thread([this,
-                                    baseline = std::move(baseline_pids),
-                                    metadata,
-                                    install_dir_hint = std::move(install_dir_hint_utf8),
-                                    root_pid]() mutable {
-      try {
-        std::wstring preferred_directory;
-        if (!install_dir_hint.empty()) {
-          preferred_directory = platf::dxgi::utf8_to_wide(install_dir_hint);
-          preferred_directory = normalize_lowercase_path(preferred_directory);
-          while (!preferred_directory.empty() && preferred_directory.back() == L'\\') {
-            preferred_directory.pop_back();
-          }
-        }
-
-        BOOST_LOG(debug) << "Lossless Scaling: monitoring for new processes (baseline=" << baseline.size() << ", root_pid=" << root_pid << ")";
-
-        auto selection = detect_lossless_candidate(baseline, root_pid, preferred_directory, _lossless_stop_requested);
-        if (!selection || _lossless_stop_requested.load(std::memory_order_acquire)) {
-          BOOST_LOG(debug) << "Lossless Scaling: no candidate detected within bootstrap window";
-          return;
-        }
-
-        const int launch_delay_seconds = std::max(0, metadata.launch_delay_seconds);
-        if (launch_delay_seconds > 0) {
-          BOOST_LOG(info) << "Lossless Scaling: delaying launch by " << launch_delay_seconds << " seconds after game start";
-          auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(launch_delay_seconds);
-          while (std::chrono::steady_clock::now() < deadline) {
-            if (_lossless_stop_requested.load(std::memory_order_acquire)) {
-              return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-          }
-        }
-
-        auto options = platf::lossless::read_lossless_scaling_options(metadata);
-        if (!options.enabled) {
-          BOOST_LOG(debug) << "Lossless Scaling: disabled by configuration, skipping auto launch";
-          return;
-        }
-
-        auto runtime = platf::lossless::capture_lossless_scaling_state();
-  #ifdef _WIN32
-        if (!runtime.exe_path && metadata.configured_path) {
-          try {
-            runtime.exe_path = metadata.configured_path->wstring();
-          } catch (...) {
-          }
-        }
-  #endif
-        if (_lossless_stop_requested.load(std::memory_order_acquire)) {
-          return;
-        }
-        if (!runtime.running_pids.empty()) {
-          platf::lossless::lossless_scaling_stop_processes(runtime);
-        }
-
-        platf::lossless::lossless_scaling_profile_backup backup;
-        std::string install_dir = install_dir_hint.empty() ? selection->directory_utf8 : install_dir_hint;
-        bool changed = platf::lossless::lossless_scaling_apply_global_profile(options, install_dir, selection->path_utf8, backup);
-
-        {
-          std::lock_guard lk(_lossless_mutex);
-          _lossless_backup = backup;
-          _lossless_profile_applied = backup.valid;
-          if (_lossless_profile_applied) {
-            _lossless_last_install_dir = install_dir;
-            _lossless_last_exe_path = selection->path_utf8;
-          } else {
-            _lossless_last_install_dir.clear();
-            _lossless_last_exe_path.clear();
-          }
-        }
-
-        if (_lossless_stop_requested.load(std::memory_order_acquire)) {
-          return;
-        }
-
-        platf::lossless::lossless_scaling_restart_foreground(
-          runtime,
-          changed,
-          install_dir,
-          selection->path_utf8,
-          selection->pid,
-          metadata.legacy_auto_detect
-        );
-        BOOST_LOG(info) << "Lossless Scaling: launched helper for PID=" << selection->pid << " (" << selection->path_utf8 << ')';
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Lossless Scaling: exception during auto launch: " << e.what();
-      } catch (...) {
-        BOOST_LOG(warning) << "Lossless Scaling: unknown exception during auto launch";
-      }
-    });
-  }
-
-  void proc_t::stop_lossless_scaling_support() {
-    _lossless_stop_requested.store(true, std::memory_order_release);
-    if (_lossless_thread.joinable()) {
-      _lossless_thread.join();
-    }
-    _lossless_stop_requested.store(false, std::memory_order_release);
-
-    bool restore = false;
-    platf::lossless::lossless_scaling_profile_backup backup;
-    {
-      std::lock_guard lk(_lossless_mutex);
-      if (_lossless_profile_applied) {
-        backup = _lossless_backup;
-        restore = backup.valid;
-        _lossless_profile_applied = false;
-      }
-      _lossless_last_install_dir.clear();
-      _lossless_last_exe_path.clear();
-    }
-
-    if (restore) {
-      auto runtime = platf::lossless::capture_lossless_scaling_state();
-      if (!runtime.running_pids.empty()) {
-        platf::lossless::lossless_scaling_stop_processes(runtime);
-      }
-      if (platf::lossless::lossless_scaling_restore_global_profile(backup)) {
-        BOOST_LOG(info) << "Lossless Scaling: restored previous profile";
-      }
-    }
-  }
-#endif
 
   class deinit_t: public platf::deinit_t {
   public:
@@ -1198,7 +682,6 @@ namespace proc {
 #endif
 
 #ifdef _WIN32
-    std::optional<std::filesystem::path> resolved_lossless_exe_path;
     std::string resolved_lossless_exe_utf8;
     _virtual_display_active = false;
     _virtual_display_guid = GUID {};
@@ -1206,7 +689,7 @@ namespace proc {
     _env["VIBESHINE_DUALSENSE_HAPTICS_DLL"] = "";
     _deferred_launch = false;
     _lossless_should_start_support = false;
-    _lossless_metadata = {};
+    _lossless_metadata = nullptr;
 #endif
 
     auto resolved_app = resolve_app_from_snapshot(_apps, std::to_string(app_id), "");
@@ -1622,10 +1105,7 @@ namespace proc {
     _env["SUNSHINE_CLIENT_AUDIO_SURROUND_PARAMS"] = launch_session->surround_params;
 
 #ifdef _WIN32
-    resolved_lossless_exe_path = resolve_lossless_executable_path();
-    if (resolved_lossless_exe_path) {
-      resolved_lossless_exe_utf8 = lossless_path_to_utf8(*resolved_lossless_exe_path);
-    }
+    rust_lossless_resolve_executable(config::lossless_scaling.exe_path.c_str(), &resolved_lossless_exe_utf8, rust_write_string);
     _env["SUNSHINE_LOSSLESS_SCALING_EXE"] = !resolved_lossless_exe_utf8.empty() ? resolved_lossless_exe_utf8 : config::lossless_scaling.exe_path;
 #else
     try {
@@ -1655,14 +1135,7 @@ namespace proc {
       _env[ENV_LOSSLESS_LEGACY_AUTO_DETECT] = "";
     };
 
-#ifdef _WIN32
-    const bool lossless_scaling_enabled = platf::lossless::policy::should_enable_runtime(
-      _app.lossless_scaling_enabled,
-      _app.lossless_scaling_framegen
-    );
-#else
     const bool lossless_scaling_enabled = _app.lossless_scaling_enabled || _app.lossless_scaling_framegen;
-#endif
     _env["SUNSHINE_FRAME_GENERATION_PROVIDER"] =
       _app.frame_generation_enabled ? _app.frame_generation_provider : "";
 
@@ -1691,35 +1164,31 @@ namespace proc {
 #ifdef _WIN32
       _lossless_should_start_support = !_app.cmd.empty() || !_app.detached.empty();
       if (_lossless_should_start_support) {
-        _lossless_metadata.enabled = true;
-        if (using_lossless_provider) {
-          _lossless_metadata.target_fps = effective_lossless_target;
-          _lossless_metadata.rtss_limit = effective_lossless_rtss;
-        } else {
-          _lossless_metadata.target_fps.reset();
-          _lossless_metadata.rtss_limit.reset();
-        }
-        if (resolved_lossless_exe_path) {
-          _lossless_metadata.configured_path = *resolved_lossless_exe_path;
-        } else if (auto configured_path = lossless_to_path(config::lossless_scaling.exe_path)) {
-          _lossless_metadata.configured_path = *configured_path;
-        }
-        _lossless_metadata.active_profile = runtime.profile;
-        _lossless_metadata.capture_api = runtime.capture_api;
-        _lossless_metadata.queue_target = runtime.queue_target;
-        _lossless_metadata.hdr_enabled = runtime.hdr_enabled;
-        _lossless_metadata.flow_scale = runtime.flow_scale;
-        _lossless_metadata.performance_mode = runtime.performance_mode;
-        _lossless_metadata.resolution_scale_factor = runtime.resolution_scale_factor;
-        _lossless_metadata.frame_generation_mode = runtime.frame_generation;
-        _lossless_metadata.lsfg3_mode = runtime.lsfg3_mode;
-        _lossless_metadata.scaling_type = runtime.scaling_type;
-        _lossless_metadata.sharpness = runtime.sharpness;
-        _lossless_metadata.ls1_sharpness = runtime.ls1_sharpness;
-        _lossless_metadata.anime4k_type = runtime.anime4k_type;
-        _lossless_metadata.anime4k_vrs = runtime.anime4k_vrs;
-        _lossless_metadata.launch_delay_seconds = _app.lossless_scaling_launch_delay_seconds;
-        _lossless_metadata.legacy_auto_detect = _app.lossless_scaling_legacy_auto_detect;
+        const auto optional = [](const auto &value) {
+          return value ? nlohmann::json(*value) : nlohmann::json();
+        };
+        const auto &configured_path = !resolved_lossless_exe_utf8.empty() ? resolved_lossless_exe_utf8 : config::lossless_scaling.exe_path;
+        _lossless_metadata = {
+          {"enabled", true},
+          {"target_fps", using_lossless_provider ? optional(effective_lossless_target) : nullptr},
+          {"rtss_limit", using_lossless_provider ? optional(effective_lossless_rtss) : nullptr},
+          {"configured_path", configured_path.empty() ? nlohmann::json() : nlohmann::json(configured_path)},
+          {"capture_api", optional(runtime.capture_api)},
+          {"queue_target", optional(runtime.queue_target)},
+          {"hdr_enabled", optional(runtime.hdr_enabled)},
+          {"flow_scale", optional(runtime.flow_scale)},
+          {"performance_mode", optional(runtime.performance_mode)},
+          {"resolution_scale_factor", optional(runtime.resolution_scale_factor)},
+          {"frame_generation_mode", optional(runtime.frame_generation)},
+          {"lsfg3_mode", optional(runtime.lsfg3_mode)},
+          {"scaling_type", optional(runtime.scaling_type)},
+          {"sharpness", optional(runtime.sharpness)},
+          {"ls1_sharpness", optional(runtime.ls1_sharpness)},
+          {"anime4k_type", optional(runtime.anime4k_type)},
+          {"anime4k_vrs", optional(runtime.anime4k_vrs)},
+          {"launch_delay_seconds", _app.lossless_scaling_launch_delay_seconds},
+          {"legacy_auto_detect", _app.lossless_scaling_legacy_auto_detect},
+        };
       }
 #endif
 
@@ -1830,7 +1299,9 @@ namespace proc {
       {"lutris_directory", _app.lutris_directory},
     };
 #ifdef _WIN32
-    app["lossless"] = _lossless_should_start_support;
+    if (_lossless_should_start_support) {
+      app["lossless"] = _lossless_metadata;
+    }
 #endif
     rust_process_prepare(app.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
 
@@ -2010,16 +1481,6 @@ namespace proc {
       .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
         proc._app_focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, managed_app_focus::settings);
       },
-      .capture_lossless_baseline = [] {
-#ifdef _WIN32
-        proc._lossless_baseline = capture_process_baseline_for_lossless();
-#endif
-      },
-      .start_lossless = []([[maybe_unused]] rust_str_t install_dir, [[maybe_unused]] std::uint32_t pid) {
-#ifdef _WIN32
-        proc.start_lossless_scaling_support(std::move(proc._lossless_baseline), proc._lossless_metadata, to_string(install_dir), pid);
-#endif
-      },
       .shutdown_requested = [] {
         return mail::man && mail::man->event<bool>(mail::shutdown)->peek();
       },
@@ -2072,8 +1533,8 @@ namespace proc {
         CloseHandle(user_token);
       }
       std::optional<int> rtss_warmup_limit;
-      if (_lossless_metadata.enabled && _lossless_metadata.rtss_limit && *_lossless_metadata.rtss_limit > 0) {
-        rtss_warmup_limit = *_lossless_metadata.rtss_limit;
+      if (_lossless_metadata.is_object() && _lossless_metadata["rtss_limit"].is_number_integer() && _lossless_metadata["rtss_limit"].get<int>() > 0) {
+        rtss_warmup_limit = _lossless_metadata["rtss_limit"].get<int>();
       }
       const bool wants_frame_limit = config::frame_limiter.enable ||
                                      _app.frame_generation_enabled ||
@@ -2109,12 +1570,12 @@ namespace proc {
         const bool provider_auto = config::frame_limiter.provider.empty() ||
                                    boost::iequals(config::frame_limiter.provider, "auto");
         const bool provider_rtss = boost::iequals(config::frame_limiter.provider, "rtss");
-        const bool should_wait_rtss = platf::rtss_is_configured() && (provider_auto || provider_rtss || _app.frame_generation_enabled || _app.gen1_framegen_fix || _app.gen2_framegen_fix);
+        const bool should_wait_rtss = rust_rtss_is_configured() && (provider_auto || provider_rtss || _app.frame_generation_enabled || _app.gen1_framegen_fix || _app.gen2_framegen_fix);
         if (should_wait_rtss) {
           const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
           bool running = false;
           while (std::chrono::steady_clock::now() < deadline) {
-            if (platf::rtss_get_status().process_running) {
+            if (rust_rtss_process_running()) {
               running = true;
               break;
             }
@@ -2260,7 +1721,7 @@ namespace proc {
     _env["VIBESHINE_DUALSENSE_HAPTICS_DLL"] = "";
     _deferred_launch = false;
     _lossless_should_start_support = false;
-    stop_lossless_scaling_support();
+    rust_lossless_stop();
 #endif
     rust_process_terminate(keep_app_running);
 

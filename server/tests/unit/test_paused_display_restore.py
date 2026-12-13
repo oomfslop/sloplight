@@ -125,7 +125,6 @@ namespace nvhttp { void reconcile_remote_monitor_owners() {} }
 namespace platf {
   void streaming_will_start() { ++fake::platform_starts; }
   void streaming_will_stop() { ++fake::platform_stops; }
-  void rtss_set_sync_limiter_override(std::optional<int>) {}
   namespace virtual_display_cleanup {
     enum class revert_order_t { remove_before_restore };
     constexpr bool idle_stream_disengages_recovery_monitor(bool) { return true; }

@@ -6,7 +6,6 @@
 
 #ifdef _WIN32
 
-  #include "src/platform/windows/rtss_integration.h"
   #include "src/framegen_policy.h"
 
   #include <cstdint>
@@ -34,10 +33,7 @@ namespace platf {
     frame_limiter_provider active_provider;
     bool nvidia_available;
     bool nvcp_ready;
-    bool rtss_available;
     bool disable_vsync;
-    bool nv_overrides_supported;
-    rtss_status_t rtss;
   };
 
   void frame_limiter_streaming_start(

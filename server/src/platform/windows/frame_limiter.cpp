@@ -13,6 +13,7 @@
   #include "src/platform/windows/display.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
+  #include "src/rust.h"
 
   #include <algorithm>
   #include <array>
@@ -128,7 +129,7 @@ namespace platf {
         case frame_limiter_provider::nvidia_control_panel:
           return frame_limiter_nvcp::is_available();
         case frame_limiter_provider::rtss:
-          return rtss_is_configured();
+          return rust_rtss_is_configured();
         default:
           return false;
       }
@@ -375,7 +376,7 @@ namespace platf {
           // lifecycle cleanup even when the audit succeeds and another
           // provider is selected.
           g_rtss_cleanup_needed = true;
-          if (rtss_audit_pending_recovery() == rtss_recovery_audit_result::retained_exclusive) {
+          if (rust_rtss_audit_pending_recovery()) {
             g_active_provider = frame_limiter_provider::rtss;
             applied = true;
             BOOST_LOG(warning) << "RTSS retained exclusive frame-limiter ownership because its state could not be resolved; "
@@ -403,12 +404,18 @@ namespace platf {
           }
         } else if (provider == frame_limiter_provider::rtss) {
           g_rtss_cleanup_needed = true;
-          const auto result =
-            rtss_streaming_start(effective_limit.rtss_numerator, effective_limit.rtss_denominator);
-          if (result != rtss_apply_result::safe_to_fallback) {
+          constexpr std::uint8_t rtss_safe_to_fallback = 0;
+          constexpr std::uint8_t rtss_applied = 1;
+          const auto result = rust_rtss_streaming_start(
+            config::frame_limiter.enable,
+            config::rtss.frame_limit_type.c_str(),
+            effective_limit.rtss_numerator,
+            effective_limit.rtss_denominator
+          );
+          if (result != rtss_safe_to_fallback) {
             g_active_provider = frame_limiter_provider::rtss;
             applied = true;
-            if (result == rtss_apply_result::applied) {
+            if (result == rtss_applied) {
               BOOST_LOG(info) << "Frame limiter provider 'rtss' applied";
             } else {
               BOOST_LOG(warning) << "RTSS retained exclusive frame-limiter ownership, but the requested limit was not confirmed";
@@ -421,7 +428,7 @@ namespace platf {
                            << "' failed to apply limit";
         const bool allow_stall_fallback = configured == frame_limiter_provider::rtss &&
                                           provider == frame_limiter_provider::rtss &&
-                                          rtss_hooks_stalled();
+                                          rust_rtss_hooks_stalled();
         if (allow_stall_fallback) {
           BOOST_LOG(warning) << "RTSS is stalled; falling back to the NVIDIA driver frame limiter";
         } else if (configured != frame_limiter_provider::auto_detect) {
@@ -465,7 +472,7 @@ namespace platf {
       return false;
     }
 
-    const bool rtss_available = rtss_is_configured();
+    const bool rtss_available = rust_rtss_is_configured();
     bool want_rtss = false;
     const bool provider_overridden = config::has_runtime_config_override("frame_limiter_provider");
 
@@ -503,7 +510,7 @@ namespace platf {
       return false;
     }
 
-    return rtss_warmup_process();
+    return rust_rtss_warm_up();
   }
 
   void frame_limiter_streaming_stop(
@@ -544,7 +551,7 @@ namespace platf {
     }
 
     if (g_rtss_cleanup_needed) {
-      rtss_streaming_stop(keep_rtss_running);
+      rust_rtss_streaming_stop(keep_rtss_running);
     }
 
     if (g_nvcp_started || g_active_provider == frame_limiter_provider::nvidia_control_panel) {
@@ -569,10 +576,7 @@ namespace platf {
     status.active_provider = g_active_provider;
     status.nvidia_available = platf::has_nvidia_gpu();
     status.nvcp_ready = frame_limiter_nvcp::is_available();
-    status.rtss_available = rtss_is_configured();
     status.disable_vsync = config::frame_limiter.disable_vsync;
-    status.nv_overrides_supported = status.nvidia_available && status.nvcp_ready;
-    status.rtss = rtss_get_status();
     return status;
   }
 

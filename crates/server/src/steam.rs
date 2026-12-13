@@ -2129,11 +2129,10 @@ pub fn launch_game(body: &[u8]) -> Result<Value, String> {
 #[cfg(windows)]
 pub mod user_scope {
     use std::cell::RefCell;
+    use std::os::windows::io::OwnedHandle;
     use std::path::PathBuf;
 
-    use windows::Win32::Foundation::{
-        CloseHandle, ERROR_NO_TOKEN, GetLastError, HANDLE, HLOCAL, LocalFree,
-    };
+    use windows::Win32::Foundation::{ERROR_NO_TOKEN, GetLastError, HANDLE, HLOCAL, LocalFree};
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{
         GetTokenInformation, ImpersonateLoggedOnUser, IsWellKnownSid, RevertToSelf,
@@ -2153,16 +2152,10 @@ pub mod user_scope {
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
+    use crate::win;
+
     thread_local! {
         static ACTIVE: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
-    }
-
-    struct Token(HANDLE);
-
-    impl Drop for Token {
-        fn drop(&mut self) {
-            let _ = unsafe { CloseHandle(self.0) };
-        }
     }
 
     /// The user's SID string and whether it's SYSTEM
@@ -2242,8 +2235,8 @@ pub mod user_scope {
     }
 
     struct Scope {
-        previous: Option<Token>,
-        _selected: Option<Token>,
+        previous: Option<OwnedHandle>,
+        _selected: Option<OwnedHandle>,
         sid: Option<String>,
         impersonating: bool,
     }
@@ -2267,7 +2260,7 @@ pub mod user_scope {
             }
             .is_ok()
             {
-                scope.previous = Some(Token(raw));
+                scope.previous = Some(win::own(raw));
             } else if unsafe { GetLastError() } != ERROR_NO_TOKEN {
                 return scope;
             }
@@ -2279,12 +2272,12 @@ pub mod user_scope {
                     {
                         return scope;
                     }
-                    Some(Token(raw))
+                    Some(win::own(raw))
                 }
             };
-            let Some((sid, system)) =
-                get_token_user(scope.previous.as_ref().or(process.as_ref()).unwrap().0)
-            else {
+            let Some((sid, system)) = get_token_user(win::borrow(
+                scope.previous.as_ref().or(process.as_ref()).unwrap(),
+            )) else {
                 return scope;
             };
             if !system {
@@ -2299,9 +2292,9 @@ pub mod user_scope {
             if unsafe { WTSQueryUserToken(session, &mut raw) }.is_err() {
                 return scope;
             }
-            let selected = Token(raw);
-            if let Some((sid, false)) = get_token_user(selected.0) {
-                if unsafe { ImpersonateLoggedOnUser(selected.0) }.is_err() {
+            let selected = win::own(raw);
+            if let Some((sid, false)) = get_token_user(win::borrow(&selected)) {
+                if unsafe { ImpersonateLoggedOnUser(win::borrow(&selected)) }.is_err() {
                     return scope;
                 }
                 scope.sid = Some(sid);
@@ -2317,7 +2310,7 @@ pub mod user_scope {
             ACTIVE.set(None);
             if self.impersonating {
                 let restored = match &self.previous {
-                    Some(previous) => unsafe { SetThreadToken(None, Some(previous.0)) },
+                    Some(previous) => unsafe { SetThreadToken(None, Some(win::borrow(previous))) },
                     None => unsafe { RevertToSelf() },
                 };
                 // Continuing with an unknown thread identity could corrupt later

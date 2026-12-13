@@ -25,6 +25,8 @@
 #include <vector>
 
 // lib includes
+#include <nlohmann/json.hpp>
+
 #include "boost_process_shim.h"
 
 // local includes
@@ -36,7 +38,6 @@
 
 #ifdef _WIN32
   #include "platform/windows/dualsense_usbip_gamepad.h"
-  #include "platform/windows/lossless_scaling.h"
 
 namespace VDISPLAY {
   enum class DRIVER_STATUS;
@@ -198,8 +199,7 @@ namespace proc {
 #ifdef _WIN32
     std::atomic_bool _deferred_launch {false};
     bool _lossless_should_start_support {false};
-    platf::lossless::lossless_scaling_app_metadata _lossless_metadata {};
-    std::unordered_set<DWORD> _lossless_baseline;
+    nlohmann::json _lossless_metadata;
 #endif
 
     bp::group _process_group;
@@ -211,18 +211,6 @@ namespace proc {
 
     file_t _pipe;
 
-#ifdef _WIN32
-    void start_lossless_scaling_support(std::unordered_set<DWORD> baseline_pids, const platf::lossless::lossless_scaling_app_metadata &metadata, std::string install_dir_hint_utf8, DWORD root_pid);
-    void stop_lossless_scaling_support();
-
-    std::thread _lossless_thread;
-    std::atomic_bool _lossless_stop_requested {false};
-    std::mutex _lossless_mutex;
-    bool _lossless_profile_applied {false};
-    platf::lossless::lossless_scaling_profile_backup _lossless_backup {};
-    std::string _lossless_last_install_dir;
-    std::string _lossless_last_exe_path;
-#endif
   };
 
   std::string validate_app_image_path(std::string app_image_path);
