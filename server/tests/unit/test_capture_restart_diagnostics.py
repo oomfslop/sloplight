@@ -18,7 +18,6 @@ def block(source, marker):
     return source[start:end]
 
 
-pump = (root / "src/platform/windows/display_helper_v2/win_event_pump.cpp").read_text()
 monitor = (root / "src/platform/windows/display_output_monitor.cpp").read_text()
 program = r'''
 #include <algorithm>
@@ -34,8 +33,6 @@ program = r'''
 #include <sstream>
 #include <string>
 #include <vector>
-#include "src/color_profile_policy.h"
-#include "src/platform/windows/device_notification_diagnostics.h"
 std::vector<std::string> logs;
 struct Log {
   std::ostringstream text;
@@ -43,51 +40,6 @@ struct Log {
   ~Log() { logs.push_back(text.str()); }
 };
 #define BOOST_LOG(level) Log{}
-#define CALLBACK
-using HWND = void *;
-using UINT = unsigned;
-using DWORD = std::uint32_t;
-using WPARAM = std::uintptr_t;
-using LPARAM = std::intptr_t;
-using LONG_PTR = std::intptr_t;
-using LRESULT = std::intptr_t;
-struct GUID { DWORD a; std::uint16_t b, c; unsigned char d[8]; bool operator==(const GUID &) const = default; };
-struct DEV_BROADCAST_HDR { DWORD dbch_size, dbch_devicetype, reserved; };
-struct DEV_BROADCAST_DEVICEINTERFACE_W { DWORD dbcc_size, dbcc_devicetype, reserved; GUID dbcc_classguid; wchar_t dbcc_name[1]; };
-struct DEV_BROADCAST_PORT_W { DWORD dbcp_size, dbcp_devicetype, reserved; wchar_t dbcp_name[1]; };
-struct DEV_BROADCAST_VOLUME { DWORD dbcv_size, dbcv_devicetype, reserved, dbcv_unitmask; std::uint16_t dbcv_flags; };
-struct CREATESTRUCTW { void *lpCreateParams; };
-struct POWERBROADCAST_SETTING { GUID PowerSetting; DWORD DataLength; unsigned char Data[4]; };
-constexpr GUID GUID_MONITOR_POWER_ON {};
-enum { WM_NCCREATE=1, WM_DISPLAYCHANGE, WM_DEVICECHANGE, WM_POWERBROADCAST, WM_DESTROY,
-  DBT_DEVICEARRIVAL=0x8000, DBT_DEVICEREMOVECOMPLETE=0x8004, DBT_DEVNODES_CHANGED=7,
-  DBT_DEVTYP_DEVICEINTERFACE=5, DBT_DEVTYP_PORT=3, DBT_DEVTYP_VOLUME=2,
-  PBT_APMRESUMEAUTOMATIC=18, PBT_POWERSETTINGCHANGE=0x8013, GWLP_USERDATA=0, TRUE=1 };
-LONG_PTR user_data = 0;
-LONG_PTR SetWindowLongPtrW(HWND, int, LONG_PTR value) { return user_data = value; }
-LONG_PTR GetWindowLongPtrW(HWND, int) { return user_data; }
-LRESULT DefWindowProcW(HWND, UINT, WPARAM, LPARAM) { return 123; }
-void PostQuitMessage(int) {}
-auto fake_now = std::chrono::steady_clock::time_point {};
-namespace display_helper::v2 {
-  constexpr GUID kMonitorInterfaceGuid = {0xe6f07b5f,0xee97,0x4a90,{0xb0,0x76,0x33,0xf5,0x7b,0xf4,0xea,0xa7}};
-  enum class DisplayEvent { DisplayChange, DeviceArrival, DeviceRemoval, PowerResume };
-  struct WinEventPump {
-    std::function<void(DisplayEvent)> callback_;
-    std::atomic<HWND> hwnd_ {nullptr};
-    struct { bool observe(bool, bool) { return false; } } monitor_power_policy_;
-    device_diagnostics::context_t device_diagnostics_;
-    static LRESULT wnd_proc(HWND, UINT, WPARAM, LPARAM);
-    void signal(DisplayEvent);
-    void log_device_event(WPARAM, LPARAM) noexcept;
-    void cleanup_notifications() {}
-  };
-'''
-program += block(pump, "  LRESULT CALLBACK WinEventPump::wnd_proc")
-program += block(pump, "  void WinEventPump::signal")
-program += block(pump, "  void WinEventPump::log_device_event").replace("device_diagnostics::context_t::clock::now()", "fake_now")
-program += r'''
-}
 namespace winrt::Windows::Graphics::Display {
   enum class AdvancedColorKind { StandardDynamicRange, WideColorGamut, HighDynamicRange };
 }
@@ -150,8 +102,6 @@ bool contains(const std::string &value) {
   return std::any_of(logs.begin(), logs.end(), [&](const auto &line) { return line.find(value) != std::string::npos; });
 }
 int main() {
-  using namespace display_helper;
-  using namespace display_helper::v2;
   // Compile the actual return branches: diagnostics must preserve priorities,
   // return values and release behavior even when multiple flags are present.
   for (auto preamble : {vram_preamble, ram_preamble}) {
@@ -202,69 +152,6 @@ int main() {
   notifications = std::make_shared<Notifications>();
   initial_color(notifications, false, Kind::HighDynamicRange);
   assert(notifications->reinit && contains("reason=winrt-initial-color"));
-
-  WinEventPump pump;
-  user_data = reinterpret_cast<LONG_PTR>(&pump);
-  std::vector<DisplayEvent> routed;
-  pump.callback_ = [&](auto event) { routed.push_back(event); };
-  auto send = [&](WPARAM event, void *payload) {
-    return pump.wnd_proc(nullptr, WM_DEVICECHANGE, event, reinterpret_cast<LPARAM>(payload));
-  };
-  auto tick = [&] { fake_now += std::chrono::seconds(11); };
-  logs.clear();
-  const std::wstring private_name = L"\\\\?\\DISPLAY#SDD5BBA#PRIVATE_SERIAL_123#{private-instance}";
-  std::vector<wchar_t> storage((offsetof(DEV_BROADCAST_DEVICEINTERFACE_W, dbcc_name) + (private_name.size()+1)*sizeof(wchar_t) + sizeof(wchar_t)-1)/sizeof(wchar_t));
-  auto *item = reinterpret_cast<DEV_BROADCAST_DEVICEINTERFACE_W *>(storage.data());
-  item->dbcc_size = storage.size()*sizeof(wchar_t);
-  item->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
-  item->dbcc_classguid = kMonitorInterfaceGuid;
-  std::copy(private_name.begin(), private_name.end(), item->dbcc_name);
-  item->dbcc_name[private_name.size()] = 0;
-  assert(send(DBT_DEVICEREMOVECOMPLETE, item) == 123);
-  send(DBT_DEVICEARRIVAL, item);
-  assert(routed[0] == DisplayEvent::DeviceRemoval && routed[1] == DisplayEvent::DeviceArrival);
-  assert(logs.size() == 2 && contains("class=monitor family=managed-virtual model=SDD5BBA identity=1"));
-  for (const auto &line : logs) {
-    assert(line.size() < 256 && line.find("PRIVATE") == std::string::npos && line.find("private-instance") == std::string::npos);
-  }
-  tick();
-  DEV_BROADCAST_VOLUME volume {sizeof(volume), DBT_DEVTYP_VOLUME, 0, 1<<3, 0};
-  send(DBT_DEVICEARRIVAL, &volume);
-  assert(contains("type=volume") && routed.back() == DisplayEvent::DeviceArrival);
-  tick();
-  struct Port { DWORD size, type, reserved; wchar_t name[16]; } port {sizeof(port),DBT_DEVTYP_PORT,0,L"PRIVATE_PORT"};
-  send(DBT_DEVICEREMOVECOMPLETE, &port);
-  assert(contains("type=port") && !contains("PRIVATE_PORT") && routed.back() == DisplayEvent::DeviceRemoval);
-  tick();
-  send(DBT_DEVICEARRIVAL, nullptr);
-  DEV_BROADCAST_HDR invalid {sizeof(DWORD), DBT_DEVTYP_DEVICEINTERFACE, 0};
-  send(DBT_DEVICEARRIVAL, &invalid);
-  DEV_BROADCAST_HDR short_interface {sizeof(short_interface), DBT_DEVTYP_DEVICEINTERFACE, 0};
-  send(DBT_DEVICEARRIVAL, &short_interface);
-  assert(contains("payload=missing") && contains("payload=invalid"));
-  tick();
-  std::vector<wchar_t> long_storage(2048, L'x');
-  auto *long_item = reinterpret_cast<DEV_BROADCAST_DEVICEINTERFACE_W *>(long_storage.data());
-  long_item->dbcc_size = long_storage.size()*sizeof(wchar_t);
-  long_item->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
-  long_item->dbcc_classguid = kMonitorInterfaceGuid;
-  send(DBT_DEVICEARRIVAL, long_item);
-  assert(contains("identity=0 payload=unterminated-or-long"));
-  assert(device_diagnostics::monitor_model(L"\\\\?\\DISPLAY#AUSAA06#private") == "AUSAA06");
-  assert(device_diagnostics::monitor_model(L"\\\\?\\DISPLAY#BAD\n123#private") == "unknown");
-
-  // The diagnostic budget never suppresses callback delivery or changes type.
-  pump.device_diagnostics_ = {};
-  logs.clear(); routed.clear();
-  for (int i=0; i<100; ++i) send(DBT_DEVICEARRIVAL, item);
-  assert(logs.size() == 8 && routed.size() == 100);
-  tick(); send(DBT_DEVICEREMOVECOMPLETE, item);
-  assert(logs.size() == 9 && contains("suppressed=92") && routed.size() == 101);
-  device_diagnostics::context_t identities;
-  for (unsigned i=1; i<=32; ++i) assert(identities.identity(L'M',std::to_wstring(i)) == i);
-  assert(identities.identity(L'M', L"33") == 0);
-  assert(identities.identity(L'M', L"1") == 1);
-  assert(identities.identity(L'M', std::wstring(513, L'x')) == 0);
 }
 '''
 
@@ -274,4 +161,4 @@ with tempfile.TemporaryDirectory(prefix="capture-restart-diagnostics-") as temp:
     source.write_text(program)
     subprocess.run([compiler, "-std=c++23", "-Wall", "-Wextra", "-Werror", "-I", str(root), str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
-print("Production WinRT/device diagnostics: routing, privacy, bounds and rate-limit scenarios passed")
+print("Production WinRT/capture diagnostics scenarios passed")

@@ -89,11 +89,9 @@ if (TARGET sunshine_wgc_capture)
 endif()
 install(PROGRAMS
         "${CMAKE_BINARY_DIR}/tools/sloplight_launchables.exe"
+        "${CMAKE_BINARY_DIR}/tools/sunshine_display_helper.exe"
         "${CMAKE_BINARY_DIR}/tools/sunshine_end_stream_hotkey.exe"
         DESTINATION "tools" COMPONENT application)
-if (TARGET sunshine_display_helper)
-    install(TARGETS sunshine_display_helper RUNTIME DESTINATION "tools" COMPONENT application)
-endif()
 install(FILES "${CMAKE_BINARY_DIR}/uninstall.exe" DESTINATION "." COMPONENT application)
 
 # Drivers (SudoVDA virtual display)

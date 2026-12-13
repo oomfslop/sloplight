@@ -28,9 +28,6 @@ namespace display_helper {
     }
   }
 
-  inline bool can_manage_restore_task(restore_task_state_e state) {
-    return state == restore_task_state_e::missing || state == restore_task_state_e::enabled;
-  }
 
   inline restore_task_state_e read_restore_task_state(ITaskFolder *folder, const wchar_t *name) {
     IRegisteredTask *task = nullptr;
@@ -51,5 +48,24 @@ namespace display_helper {
       return restore_task_state_e::unavailable;
     }
     return enabled != VARIANT_FALSE ? restore_task_state_e::enabled : restore_task_state_e::disabled;
+  }
+
+  inline restore_task_state_e query_restore_task_state() {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+      return restore_task_state_e::unavailable;
+    }
+    auto state = restore_task_state_e::unavailable;
+    ITaskService *service = nullptr;
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_ITaskService, (void **) &service))) {
+      ITaskFolder *root_folder = nullptr;
+      if (SUCCEEDED(service->Connect(_variant_t(), _variant_t(), _variant_t(), _variant_t())) &&
+          SUCCEEDED(service->GetFolder(_bstr_t(L"\\"), &root_folder))) {
+        state = read_restore_task_state(root_folder, L"VibeshineDisplayRestore");
+        root_folder->Release();
+      }
+      service->Release();
+    }
+    CoUninitialize();
+    return state;
   }
 }  // namespace display_helper

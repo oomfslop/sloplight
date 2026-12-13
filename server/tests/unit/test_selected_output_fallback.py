@@ -2,7 +2,7 @@
 
 The production selection/validation and final headless-fallback blocks run
 together, with both production driver predicates, request-policy dispatch,
-effective preparation mapping and topology policy. Windows APIs and request
+effective preparation mapping. Windows APIs and request
 transport are stubbed; this is not a full helper launch. --source-dir supports before/after
 regression checks; --emit-only prepares the replay without compiling it.
 """
@@ -50,7 +50,6 @@ policy_file = args.source_dir / "session_display_policy.h"
 if policy_file.exists():
     preparation_policy = "namespace proc::display_policy { using preparation_e = config::video_t::dd_t::config_option_e;\ntemplate <class Session>\n" + function(policy_file.read_text(), "preparation_e effective_preparation(") + "\n}\n"
 
-topology = (args.source_dir / "platform/windows/display_helper_v2/topology_policy.cpp").read_text()
 preparation_mapping = function(display, "[[maybe_unused]] std::optional<SingleDisplayConfiguration::DevicePreparation> parse_device_prep_option(")
 validation_start = launch.index("      const auto requested_output_name = config::get_active_output_name();")
 validation_end = launch.index("      auto apply_virtual_display_request =", validation_start)
@@ -216,11 +215,6 @@ namespace display_helper_integration::helpers {
     return display_device::parse_device_prep_option(helper.effective_video_config_);
   }
 }
-namespace actual_topology_policy {
-  using ActiveTopology = std::vector<std::vector<std::string>>;
-  using display_device::SingleDisplayConfiguration;
-''' + function(topology, "std::set<std::string> flatten_topology(") + "\n" + function(topology, "ActiveTopology compute_new_topology(") + r'''
-}
 rtsp_stream::launch_session_t launch_settings;
 std::optional<display_device::SingleDisplayConfiguration::DevicePreparation> last_request_preparation;
 bool prepare(bool has_app_output_override = false, bool request_virtual_display = false,
@@ -309,12 +303,7 @@ int main() {
         launch_settings.dd_config_option_override = override;
         helper_available = has_helper;
         const bool fallback = prepare(owns_output);
-        using namespace actual_topology_policy;
-        const ActiveTopology initial = has_peer ? ActiveTopology {{"{vdd}"}} : ActiveTopology {};
         const auto request = last_request_preparation;
-        const auto applied = request ? compute_new_topology(*request, false, "{physical}", {}, initial) : initial;
-        const bool activated = has_helper && flatten_topology(applied).contains("{physical}");
-        check("inactive target has activation or headless fallback", fallback || activated, true);
         const bool can_activate = request && *request != SingleDisplayConfiguration::DevicePreparation::VerifyOnly;
         check("fallback respects effective request preparation", fallback, !(has_helper && can_activate));
       }

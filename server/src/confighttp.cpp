@@ -40,7 +40,7 @@
 #include "web_ui.h"
 
 #ifdef _WIN32
-  #include "platform/windows/display_helper_v2/win_scheduled_task_manager.h"
+  #include "platform/windows/display_restore_task.h"
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/image_convert.h"
   #include "platform/windows/ipc/misc_utils.h"
@@ -575,10 +575,9 @@ namespace confighttp {
     }
 
     nlohmann::json get_golden_display(const std::string &) {
-      display_helper::v2::WinScheduledTaskManager tasks;
       return {
         {"maintenance_available", display_helper_integration::maintenance_available()},
-        {"restore_task_state", display_helper::restore_task_state_name(tasks.restore_task_state())},
+        {"restore_task_state", display_helper::restore_task_state_name(display_helper::query_restore_task_state())},
         {"streaming", rtsp_stream::session_count() > 0},
       };
     }

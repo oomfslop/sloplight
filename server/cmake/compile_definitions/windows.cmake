@@ -148,16 +148,15 @@ function(sunshine_add_windows_versioninfo target_name)
 endfunction()
 
 foreach(_sunshine_versioned_tool IN ITEMS
-        sunshine_wgc_capture
-        sunshine_display_helper)
+        sunshine_wgc_capture)
     if(TARGET "${_sunshine_versioned_tool}")
         sunshine_add_windows_versioninfo("${_sunshine_versioned_tool}")
     endif()
 endforeach()
 unset(_sunshine_versioned_tool)
 
-# The small tools are written in Rust (crates/windows-tools)
-set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_end_stream_hotkey sunshinesvc)
+# The small tools and the display helper are written in Rust (crates/windows-tools, crates/display-helper)
+set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_display_helper sunshine_end_stream_hotkey sunshinesvc)
 set(_rust_tool_files "")
 foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
     set(_versioninfo_file_description "${_rust_tool}")
@@ -170,7 +169,7 @@ foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
 endforeach()
 add_custom_target(rust_tools ALL
     COMMAND ${CMAKE_COMMAND} -E env "SUNSHINE_VERSIONINFO_DIR=${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-            "${CARGO_EXECUTABLE}" build -p windows-tools ${SUNSHINE_CARGO_ARGUMENTS}
+            "${CARGO_EXECUTABLE}" build -p windows-tools -p display-helper ${SUNSHINE_CARGO_ARGUMENTS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/tools/sunshinesvc.exe" "${CMAKE_BINARY_DIR}/wix_payload/tools"
@@ -219,23 +218,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_session_deferral_rtsp.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_watchdog.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_watchdog.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/diagnostics.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/diagnostics_boost.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/text_storage.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/file_text_storage.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/topology_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/async_dispatcher.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/golden_health.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/operations.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/snapshot.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/snapshot_file_storage.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/snapshot_codec.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/state_machine.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_display_settings.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_event_pump.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_platform_workarounds.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_shell_refresh_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_helper_v2/win_scheduled_task_manager.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_cleanup.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_cleanup.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/hotkey_manager.h"
