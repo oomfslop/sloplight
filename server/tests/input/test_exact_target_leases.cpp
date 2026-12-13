@@ -214,9 +214,7 @@ int main() {
     assert(remote_session::monitor_target_from_json(row)==physical);
     auto bad=row;bad["remote-monitor-target"]["fallback"]="primary";assert(!remote_session::monitor_target_from_json(bad));
     bad=row;bad["remote-monitor-target"]["platform"]=1;assert(!remote_session::monitor_target_from_json(bad));
-    const auto retained=remote_session::monitor_profile_t{"profile",{},physical};
-    const auto selected=remote_session::select_monitor_profile({"profile",{},shared},retained);assert(selected && selected->target==physical);
-    passed("strict typed schema and retained profile target resists edits");
+    passed("strict typed schema");
   }
   std::cout << cases << " bounded behavior cases passed\n";
 }

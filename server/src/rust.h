@@ -80,8 +80,47 @@ extern "C" {
   void rust_nvhttp_reply(rust_http_request_t *request, const char *tree, std::uint64_t resume_trace);
   // state: the serverinfo fields that aren't fixed, and identity and encoder capabilities
   void rust_nvhttp_serverinfo(rust_http_request_t *request, const char *state);
-  // catalogue: {hdr, apps: [{title, uuid, id, art_version, has_process?}]}
-  void rust_nvhttp_applist(rust_http_request_t *request, const char *catalogue);
+  // state: {hdr, client, game: {id, owner, generation, app?: {id, uuid, title, art_version}}}
+  void rust_nvhttp_applist(rust_http_request_t *request, const char *state);
+  // id is util::from_view(id_text)
+  void rust_nvhttp_appasset(rust_http_request_t *request, const char *id_text, std::int32_t id, const char *uuid, std::int32_t running_app_id);
+
+  // Remote Input and Remote Monitor. Roles and controls are remote_session::role_e and control_e
+  // values; the configured catalogue is the published apps.
+  std::uint8_t rust_remote_identify(std::int32_t id, const char *uuid, std::int32_t running_app_id);
+  // 0: not a cached running-game tile, 1: passes the app's UUID and sets app_id, 2: no longer available
+  std::uint8_t rust_remote_resolve_cached_game(const char *client, std::int32_t id, const char *uuid, std::int32_t *app_id, void *context, rust_write_bytes_t write);
+  // Whether the web UI removed the builtin Remote Input or Remote Monitor app
+  bool rust_remote_is_removed(std::uint8_t control);
+  struct rust_remote_dispatch_t {
+    bool allowed;
+    bool resume;
+    bool terminate;
+    bool already_complete;
+    std::uint8_t resume_role;
+  };
+  // The paired client's request for a control, against its own owner
+  rust_remote_dispatch_t rust_remote_dispatch(const char *client, std::uint8_t control, bool game_running);
+  // The message a 410 completes a host control with, null if it doesn't
+  const char *rust_remote_get_completion(std::uint8_t control);
+  // Of app replacement, else termination: confirms a pending request, else arms it and returns false
+  bool rust_remote_confirm(bool replacement, const char *client, std::uint64_t generation, std::int32_t app_id);
+  void rust_remote_clear_confirmation(bool replacement, const char *client);
+  // Owners: at most one per client and role. The client's role is monitor, then input.
+  std::uint8_t rust_remote_get_owner_role(const char *client);
+  bool rust_remote_has_owners();
+  bool rust_remote_get_owner_generation(const char *client, std::uint8_t role, std::uint64_t *generation);
+  // monitor_profile: null or a profile rust_remote_select_profile passed
+  void rust_remote_remember_owner(const char *client, std::uint8_t role, std::uint64_t generation, const char *monitor_profile);
+  bool rust_remote_forget_owner(const char *client, std::uint8_t role, std::uint64_t generation);
+  // Also clears its app replacement confirmation
+  void rust_remote_forget_client(const char *client);
+  // Forgets the monitor owners whose display isn't accepted
+  void rust_remote_reconcile_monitor_owners(bool (*accepted)(rust_str_t client, std::uint64_t generation));
+  // Passes the profile a request uses, {uuid, config_overrides, remote-monitor-target?}: the selected configured
+  // profile, the retained one for a resume, else the builtin control. False if a monitor request conflicts with
+  // the retained profile.
+  bool rust_remote_select_profile(const char *client, const char *selected, bool resume, bool monitor, void *context, rust_write_bytes_t write);
 
   struct rust_rtsp_launch_t {
     void *handle;  ///< passed back to the callbacks until released

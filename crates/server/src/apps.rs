@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::WriteBytes;
 use crate::http::RawStr;
+use crate::remote_session;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
 #[repr(C)]
@@ -70,27 +71,6 @@ pub fn get_published() -> Arc<Vec<App>> {
         .clone()
 }
 
-pub const INPUT_UUID: &str = "9a1c5a25-58fe-40e0-b9aa-7d3f00000006";
-pub const MONITOR_UUID: &str = "9a1c5a25-58fe-40e0-b9aa-7d3f00000005";
-
-/// Of resume, disconnect monitor, disconnect input, terminate, monitor, input and running game
-const CONTROL_UUIDS: [&str; 7] = [
-    "9a1c5a25-58fe-40e0-b9aa-7d3f00000001",
-    "9a1c5a25-58fe-40e0-b9aa-7d3f00000002",
-    "9a1c5a25-58fe-40e0-b9aa-7d3f00000003",
-    "9a1c5a25-58fe-40e0-b9aa-7d3f00000004",
-    MONITOR_UUID,
-    INPUT_UUID,
-    "9a1c5a25-58fe-40e0-b9aa-7d3f00000007",
-];
-
-/// The current, secondary and legacy numeric IDs of the builtin controls
-const CONTROL_IDS: [i32; 17] = [
-    2147483501, 2147483502, 2147483503, 2147483504, 2147483505, 2147483506, 2147483507, 2147483511,
-    2147483514, 2147483515, 2147483516, 2147483601, 2147483602, 2147483603, 2147483604, 2147483605,
-    2147483606,
-];
-
 #[derive(Deserialize)]
 pub struct Settings {
     path: String,
@@ -121,22 +101,22 @@ struct LosslessOverrides {
 pub struct App {
     pub configured_index: usize,
     pub uuid: String,
-    name: String,
-    cmd: String,
+    pub name: String,
+    pub cmd: String,
     working_dir: String,
     output: String,
     output_name_override: Option<String>,
     pub image_path: String,
     pub id: String,
     pub art_version: String,
-    id_aliases: Vec<String>,
+    pub id_aliases: Vec<String>,
     prep_cmds: Vec<PrepCmd>,
-    detached: Vec<String>,
-    steam_id: String,
+    pub detached: Vec<String>,
+    pub steam_id: String,
     steam_install_dir: String,
-    lutris_id: String,
+    pub lutris_id: String,
     lutris_directory: String,
-    game_paths: Vec<String>,
+    pub game_paths: Vec<String>,
     unsupported_playnite_entry: bool,
     frame_gen_limiter_fix: bool,
     elevated: bool,
@@ -146,7 +126,7 @@ pub struct App {
         rename = "remote-monitor-target",
         skip_serializing_if = "Option::is_none"
     )]
-    monitor_target: Option<Value>,
+    pub monitor_target: Option<Value>,
     prefer_10bit_sdr: Option<bool>,
     virtual_display_mode_override: Option<u8>,
     virtual_display_layout_override: Option<u8>,
@@ -167,7 +147,7 @@ pub struct App {
     lossless_scaling_custom: LosslessOverrides,
     lossless_scaling_launch_delay_seconds: i32,
     lossless_scaling_legacy_auto_detect: bool,
-    config_overrides: Map<String, Value>,
+    pub config_overrides: Map<String, Value>,
 }
 
 #[derive(Serialize)]
@@ -313,15 +293,18 @@ pub fn get_monitor_profile_error(app: &Value, uuids: &[String]) -> Option<&'stat
     let Some(uuid) = app.get("uuid").and_then(Value::as_str) else {
         return Some("Remote Monitor profile requires a valid literal UUID.");
     };
+    get_profile_uuid_error(uuid, uuids)
+}
+
+/// Marked profiles require a literal, non-nil UUID outside every fixed control
+/// identity, unique among all configured rows
+pub fn get_profile_uuid_error(uuid: &str, uuids: &[String]) -> Option<&'static str> {
     match uuid::Uuid::try_parse(uuid) {
         Ok(parsed) if uuid.len() == 36 && parsed.is_nil() => {
             Some("Remote Monitor profile requires a non-nil UUID.")
         }
         Ok(_) if uuid.len() == 36 => {
-            if CONTROL_UUIDS
-                .iter()
-                .any(|control| control.eq_ignore_ascii_case(uuid))
-            {
+            if remote_session::is_control_uuid(uuid) {
                 Some("Remote Monitor profile UUID is reserved for a builtin control.")
             } else if uuids
                 .iter()
@@ -720,7 +703,9 @@ struct Ids {
 impl Ids {
     fn is_usable(&self, id: &str) -> bool {
         id.parse::<i32>().is_ok_and(|value| {
-            value > 0 && value.to_string() == id && !CONTROL_IDS.contains(&value)
+            value > 0
+                && value.to_string() == id
+                && remote_session::identify(value, "") == remote_session::Control::None
         })
     }
 

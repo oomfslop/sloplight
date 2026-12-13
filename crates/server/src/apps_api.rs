@@ -9,10 +9,11 @@ use serde_json::ser::PrettyFormatter;
 use serde_json::{Map, Value, json};
 
 use crate::apps::{
-    self, App, INPUT_UUID, MONITOR_UUID, get_monitor_profile_error, is_monitor_profile, parse_file,
-    parse_int_prefix, platform, write_string,
+    self, App, get_monitor_profile_error, is_monitor_profile, parse_file, parse_int_prefix,
+    platform, write_string,
 };
 use crate::http::{HttpRequest, RawRequest};
+use crate::remote_session::{INPUT_UUID, MONITOR_UUID};
 use crate::state;
 use crate::webui::{self, Reply, add_cors_headers, dump, send_json};
 
@@ -44,10 +45,10 @@ enum Endpoint<'a> {
     Cover(&'a str),
 }
 
-struct FileLock;
+pub struct FileLock;
 
 impl FileLock {
-    fn acquire() -> Self {
+    pub fn acquire() -> Self {
         unsafe { (platform().lock_file)(true) };
         FileLock
     }

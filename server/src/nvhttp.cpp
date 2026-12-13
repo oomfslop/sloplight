@@ -63,7 +63,7 @@
 #include "nvhttp.h"
 #include "nvhttp_dispatch.h"
 #include "power_action_http.h"
-#include "remote_session.h"
+#include "remote_monitor_profile_policy.h"
 #include "remote_display_topology.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
@@ -107,16 +107,6 @@ using namespace std::literals;
 namespace nvhttp {
 
   namespace {
-    struct remote_role_owner_t {
-      remote_session::role_e role {remote_session::role_e::none};
-      std::uint64_t generation {};
-      std::string client_uuid;
-      std::optional<remote_session::monitor_profile_t> monitor_profile;
-    };
-
-    std::mutex remote_role_owners_mutex;
-    std::unordered_map<std::string, remote_role_owner_t> remote_role_owners;
-
     std::uint64_t active_session_generation(const proc::active_session_guard_t &session) {
       if (!session.has_active_app) return 0;
       const auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(session.launch_started_at.time_since_epoch()).count();
@@ -131,76 +121,17 @@ namespace nvhttp {
     // completion callback. Never hold this across transport joins or config apply.
     std::mutex remote_input_cleanup_mutex;
 
-    std::string remote_role_owner_key(std::string_view uuid, remote_session::role_e role) {
-      return std::string {uuid} + ':' + std::to_string(static_cast<unsigned int>(role));
+    std::optional<std::uint64_t> remote_owner_generation(const std::string &uuid, remote_session::role_e role) {
+      std::uint64_t generation {};
+      return rust_remote_get_owner_generation(uuid.c_str(), static_cast<std::uint8_t>(role), &generation) ? std::make_optional(generation) : std::nullopt;
     }
 
-    struct remote_role_gate_snapshot_t {
-      remote_session::owner_t owner;
-      bool active {};
-    };
-
-    remote_role_gate_snapshot_t remote_role_gate_snapshot_for_client(std::string_view uuid) {
-      remote_role_gate_snapshot_t result;
-      std::optional<remote_role_owner_t> caller_owner;
-      {
-        std::lock_guard lock {remote_role_owners_mutex};
-        result.active = !remote_role_owners.empty();
-        for (const auto role : {remote_session::role_e::monitor, remote_session::role_e::input}) {
-          const auto it = remote_role_owners.find(remote_role_owner_key(uuid, role));
-          if (it == remote_role_owners.end()) continue;
-          caller_owner = it->second;
-          break;
-        }
-      }
-      if (!caller_owner) return result;
-      result.owner.role = caller_owner->role;
-      if (caller_owner->role == remote_session::role_e::monitor) {
-        const auto state = remote_session::monitor_runtime_snapshot(uuid, caller_owner->generation);
-        result.owner.retained = state.accepted;
-        result.owner.ready = state.ready;
-        result.owner.retryable = state.retryable;
-        if (!state.output.empty()) result.owner.output = state.output;
-      }
-      return result;
+    bool forget_remote_owner(const std::string &uuid, remote_session::role_e role, std::uint64_t generation) {
+      return rust_remote_forget_owner(uuid.c_str(), static_cast<std::uint8_t>(role), generation);
     }
 
-    std::optional<remote_session::monitor_profile_t> retained_monitor_profile(std::string_view uuid) {
-      std::lock_guard lock {remote_role_owners_mutex};
-      const auto it = remote_role_owners.find(remote_role_owner_key(uuid, remote_session::role_e::monitor));
-      return it == remote_role_owners.end() ? std::nullopt : it->second.monitor_profile;
-    }
-
-    void remember_remote_owner(std::string_view uuid, remote_session::role_e role, std::uint64_t generation,
-      std::optional<remote_session::monitor_profile_t> monitor_profile = std::nullopt) {
-      std::lock_guard lock {remote_role_owners_mutex};
-      remote_role_owners.insert_or_assign(remote_role_owner_key(uuid, role), remote_role_owner_t {role, generation, std::string {uuid}, std::move(monitor_profile)});
-    }
-
-    std::optional<std::uint64_t> remote_owner_generation(std::string_view uuid, remote_session::role_e role) {
-      std::lock_guard lock {remote_role_owners_mutex};
-      const auto it = remote_role_owners.find(remote_role_owner_key(uuid, role));
-      return it == remote_role_owners.end() ? std::nullopt : std::make_optional(it->second.generation);
-    }
-
-    bool forget_remote_owner(std::string_view uuid, remote_session::role_e role, std::uint64_t generation) {
-      std::lock_guard lock {remote_role_owners_mutex};
-      const auto key = remote_role_owner_key(uuid, role);
-      const auto it = remote_role_owners.find(key);
-      if (it == remote_role_owners.end() || it->second.generation != generation) {
-        return false;
-      }
-      remote_role_owners.erase(it);
-      return true;
-    }
-
-    void forget_remote_client(std::string_view uuid) {
-      {
-        std::lock_guard lock {remote_role_owners_mutex};
-        remote_role_owners.erase(remote_role_owner_key(uuid, remote_session::role_e::monitor));
-        remote_role_owners.erase(remote_role_owner_key(uuid, remote_session::role_e::input));
-      }
-      remote_session::clear_app_replacement_confirmation(uuid);
+    remote_session::role_e remote_owner_role(const std::string &uuid) {
+      return static_cast<remote_session::role_e>(rust_remote_get_owner_role(uuid.c_str()));
     }
 
     bool has_stream_session_activity(bool expire_pending = true) {
@@ -227,7 +158,7 @@ namespace nvhttp {
       // Match ownership and complete destructive cleanup before a retry may
       // prepare its replacement. A generation already retired by /launch has
       // no claim on that replacement, even before its pending record exists.
-      if (!forget_remote_owner(client_uuid, remote_session::role_e::input, generation)) {
+      if (!forget_remote_owner(std::string {client_uuid}, remote_session::role_e::input, generation)) {
         return;
       }
       // Do not expire other pending launches while holding the cleanup gate:
@@ -246,27 +177,17 @@ namespace nvhttp {
   }
 
   void notify_remote_monitor_released(const std::string_view client_uuid, const std::uint64_t generation) {
-    forget_remote_owner(client_uuid, remote_session::role_e::monitor, generation);
+    forget_remote_owner(std::string {client_uuid}, remote_session::role_e::monitor, generation);
   }
 
   bool has_remote_role_owner() {
-    std::lock_guard lock {remote_role_owners_mutex};
-    return !remote_role_owners.empty();
+    return rust_remote_has_owners();
   }
 
   void reconcile_remote_monitor_owners() {
-    std::vector<remote_role_owner_t> monitors;
-    {
-      std::lock_guard lock {remote_role_owners_mutex};
-      for (const auto &[_, owner] : remote_role_owners) {
-        if (owner.role == remote_session::role_e::monitor) monitors.push_back(owner);
-      }
-    }
-    for (const auto &owner : monitors) {
-      if (!remote_session::monitor_runtime_snapshot(owner.client_uuid, owner.generation).accepted) {
-        forget_remote_owner(owner.client_uuid, owner.role, owner.generation);
-      }
-    }
+    rust_remote_reconcile_monitor_owners([](rust_str_t client, std::uint64_t generation) {
+      return remote_session::monitor_runtime_snapshot({client.data, client.length}, generation).accepted;
+    });
   }
 
   namespace fs = std::filesystem;
@@ -2231,8 +2152,6 @@ namespace nvhttp {
   using resp_https_t = std::shared_ptr<http_server::response_t>;
   using req_https_t = std::shared_ptr<http_server::request_t>;
 
-  remote_session::cached_game_tiles_t cached_running_game_tiles;
-
   // A GameStream XML reply, built with boost::property_tree style puts
   struct reply_t {
     nlohmann::ordered_json tree = nlohmann::ordered_json::object();
@@ -2416,7 +2335,7 @@ namespace nvhttp {
   // Configured-app process transitions must be serialized independently from
   // RTSP admission. Synthetic remote controls use per-entry admission and do
   // not take this mutex.
-  remote_session::normal_app_transition_gate_t normal_http_app_transition_mutex;
+  std::mutex normal_http_app_transition_mutex;
   std::mutex stream_lifecycle_gate;
 
   std::mutex &stream_lifecycle_mutex() {
@@ -2640,27 +2559,8 @@ namespace nvhttp {
     tree.put("root.clientWarning", "virtual_display_disabled_by_client");
   }
 
-  bool system_remote_app_removed(remote_session::control_e control) {
-    if (control != remote_session::control_e::input && control != remote_session::control_e::monitor) return false;
-    try {
-      std::lock_guard lock {confighttp::apps_file_mutex()};
-      const auto apps_file = nlohmann::json::parse(file_handler::read_file(config::stream.file_apps.c_str()));
-      const auto key = control == remote_session::control_e::input ? "input" : "monitor";
-      return apps_file.contains("removed-system-apps") && apps_file["removed-system-apps"].is_object() &&
-             apps_file["removed-system-apps"].contains(key);
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Unable to read system app visibility: " << e.what();
-      return false;
-    }
-  }
-
-  std::vector<remote_session::app_t> remote_configured_catalogue(const std::vector<proc::ctx_t> &configured_apps) {
-    std::vector<remote_session::app_t> result;
-    result.reserve(configured_apps.size());
-    for (const auto &configured : configured_apps) {
-      result.push_back({static_cast<std::int32_t>(util::from_view(configured.id)), configured.uuid, configured.name, false, configured.remote_monitor_profile, configured.id_aliases});
-    }
-    return result;
+  remote_session::control_e identify_remote_control(std::int32_t id, const std::string &uuid, int running_app_id) {
+    return static_cast<remote_session::control_e>(rust_remote_identify(id, uuid.c_str(), running_app_id));
   }
 
   std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(
@@ -2925,9 +2825,7 @@ namespace nvhttp {
     launch_session->unique_id = (get_arg(args, "uniqueid", "unknown"));
     const auto launch_appid_arg = get_arg(args, "appid", "0");
     const auto launch_appuuid_arg = get_arg(args, "appuuid", "");
-    const auto launch_identity_control = remote_session::identify(
-      util::from_view(launch_appid_arg), launch_appuuid_arg, proc::proc.current_app_id(), remote_configured_catalogue(proc::proc.get_apps())
-    );
+    const auto launch_identity_control = identify_remote_control(util::from_view(launch_appid_arg), launch_appuuid_arg, proc::proc.current_app_id());
     auto launch_app_ctx = launch_identity_control == remote_session::control_e::none ?
       proc::proc.resolve_app(launch_appid_arg, launch_appuuid_arg) : std::nullopt;
     launch_session->client_display_warning_requested = client_display_warning_requested(args, client_settings, launch_app_ctx);
@@ -4019,6 +3917,18 @@ namespace nvhttp {
     write_json(response, out);
   }
 
+  // {id, owner, generation, app?: {id, uuid, title, art_version}}
+  nlohmann::json get_running_game() {
+    const auto current_appid = proc::proc.running();
+    const auto current_app = proc::proc.resolve_app(current_appid);
+    const auto active_session = proc::proc.active_session_guard();
+    nlohmann::json game {{"id", current_appid}, {"owner", active_session.client_uuid}, {"generation", active_session_generation(active_session)}, {"app", nullptr}};
+    if (current_app) {
+      game["app"] = {{"id", util::from_view(current_app->id)}, {"uuid", current_app->uuid}, {"title", current_app->name}, {"art_version", current_app->art_version}};
+    }
+    return game;
+  }
+
   template<bool https>
   void serverinfo(resp_https_t response, req_https_t request) {
     print_req<https>(request);
@@ -4128,40 +4038,9 @@ namespace nvhttp {
     }
 #endif
 
-    auto current_appid = proc::proc.running();
-    auto current_app = proc::proc.resolve_app(current_appid);
-    const auto active_session = proc::proc.active_session_guard();
-    const auto remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
-    const remote_session::caller_t caller {.uuid = identity.uuid, .paired = paired};
-    const remote_session::game_t game {
-      .running = current_appid > 0,
-      .owner_uuid = active_session.client_uuid,
-      .generation = active_session_generation(active_session),
-      .app = current_app ? remote_session::app_t {static_cast<std::int32_t>(util::from_view(current_app->id)), current_app->uuid, current_app->name, false} : remote_session::app_t {},
-    };
-    bool replacement_confirmation_active = false;
-    if (caller.paired) {
-      if (remote_gate.active) {
-        remote_session::clear_app_replacement_confirmation(caller.uuid);
-      } else if (config::video.remote_monitor_confirm_app_replacement) {
-        replacement_confirmation_active = remote_session::app_replacement_confirmation_active(caller.uuid, game.generation);
-      }
-    }
-    // Before a special owner exists, advertise the host as free so selecting
-    // Remote Input or Remote Monitor does not trigger Moonlight's generic
-    // replace-running-app warning. The launch handler distinguishes attach,
-    // resume, and normal-app replacement from the requested catalogue entry.
-    // Once a special owner exists, restore owner-aware busy reporting.
-    const bool expose_active_game = remote_session::exposes_active_game(
-      caller,
-      game,
-      remote_gate.owner,
-      remote_gate.active,
-      replacement_confirmation_active
-    );
-    state["currentgame"] = expose_active_game ? current_appid : 0;
-    state["currentgameuuid"] = expose_active_game && current_app ? current_app->uuid : "";
-    state["state"] = expose_active_game ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE";
+    state["client"] = identity.uuid;
+    state["game"] = get_running_game();
+    state["confirm_app_replacement"] = config::video.remote_monitor_confirm_app_replacement;
 
     rust_nvhttp_serverinfo(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
@@ -4260,64 +4139,12 @@ namespace nvhttp {
     const auto advertised_video = video::advertised_encoder_capabilities(true);
 #endif
 
-    const auto configured_apps = proc::proc.get_apps();
-    const auto remote_configured_apps = remote_configured_catalogue(configured_apps);
-
-    const auto current_appid = proc::proc.running();
-    const auto current_app = proc::proc.resolve_app(current_appid);
-    const auto active_session = proc::proc.active_session_guard();
-    const auto identity = resolve_client_identity_from_request(request);
-    const remote_session::caller_t caller {
-      .uuid = identity.uuid,
-      .paired = !identity.uuid.empty(),
-      .may_view = !identity.uuid.empty(),
-      .may_launch = !identity.uuid.empty(),
-      .may_terminate = !identity.uuid.empty(),
+    const nlohmann::json state {
+      {"hdr", advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3},
+      {"client", resolve_client_identity_from_request(request).uuid},
+      {"game", get_running_game()},
     };
-    const remote_session::game_t game {
-      .running = current_appid > 0,
-      .owner_uuid = active_session.client_uuid,
-      .generation = active_session_generation(active_session),
-      .app = current_app ? remote_session::app_t {static_cast<std::int32_t>(util::from_view(current_app->id)), current_app->uuid, current_app->name, false} : remote_session::app_t {},
-    };
-    const auto remote_gate = remote_role_gate_snapshot_for_client(identity.uuid);
-    auto projection = remote_session::project(caller, game, remote_gate.owner, remote_configured_apps, remote_gate.active);
-    // An existing input owner retains its reconnect tile; disconnect and
-    // resume controls remain independent of launch tile visibility.
-    const bool input_removed = system_remote_app_removed(remote_session::control_e::input);
-    const bool monitor_removed = system_remote_app_removed(remote_session::control_e::monitor);
-    std::erase_if(projection.catalogue, [&](const auto &entry) {
-      const auto control = remote_session::identify(entry.id, entry.uuid);
-      if (control == remote_session::control_e::input) return input_removed && remote_gate.owner.role != remote_session::role_e::input;
-      if (control == remote_session::control_e::monitor) return monitor_removed;
-      return false;
-    });
-
-    nlohmann::json apps = nlohmann::json::array();
-    for (const auto &entry : projection.catalogue) {
-      nlohmann::json app {{"title", entry.title}, {"uuid", entry.uuid}, {"id", entry.id}};
-      const auto configured = std::find_if(configured_apps.begin(), configured_apps.end(), [&entry](const auto &candidate) { return candidate.uuid == entry.uuid; });
-      if (entry.synthetic) {
-        if (remote_session::identify(entry.id, entry.uuid) == remote_session::control_e::running_game && current_app) {
-          cached_running_game_tiles.remember(identity.uuid, entry.id, game.app);
-          app["art_version"] = current_app->art_version;
-        } else {
-          app["art_version"] = configured == configured_apps.end() ? "remote-session-v6" : configured->art_version;
-        }
-      } else {
-        app["art_version"] = configured == configured_apps.end() ? "" : configured->art_version;
-      }
-      if (configured != configured_apps.end() && remote_session::identify(entry.id, entry.uuid) == remote_session::control_e::none) {
-        // Without a process (Desktop) quitting loses nothing, so clients may do it freely
-        const bool has_process = !configured->cmd.empty() || !configured->detached.empty() || !configured->steam_id.empty() || !configured->lutris_id.empty() ||
-                                 !configured->game_paths.empty();
-        app["has_process"] = has_process;
-      }
-
-      apps.push_back(std::move(app));
-    }
-    const nlohmann::json catalogue {{"hdr", advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3}, {"apps", std::move(apps)}};
-    rust_nvhttp_applist(request->get_handle(), catalogue.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+    rust_nvhttp_applist(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
 
   void resume(bool &host_audio, resp_https_t response, req_https_t request, int current_appid, bool normal_app_transition = true, bool launched_from_applist = false, std::uint64_t trace_id = 0);
@@ -4418,23 +4245,24 @@ namespace nvhttp {
 
     auto appid_str = get_arg(args, "appid", "0");
     auto appuuid_str = get_arg(args, "appuuid", "");
-    const auto configured_apps = remote_configured_catalogue(proc::proc.get_apps());
-    const auto cached_game = cached_running_game_tiles.resolve(
-      request_identity.uuid, util::from_view(appid_str), appuuid_str, configured_apps
+    std::int32_t cached_game_id {};
+    std::string cached_game_uuid;
+    const auto cached_game = rust_remote_resolve_cached_game(
+      request_identity.uuid.c_str(), util::from_view(appid_str), appuuid_str.c_str(), &cached_game_id, &cached_game_uuid, rust_write_string
     );
-    if (cached_game.status == remote_session::cached_game_status_e::unavailable) {
+    if (cached_game == 2) {
       tree.put("root.resume", 0);
       tree.put("root.<xmlattr>.status_code", 404);
       tree.put("root.<xmlattr>.status_message", "The application for this cached tile is no longer available");
       return;
     }
-    const bool cached_running_game = cached_game.app && current_appid > 0 && cached_game.app->id == current_appid;
-    if (cached_game.app && !cached_running_game) {
+    const bool cached_running_game = cached_game == 1 && current_appid > 0 && cached_game_id == current_appid;
+    if (cached_game == 1 && !cached_running_game) {
       // The temporary row may outlive the stream it represented. Route the
       // request through normal app admission, including replacement checks and
       // the app's settings in make_launch_session().
-      appid_str = std::to_string(cached_game.app->id);
-      appuuid_str = cached_game.app->uuid;
+      appid_str = std::to_string(cached_game_id);
+      appuuid_str = cached_game_uuid;
       args.erase("appid");
       args.emplace("appid", appid_str);
       args.erase("appuuid");
@@ -4443,7 +4271,7 @@ namespace nvhttp {
     // Synthetic controls are host actions, never configured applications. Do
     // this before resolve_app() so a stale/foreign control cannot collide with
     // an apps.json id and launch a real process.
-    auto synthetic_control = remote_session::identify(util::from_view(appid_str), appuuid_str, current_appid, remote_configured_catalogue(proc::proc.get_apps()));
+    auto synthetic_control = identify_remote_control(util::from_view(appid_str), appuuid_str, current_appid);
     // Configured profiles are host Monitor actions, never normal process
     // launches. Resolve only an explicit marker on the selected UUID/ID.
     const auto selected_app = synthetic_control == remote_session::control_e::none ?
@@ -4453,7 +4281,7 @@ namespace nvhttp {
     if (cached_running_game) synthetic_control = remote_session::control_e::running_game;
     // A cached Moonlight tile must not start a removed built-in. Explicit
     // monitor profiles remain independent, as do reconnecting owners.
-    const bool removed_builtin = !selected_monitor_profile && system_remote_app_removed(synthetic_control);
+    const bool removed_builtin = !selected_monitor_profile && rust_remote_is_removed(static_cast<std::uint8_t>(synthetic_control));
     // A secondary Moonlight client sees the running game in its projected
     // catalogue even though serverinfo is deliberately presented as free.
     // Launching that advertised entry is therefore a Resume request, not an
@@ -4464,7 +4292,7 @@ namespace nvhttp {
           !appuuid_str.empty() ? appuuid_str == active_app->uuid :
                                  util::from_view(appid_str) == util::from_view(active_app->id);
         if (requests_active_app) {
-          remote_session::clear_app_replacement_confirmation(request_identity.uuid);
+          rust_remote_clear_confirmation(true, request_identity.uuid.c_str());
           g.disable();
           resume(host_audio, std::move(response), std::move(request), current_appid, true, true, trace_id);
           return;
@@ -4476,29 +4304,18 @@ namespace nvhttp {
       const auto &identity = request_identity;
       const auto active_session = proc::proc.active_session_guard();
       const auto active_app = proc::proc.resolve_app(current_appid);
-      const remote_session::game_t game {
-        .running = current_appid > 0,
-        .owner_uuid = active_session.client_uuid,
-        .generation = active_session_generation(active_session),
-        .app = active_app ? remote_session::app_t {static_cast<std::int32_t>(util::from_view(active_app->id)), active_app->uuid, active_app->name, false} : remote_session::app_t {},
-      };
-      const remote_session::caller_t caller {
-        .uuid = identity.uuid,
-        .paired = !identity.uuid.empty(),
-        .may_view = !identity.uuid.empty(),
-        .may_launch = !identity.uuid.empty(),
-        .may_terminate = !identity.uuid.empty(),
-      };
-      const auto owner = remote_role_gate_snapshot_for_client(identity.uuid).owner;
-      if (removed_builtin && !((synthetic_control == remote_session::control_e::input && owner.role == remote_session::role_e::input) ||
-                               (synthetic_control == remote_session::control_e::monitor && owner.role == remote_session::role_e::monitor))) {
+      const auto game_generation = active_session_generation(active_session);
+      const auto owner = remote_owner_role(identity.uuid);
+      if (removed_builtin && !((synthetic_control == remote_session::control_e::input && owner == remote_session::role_e::input) ||
+                               (synthetic_control == remote_session::control_e::monitor && owner == remote_session::role_e::monitor))) {
         tree.put("root.resume", 0);
         tree.put("root.gamesession", 0);
         tree.put("root.<xmlattr>.status_code", 404);
         tree.put("root.<xmlattr>.status_message", "This system application has been removed");
         return;
       }
-      const auto decision = remote_session::dispatch(caller, game, owner, synthetic_control);
+      const auto decision = rust_remote_dispatch(identity.uuid.c_str(), static_cast<std::uint8_t>(synthetic_control), current_appid > 0);
+      const auto resume_role = static_cast<remote_session::role_e>(decision.resume_role);
       if (!decision.allowed) {
         tree.put("root.resume", 0);
         // Authentication and paired-client capabilities were already checked
@@ -4508,42 +4325,41 @@ namespace nvhttp {
         tree.put("root.<xmlattr>.status_message", "Remote session action conflicts with this client's current session state");
         return;
       }
-      remote_session::clear_app_replacement_confirmation(identity.uuid);
-      if (decision.resume && decision.resume_role == remote_session::role_e::game && current_appid > 0) {
+      rust_remote_clear_confirmation(true, identity.uuid.c_str());
+      if (decision.resume && resume_role == remote_session::role_e::game && current_appid > 0) {
         g.disable();
         resume(host_audio, std::move(response), std::move(request), current_appid, true, true, trace_id);
         return;
       }
       if (decision.terminate) {
-        const bool caller_owns_active_game = !game.owner_uuid.empty() && identity.uuid == game.owner_uuid;
-        if (remote_session::requires_termination_confirmation(
-              config::video.remote_monitor_terminate_on_first_request,
-              caller_owns_active_game
-            )) {
-          const auto confirmation = remote_session::arm_or_confirm_termination(identity.uuid, game.generation, game.app.id);
-          if (confirmation == remote_session::terminate_confirmation_e::prompt) {
+        const bool caller_owns_active_game = !active_session.client_uuid.empty() && identity.uuid == active_session.client_uuid;
+        const std::int32_t game_app_id = active_app ? util::from_view(active_app->id) : 0;
+        // The original game client is not affected by the extra-client safety
+        // guard. The setting only opts secondary clients into the one-request path.
+        if (!config::video.remote_monitor_terminate_on_first_request && !caller_owns_active_game) {
+          if (!rust_remote_confirm(false, identity.uuid.c_str(), game_generation, game_app_id)) {
             if (dispatch::include_request_identity_log_fields(trace_id)) {
               BOOST_LOG(info) << "Terminate confirmation armed for client " << identity.uuid
-                              << " (app=" << game.app.id << ", generation=" << game.generation << ").";
+                              << " (app=" << game_app_id << ", generation=" << game_generation << ").";
             } else {
               BOOST_LOG(info) << "NVHTTP launch trace #" << trace_id << " termination confirmation armed.";
             }
             tree.put("root.resume", 0);
             tree.put("root.gamesession", 0);
             tree.put("root.<xmlattr>.status_code", 410);
-            tree.put("root.<xmlattr>.status_message", std::string {remote_session::termination_confirmation_message()});
+            tree.put("root.<xmlattr>.status_message", "This will close the active stream but leave Remote Monitor and Remote Input connected. Launch Terminate again within 60 seconds to confirm this was intentional.");
             return;
           }
           if (dispatch::include_request_identity_log_fields(trace_id)) {
             BOOST_LOG(info) << "Terminate confirmation accepted for client " << identity.uuid
-                            << " (app=" << game.app.id << ", generation=" << game.generation << ").";
+                            << " (app=" << game_app_id << ", generation=" << game_generation << ").";
           } else {
             BOOST_LOG(info) << "NVHTTP launch trace #" << trace_id << " termination confirmation accepted.";
           }
         } else {
           // Do not let a previous guarded request survive a configuration
           // change or an owner request and confirm a later extra-client launch.
-          remote_session::clear_termination_confirmation(identity.uuid);
+          rust_remote_clear_confirmation(false, identity.uuid.c_str());
           if (dispatch::include_request_identity_log_fields(trace_id)) {
             BOOST_LOG(info) << "Terminate accepted on the first request for client " << identity.uuid
                             << (caller_owns_active_game ? " (active-game owner)." : " (configured first-request mode).");
@@ -4563,19 +4379,17 @@ namespace nvhttp {
         if (!disconnected) {
           BOOST_LOG(info) << "Terminate found no active game transport; closed the paused configured application lifecycle.";
         }
-        const auto completion = *remote_session::successful_control_completion(synthetic_control);
-        tree.put("root.<xmlattr>.status_code", completion.status_code);
-        tree.put("root.<xmlattr>.status_message", std::string {completion.status_message});
+        tree.put("root.<xmlattr>.status_code", 410);
+        tree.put("root.<xmlattr>.status_message", rust_remote_get_completion(static_cast<std::uint8_t>(synthetic_control)));
         return;
       }
       if (synthetic_control == remote_session::control_e::disconnect_input ||
           synthetic_control == remote_session::control_e::disconnect_monitor) {
         if (decision.already_complete) {
-          const auto completion = *remote_session::successful_control_completion(synthetic_control);
           tree.put("root.resume", 0);
           tree.put("root.gamesession", 0);
-          tree.put("root.<xmlattr>.status_code", completion.status_code);
-          tree.put("root.<xmlattr>.status_message", std::string {completion.status_message});
+          tree.put("root.<xmlattr>.status_code", 410);
+          tree.put("root.<xmlattr>.status_message", rust_remote_get_completion(static_cast<std::uint8_t>(synthetic_control)));
           return;
         }
         const auto role = synthetic_control == remote_session::control_e::disconnect_input ? remote_session::role_e::input : remote_session::role_e::monitor;
@@ -4605,21 +4419,20 @@ namespace nvhttp {
           cleanup_virtual_display_if_idle_locked();
         }
 #endif
-        const auto completion = *remote_session::successful_control_completion(synthetic_control);
         tree.put("root.resume", 0);
-        tree.put("root.<xmlattr>.status_code", completion.status_code);
-        tree.put("root.<xmlattr>.status_message", std::string {completion.status_message});
+        tree.put("root.<xmlattr>.status_code", 410);
+        tree.put("root.<xmlattr>.status_message", rust_remote_get_completion(static_cast<std::uint8_t>(synthetic_control)));
         tree.put("root.gamesession", 0);
         return;
       }
       if (synthetic_control == remote_session::control_e::resume ||
           synthetic_control == remote_session::control_e::running_game) {
-        if (decision.resume_role == remote_session::role_e::game && current_appid > 0) {
+        if (resume_role == remote_session::role_e::game && current_appid > 0) {
           g.disable();
           resume(host_audio, std::move(response), std::move(request), current_appid, true, true, trace_id);
           return;
         }
-        if (decision.resume_role != remote_session::role_e::monitor ||
+        if (resume_role != remote_session::role_e::monitor ||
             !remote_owner_generation(identity.uuid, remote_session::role_e::monitor)) {
           tree.put("root.resume", 0);
           tree.put("root.<xmlattr>.status_code", 404);
@@ -4660,32 +4473,24 @@ namespace nvhttp {
       }
       const bool no_active_sessions =
         !has_stream_session_activity() && proc::proc.current_app_id() <= 0;
-      const auto retained_profile = retained_monitor_profile(identity.uuid);
       const bool monitor_request = synthetic_control != remote_session::control_e::input;
-      const auto builtin_uuid = remote_session::synthetic(
-        monitor_request ? remote_session::control_e::monitor : remote_session::control_e::input
-      ).uuid;
       // Generic Resume resolves the retained profile, including after its app
       // entry has been deleted. A cached different tile cannot replace it.
-      const auto requested_profile_uuid = selected_monitor_profile ? selected_app->uuid :
-        ((synthetic_control == remote_session::control_e::resume ||
-          synthetic_control == remote_session::control_e::running_game) && retained_profile ? retained_profile->uuid : builtin_uuid);
-      const auto runtime_app = proc::proc.resolve_app("0", requested_profile_uuid);
-      std::optional<remote_session::monitor_profile_t> monitor_profile;
-      if (monitor_request) {
-        monitor_profile = remote_session::select_monitor_profile(
-          {requested_profile_uuid, runtime_app ? runtime_app->config_overrides : std::unordered_map<std::string, std::string> {}, runtime_app ? runtime_app->monitor_target : std::nullopt},
-          retained_profile
-        );
-        if (!monitor_profile) {
-          tree.put("root.resume", 0);
-          tree.put("root.<xmlattr>.status_code", 409);
-          tree.put("root.<xmlattr>.status_message", "Disconnect Monitor before selecting a different Remote Monitor profile");
-          return;
-        }
+      std::string profile_text;
+      if (!rust_remote_select_profile(
+            identity.uuid.c_str(), selected_monitor_profile ? selected_app->uuid.c_str() : "",
+            synthetic_control == remote_session::control_e::resume || synthetic_control == remote_session::control_e::running_game,
+            monitor_request, &profile_text, rust_write_string
+          )) {
+        tree.put("root.resume", 0);
+        tree.put("root.<xmlattr>.status_code", 409);
+        tree.put("root.<xmlattr>.status_message", "Disconnect Monitor before selecting a different Remote Monitor profile");
+        return;
       }
+      const auto profile = nlohmann::json::parse(profile_text);
+      const auto monitor_target = monitor_request ? remote_session::monitor_target_from_json(profile) : std::nullopt;
 #ifndef SUNSHINE_EXPERIMENTAL_TARGET_LEASES
-      if (monitor_profile && monitor_profile->target) {
+      if (monitor_target) {
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put("root.<xmlattr>.status_message", "Exact target borrowing is disabled in this build.");
@@ -4694,11 +4499,7 @@ namespace nvhttp {
 #endif
       const auto client_settings = get_named_cert_by_uuid(identity.uuid);
       std::unordered_map<std::string, std::string> requested_runtime_overrides;
-      if (monitor_profile) {
-        config::merge_config_overrides(requested_runtime_overrides, monitor_profile->app_overrides);
-      } else if (runtime_app) {
-        config::merge_config_overrides(requested_runtime_overrides, runtime_app->config_overrides);
-      }
+      config::merge_config_overrides(requested_runtime_overrides, profile.at("config_overrides").get<std::unordered_map<std::string, std::string>>());
       if (client_settings) {
         config::merge_config_overrides(requested_runtime_overrides, client_settings->config_overrides);
       }
@@ -4760,13 +4561,13 @@ namespace nvhttp {
       }
       launch_session->role_generation = launch_session->id;
       launch_session->role = synthetic_control == remote_session::control_e::input ? remote_session::role_e::input : remote_session::role_e::monitor;
-      if (monitor_profile) launch_session->monitor_profile_uuid = monitor_profile->uuid;
+      if (monitor_request) launch_session->monitor_profile_uuid = profile.at("uuid").get<std::string>();
       launch_session->host_audio = remote_session::uses_host_audio(launch_session->role);
       launch_session->continuous_audio = false;
       if (launch_session->role == remote_session::role_e::monitor) {
 #ifdef __linux__
-        if (!monitor_profile || !monitor_profile->target) launch_session->display_power_guard = platf::display_power::acquire();
-        if ((!monitor_profile || !monitor_profile->target) && !launch_session->display_power_guard) {
+        if (!monitor_target) launch_session->display_power_guard = platf::display_power::acquire();
+        if (!monitor_target && !launch_session->display_power_guard) {
           tree.put("root.resume", 0);
           tree.put("root.<xmlattr>.status_code", 503);
           tree.put("root.<xmlattr>.status_message", "The desktop display could not be woken for streaming");
@@ -4780,8 +4581,8 @@ namespace nvhttp {
 #else
         const bool monitor_hdr_requested = rtsp_stream::effective_hdr_requested(*launch_session);
 #endif
-        auto monitor = monitor_profile && monitor_profile->target ? remote_session::borrow_monitor_target(
-          identity.uuid, launch_session->role_generation, *monitor_profile->target,
+        auto monitor = monitor_target ? remote_session::borrow_monitor_target(
+          identity.uuid, launch_session->role_generation, *monitor_target,
           {launch_session->width, launch_session->height, launch_session->client_display_refresh_millihz ?
             launch_session->client_display_refresh_millihz : launch_session->exact_requested_refresh_millihz,
             monitor_hdr_requested}, launch_session->output_name_override) : remote_session::activate_or_resume_monitor(
@@ -4795,7 +4596,7 @@ namespace nvhttp {
           // Publish retryable ownership as well as ready ownership. This makes
           // the reduced Resume/Disconnect Monitor catalogue reachable after a
           // failed apply, and the next Resume retries with a new generation.
-          remember_remote_owner(identity.uuid, launch_session->role, launch_session->role_generation, monitor_profile);
+          rust_remote_remember_owner(identity.uuid.c_str(), static_cast<std::uint8_t>(launch_session->role), launch_session->role_generation, profile_text.c_str());
         }
         if (!monitor.ready || monitor.output.empty()) {
           tree.put("root.resume", 0);
@@ -4850,7 +4651,7 @@ launch_session->exact_target_hold.reset();
       }
       keep_runtime_overrides = true;
       if (launch_session->role != remote_session::role_e::monitor) {
-        remember_remote_owner(identity.uuid, launch_session->role, launch_session->role_generation);
+        rust_remote_remember_owner(identity.uuid.c_str(), static_cast<std::uint8_t>(launch_session->role), launch_session->role_generation, nullptr);
       }
       tree.put("root.<xmlattr>.status_code", 200);
       tree.put("root.sessionUrl0", std::format("{}{}:{}", launch_session->rtsp_url_scheme, net::addr_to_url_escaped_string(request->local_endpoint().address()), static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))));
@@ -4862,8 +4663,8 @@ launch_session->exact_target_hold.reset();
     auto appid = requested_app ? util::from_view(requested_app->id) : util::from_view(appid_str);
 
     if (current_appid > 0) {
-      if (remote_role_gate_snapshot_for_client(request_identity.uuid).active) {
-        remote_session::clear_app_replacement_confirmation(request_identity.uuid);
+      if (rust_remote_has_owners()) {
+        rust_remote_clear_confirmation(true, request_identity.uuid.c_str());
         tree.put("root.resume", 0);
         tree.put("root.<xmlattr>.status_code", 409);
         tree.put(
@@ -4881,12 +4682,7 @@ launch_session->exact_target_hold.reset();
 
       if (config::video.remote_monitor_confirm_app_replacement) {
         const auto active_session = proc::proc.active_session_guard();
-        const auto confirmation = remote_session::arm_or_confirm_app_replacement(
-          request_identity.uuid,
-          active_session_generation(active_session),
-          static_cast<std::int32_t>(appid)
-        );
-        if (confirmation == remote_session::app_replacement_confirmation_e::prompt) {
+        if (!rust_remote_confirm(true, request_identity.uuid.c_str(), active_session_generation(active_session), static_cast<std::int32_t>(appid))) {
           if (dispatch::include_request_identity_log_fields(trace_id)) {
             BOOST_LOG(info) << "App replacement confirmation armed for client " << request_identity.uuid
                             << " (running_app=" << current_appid << ", requested_app=" << appid << ").";
@@ -4896,7 +4692,7 @@ launch_session->exact_target_hold.reset();
           tree.put("root.resume", 0);
           tree.put("root.gamesession", 0);
           tree.put("root.<xmlattr>.status_code", 410);
-          tree.put("root.<xmlattr>.status_message", std::string {remote_session::app_replacement_confirmation_message()});
+          tree.put("root.<xmlattr>.status_message", "An app is already running. Launch this app again within 60 seconds to confirm that you want to close it.");
           return;
         }
         if (dispatch::include_request_identity_log_fields(trace_id)) {
@@ -4906,7 +4702,7 @@ launch_session->exact_target_hold.reset();
           BOOST_LOG(info) << "NVHTTP launch trace #" << trace_id << " app replacement confirmation accepted.";
         }
       } else {
-        remote_session::clear_app_replacement_confirmation(request_identity.uuid);
+        rust_remote_clear_confirmation(true, request_identity.uuid.c_str());
       }
 
       if (dispatch::include_request_identity_log_fields(trace_id)) {
@@ -6033,30 +5829,13 @@ launch_session->exact_target_hold.reset();
       tree.put("root.<xmlattr>.status_code", 200);
       return;
     }
-    const auto active_session = proc::proc.active_session_guard();
-    const remote_session::caller_t caller {
-      .uuid = identity.uuid,
-      .paired = true,
-      .may_terminate = true,
-    };
-    const remote_session::game_t game {
-      .running = has_running_app,
-      .owner_uuid = active_session.client_uuid,
-      .generation = active_session_generation(active_session),
-    };
-    const bool remote_sessions_active = remote_role_gate_snapshot_for_client(identity.uuid).active;
-    if (!remote_session::allows_normal_game_cancel(caller, game, remote_sessions_active)) {
+    if (rust_remote_has_owners() && identity.uuid != proc::proc.active_session_guard().client_uuid) {
       tree.put("root.cancel", 0);
       tree.put("root.<xmlattr>.status_code", 403);
-      tree.put(
-        "root.<xmlattr>.status_message",
-        remote_sessions_active ?
-          "Only the configured running-game owner may cancel this game while Remote Input or Remote Monitor is active" :
-          "No running app is available to cancel"
-      );
+      tree.put("root.<xmlattr>.status_message", "Only the configured running-game owner may cancel this game while Remote Input or Remote Monitor is active");
       return;
     }
-    remote_session::clear_app_replacement_confirmation(identity.uuid);
+    rust_remote_clear_confirmation(true, identity.uuid.c_str());
 
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
@@ -6093,32 +5872,7 @@ launch_session->exact_target_hold.reset();
 
     auto args = request->parse_query_string();
     const auto appid = get_arg(args, "appid", "0");
-    const auto appuuid = get_arg(args, "appuuid", "");
-    const auto current_appid = proc::proc.running();
-    const auto synthetic_control = remote_session::identify(util::from_view(appid), appuuid, current_appid, remote_configured_catalogue(proc::proc.get_apps()));
-    auto app_ctx = synthetic_control == remote_session::control_e::none ?
-      proc::proc.resolve_app(appid, appuuid) : std::nullopt;
-    std::string app_image;
-    if (app_ctx) {
-      app_image = proc::validate_app_image_path(app_ctx->image_path);
-    } else if (synthetic_control == remote_session::control_e::running_game) {
-      if (const auto running_app = proc::proc.resolve_app(current_appid)) {
-        app_image = proc::validate_app_image_path(running_app->image_path);
-      }
-    } else if (const auto artwork = remote_session::synthetic_artwork_filename(synthetic_control)) {
-      app_image = (fs::path {SUNSHINE_ASSETS_DIR} / "remote-session" / std::string {*artwork}).string();
-    } else {
-      app_image = proc::proc.get_app_image((int) util::from_view(appid));
-    }
-
-    auto image = proc::read_validated_app_image(app_image);
-    if (!image) {
-      image = proc::read_validated_app_image(DEFAULT_APP_IMAGE_PATH);
-    }
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "image/png");
-    response->write(200, image.value_or(std::string {}), headers);
-    response->close_connection_after_response = true;
+    rust_nvhttp_appasset(request->get_handle(), appid.c_str(), util::from_view(appid), get_arg(args, "appuuid", "").c_str(), proc::proc.running());
   }
 
   void setBitrate(resp_https_t response, req_https_t request) {
@@ -6783,7 +6537,7 @@ launch_session->exact_target_hold.reset();
     for (const auto &uuid : uuids) {
       (void) rtsp_stream::disconnect_client_sessions(uuid);
       remote_session::notify_monitor_unpair(uuid);
-      forget_remote_client(uuid);
+      rust_remote_forget_client(uuid.c_str());
     }
 #if defined(_WIN32) || defined(__linux__)
     cleanup_virtual_display_if_idle();
@@ -6874,7 +6628,7 @@ launch_session->exact_target_hold.reset();
     }
     (void) rtsp_stream::disconnect_client_sessions(std::string {uuid});
     remote_session::notify_monitor_unpair(uuid);
-    forget_remote_client(uuid);
+    rust_remote_forget_client(std::string {uuid}.c_str());
 #if defined(_WIN32) || defined(__linux__)
     cleanup_virtual_display_if_idle();
 #endif

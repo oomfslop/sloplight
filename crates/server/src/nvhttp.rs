@@ -1,7 +1,12 @@
 use log::info;
 use serde_json::{Map, Value, json};
 
+use crate::apps::{self, App};
+use crate::apps_api::write_bytes;
 use crate::http::{Callback, HttpRequest, RawHeader};
+use crate::remote_session::{
+    self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
+};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -173,6 +178,22 @@ fn get_codec_modes(state: &Value) -> u32 {
     flags
 }
 
+/// `{id, owner, generation, app?: {id, uuid, title, art_version}}`: the running app and its client
+fn parse_game(game: &Value) -> Game {
+    let app = &game["app"];
+    Game {
+        running: game["id"].as_i64().unwrap_or(0) > 0,
+        owner: get_text(&game["owner"]),
+        generation: game["generation"].as_u64().unwrap_or(0),
+        app: Tile {
+            id: app["id"].as_i64().unwrap_or(0) as i32,
+            uuid: get_text(&app["uuid"]),
+            title: get_text(&app["title"]),
+            ..Tile::default()
+        },
+    }
+}
+
 /// Answers /serverinfo from the host state the C++ side gathered
 pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     let flag = |name: &str| state[name].as_bool().unwrap_or(false);
@@ -263,26 +284,92 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
         root.insert("PyroWaveMinParityShards".into(), 2.into());
     }
     root.insert("PairStatus".into(), (paired as i32).into());
-    copy(&mut root, &["currentgame", "currentgameuuid", "state"]);
+    let client = get_text(&state["client"]);
+    let game = parse_game(&state["game"]);
+    let owner = remote_session::get_owner_role(&client);
+    let mut replacement = false;
+    if paired {
+        if remote_session::has_owners() {
+            remote_session::clear(&APP_REPLACEMENTS, &client);
+        } else if flag("confirm_app_replacement") {
+            replacement = remote_session::is_replacement_pending(&client, game.generation);
+        }
+    }
+    // Before a special owner exists, advertise the host as free so selecting
+    // Remote Input or Remote Monitor does not trigger Moonlight's generic
+    // replace-running-app warning. The launch handler distinguishes attach,
+    // resume, and normal-app replacement from the requested catalogue entry.
+    // Once a special owner exists, restore owner-aware busy reporting.
+    let exposed = remote_session::exposes_active_game(&client, &game, owner, replacement);
+    root.insert(
+        "currentgame".into(),
+        if exposed {
+            state["game"]["id"].clone()
+        } else {
+            0.into()
+        },
+    );
+    let uuid = if exposed {
+        get_text(&state["game"]["app"]["uuid"])
+    } else {
+        String::new()
+    };
+    root.insert("currentgameuuid".into(), uuid.into());
+    let busy = if exposed {
+        "SUNSHINE_SERVER_BUSY"
+    } else {
+        "SUNSHINE_SERVER_FREE"
+    };
+    root.insert("state".into(), busy.into());
     let tree = Map::from_iter([("root".to_owned(), Value::Object(root))]);
     send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
 }
 
-/// Answers /applist from `{hdr, apps: [{title, uuid, id, art_version, has_process?}]}`
-pub fn applist(request: &mut HttpRequest, catalogue: &Value) {
-    let hdr = catalogue["hdr"].as_bool().unwrap_or(false) as i32;
-    let apps: Vec<Value> = catalogue["apps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|app| {
+/// Answers /applist with the catalogue projected for the client from `{hdr, client, game}`
+pub fn applist(request: &mut HttpRequest, state: &Value) {
+    let hdr = state["hdr"].as_bool().unwrap_or(false) as i32;
+    let client = get_text(&state["client"]);
+    let game = parse_game(&state["game"]);
+    let published = apps::get_published();
+    let configured = get_configured(&published);
+    let owner = remote_session::get_owner_role(&client);
+    let mut catalogue = remote_session::project(&client, &game, owner, &configured);
+    // An existing input owner retains its reconnect tile; disconnect and
+    // resume controls remain independent of launch tile visibility.
+    let input_removed = remote_session::is_removed(Control::Input);
+    let monitor_removed = remote_session::is_removed(Control::Monitor);
+    catalogue.retain(|tile| match identify(tile.id, &tile.uuid) {
+        Control::Input => !input_removed || owner == Role::Input,
+        Control::Monitor => !monitor_removed,
+        _ => true,
+    });
+    let apps: Vec<Value> = catalogue
+        .iter()
+        .map(|tile| {
+            let control = identify(tile.id, &tile.uuid);
+            let configured = published.iter().find(|app| app.uuid == tile.uuid);
+            let art_version = match (tile.synthetic, configured) {
+                (true, _) if control == Control::RunningGame && !state["game"]["app"].is_null() => {
+                    remote_session::remember_tile(&client, tile.id, &game.app);
+                    get_text(&state["game"]["app"]["art_version"])
+                }
+                (_, Some(app)) => app.art_version.clone(),
+                (true, None) => "remote-session-v6".into(),
+                (false, None) => String::new(),
+            };
             let mut element = Map::new();
             element.insert("IsHdrSupported".into(), hdr.into());
-            element.insert("AppTitle".into(), app["title"].clone());
-            element.insert("UUID".into(), app["uuid"].clone());
-            element.insert("ID".into(), app["id"].clone());
-            element.insert("ArtVersion".into(), app["art_version"].clone());
-            if let Some(has_process) = app["has_process"].as_bool() {
+            element.insert("AppTitle".into(), tile.title.clone().into());
+            element.insert("UUID".into(), tile.uuid.clone().into());
+            element.insert("ID".into(), tile.id.into());
+            element.insert("ArtVersion".into(), art_version.into());
+            // Without a process (Desktop) quitting loses nothing, so clients may do it freely
+            if let Some(app) = configured.filter(|_| control == Control::None) {
+                let has_process = !app.cmd.is_empty()
+                    || !app.detached.is_empty()
+                    || !app.steam_id.is_empty()
+                    || !app.lutris_id.is_empty()
+                    || !app.game_paths.is_empty();
                 element.insert("HasProcess".into(), (has_process as i32).into());
             }
             Value::Object(element)
@@ -295,4 +382,61 @@ pub fn applist(request: &mut HttpRequest, catalogue: &Value) {
     }
     let tree = Map::from_iter([("root".to_owned(), Value::Object(root))]);
     send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
+}
+
+/// proc::catalog::resolve_app: by UUID, then by ID, then by an unambiguous retained ID
+pub fn resolve<'a>(apps: &'a [App], id: &str, uuid: &str) -> Option<&'a App> {
+    if !uuid.is_empty()
+        && let Some(app) = apps.iter().find(|app| app.uuid == uuid)
+    {
+        return Some(app);
+    }
+    let id = id.trim_matches(|c: char| c.is_ascii_whitespace());
+    if id.is_empty() || id == "0" {
+        return None;
+    }
+    if let Some(app) = apps.iter().find(|app| app.id == id) {
+        return Some(app);
+    }
+    let mut aliased = apps
+        .iter()
+        .filter(|app| app.id_aliases.iter().any(|alias| alias == id));
+    match (aliased.next(), aliased.next()) {
+        (Some(app), None) => Some(app),
+        _ => None,
+    }
+}
+
+/// Answers /appasset; `id` is the numeric reading of `id_text`
+pub fn appasset(
+    request: &mut HttpRequest,
+    id_text: &str,
+    id: i32,
+    uuid: &str,
+    running_app_id: i32,
+) {
+    let published = apps::get_published();
+    let control = identify_in(id, uuid, running_app_id, &get_configured(&published));
+    let image = match control {
+        Control::None => resolve(&published, id_text, uuid)
+            .or_else(|| resolve(&published, &id.to_string(), ""))
+            .map(|app| app.image_path.clone()),
+        Control::RunningGame => (running_app_id > 0)
+            .then(|| resolve(&published, &running_app_id.to_string(), ""))
+            .flatten()
+            .map(|app| app.image_path.clone()),
+        control => {
+            remote_session::get_artwork(control).map(|file| format!("remote-session/{file}"))
+        }
+    };
+    let read = |path: &str| {
+        let mut image = Vec::new();
+        let read_image = apps::platform().read_image;
+        unsafe { read_image(path.into(), (&raw mut image).cast(), write_bytes) }.then_some(image)
+    };
+    let image = image
+        .and_then(|path| read(&path))
+        .or_else(|| read("box.png"))
+        .unwrap_or_default();
+    send(request, 200, &[("Content-Type", "image/png")], &image);
 }

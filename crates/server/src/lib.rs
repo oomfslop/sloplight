@@ -29,6 +29,7 @@ mod nvhttp;
 mod pairing;
 mod port_mapping;
 mod process;
+mod remote_session;
 mod rtsp;
 mod state;
 mod stream;
@@ -387,14 +388,172 @@ unsafe extern "C" fn rust_nvhttp_serverinfo(request: *mut http::HttpRequest, sta
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_applist(
+unsafe extern "C" fn rust_nvhttp_applist(request: *mut http::HttpRequest, state: *const c_char) {
+    nvhttp::applist(unsafe { &mut *request }, &parse_json_object(state).into());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_appasset(
     request: *mut http::HttpRequest,
-    catalogue: *const c_char,
+    id_text: *const c_char,
+    id: i32,
+    uuid: *const c_char,
+    running_app_id: i32,
 ) {
-    nvhttp::applist(
+    nvhttp::appasset(
         unsafe { &mut *request },
-        &parse_json_object(catalogue).into(),
+        &to_str(id_text),
+        id,
+        &to_str(uuid),
+        running_app_id,
     );
+}
+
+fn write_str(context: *mut c_void, write: WriteBytes, text: &str) {
+    unsafe { write(context, text.as_ptr(), text.len()) };
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_identify(id: i32, uuid: *const c_char, running_app_id: i32) -> u8 {
+    let configured = remote_session::get_configured(&apps::get_published());
+    remote_session::identify_in(id, &to_str(uuid), running_app_id, &configured) as u8
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_resolve_cached_game(
+    client: *const c_char,
+    id: i32,
+    uuid: *const c_char,
+    app_id: *mut i32,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> u8 {
+    let configured = remote_session::get_configured(&apps::get_published());
+    match remote_session::resolve_tile(&to_str(client), id, &to_str(uuid), &configured) {
+        remote_session::CachedGame::Unknown => 0,
+        remote_session::CachedGame::Resolved(app) => {
+            unsafe { *app_id = app.id };
+            write_str(context, write, &app.uuid);
+            1
+        }
+        remote_session::CachedGame::Unavailable => 2,
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_remote_is_removed(control: u8) -> bool {
+    remote_session::is_removed(control.into())
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_dispatch(
+    client: *const c_char,
+    control: u8,
+    game_running: bool,
+) -> remote_session::Dispatch {
+    let owner = remote_session::get_owner_role(&to_str(client));
+    remote_session::dispatch(control.into(), owner, game_running)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_remote_get_completion(control: u8) -> *const c_char {
+    remote_session::get_completion(control.into()).map_or(ptr::null(), CStr::as_ptr)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_confirm(
+    replacement: bool,
+    client: *const c_char,
+    generation: u64,
+    app_id: i32,
+) -> bool {
+    let confirmations = if replacement {
+        &remote_session::APP_REPLACEMENTS
+    } else {
+        &remote_session::TERMINATIONS
+    };
+    remote_session::confirm(confirmations, &to_str(client), generation, app_id)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_clear_confirmation(replacement: bool, client: *const c_char) {
+    let confirmations = if replacement {
+        &remote_session::APP_REPLACEMENTS
+    } else {
+        &remote_session::TERMINATIONS
+    };
+    remote_session::clear(confirmations, &to_str(client));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_get_owner_role(client: *const c_char) -> u8 {
+    remote_session::get_owner_role(&to_str(client)) as u8
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_remote_has_owners() -> bool {
+    remote_session::has_owners()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_get_owner_generation(
+    client: *const c_char,
+    role: u8,
+    generation: *mut u64,
+) -> bool {
+    remote_session::get_owner_generation(&to_str(client), role.into())
+        .map(|value| unsafe { *generation = value })
+        .is_some()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_remember_owner(
+    client: *const c_char,
+    role: u8,
+    generation: u64,
+    monitor_profile: *const c_char,
+) {
+    let profile = (!monitor_profile.is_null()).then(|| parse_json_object(monitor_profile).into());
+    remote_session::remember_owner(&to_str(client), role.into(), generation, profile);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_forget_owner(
+    client: *const c_char,
+    role: u8,
+    generation: u64,
+) -> bool {
+    remote_session::forget_owner(&to_str(client), role.into(), generation)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_forget_client(client: *const c_char) {
+    remote_session::forget_client(&to_str(client));
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_reconcile_monitor_owners(
+    accepted: unsafe extern "C" fn(client: http::RawStr, generation: u64) -> bool,
+) {
+    for (client, generation) in remote_session::get_monitor_owners() {
+        if !unsafe { accepted(client.as_str().into(), generation) } {
+            remote_session::forget_owner(&client, remote_session::Role::Monitor, generation);
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_remote_select_profile(
+    client: *const c_char,
+    selected: *const c_char,
+    resume: bool,
+    monitor: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    remote_session::select_profile(&to_str(client), &to_str(selected), resume, monitor)
+        .map(|profile| write_str(context, write, &profile.to_string()))
+        .is_some()
 }
 
 #[unsafe(no_mangle)]
