@@ -43,23 +43,12 @@ namespace confighttp {
     return false;
   }
 
-  // Writes the apps file and refreshes the client-visible app cache/list
-  // Sorts entries by name for a stable UI.
-  // Callers that perform a read-modify-write transaction should hold this
+  // Callers that perform a read-modify-write transaction of the apps file should hold this
   // recursive mutex from the initial read through refresh.
   std::recursive_mutex &apps_file_mutex();
-  void refresh_client_apps_cache(const nlohmann::json &file_tree);
 
   // Web UI queries take the query parameters of a GET as a JSON object, else the request body,
   // and throw the message of a bad request.
-  nlohmann::json get_steam_status(const std::string &input);
-  nlohmann::json get_steam_games(const std::string &input);
-  nlohmann::json sync_steam(const std::string &input);
-  nlohmann::json launch_steam(const std::string &input);
-  nlohmann::json get_lutris_status(const std::string &input);
-  nlohmann::json get_lutris_games(const std::string &input);
-  nlohmann::json sync_lutris(const std::string &input);
-  nlohmann::json launch_lutris(const std::string &input);
 #if defined(_WIN32) || defined(__linux__)
   nlohmann::json get_frame_limiter(const std::string &input);
 #endif

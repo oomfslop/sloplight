@@ -49,14 +49,19 @@ pub struct FileLock;
 
 impl FileLock {
     pub fn acquire() -> Self {
-        unsafe { (platform().lock_file)(true) };
+        // The startup catalog sync runs before the web UI initializes the apps
+        if let Some(platform) = apps::try_platform() {
+            unsafe { (platform.lock_file)(true) };
+        }
         FileLock
     }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
-        unsafe { (platform().lock_file)(false) };
+        if let Some(platform) = apps::try_platform() {
+            unsafe { (platform.lock_file)(false) };
+        }
     }
 }
 

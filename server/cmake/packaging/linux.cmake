@@ -152,44 +152,30 @@ else()
         set_target_properties(vibeshine_kwin_session_environment PROPERTIES
                 OUTPUT_NAME "vibeshine-kwin-session-environment")
         add_executable(vibeshine_provider_scan
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_artwork.cpp")
-        target_include_directories(vibeshine_provider_scan PRIVATE ${FFMPEG_INCLUDE_DIRS})
-        target_compile_definitions(vibeshine_provider_scan PRIVATE ${STEAM_ARTWORK_TEST_DEFINITIONS})
-        target_link_libraries(vibeshine_provider_scan PRIVATE ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES})
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
         set_target_properties(vibeshine_provider_scan PROPERTIES OUTPUT_NAME "vibeshine-provider-scan")
-        target_include_directories(vibeshine_provider_scan PRIVATE
-                "${CMAKE_SOURCE_DIR}"
-                "${SQLITE3_INCLUDE_DIRS}")
-        target_link_libraries(vibeshine_provider_scan PRIVATE
-                nlohmann_json::nlohmann_json
-                "${SQLITE3_LIBRARIES}")
+        target_include_directories(vibeshine_provider_scan PRIVATE "${CMAKE_SOURCE_DIR}")
+        # The Rust library's system dependencies, as for the server
+        set(_vibeshine_rust_libraries rust_server ${CMAKE_THREAD_LIBS_INIT} ${SQLITE3_LIBRARIES} ${Opus_LIBRARY})
+        target_link_libraries(vibeshine_provider_scan PRIVATE ${_vibeshine_rust_libraries})
         add_executable(vibeshine_app_focus
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-focus.cpp"
                 "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp"
-                "${CMAKE_SOURCE_DIR}/src/lutris_integration.cpp")
+                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp")
         set_target_properties(vibeshine_app_focus PROPERTIES OUTPUT_NAME "vibeshine-app-focus")
         target_include_directories(vibeshine_app_focus PRIVATE
-                "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS} ${SQLITE3_INCLUDE_DIRS})
+                "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS})
         target_link_libraries(vibeshine_app_focus PRIVATE
-                nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${SQLITE3_LIBRARIES})
+                nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${_vibeshine_rust_libraries})
         add_executable(vibeshine_steam_launch
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-steam-launch.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp"
-                "${CMAKE_SOURCE_DIR}/src/provider_scan_protocol.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_integration.cpp")
+                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp")
         set_target_properties(vibeshine_steam_launch PROPERTIES
                 OUTPUT_NAME "vibeshine-steam-launch")
         target_include_directories(vibeshine_steam_launch PRIVATE
                 "${CMAKE_SOURCE_DIR}")
         target_link_libraries(vibeshine_steam_launch PRIVATE
-                nlohmann_json::nlohmann_json)
+                nlohmann_json::nlohmann_json ${_vibeshine_rust_libraries})
         file(GENERATE
                 OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
                 CONTENT "#define VIBESHINE_DRM_VERSION \"${PROJECT_VERSION_NUMERIC}\"\n")

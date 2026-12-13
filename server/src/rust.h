@@ -273,8 +273,6 @@ extern "C" {
   // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). settings is
   // {path, prep_cmds, legacy_auto_detect}. Publishes the apps and passes {env, apps}, the apps shaped like proc::ctx_t.
   bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, void *context, rust_write_bytes_t write);
-  // Sorts the apps of an apps.json by name, then writes and reloads it. Passes why it's refused.
-  bool rust_apps_save(const char *apps, void *context, rust_write_bytes_t write_error);
 
   struct rust_web_file_t {
     rust_str_t path;
@@ -316,9 +314,7 @@ extern "C" {
     rust_webui_query_t reset_display_persistence;
     rust_webui_query_t get_display_layout;
     rust_webui_query_t set_display_layout;
-    rust_webui_query_t steam[4];  ///< status, games, force sync, launch
     // The rest are null where the platform lacks them
-    rust_webui_query_t lutris[4];
     rust_webui_query_t update_rtx_hdr_live;  ///< {uuid, overrides}
     rust_webui_query_t terminate_virtual_display;
     rust_webui_query_t get_frame_limiter;
@@ -342,6 +338,31 @@ extern "C" {
   };
 
   void rust_webui_init(const rust_webui_platform_t *platform);
+
+  // Apply the Steam or Lutris settings of the last config resolve and sync the catalog once
+  void rust_steam_apply();
+  void rust_lutris_apply();
+  // Start or stop polling the catalog for changes
+  void rust_steam_start();
+  void rust_steam_stop();
+  void rust_lutris_start();
+  void rust_lutris_stop();
+  // Writes {roots, games: [{app_id, installed, name, install_dir, library_path, proton_path, launch_os, working_dir,
+  // command, broker_command}]}: the default Steam roots and their installed games with their direct and broker commands
+  void rust_steam_discover(void *context, rust_write_bytes_t write);
+  // Writes the command asking the Steam client to launch the app, empty for an invalid ID
+  void rust_steam_launch_command(const char *app_id, void *context, rust_write_bytes_t write);
+  // Writes the machine-host command delegating a direct launch to the desktop session, empty for an invalid policy:
+  // {provider, limit_millihz, preset, always_show_graph, limiter_method, smooth_motion, smooth_motion_graphics_queue,
+  // hdr, wayland_hdr_compatibility, proton_dualsense_compatibility, playstation_controller_attached}
+  void rust_steam_session_launch_command(std::uint32_t app_id, const char *policy, void *context, rust_write_bytes_t write);
+  // Write the session broker's arguments as a JSON array, false if the command isn't a canonical one
+  bool rust_steam_session_launch_arguments(const char *command, void *context, rust_write_bytes_t write);
+  bool rust_lutris_session_launch_arguments(const char *command, bool wayland_hdr_compatibility, void *context, rust_write_bytes_t write);
+  // Writes the install directory of a "steam" or "lutris" game, empty if not found
+  void rust_provider_get_directory(const char *provider, std::uint64_t id, void *context, rust_write_bytes_t write);
+  // The session's catalog scanner: provider [id]
+  int rust_provider_scan(int argc, const char *const *argv);
   // Loads the web UI tokens and serves the web UI until stopped, null if it can't
   void *rust_webui_start(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem);
   // Callers hold statefile::state_mutex() around rust_webui_load_credentials and _save_credentials.

@@ -11,7 +11,7 @@
 #endif
 #include "src/platform/linux/mangohud_policy.h"
 #include "src/platform/linux/mangohud_state.h"
-#include "src/steam_integration.h"
+#include "src/rust.h"
 #include "src/steam_big_picture_policy.h"
 
 #include <nlohmann/json.hpp>
@@ -47,6 +47,28 @@
 
 namespace {
   namespace fs = std::filesystem;
+
+  struct session_launch_policy_t {
+    std::string provider = "disabled";
+    std::uint32_t limit_millihz = 0;
+    std::string preset = "custom";
+    bool always_show_graph = false;
+    std::string limiter_method = "late";
+    bool smooth_motion = false;
+    bool smooth_motion_graphics_queue = false;
+    bool hdr = false;
+    bool wayland_hdr_compatibility = false;
+    bool proton_dualsense_compatibility = false;
+    bool playstation_controller_attached = false;
+  };
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(session_launch_policy_t, provider, limit_millihz, preset, always_show_graph, limiter_method, smooth_motion, smooth_motion_graphics_queue, hdr, wayland_hdr_compatibility, proton_dualsense_compatibility, playstation_controller_attached)
+
+  // {roots, games} with each installed game's direct and broker commands
+  nlohmann::json discover_steam() {
+    std::string discovered;
+    rust_steam_discover(&discovered, rust_write_string);
+    return nlohmann::json::parse(discovered);
+  }
 
   constexpr std::string_view fixed_path = "/usr/local/bin:/usr/bin:/bin";
 
@@ -163,7 +185,7 @@ namespace {
            (!xauthority || set_environment("XAUTHORITY", *xauthority));
   }
 
-  std::optional<platf::steam::session_launch_policy_t> parse_policy(
+  std::optional<session_launch_policy_t> parse_policy(
     int argc,
     char **argv,
     std::uint32_t &app_id
@@ -175,7 +197,7 @@ namespace {
       return std::nullopt;
     }
     if (global) app_id = 1;
-    platf::steam::session_launch_policy_t policy;
+    session_launch_policy_t policy;
     policy.provider = argv[2];
     if (!parse_u32(argv[3], policy.limit_millihz)) {
       return std::nullopt;
@@ -214,7 +236,9 @@ namespace {
       // feature-presence requirement; the helper receives argv[9] verbatim.
       validation_policy.hdr = true;
     }
-    if (platf::steam::session_launch_command(app_id, validation_policy).empty()) {
+    std::string command;
+    rust_steam_session_launch_command(app_id, nlohmann::json(validation_policy).dump().c_str(), &command, rust_write_string);
+    if (command.empty()) {
       return std::nullopt;
     }
     return policy;
@@ -471,11 +495,12 @@ namespace {
     try {
       scoped_metadata_limits limits;
       if (!limits.armed()) return 126;
-      const auto libraries = platf::steam::default_library_roots();
-      for (const auto &root : libraries) roots.insert(root.string());
-      for (const auto &game : platf::steam::discover(libraries)) {
-        if (!game.library_path.empty()) roots.insert(game.library_path.string());
-        if (!game.proton_path.empty()) roots.insert(game.proton_path.string());
+      const auto discovered = discover_steam();
+      for (const auto &root : discovered.at("roots")) roots.insert(root.get<std::string>());
+      for (const auto &game : discovered.at("games")) {
+        for (const auto *key : {"library_path", "proton_path"}) {
+          if (const auto path = game.at(key).get<std::string>(); !path.empty()) roots.insert(path);
+        }
       }
     } catch (...) {
       report(LOG_ERR, "could not discover Proton installations for global limiting");
@@ -496,7 +521,7 @@ namespace {
   }
 
   int launch(std::uint32_t app_id,
-             const platf::steam::session_launch_policy_t &policy) {
+             const session_launch_policy_t &policy) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 ||
         prctl(PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) != 1 ||
         !install_clean_environment()) {
@@ -504,33 +529,34 @@ namespace {
       return 126;
     }
 
-    std::vector<platf::steam::game_t> games;
+    nlohmann::json games;
     try {
       scoped_metadata_limits limits;
       if (!limits.armed()) {
         report(LOG_ERR, "could not bound metadata parsing");
         return 126;
       }
-      const auto roots = platf::steam::default_library_roots();
-      if (roots.empty()) {
+      auto discovered = discover_steam();
+      if (discovered.at("roots").empty()) {
         report(LOG_ERR, "Steam installation is unavailable");
         return 1;
       }
-      games = platf::steam::discover(roots);
+      games = std::move(discovered.at("games"));
     } catch (...) {
       report(LOG_ERR, "Steam metadata parsing failed");
       return 1;
     }
     const auto game = std::find_if(games.begin(), games.end(), [app_id](const auto &candidate) {
-      return candidate.app_id == app_id && candidate.installed;
+      return candidate.at("app_id") == app_id && candidate.at("installed") == true;
     });
     if (game == games.end()) {
       report(LOG_ERR, "requested AppID is not installed");
       return 1;
     }
 
-    const auto command = platf::steam::launch_command(*game);
-    if (command.empty() || command == platf::steam::launch_command(app_id)) {
+    const auto command = game->at("command").get<std::string>();
+    const bool proton = game->at("launch_os") == "windows";
+    if (command.empty() || command == game->at("broker_command").get<std::string>()) {
       report(LOG_ERR, "direct launch metadata is incomplete");
       return 1;
     }
@@ -553,7 +579,7 @@ namespace {
     }
 
     const bool proton_wayland_hdr_compatibility =
-      policy.wayland_hdr_compatibility && game->launch_os == "windows";
+      policy.wayland_hdr_compatibility && proton;
     if (setenv("NVPRESENT_ENABLE_SMOOTH_MOTION", policy.smooth_motion ? "1" : "", 1) != 0 ||
         setenv("NVPRESENT_QUEUE_FAMILY",
                policy.smooth_motion_graphics_queue ? "1" : "", 1) != 0 ||
@@ -565,7 +591,7 @@ namespace {
       report(LOG_ERR, "could not install launch policy");
       return 1;
     }
-    if (policy.proton_dualsense_compatibility && game->launch_os == "windows") {
+    if (policy.proton_dualsense_compatibility && proton) {
       if (setenv("PROTON_KEEP_SONY_AUDIO_ENDPOINT_VISIBLE", "1", 0) != 0 ||
           setenv("PROTON_SONY_WINDOWS_DEVICE_NAMES", "1", 0) != 0) {
         report(LOG_ERR, "could not install DualSense compatibility policy");
@@ -578,7 +604,7 @@ namespace {
 
     ensure_steam_client();
     if (policy.proton_dualsense_compatibility &&
-        policy.playstation_controller_attached && game->launch_os == "windows") {
+        policy.playstation_controller_attached && proton) {
       wait_for_virtual_dualsense();
     }
 

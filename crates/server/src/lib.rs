@@ -13,6 +13,7 @@ use serde::Serialize;
 mod api;
 mod apps;
 mod apps_api;
+mod artwork;
 mod audio;
 mod auth;
 mod clients;
@@ -26,15 +27,20 @@ mod history;
 mod http;
 mod input;
 mod logs;
+mod lutris;
 mod nvhttp;
 mod pairing;
 mod port_mapping;
 mod power;
 mod probe;
 mod process;
+#[cfg(target_os = "linux")]
+mod provider_scan;
+mod providers;
 mod remote_session;
 mod rtsp;
 mod state;
+mod steam;
 mod stream;
 mod webui;
 
@@ -767,24 +773,6 @@ unsafe extern "C" fn rust_apps_load(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_save(
-    apps: *const c_char,
-    context: *mut c_void,
-    write_error: WriteBytes,
-) -> bool {
-    let result = serde_json::from_slice(unsafe { CStr::from_ptr(apps) }.to_bytes())
-        .map_err(|e| e.to_string())
-        .and_then(|mut tree| apps_api::save(&mut tree));
-    match result {
-        Ok(()) => true,
-        Err(e) => {
-            unsafe { write_error(context, e.as_ptr(), e.len()) };
-            false
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_stream_bind(
     address: *const c_char,
     control_port: u16,
@@ -978,6 +966,136 @@ extern "C" fn rust_process_terminate(keep_app_running: bool) {
 #[unsafe(no_mangle)]
 extern "C" fn rust_process_get_state() -> process::State {
     process::get_state()
+}
+
+fn write_text(context: *mut c_void, write: WriteBytes, text: &str) {
+    unsafe { write(context, text.as_ptr(), text.len()) };
+}
+
+fn get_cstr<'a>(text: *const c_char) -> std::borrow::Cow<'a, str> {
+    unsafe { CStr::from_ptr(text) }.to_string_lossy()
+}
+
+/// Applies the Steam settings of the last config resolve and syncs once
+#[unsafe(no_mangle)]
+extern "C" fn rust_steam_apply() {
+    steam::apply();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_steam_start() {
+    steam::start_auto_sync();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_steam_stop() {
+    steam::AUTO_SYNC.stop();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_lutris_apply() {
+    lutris::apply();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_lutris_start() {
+    lutris::start_auto_sync();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_lutris_stop() {
+    lutris::AUTO_SYNC.stop();
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_steam_discover(context: *mut c_void, write: WriteBytes) {
+    let roots: Vec<String> = steam::get_default_library_roots()
+        .iter()
+        .map(|root| providers::generic(root))
+        .collect();
+    let games = steam::describe_games(&steam::discover(&[]));
+    write_text(
+        context,
+        write,
+        &serde_json::json!({"roots": roots, "games": games}).to_string(),
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_steam_launch_command(
+    app_id: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let command = steam::parse_u32(&get_cstr(app_id))
+        .map(steam::get_launch_command)
+        .unwrap_or_default();
+    write_text(context, write, &command);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_steam_session_launch_command(
+    app_id: u32,
+    policy: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let command = serde_json::from_str(&get_cstr(policy))
+        .map(|policy| steam::get_session_launch_command(app_id, &policy))
+        .unwrap_or_default();
+    write_text(context, write, &command);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_steam_session_launch_arguments(
+    command: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let Some(arguments) = steam::get_session_launch_arguments(&get_cstr(command)) else {
+        return false;
+    };
+    write_text(context, write, &serde_json::to_string(&arguments).unwrap());
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_lutris_session_launch_arguments(
+    command: *const c_char,
+    wayland_hdr_compatibility: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let Some(arguments) =
+        lutris::get_session_launch_arguments(&get_cstr(command), wayland_hdr_compatibility)
+    else {
+        return false;
+    };
+    write_text(context, write, &serde_json::to_string(&arguments).unwrap());
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_provider_get_directory(
+    provider: *const c_char,
+    id: u64,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    write_text(
+        context,
+        write,
+        &providers::generic(&lutris::get_directory(&get_cstr(provider), id)),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_provider_scan(argc: c_int, argv: *const *const c_char) -> c_int {
+    let args: Vec<String> = (0..argc as usize)
+        .map(|i| get_cstr(unsafe { *argv.add(i) }).into_owned())
+        .collect();
+    provider_scan::run_scanner(&args)
 }
 
 #[unsafe(no_mangle)]

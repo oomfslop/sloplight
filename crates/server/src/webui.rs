@@ -20,7 +20,7 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, api, history, logs};
+use crate::{WriteBytes, api, history, logs, lutris, steam};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
@@ -403,52 +403,52 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         |info, _| api::forward(info, platform().get_frame_limiter, "", None),
     ),
     ("GET", "/api/steam/status", true, Lane::Inline, |info, _| {
-        api::forward(info, Some(platform().steam[0]), "", None)
+        api::answer_json(info, "", steam::get_status)
     }),
     ("GET", "/api/steam/games", true, Lane::Inline, |info, _| {
-        api::forward(info, Some(platform().steam[1]), "", None)
+        api::answer_json(info, "", steam::list_games)
     }),
     (
         "POST",
         "/api/steam/force_sync",
         true,
         Lane::Inline,
-        |info, _| api::forward(info, Some(platform().steam[2]), JSON, None),
+        |info, _| api::answer_json(info, JSON, steam::force_sync),
     ),
     (
         "POST",
         "/api/steam/launch",
         true,
         Lane::Inline,
-        |info, _| api::forward(info, Some(platform().steam[3]), JSON, None),
+        |info, _| api::answer_json(info, JSON, steam::launch_game),
     ),
     (
         "GET",
         "/api/lutris/status",
         LINUX,
         Lane::Inline,
-        |info, _| api::forward(info, platform().lutris[0], "", None),
+        |info, _| api::answer_json(info, "", lutris::get_status),
     ),
     (
         "GET",
         "/api/lutris/games",
         LINUX,
         Lane::Inline,
-        |info, _| api::forward(info, platform().lutris[1], "", None),
+        |info, _| api::answer_json(info, "", lutris::list_games),
     ),
     (
         "POST",
         "/api/lutris/force_sync",
         LINUX,
         Lane::Inline,
-        |info, _| api::forward(info, platform().lutris[2], JSON, None),
+        |info, _| api::answer_json(info, JSON, lutris::force_sync),
     ),
     (
         "POST",
         "/api/lutris/launch",
         LINUX,
         Lane::Inline,
-        |info, _| api::forward(info, platform().lutris[3], JSON, None),
+        |info, _| api::answer_json(info, JSON, lutris::launch_game),
     ),
     (
         "GET",
@@ -550,9 +550,6 @@ pub struct Platform {
     pub reset_display_persistence: Query,
     pub get_display_layout: Query,
     pub set_display_layout: Query,
-    /// Status, games, force sync, launch
-    pub steam: [Query; 4],
-    pub lutris: [Option<Query>; 4],
     /// Takes {uuid, overrides}
     pub update_rtx_hdr_live: Option<Query>,
     pub terminate_virtual_display: Option<Query>,

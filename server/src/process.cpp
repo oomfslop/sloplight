@@ -79,7 +79,6 @@
   #include "platform/linux/secure_open.h"
   #include "platform/linux/smooth_motion_policy.h"
   #include "platform/linux/wayland_hdr_compatibility.h"
-  #include "steam_integration.h"
 
   #include <fcntl.h>
   #include <linux/openat2.h>
@@ -1347,7 +1346,8 @@ namespace proc {
       // Catalog commands may have been generated in Desktop Mode and contain
       // a direct Proton launch. Resolve ownership at launch time so Steam can
       // manage the game's window, focus and runtime in Gaming Mode.
-      _app.cmd = platf::steam::runtime_launch_command(_app.steam_id, _app.cmd, true);
+      _app.cmd.clear();
+      rust_steam_launch_command(_app.steam_id.c_str(), &_app.cmd, rust_write_string);
       if (_app.cmd.empty()) {
         BOOST_LOG(error) << "Invalid Steam app ID for Gaming Mode launch: [" << _app.steam_id << "].";
         return 400;
@@ -1365,11 +1365,10 @@ namespace proc {
     const bool direct_steam_launch_required =
       !gamescope_steam_launch &&
       !_app.steam_id.empty() &&
-      (config::input.proton_dualsense_compatibility || platf::steam::requires_direct_environment_launch(
-        effective_frame_limiter,
-        smooth_motion_policy.enabled,
-        stream_hdr
-      ));
+      // An already-running Steam broker cannot inherit environment changes from
+      // a later `steam -applaunch` process. Features whose behavior is carried by
+      // environment variables must therefore resolve a direct game command.
+      (config::input.proton_dualsense_compatibility || effective_frame_limiter || smooth_motion_policy.enabled || stream_hdr);
     if (direct_steam_launch_required) {
       inherited_steam_environment_ready = false;
       std::uint32_t steam_app_id = 0;
@@ -1377,52 +1376,45 @@ namespace proc {
       const auto *steam_id_end = steam_id_begin + _app.steam_id.size();
       const auto parsed_steam_id = std::from_chars(steam_id_begin, steam_id_end, steam_app_id);
       if (parsed_steam_id.ec == std::errc {} && parsed_steam_id.ptr == steam_id_end && steam_app_id != 0) {
-        const auto games = platf::steam::discover();
+        std::string discovered;
+        rust_steam_discover(&discovered, rust_write_string);
+        const auto games = nlohmann::json::parse(discovered).at("games");
         const auto game = std::find_if(games.begin(), games.end(), [steam_app_id](const auto &candidate) {
-          return candidate.app_id == steam_app_id && candidate.installed;
+          return candidate.at("app_id") == steam_app_id && candidate.at("installed") == true;
         });
         if (game != games.end()) {
-          steam_proton_launch = game->launch_os == "windows";
+          steam_proton_launch = game->at("launch_os") == "windows";
           if (std::getenv("VIBESHINE_MACHINE_HOST")) {
             const bool proton_overlay_enabled =
               effective_frame_limiter && proton_limiter &&
               proton_overlay_requested && mangohud_available;
             const bool mangohud_limiter_enabled =
               effective_frame_limiter && !proton_limiter;
-            platf::steam::session_launch_policy_t policy {
-              .provider = proton_overlay_enabled ? "mangohud-proton" :
-                                                   (effective_frame_limiter && proton_limiter ? "proton" :
-                                                                                                (mangohud_limiter_enabled ? "mangohud" : "disabled")),
-              .limit_millihz = effective_frame_limiter ?
-                                 mangohud_policy.limit_millihz :
-                                 0,
-              .preset = "custom",
-              .always_show_graph = false,
-              .limiter_method = mangohud_limiter_enabled &&
-                                    config::frame_limiter.mangohud_limiter_method == "early" ?
-                                  "early" :
-                                  "late",
-              .smooth_motion = smooth_motion_policy.enabled,
-              .smooth_motion_graphics_queue = smooth_motion_policy.enabled &&
-                                              smooth_motion_policy.use_graphics_queue,
-              .hdr = source_hdr,
+            const std::string provider = proton_overlay_enabled ? "mangohud-proton" :
+                                                                  (effective_frame_limiter && proton_limiter ? "proton" :
+                                                                                                               (mangohud_limiter_enabled ? "mangohud" : "disabled"));
+            const bool overlay = provider == "mangohud" || provider == "mangohud-proton";
+            const auto &preset = config::frame_limiter.mangohud_preset;
+            const nlohmann::json policy {
+              {"provider", provider},
+              {"limit_millihz", effective_frame_limiter ? mangohud_policy.limit_millihz : 0},
+              {"preset", overlay && (preset == "1" || preset == "2" || preset == "3" || preset == "4") ? preset : "custom"},
+              {"always_show_graph", overlay && config::frame_limiter.mangohud_always_show_graph},
+              {"limiter_method", mangohud_limiter_enabled && config::frame_limiter.mangohud_limiter_method == "early" ? "early" : "late"},
+              {"smooth_motion", smooth_motion_policy.enabled},
+              {"smooth_motion_graphics_queue", smooth_motion_policy.enabled && smooth_motion_policy.use_graphics_queue},
+              {"hdr", source_hdr},
               // The machine-side Steam catalog intentionally omits desktop
               // Proton metadata. The session helper re-discovers the app and
               // applies this policy only when its launch is actually Proton;
               // carrying the resolved Wayland/HDR bit here is therefore
               // required for the brokered direct launch to receive it.
-              .wayland_hdr_compatibility = wayland_hdr_compatibility.enabled,
-              .proton_dualsense_compatibility = config::input.proton_dualsense_compatibility,
-              .playstation_controller_attached = launch_session->playstation_gamepad_mask != 0,
+              {"wayland_hdr_compatibility", wayland_hdr_compatibility.enabled},
+              {"proton_dualsense_compatibility", config::input.proton_dualsense_compatibility},
+              {"playstation_controller_attached", launch_session->playstation_gamepad_mask != 0},
             };
-            const bool overlay = policy.provider == "mangohud" ||
-                                 policy.provider == "mangohud-proton";
-            if (overlay && (config::frame_limiter.mangohud_preset == "1" || config::frame_limiter.mangohud_preset == "2" || config::frame_limiter.mangohud_preset == "3" || config::frame_limiter.mangohud_preset == "4")) {
-              policy.preset = config::frame_limiter.mangohud_preset;
-            }
-            policy.always_show_graph =
-              overlay && config::frame_limiter.mangohud_always_show_graph;
-            const auto command = platf::steam::session_launch_command(steam_app_id, policy);
+            std::string command;
+            rust_steam_session_launch_command(steam_app_id, policy.dump().c_str(), &command, rust_write_string);
             if (!command.empty()) {
               _app.cmd = command;
               inherited_steam_environment_ready = true;
@@ -1432,12 +1424,11 @@ namespace proc {
                 << " to the selected desktop session; no user path or launch option entered the machine host.";
             }
           } else {
-            const auto direct_command = platf::steam::launch_command(*game);
-            const auto broker_command = platf::steam::launch_command(steam_app_id);
-            if (!direct_command.empty() && direct_command != broker_command) {
+            const auto direct_command = game->at("command").get<std::string>();
+            if (!direct_command.empty() && direct_command != game->at("broker_command").get<std::string>()) {
               _app.cmd = direct_command;
-              if (!game->launch_working_dir.empty()) {
-                _app.working_dir = game->launch_working_dir.generic_string();
+              if (const auto working_dir = game->at("working_dir").get<std::string>(); !working_dir.empty()) {
+                _app.working_dir = working_dir;
               }
               inherited_steam_environment_ready = true;
               BOOST_LOG(info)
@@ -1452,7 +1443,7 @@ namespace proc {
           }
         } else {
           const auto known = std::find_if(games.begin(), games.end(), [steam_app_id](const auto &candidate) {
-            return candidate.app_id == steam_app_id;
+            return candidate.at("app_id") == steam_app_id;
           });
           const std::string reason = games.empty() ?
             "the Steam catalog scan returned no games" :
@@ -1467,7 +1458,8 @@ namespace proc {
             // The raw apps.json command cannot run inside the machine host: it
             // has no desktop, and the broker refuses unauthorized commands.
             // Ask the Steam client in the desktop session to launch it instead.
-            _app.cmd = platf::steam::launch_command(steam_app_id);
+            _app.cmd.clear();
+            rust_steam_launch_command(std::to_string(steam_app_id).c_str(), &_app.cmd, rust_write_string);
             BOOST_LOG(warning)
               << "Falling back to a Steam client launch in the desktop session for app " << steam_app_id << '.';
           }

@@ -5664,6 +5664,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "igd-next",
+ "image",
  "libc",
  "log",
  "opusic-sys",

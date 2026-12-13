@@ -543,71 +543,14 @@ sunshine_register_component(NAME test_component_display_helper_saved_placement T
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")
-set(STEAM_DISCOVERY_TEST_LIBRARIES "")
-if(WIN32)
-    set(STEAM_DISCOVERY_TEST_LIBRARIES advapi32 shell32 wtsapi32)
-endif()
-sunshine_register_component(NAME test_component_steam_integration TEST_SOURCE test_steam_integration.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${STEAM_DISCOVERY_TEST_LIBRARIES})
-if(NOT WIN32)
-    # Run the production Windows token/session/registry adapter against a narrow
-    # API shim, without touching host identities, sessions or registry hives.
-    sunshine_register_component(NAME test_component_windows_steam_discovery
-        TEST_SOURCE unit/platform/windows/test_steam_discovery.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
-                        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/windows_steam_api"
-        LINK_LIBRARIES nlohmann_json::nlohmann_json)
-endif()
-if(WIN32)
-    # The static FFmpeg build uses BCrypt for its random seed provider.
-    list(APPEND STEAM_ARTWORK_TEST_LIBRARIES bcrypt)
-endif()
-sunshine_register_component(NAME test_component_steam_artwork TEST_SOURCE test_steam_artwork.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_artwork.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    INCLUDE_DIRECTORIES ${FFMPEG_INCLUDE_DIRS}
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES}
-                   ${SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES} ${STEAM_DISCOVERY_TEST_LIBRARIES}
-    DEFINITIONS ${STEAM_ARTWORK_TEST_DEFINITIONS})
-sunshine_register_component(NAME test_component_steam_sync TEST_SOURCE test_steam_sync.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_sync_policy.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${STEAM_DISCOVERY_TEST_LIBRARIES})
 sunshine_register_component(NAME test_component_steam_process_tracker TEST_SOURCE test_steam_process_tracker.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")
-sunshine_register_component(NAME test_component_steam_auto_sync TEST_SOURCE test_steam_auto_sync.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_auto_sync_policy.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${STEAM_DISCOVERY_TEST_LIBRARIES})
-sunshine_register_component(NAME test_component_lutris_integration TEST_SOURCE test_lutris_integration.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/lutris_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/lutris_artwork.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_artwork.cpp"
-    INCLUDE_DIRECTORIES ${FFMPEG_INCLUDE_DIRS}
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${SQLITE3_LIBRARIES} ${FFMPEG_LIBRARIES} ${STEAM_ARTWORK_TEST_LIBRARIES}
-                   ${SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES} ${STEAM_DISCOVERY_TEST_LIBRARIES}
-    DEFINITIONS ${STEAM_ARTWORK_TEST_DEFINITIONS})
-sunshine_register_component(NAME test_component_lutris_sync TEST_SOURCE test_lutris_sync.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/lutris_sync_policy.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/lutris_integration.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json ${SQLITE3_LIBRARIES})
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     pkg_check_modules(AUDIO_STATUS_GIO REQUIRED IMPORTED_TARGET gio-2.0)
     sunshine_register_component(NAME test_component_linux_audio_sink_status
         TEST_SOURCE unit/test_linux_audio_sink_status.cpp
         LINK_LIBRARIES nlohmann_json::nlohmann_json PkgConfig::AUDIO_STATUS_GIO)
 endif()
-sunshine_register_component(NAME test_component_provider_scan_protocol TEST_SOURCE test_provider_scan_protocol.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/provider_scan_protocol.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json)
 sunshine_register_component(NAME test_component_file_handler TEST_SOURCE unit/test_file_handler.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/file_handler_core.cpp")
 sunshine_register_component(NAME test_component_shutdown_phase TEST_SOURCE unit/test_shutdown_phase.cpp)
@@ -1547,11 +1490,6 @@ if(Python3_Interpreter_FOUND AND UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
             "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_link_dependencies.py"
             --cmake "${CMAKE_COMMAND}")
     set_tests_properties(regression_macos_link_dependencies PROPERTIES LABELS "component" TIMEOUT 60)
-    add_test(NAME regression_file_clock_compatibility
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_file_clock_compatibility.py"
-            --compiler "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(regression_file_clock_compatibility PROPERTIES LABELS "component" TIMEOUT 60)
     add_library(sunshine_test_macos_build_api_dependencies INTERFACE)
     target_link_libraries(sunshine_test_macos_build_api_dependencies INTERFACE
         Boost::process Boost::program_options Boost::filesystem Boost::algorithm)

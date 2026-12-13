@@ -31,10 +31,8 @@
 // local includes
 #include "amf/amf_lifecycle.h"
 #include "config.h"
-#include "config_lutris.h"
 #include "display_device.h"
 #include "display_helper_integration.h"
-#include "config_steam.h"
 #include "entry_handler.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -146,9 +144,6 @@ namespace config {
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(lossless_scaling_t, exe_path, legacy_auto_detect)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(prep_cmd_t, do_cmd, undo_cmd, elevated)
   NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(sunshine_t, locale, min_log_level, flags, credentials_file, port, address_family, bind_address, log_file, system_tray, prep_cmds, session_token_ttl, remember_me_refresh_token_ttl, session_history_enabled, session_history_ttl_days, session_history_db_size_limit_mb, csrf_allowed_origins, hardware_metrics, hardware_metrics_interval, realtime_stats_enabled, realtime_stats_poll_interval_ms)
-  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(id_name_t, id, name)
-  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(steam_t, enabled, auto_sync, sync_all_installed, recent_games, recent_max_age_days, autosync_remove_uninstalled, include_tools, exclude_games, exclude_games_meta)
-  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(lutris_t, enabled, auto_sync, autosync_remove_uninstalled, include_steam, exclude_games, exclude_games_meta)
 
   namespace {
     void update_base_session_input_config_snapshot(const std::unordered_map<std::string, std::string> &vars);
@@ -289,11 +284,9 @@ namespace config {
     }
 #endif
 
-    snapshot.at("steam").get_to(steam);
-    config::apply_steam();
+    rust_steam_apply();
 #ifdef __linux__
-    snapshot.at("lutris").get_to(lutris);
-    config::apply_lutris();
+    rust_lutris_apply();
 #endif
 
 #ifdef _WIN32

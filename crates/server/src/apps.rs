@@ -47,6 +47,10 @@ pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_apps_init wasn't called")
 }
 
+pub fn try_platform() -> Option<&'static Platform> {
+    PLATFORM.get()
+}
+
 #[derive(Default)]
 struct Published {
     path: String,

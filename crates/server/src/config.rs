@@ -22,6 +22,7 @@ pub type Vars = BTreeMap<String, String>;
 
 static LOGGED_SETTINGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static SETTINGS: Mutex<Value> = Mutex::new(Value::Null);
+static APPDATA: Mutex<String> = Mutex::new(String::new());
 
 fn is_endline(c: u8) -> bool {
     c == b'\r' || c == b'\n'
@@ -558,6 +559,7 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         default_gamepad,
         min_log_level,
     } = context;
+    APPDATA.lock().unwrap().clone_from(&appdata);
     let appdata = Path::new(&appdata);
 
     if let Some(legacy) = vars.remove("nvenc_force_split_encode") {
@@ -1316,6 +1318,16 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
 /// A setting of the last resolve, like `get_setting("sunshine", "locale")`
 pub fn get_setting(section: &str, name: &str) -> Value {
     SETTINGS.lock().unwrap()[section][name].clone()
+}
+
+/// A section of the last resolve's settings
+pub fn get_settings(section: &str) -> Value {
+    SETTINGS.lock().unwrap()[section].clone()
+}
+
+/// The app data directory of the last resolve
+pub fn get_appdata() -> String {
+    APPDATA.lock().unwrap().clone()
 }
 
 /// Logs the settings of the last resolve again, for the log file that opens after the first.

@@ -1,9 +1,8 @@
 /** Unprivileged managed-library focus worker, run in the bound desktop session. */
-#include "src/lutris_integration.h"
 #include "src/managed_app_focus.h"
 #include "managed_app_focus_kwin.h"
 #include "src/managed_app_focus_candidates.h"
-#include "src/steam_integration.h"
+#include "src/rust.h"
 #include "src/steam_process_tracker.h"
 
 #include <charconv>
@@ -18,6 +17,12 @@
 
 namespace {
   volatile sig_atomic_t cancelled = 0;
+
+  std::filesystem::path get_directory(const std::string &provider, std::uint64_t id) {
+    std::string directory;
+    rust_provider_get_directory(provider.c_str(), id, &directory, rust_write_string);
+    return directory;
+  }
 
   void cancel(int) {
     cancelled = 1;
@@ -156,13 +161,12 @@ int main(int argc, char **argv) {
       const auto executable=std::filesystem::read_symlink("/proc/"+std::to_string(pid)+"/exe",error);
       if (!error) matches=identity.find('/')==std::string::npos ? executable.filename()==identity : executable==identity;
     } else if (pid && provider=="lutris") {
-      for (const auto &game:platf::lutris::discover()) {
-        if (std::to_string(game.id)!=identity) continue;
-        if (auto snapshot=platf::steam::lifecycle::snapshot_processes()) {
-          const auto pids=managed_app_focus::candidates({provider,identity,{game.directory}},*snapshot);
-          matches=std::find(pids.begin(),pids.end(),pid)!=pids.end();
-        }
-        break;
+      std::uint64_t id=0;
+      std::from_chars(identity.data(),identity.data()+identity.size(),id);
+      const auto directory=std::to_string(id)==identity ? get_directory(provider,id) : std::filesystem::path{};
+      if (auto snapshot=directory.empty() ? std::nullopt : platf::steam::lifecycle::snapshot_processes()) {
+        const auto pids=managed_app_focus::candidates({provider,identity,{directory}},*snapshot);
+        matches=std::find(pids.begin(),pids.end(),pid)!=pids.end();
       }
     }
     std::cout<<(matches?"1\n":"0\n");
@@ -196,22 +200,7 @@ int main(int argc, char **argv) {
   sigprocmask(SIG_UNBLOCK, &termination, nullptr);
   unsetenv("VIBESHINE_MACHINE_HOST");
   managed_app_focus::budget budget(policy, managed_app_focus::budget::clock::now());
-  std::filesystem::path directory;
-  if (provider == "steam") {
-    for (const auto &game : platf::steam::discover_catalog(platf::steam::default_library_roots())) {
-      if (game.app_id == numeric_id) {
-        directory = game.install_dir;
-        break;
-      }
-    }
-  } else {
-    for (const auto &game : platf::lutris::discover()) {
-      if (static_cast<std::uint64_t>(game.id) == numeric_id) {
-        directory = game.directory;
-        break;
-      }
-    }
-  }
+  const auto directory = get_directory(provider, numeric_id);
   if (directory.empty() || directory == directory.root_path()) {
     std::cerr << "Managed focus: no installed catalog target for " << provider << ':' << id << '\n';
     return 1;

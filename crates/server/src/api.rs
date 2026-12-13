@@ -46,6 +46,19 @@ pub fn forward(
     content_type: &str,
     cache_control: Option<&str>,
 ) -> Option<Reply> {
+    answer(info, content_type, cache_control, |input| {
+        Some(call(query?, input))
+    })
+}
+
+/// Answers with the JSON `run` makes of the request's query parameters as a JSON object, else
+/// its body
+pub fn answer(
+    info: &RawRequest,
+    content_type: &str,
+    cache_control: Option<&str>,
+    run: impl FnOnce(&[u8]) -> Option<Result<Vec<u8>, String>>,
+) -> Option<Reply> {
     let checked = if content_type.is_empty() {
         Ok(())
     } else {
@@ -65,9 +78,20 @@ pub fn forward(
     } else {
         info.body().to_vec()
     };
-    Some(match call(query?, &input) {
+    Some(match run(&input)? {
         Ok(body) => send_json_bytes(body, cache_control, &get_origin()),
         Err(error) => reply_error(400, &error),
+    })
+}
+
+/// Answers with a JSON query run in Rust
+pub fn answer_json(
+    info: &RawRequest,
+    content_type: &str,
+    run: fn(&[u8]) -> Result<Value, String>,
+) -> Option<Reply> {
+    answer(info, content_type, None, |input| {
+        Some(run(input).map(|value| dump(&value)))
     })
 }
 

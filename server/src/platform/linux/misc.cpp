@@ -42,6 +42,7 @@
 #include <boost/asio/system_executor.hpp>
 #include <boost/program_options/parsers.hpp>
 #include <fcntl.h>
+#include <nlohmann/json.hpp>
 #include <unistd.h>
 
 #ifdef SUNSHINE_BUILD_DRM
@@ -60,6 +61,7 @@
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/rust.h"
 #include "src/video.h"
 #ifdef __linux__
   #include "src/platform/linux/display_backend.h"
@@ -68,8 +70,6 @@
   #include "src/platform/linux/private_display_capture_policy.h"
   #include "src/platform/linux/process_group.h"
   #include "src/platform/linux/scoped_capability.h"
-  #include "src/steam_integration.h"
-  #include "src/lutris_integration.h"
 #endif
 #include "vaapi.h"
 #ifdef SUNSHINE_BUILD_STEAMOS
@@ -340,16 +340,17 @@ namespace platf {
       const bool wayland_hdr_compatibility =
         environment_value("SUNSHINE_CLIENT_HDR") == "true" &&
         environment_value("ENABLE_HDR_WSI") == "1";
-      if (const auto semantic_steam = platf::steam::session_launch_arguments(cmd)) {
+      std::string semantic;
+      if (rust_steam_session_launch_arguments(cmd.c_str(), &semantic, rust_write_string)) {
         // Direct Steam launch is deliberately semantic: the capability-free
         // client sends only validated policy values, and the broker resolves
         // all user-owned metadata after entering the selected desktop UID.
-        args = *semantic_steam;
-      } else if (const auto semantic_lutris = platf::lutris::session_launch_arguments(cmd, wayland_hdr_compatibility)) {
+        args = nlohmann::json::parse(semantic).get<std::vector<std::string>>();
+      } else if (rust_lutris_session_launch_arguments(cmd.c_str(), wayland_hdr_compatibility, &semantic, rust_write_string)) {
         // Managed Lutris launches carry only a numeric ID. The broker builds
         // the URI after entering the desktop identity; custom commands keep
         // the ordinary administrator-authorization requirement below.
-        args = *semantic_lutris;
+        args = nlohmann::json::parse(semantic).get<std::vector<std::string>>();
       } else {
         // The capability-bearing helper resolves the administrator-authorized
         // working directory. The network host supplies only the exact command

@@ -65,13 +65,6 @@ namespace confighttp {
     return mutex;
   }
 
-  void refresh_client_apps_cache(const nlohmann::json &file_tree) {
-    std::string error;
-    if (!rust_apps_save(file_tree.dump().c_str(), &error, rust_write_string)) {
-      throw std::invalid_argument(error);
-    }
-  }
-
   std::string get_web_ui_url(std::string_view path) {
     const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
     const auto host = policy::get_web_ui_host_for_local_open(config::sunshine.bind_address, address_family == net::IPV4);
@@ -889,12 +882,6 @@ namespace confighttp {
       .reset_display_persistence = run<reset_display_persistence>,
       .get_display_layout = run<get_display_layout>,
       .set_display_layout = run<set_display_layout>,
-      .steam = {run<get_steam_status>, run<get_steam_games>, run<sync_steam>, run<launch_steam>},
-#ifdef __linux__
-      .lutris = {run<get_lutris_status>, run<get_lutris_games>, run<sync_lutris>, run<launch_lutris>},
-#else
-      .lutris = {},
-#endif
 #if defined(_WIN32) || defined(__linux__)
       .update_rtx_hdr_live = run<update_rtx_hdr_live>,
       .terminate_virtual_display = run<terminate_virtual_display>,

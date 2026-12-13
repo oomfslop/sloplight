@@ -41,10 +41,7 @@
 #include "session_history.h"
 #include "state_storage.h"
 #include "shutdown_phase.h"
-#include "steam_auto_sync.h"
-#ifdef __linux__
-  #include "lutris_auto_sync.h"
-#endif
+#include "rust.h"
 #ifdef _WIN32
   #include <shobjidl.h>
 
@@ -759,14 +756,14 @@ int main(int argc, char *argv[]) {
   // Steam's catalog can change while the server is running. The watcher is
   // started after logging/platform initialization and owns its shutdown
   // thread independently of the task pool.
-  platf::steam::autosync::start();
+  rust_steam_start();
   auto steam_autosync_guard = util::fail_guard([]() {
-    platf::steam::autosync::stop();
+    rust_steam_stop();
   });
 #ifdef __linux__
-  platf::lutris::autosync::start();
+  rust_lutris_start();
   auto lutris_autosync_guard = util::fail_guard([]() {
-    platf::lutris::autosync::stop();
+    rust_lutris_stop();
   });
 #endif
 
@@ -1093,11 +1090,11 @@ int main(int argc, char *argv[]) {
 
 #ifdef __linux__
   shutdown_phase_state.set(shutdown_phase::phase_e::lutris_autosync_stop);
-  platf::lutris::autosync::stop();
+  rust_lutris_stop();
   lutris_autosync_guard.disable();
 #endif
   shutdown_phase_state.set(shutdown_phase::phase_e::steam_autosync_stop);
-  platf::steam::autosync::stop();
+  rust_steam_stop();
   steam_autosync_guard.disable();
 
 #ifdef _WIN32
