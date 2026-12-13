@@ -47,6 +47,7 @@ program = r'''
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -138,27 +139,27 @@ std::optional<RecoveryStatusSnapshot> query_recovery_status(const RecoveryTicket
   reply.parked = park && reply.status == RecoveryStatus::Failed;
   return reply;
 }
-struct physical_settings_snapshot_t {
-  struct Settings {
-    std::vector<int> m_topology {1}, m_origins {1};
-    std::map<std::string, int> m_modes {{"physical", 1}};
-  } settings;
-  int version = 1;
+struct physical_snapshot {
+  std::string active_id;
+  int version;
 };
-std::optional<physical_settings_snapshot_t> capture_physical_settings_snapshot() {
+using physical_settings_snapshot_t = std::unique_ptr<physical_snapshot>;
+physical_settings_snapshot_t capture_physical_settings_snapshot() {
   ++fake::captures;
   if (fake::on_capture) fake::on_capture(fake::captures);
-  if (!fake::physical) return std::nullopt;
-  physical_settings_snapshot_t result {{}, fake::physical_version};
-  result.settings.m_modes = {{fake::active_id, 1}};
-  return result;
+  if (!fake::physical) return nullptr;
+  return std::make_unique<physical_snapshot>(physical_snapshot {fake::active_id, fake::physical_version});
 }
-bool physical_settings_match(const physical_settings_snapshot_t &a, const physical_settings_snapshot_t &b) {
-  return a.version == b.version;
+bool rust_display_physical_covers(const physical_snapshot *snapshot, const char *device_id) {
+  return boost::iequals(snapshot->active_id, device_id);
+}
+bool rust_display_is_physical_unchanged(const physical_snapshot *snapshot) {
+  const auto current = capture_physical_settings_snapshot();
+  return current && current->version == snapshot->version;
 }
 bool restore_physical_settings_snapshot(const physical_settings_snapshot_t &snapshot) {
   ++fake::restores;
-  if (fake::restore_succeeds) fake::physical_version = snapshot.version;
+  if (fake::restore_succeeds) fake::physical_version = snapshot->version;
   return fake::restore_succeeds;
 }
 ''' + cleanup_key + "\n" + observer + r'''

@@ -7,7 +7,9 @@ use log::{debug, error, warn};
 use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, HANDLE};
 use windows::Win32::Security::{
     CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, ImpersonateLoggedOnUser, PSID,
-    RevertToSelf, TOKEN_ELEVATION_TYPE, TokenElevationType, WinLocalSystemSid,
+    RevertToSelf, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TokenElevationType,
+    TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken,
+    WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -31,6 +33,71 @@ pub fn get_env_path(name: &str) -> Option<PathBuf> {
 
 /// The non-elevated token of the active console session's user
 pub fn get_user_token(log: bool) -> Option<OwnedHandle> {
+    query_user_token(log).map(|(token, _)| token)
+}
+
+/// The console user's token, its linked administrator token when UAC limits it
+pub fn get_elevated_user_token() -> Option<OwnedHandle> {
+    let (token, elevation) = query_user_token(true)?;
+    if elevation == TokenElevationTypeDefault && !is_admin(&token) {
+        warn!(
+            "This command requires elevation and the current user account logged in does not have administrator rights. For security reasons Sunshine will retain the same access level as the current user and will not elevate it."
+        );
+    }
+    if elevation != TokenElevationTypeLimited {
+        return Some(token);
+    }
+    let mut linked = TOKEN_LINKED_TOKEN::default();
+    let mut size = 0;
+    if unsafe {
+        GetTokenInformation(
+            borrow(&token),
+            TokenLinkedToken,
+            Some((&raw mut linked).cast()),
+            size_of::<TOKEN_LINKED_TOKEN>() as u32,
+            &mut size,
+        )
+    }
+    .is_err()
+    {
+        error!(
+            "Retrieving linked token information failed: {}",
+            unsafe { GetLastError() }.0
+        );
+        return None;
+    }
+    Some(own(linked.LinkedToken))
+}
+
+fn is_admin(token: &OwnedHandle) -> bool {
+    let mut sid = [0u8; 68];
+    let mut size = sid.len() as u32;
+    let psid = PSID(sid.as_mut_ptr().cast());
+    if let Err(e) =
+        unsafe { CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(psid), &mut size) }
+    {
+        error!(
+            "Unable to allocate SID to check administrative access: {}",
+            e.code().0 & 0xFFFF
+        );
+        return false;
+    }
+    let mut member = windows::core::BOOL(0);
+    if let Err(e) = unsafe { CheckTokenMembership(Some(borrow(token)), psid, &mut member) } {
+        error!(
+            "Failed to verify token membership for administrative access: {}",
+            e.code().0 & 0xFFFF
+        );
+        return false;
+    }
+    member.as_bool()
+}
+
+pub fn has_active_console_session() -> bool {
+    (unsafe { WTSGetActiveConsoleSessionId() }) != 0xFFFF_FFFF
+}
+
+fn query_user_token(log: bool) -> Option<(OwnedHandle, TOKEN_ELEVATION_TYPE)> {
     let session = unsafe { WTSGetActiveConsoleSessionId() };
     if session == 0xFFFF_FFFF {
         if log {
@@ -69,7 +136,7 @@ pub fn get_user_token(log: bool) -> Option<OwnedHandle> {
         }
         return None;
     }
-    Some(token)
+    Some((token, elevation))
 }
 
 pub fn is_running_as_system() -> bool {

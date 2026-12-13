@@ -8,9 +8,11 @@
 #include "src/platform/common.h"
 #include "src/rtsp.h"
 
-#include <display_device/json.h>
-#include <utility>
+#include "src/display_device.h"
+
 #include <algorithm>
+#include <nlohmann/json.hpp>
+#include <utility>
 
 #ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "gamescopegrab.h"
@@ -139,6 +141,6 @@ namespace platf::linux_display {
 
   std::string backend_t::enumerate_devices_json(display_device::DeviceEnumerationDetail detail) const {
     const auto devices = enumerate_devices(detail);
-    return devices ? display_device::toJson(*devices, std::nullopt) : "[]";
+    return devices ? nlohmann::json(*devices).dump() : "[]";
   }
 }  // namespace platf::linux_display

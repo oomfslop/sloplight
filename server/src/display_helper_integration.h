@@ -8,7 +8,7 @@
 #include "src/display_helper_builder.h"
 #include "src/rtsp.h"
 
-#include <display_device/types.h>
+#include "src/display_types.h"
 #include <optional>
 
 #ifdef _WIN32

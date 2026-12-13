@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include <display_device/types.h>
+#include "src/display_types.h"
 #include <map>
 #include <optional>
 #include <string>

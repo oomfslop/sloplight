@@ -5,7 +5,6 @@
 
   #include "display_helper_integration.h"
     #include "src/logging.h"
-  #include "src/platform/windows/impersonating_display_device.h"
   #include "src/platform/windows/virtual_display.h"
   #include "src/process.h"
   #include "src/remote_display_topology.h"
@@ -15,8 +14,6 @@
   #include <atomic>
   #include <chrono>
   #include <cstring>
-  #include <display_device/windows/win_api_layer.h>
-  #include <display_device/windows/win_display_device.h>
   #include <exception>
   #include <memory>
   #include <mutex>
@@ -87,17 +84,7 @@ namespace platf::virtual_display_cleanup {
     bool restore_windows_display_database() {
       auto borrowed_output_mutation = rust_enter_display_mutation();
       if (!borrowed_output_mutation) return false;
-      try {
-        auto api = std::make_shared<display_device::WinApiLayer>();
-        auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
-        auto impersonating_dd = std::make_shared<display_device::ImpersonatingDisplayDevice>(win_dd);
-        return impersonating_dd->restoreMonitorSettings();
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Virtual display cleanup: direct database restore threw exception: " << e.what();
-      } catch (...) {
-        BOOST_LOG(warning) << "Virtual display cleanup: direct database restore threw unknown exception.";
-      }
-      return false;
+      return rust_display_restore_monitor_settings();
     }
 
     bool guid_bytes_are_empty(const std::array<std::uint8_t, 16> &guid_bytes) {
@@ -248,40 +235,7 @@ namespace platf::virtual_display_cleanup {
   static bool recover_emergency_physical_display(bool &database_restore_applied) {
     auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
-    try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
-      display_device::ImpersonatingDisplayDevice device {win_dd};
-      const auto physical = [](const display_device::EnumeratedDevice &output) {
-        return !output.m_device_id.empty() &&
-               !rust_vdisplay_is_monitor_path(platf::from_utf8(output.m_monitor_device_path).c_str()) &&
-               !(output.m_edid && (output.m_edid->m_manufacturer_id == "SDD" || output.m_edid->m_manufacturer_id == "SMK"));
-      };
-      const auto active = [&](const auto &outputs) {
-        return std::ranges::any_of(outputs, [&](const auto &output) { return physical(output) && output.m_info.has_value(); });
-      };
-      auto outputs = device.enumAvailableDevices();
-      if (active(outputs)) return true;
-      // The terminal dispatch fence has verified helper exit before this native
-      // fallback; a dispatched but failed REVERT cannot race the repair.
-      database_restore_applied = device.restoreMonitorSettings() || database_restore_applied;
-      outputs = device.enumAvailableDevices();
-      if (active(outputs)) return true;
-      // With no working physical layout left, try one connected physical target
-      // at a time. setTopology lets Windows choose a supported display mode.
-      for (const auto &output : outputs) {
-        if (!physical(output)) continue;
-        if (device.setTopology({{output.m_device_id}}) && active(device.enumAvailableDevices())) {
-          BOOST_LOG(info) << "Virtual display cleanup: emergency recovery activated a physical monitor.";
-          return true;
-        }
-      }
-    } catch (const std::exception &e) {
-      BOOST_LOG(warning) << "Virtual display cleanup: emergency physical recovery failed: " << e.what();
-    } catch (...) {
-      BOOST_LOG(warning) << "Virtual display cleanup: emergency physical recovery failed.";
-    }
-    return false;
+    return rust_display_recover_physical(&database_restore_applied);
   }
 
   cleanup_result_t terminate_all(const std::string_view reason) {

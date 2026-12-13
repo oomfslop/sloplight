@@ -8,7 +8,7 @@
 
 // lib includes
 #include <boost/algorithm/string.hpp>
-#include <display_device/json.h>
+#include <nlohmann/json.hpp>
 #include <regex>
 
 // local includes
@@ -18,10 +18,7 @@
 // No direct helper calls here; this unit now focuses on parsing and small conveniences.
 #ifdef _WIN32
   #include "platform/windows/misc.h"
-
-  #include <display_device/windows/win_api_layer.h>
-  #include <display_device/windows/win_api_recovery.h>
-  #include <display_device/windows/win_display_device.h>
+  #include "rust.h"
 #endif
 
 namespace display_device {
@@ -584,16 +581,151 @@ namespace display_device {
     // through the Windows display helper (no-ops on other platforms).
   }  // namespace
 
+  namespace {
+    const char *to_string(HdrState state) {
+      return state == HdrState::Enabled ? "Enabled" : "Disabled";
+    }
+
+    HdrState parse_hdr_state(const nlohmann::json &json) {
+      if (json == "Enabled") return HdrState::Enabled;
+      if (json == "Disabled") return HdrState::Disabled;
+      throw std::runtime_error("HdrState is missing enum mapping!");
+    }
+
+    nlohmann::json to_json(const Rational &value) {
+      return {{"numerator", value.m_numerator}, {"denominator", value.m_denominator}};
+    }
+
+    Rational parse_rational(const nlohmann::json &json) {
+      return {json.at("numerator").get<unsigned int>(), json.at("denominator").get<unsigned int>()};
+    }
+
+    nlohmann::json to_json(const FloatingPoint &value) {
+      if (const auto *rational = std::get_if<Rational>(&value)) {
+        return {{"type", "rational"}, {"value", to_json(*rational)}};
+      }
+      return {{"type", "double"}, {"value", std::get<double>(value)}};
+    }
+
+    FloatingPoint parse_floating_point(const nlohmann::json &json) {
+      const auto type = json.at("type").get<std::string>();
+      if (type == "double") return json.at("value").get<double>();
+      if (type == "rational") return parse_rational(json.at("value"));
+      throw std::runtime_error("Could not parse variant from type " + type + "!");
+    }
+
+    nlohmann::json to_json(const std::optional<HdrState> &state) {
+      return state ? nlohmann::json(to_string(*state)) : nlohmann::json(nullptr);
+    }
+
+    std::optional<HdrState> parse_optional_hdr_state(const nlohmann::json &json) {
+      return json.is_null() ? std::nullopt : std::optional {parse_hdr_state(json)};
+    }
+  }  // namespace
+
+  void to_json(nlohmann::json &json, const Point &point) {
+    json = {{"x", point.m_x}, {"y", point.m_y}};
+  }
+
+  void to_json(nlohmann::json &json, const EnumeratedDevice &device) {
+    json = {
+      {"device_id", device.m_device_id},
+      {"monitor_device_path", device.m_monitor_device_path},
+      {"display_name", device.m_display_name},
+      {"friendly_name", device.m_friendly_name},
+      {"edid", nullptr},
+      {"info", nullptr},
+      {"supported_refresh_rates", nlohmann::json::array()},
+    };
+    if (device.m_edid) {
+      json["edid"] = {
+        {"manufacturer_id", device.m_edid->m_manufacturer_id},
+        {"product_code", device.m_edid->m_product_code},
+        {"serial_number", device.m_edid->m_serial_number},
+      };
+    }
+    if (const auto &info = device.m_info) {
+      json["info"] = {
+        {"resolution", {{"width", info->m_resolution.m_width}, {"height", info->m_resolution.m_height}}},
+        {"resolution_scale", to_json(info->m_resolution_scale)},
+        {"refresh_rate", to_json(info->m_refresh_rate)},
+        {"primary", info->m_primary},
+        {"origin_point", info->m_origin_point},
+        {"hdr_state", to_json(info->m_hdr_state)},
+      };
+    }
+    for (const auto &rate : device.m_supported_refresh_rates) {
+      json["supported_refresh_rates"].push_back(to_json(rate));
+    }
+  }
+
+  void from_json(const nlohmann::json &json, EnumeratedDevice &device) {
+    device.m_device_id = json.at("device_id").get<std::string>();
+    device.m_monitor_device_path = json.at("monitor_device_path").get<std::string>();
+    device.m_display_name = json.at("display_name").get<std::string>();
+    device.m_friendly_name = json.at("friendly_name").get<std::string>();
+    device.m_edid.reset();
+    if (const auto &edid = json.at("edid"); !edid.is_null()) {
+      device.m_edid = EdidData {
+        edid.at("manufacturer_id").get<std::string>(),
+        edid.at("product_code").get<std::string>(),
+        edid.at("serial_number").get<std::uint32_t>(),
+      };
+    }
+    device.m_info.reset();
+    if (const auto &info = json.at("info"); !info.is_null()) {
+      const auto &resolution = info.at("resolution");
+      const auto &origin = info.at("origin_point");
+      device.m_info = EnumeratedDevice::Info {
+        .m_resolution = {resolution.at("width").get<unsigned int>(), resolution.at("height").get<unsigned int>()},
+        .m_resolution_scale = parse_floating_point(info.at("resolution_scale")),
+        .m_refresh_rate = parse_floating_point(info.at("refresh_rate")),
+        .m_primary = info.at("primary").get<bool>(),
+        .m_origin_point = {origin.at("x").get<int>(), origin.at("y").get<int>()},
+        .m_hdr_state = parse_optional_hdr_state(info.at("hdr_state")),
+      };
+    }
+    device.m_supported_refresh_rates.clear();
+    for (const auto &rate : json.at("supported_refresh_rates")) {
+      device.m_supported_refresh_rates.push_back(parse_rational(rate));
+    }
+  }
+
+  void to_json(nlohmann::json &json, const SingleDisplayConfiguration &config) {
+    static constexpr const char *preparations[] {"VerifyOnly", "EnsureActive", "EnsurePrimary", "EnsureOnlyDisplay"};
+    json = {
+      {"device_id", config.m_device_id},
+      {"device_prep", preparations[static_cast<int>(config.m_device_prep)]},
+      {"resolution", nullptr},
+      {"refresh_rate", nullptr},
+      {"hdr_state", to_json(config.m_hdr_state)},
+    };
+    if (config.m_resolution) {
+      json["resolution"] = {{"width", config.m_resolution->m_width}, {"height", config.m_resolution->m_height}};
+    }
+    if (config.m_refresh_rate) {
+      json["refresh_rate"] = to_json(*config.m_refresh_rate);
+    }
+  }
+
+#ifdef _WIN32
+  std::optional<EnumeratedDeviceList> enum_available_devices(DeviceEnumerationDetail detail, bool skip_recovery) {
+    std::string json;
+    if (!rust_display_enumerate(detail == DeviceEnumerationDetail::Full, skip_recovery, &json, rust_write_string)) {
+      return std::nullopt;
+    }
+    return nlohmann::json::parse(json).get<EnumeratedDeviceList>();
+  }
+#endif
+
   // Old in-process API removed: no init/apply/revert/enumeration here.
 
   std::optional<std::string> active_display_name_for_device_id(const std::string &device_id) {
 #ifdef _WIN32
     if (!device_id.empty()) {
       try {
-        auto api = std::make_shared<display_device::WinApiLayer>();
-        display_device::WinDisplayDevice dd(api);
-        const auto display_name = dd.getDisplayName(device_id);
-        if (!display_name.empty()) {
+        std::string display_name;
+        if (rust_display_get_display_name(device_id.c_str(), &display_name, rust_write_string)) {
           return display_name;
         }
       } catch (...) {
@@ -633,10 +765,8 @@ namespace display_device {
       }
 
       // Otherwise try to map any provided identifier (device_id, friendly name, or display name)
-      // to the Windows logical display name using libdisplaydevice enumeration.
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice dd(api);
-      const auto devices = dd.enumAvailableDevices(DeviceEnumerationDetail::Minimal);
+      // to the Windows logical display name using the display device enumeration.
+      const auto devices = enum_available_devices(DeviceEnumerationDetail::Minimal).value_or(EnumeratedDeviceList {});
 
       auto equals_ci = [](const std::string &a, const std::string &b) {
         if (a.size() != b.size()) {
@@ -677,23 +807,11 @@ namespace display_device {
   output_state_e get_output_state(const std::string &output_name) {
 #ifdef _WIN32
     try {
-      // libdisplaydevice returns an empty list when QueryDisplayConfig fails.
+      // Enumeration returns an empty list when QueryDisplayConfig fails.
       // Observe that query in the same enumeration so a transient failure is
       // not mistaken for a missing selection and replaced with a new VDD.
-      struct EnumerationApi: WinApiLayer {
-        mutable bool query_available = false;
-
-        std::optional<PathAndModeData> queryDisplayConfig(QueryType type) const override {
-          auto result = WinApiLayer::queryDisplayConfig(type);
-          query_available = result.has_value();
-          return result;
-        }
-      };
-      DisplayRecoveryBehaviorGuard guard(DisplayRecoveryBehavior::Skip);
-      auto api = std::make_shared<EnumerationApi>();
-      WinDisplayDevice dd(api);
-      const auto devices = dd.enumAvailableDevices(DeviceEnumerationDetail::Minimal);
-      if (!api->query_available) {
+      const auto devices = enum_available_devices(DeviceEnumerationDetail::Minimal, true);
+      if (!devices) {
         return output_state_e::unknown;
       }
 
@@ -701,7 +819,7 @@ namespace display_device {
         return platf::configured_capture_adapter_has_output({device.m_display_name}) ?
                  output_state_e::active : output_state_e::adapter_mismatch;
       };
-      for (const auto &device : devices) {
+      for (const auto &device : *devices) {
         if (output_name.empty()) {
           if (!device.m_display_name.empty() && device.m_info && device.m_info->m_primary) {
             return active_state(device);
@@ -729,9 +847,7 @@ namespace display_device {
     }
 
     try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice dd(api);
-      const auto devices = dd.enumAvailableDevices(DeviceEnumerationDetail::Minimal);
+      const auto devices = enum_available_devices(DeviceEnumerationDetail::Minimal).value_or(EnumeratedDeviceList {});
 
       auto equals_ci = [](const std::string &a, const std::string &b) {
         if (a.size() != b.size()) {
@@ -771,9 +887,7 @@ namespace display_device {
     }
 
     try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice dd(api);
-      const auto devices = dd.enumAvailableDevices(DeviceEnumerationDetail::Minimal);
+      const auto devices = enum_available_devices(DeviceEnumerationDetail::Minimal).value_or(EnumeratedDeviceList {});
 
       auto equals_ci = [](const std::string &a, const std::string &b) {
         if (a.size() != b.size()) {

@@ -396,7 +396,6 @@ int main(int argc, char *argv[]) {
 #ifndef SUNSHINE_EXTERNAL_PROCESS
   // Setup third-party library logging
   logging::setup_av_logging(config::sunshine.min_log_level);
-  logging::setup_libdisplaydevice_logging(config::sunshine.min_log_level);
 #endif
 
 #ifdef __ANDROID__

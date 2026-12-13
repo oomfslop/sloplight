@@ -5,7 +5,7 @@
 #pragma once
 
 #include <chrono>
-#include <display_device/types.h>
+#include "src/display_types.h"
 #include <optional>
 #include <string>
 

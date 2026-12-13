@@ -27,24 +27,18 @@
   #include <thread>
   #include <vector>
 
-  // libdisplaydevice
-  #include <display_device/json.h>
-  #include <display_device/windows/win_api_layer.h>
-  #include <display_device/windows/win_api_recovery.h>
-  #include <display_device/windows/win_api_utils.h>
-  #include <display_device/windows/win_display_device.h>
   #include <nlohmann/json.hpp>
   #include "src/platform/windows/display_restore_policy.h"
 
   // sunshine
   #include "display_helper_integration.h"
+  #include "src/display_device.h"
   #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/globals.h"
   #include "src/logging.h"
   #include "src/platform/windows/display_helper_coordinator.h"
   #include "src/platform/windows/display_helper_request_helpers.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
-  #include "src/platform/windows/impersonating_display_device.h"
   #include "src/rust.h"
   #include "src/platform/windows/ipc/misc_utils.h"
   #include "src/platform/windows/ipc/pipes.h"
@@ -59,12 +53,6 @@
   #include "src/nvhttp.h"
   #include "src/platform/windows/wake_recovery_cleanup_policy.h"
 
-  #include <display_device/noop_audio_context.h>
-  #include <display_device/noop_settings_persistence.h>
-  #include <display_device/windows/persistent_state.h>
-  #include <display_device/windows/settings_manager.h>
-  #include <display_device/windows/settings_utils.h>
-  #include <display_device/windows/types.h>
   #include <tlhelp32.h>
 
 namespace {
@@ -361,36 +349,13 @@ namespace {
     return delay;
   }
 
-  struct InProcessDisplayContext {
-    std::shared_ptr<display_device::SettingsManagerInterface> settings_mgr;
-    std::shared_ptr<display_device::WinDisplayDeviceInterface> display;
-  };
-
-  std::optional<InProcessDisplayContext> make_settings_manager() {
-    try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      auto dd = std::make_shared<display_device::WinDisplayDevice>(api);
-      auto impersonated_dd = std::make_shared<display_device::ImpersonatingDisplayDevice>(dd);
-      auto audio = std::make_shared<display_device::NoopAudioContext>();
-      auto persistence = std::make_unique<display_device::PersistentState>(
-        std::make_shared<display_device::NoopSettingsPersistence>()
-      );
-      auto settings_mgr = std::make_shared<display_device::SettingsManager>(
-        impersonated_dd,
-        audio,
-        std::move(persistence),
-        display_device::WinWorkarounds {}
-      );
-      return InProcessDisplayContext {
-        .settings_mgr = std::move(settings_mgr),
-        .display = std::move(impersonated_dd),
-      };
-    } catch (const std::exception &ex) {
-      BOOST_LOG(error) << "Display helper (in-process): failed to initialize SettingsManager: " << ex.what();
-    } catch (...) {
-      BOOST_LOG(error) << "Display helper (in-process): failed to initialize SettingsManager due to unknown error.";
+  std::string serialize_topology(const display_helper_integration::DisplayTopologyDefinition &topology) {
+    return nlohmann::json {
+      {"topology", topology.topology},
+      {"monitor_positions", topology.monitor_positions},
+      {"primary_device", topology.primary_device.value_or("")},
     }
-    return std::nullopt;
+      .dump();
   }
 
   bool device_id_equals_ci(const std::string &lhs, const std::string &rhs) {
@@ -535,91 +500,27 @@ namespace {
       return true;
     }
 
-    auto ctx = make_settings_manager();
-    if (!ctx) {
-      BOOST_LOG(warning) << "Display helper: unable to initialize display context for topology apply (" << label << ").";
-      return false;
-    }
-
-    bool topology_ok = true;
-    if (!topology.topology.empty()) {
-      try {
-        auto current_topology = ctx->display->getCurrentTopology();
-        const bool already_matches = ctx->display->isTopologyTheSame(current_topology, topology.topology);
-        if (!already_matches) {
-          BOOST_LOG(info) << "Display helper: applying requested topology (" << label << ").";
-          topology_ok = ctx->display->setTopology(topology.topology);
-          if (!topology_ok) {
-            BOOST_LOG(warning) << "Display helper: requested topology apply failed (" << label << ").";
-          }
-        } else {
-          BOOST_LOG(debug) << "Display helper: requested topology already active (" << label << ").";
-        }
-      } catch (const std::exception &ex) {
-        BOOST_LOG(warning) << "Display helper: topology inspection failed (" << label << "): " << ex.what();
-        topology_ok = false;
-      } catch (...) {
-        BOOST_LOG(warning) << "Display helper: topology inspection failed (" << label << ") with an unknown error.";
-        topology_ok = false;
-      }
-    }
-
-    for (const auto &[device_id, point] : topology.monitor_positions) {
-      BOOST_LOG(debug) << "Display helper: setting origin for " << device_id
-                       << " to (" << point.m_x << "," << point.m_y << ") after " << label << ".";
-      if (!ctx->display->setDisplayOrigin(device_id, point)) {
-        BOOST_LOG(warning) << "Display helper: failed to set origin for " << device_id << " (" << label << ").";
-        // Do not continue applying later origins after one move fails. A
-        // second move can occupy the failed device's still-current origin and
-        // turn an otherwise extended topology into an unintended clone.
-        return false;
-      }
-    }
-
-    if (topology.primary_device && !topology.primary_device->empty() &&
-        !ctx->display->setAsPrimary(*topology.primary_device)) {
-      BOOST_LOG(warning) << "Display helper: failed to set remote composed primary "
-                         << *topology.primary_device << " (" << label << ").";
-      topology_ok = false;
-    }
-
-    return topology_ok;
+    return rust_display_apply_topology(serialize_topology(topology).c_str(), label);
   }
 
-  display_device::SettingsManagerInterface::ApplyResult apply_in_process(
+  enum class in_process_apply_e {
+    ok,
+    api_temporarily_unavailable,
+    failed,
+  };
+
+  in_process_apply_e apply_in_process(
     const display_helper_integration::DisplayApplyRequest &request
   ) {
     auto borrowed_output_mutation = rust_enter_display_mutation();
-    if (!borrowed_output_mutation) return display_device::SettingsManagerInterface::ApplyResult::DevicePrepFailed;
+    if (!borrowed_output_mutation) return in_process_apply_e::failed;
     if (!request.configuration) {
       BOOST_LOG(error) << "Display helper (in-process): no configuration provided for APPLY request.";
-      return display_device::SettingsManagerInterface::ApplyResult::DevicePrepFailed;
+      return in_process_apply_e::failed;
     }
-
-    auto ctx = make_settings_manager();
-    if (!ctx) {
-      return display_device::SettingsManagerInterface::ApplyResult::DevicePrepFailed;
-    }
-
-    const auto result = ctx->settings_mgr->applySettings(*request.configuration);
-    const bool ok = (result == display_device::SettingsManagerInterface::ApplyResult::Ok);
-    BOOST_LOG(info) << "Display helper (in-process): APPLY result=" << (ok ? "Ok" : "Failed");
-    if (!ok) {
-      return result;
-    }
-
-    // Apply optional topology/placement tweaks when provided.
-    if (!request.topology.topology.empty()) {
-      BOOST_LOG(debug) << "Display helper (in-process): applying topology override.";
-      (void) ctx->display->setTopology(request.topology.topology);
-    }
-    for (const auto &[device_id, point] : request.topology.monitor_positions) {
-      BOOST_LOG(debug) << "Display helper (in-process): setting origin for " << device_id
-                       << " to (" << point.m_x << "," << point.m_y << ").";
-      (void) ctx->display->setDisplayOrigin(device_id, point);
-    }
-
-    return display_device::SettingsManagerInterface::ApplyResult::Ok;
+    return static_cast<in_process_apply_e>(rust_display_apply_in_process(
+      nlohmann::json(*request.configuration).dump().c_str(),
+      serialize_topology(request.topology).c_str()));
   }
 
   constexpr DWORD kHelperForceKillWaitMs = 2000;
@@ -897,115 +798,30 @@ namespace {
   static std::atomic<std::int64_t> g_last_apply_completed_us {0};
   static std::atomic<std::uint64_t> g_last_apply_generation {0};
 
-  struct physical_settings_snapshot_t {
-    display_device::DisplaySettingsSnapshot settings;
+  struct physical_settings_deleter_t {
+    void operator()(void *snapshot) const {
+      rust_display_free_physical(snapshot);
+    }
   };
 
+  using physical_settings_snapshot_t = std::unique_ptr<void, physical_settings_deleter_t>;
+
   static std::set<std::string> capture_known_physical_output_ids() {
-    try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      const auto topology_data = api->queryDisplayConfig(display_device::QueryType::All);
-      if (!topology_data) return {};
-      std::set<std::string> result;
-      for (const auto &path : topology_data->m_paths) {
-        const auto device_id = api->getDeviceId(path);
-        if (device_id.empty()) return {};
-        const auto managed = VDISPLAY::is_any_managed_virtual_display_output(device_id);
-        if (!managed) return {};
-        if (!*managed) result.insert(device_id);
-      }
-      return result;
-    } catch (...) {
-      return {};
-    }
+    std::set<std::string> result;
+    rust_display_get_physical_ids(&result, [](void *context, const std::uint8_t *data, std::size_t length) {
+      static_cast<std::set<std::string> *>(context)->emplace(reinterpret_cast<const char *>(data), length);
+    });
+    return result;
   }
 
-  static std::optional<physical_settings_snapshot_t> capture_physical_settings_snapshot() {
-    try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
-      auto dd = std::make_shared<display_device::ImpersonatingDisplayDevice>(win_dd);
-      physical_settings_snapshot_t result;
-      result.settings.m_topology = dd->getCurrentTopology();
-      std::set<std::string> physical_ids;
-      for (auto &group : result.settings.m_topology) {
-        std::vector<std::string> physical_group;
-        physical_group.reserve(group.size());
-        for (const auto &id : group) {
-          const auto managed = VDISPLAY::is_any_managed_virtual_display_output(id);
-          if (!managed) return std::nullopt;
-          if (*managed) continue;
-          physical_group.push_back(id);
-          physical_ids.insert(id);
-        }
-        group = std::move(physical_group);
-      }
-      std::erase_if(result.settings.m_topology, [](const auto &group) { return group.empty(); });
-      if (physical_ids.empty()) return std::nullopt;
-
-      result.settings.m_modes = dd->getCurrentDisplayModes(physical_ids);
-      if (result.settings.m_modes.size() != physical_ids.size()) return std::nullopt;
-      result.settings.m_hdr_states = dd->getCurrentHdrStates(physical_ids);
-      result.settings.m_primary_device = display_device::win_utils::getPrimaryDevice(*dd, result.settings.m_topology);
-      if (result.settings.m_primary_device.empty()) return std::nullopt;
-
-      const auto topology_data = api->queryDisplayConfig(display_device::QueryType::Active);
-      if (!topology_data) return std::nullopt;
-      for (const auto &path : topology_data->m_paths) {
-        const auto device_id = api->getDeviceId(path);
-        if (device_id.empty()) return std::nullopt;
-        const auto managed = VDISPLAY::is_any_managed_virtual_display_output(device_id);
-        if (!managed) return std::nullopt;
-        if (*managed || !physical_ids.contains(device_id)) continue;
-        const auto mode = std::find_if(
-          topology_data->m_modes.begin(),
-          topology_data->m_modes.end(),
-          [&](const DISPLAYCONFIG_MODE_INFO &candidate) {
-            return candidate.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE &&
-                   candidate.id == path.sourceInfo.id &&
-                   candidate.adapterId.HighPart == path.sourceInfo.adapterId.HighPart &&
-                   candidate.adapterId.LowPart == path.sourceInfo.adapterId.LowPart;
-          });
-        if (mode == topology_data->m_modes.end()) continue;
-        const auto &source = mode->sourceMode;
-        result.settings.m_origins[device_id] = {source.position.x, source.position.y};
-      }
-      if (result.settings.m_origins.size() != physical_ids.size()) return std::nullopt;
-      return result;
-    } catch (...) {
-      return std::nullopt;
-    }
-  }
-
-  static bool physical_settings_match(
-    const physical_settings_snapshot_t &expected,
-    const physical_settings_snapshot_t &actual) {
-    return expected.settings.m_topology == actual.settings.m_topology &&
-           expected.settings.m_modes == actual.settings.m_modes &&
-           expected.settings.m_hdr_states == actual.settings.m_hdr_states &&
-           expected.settings.m_primary_device == actual.settings.m_primary_device &&
-           expected.settings.m_origins == actual.settings.m_origins;
+  static physical_settings_snapshot_t capture_physical_settings_snapshot() {
+    return physical_settings_snapshot_t(rust_display_capture_physical());
   }
 
   static bool restore_physical_settings_snapshot(const physical_settings_snapshot_t &snapshot) {
     auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
-    try {
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      auto win_dd = std::make_shared<display_device::WinDisplayDevice>(api);
-      display_device::ImpersonatingDisplayDevice dd(win_dd);
-      if (!dd.setTopology(snapshot.settings.m_topology)) return false;
-      if (!dd.setDisplayModesTemporary(snapshot.settings.m_modes)) return false;
-      for (const auto &[device_id, origin] : snapshot.settings.m_origins) {
-        if (!dd.setDisplayOrigin(device_id, origin)) return false;
-      }
-      if (!dd.setAsPrimary(snapshot.settings.m_primary_device)) return false;
-      if (!snapshot.settings.m_hdr_states.empty() && !dd.setHdrStates(snapshot.settings.m_hdr_states)) return false;
-      const auto verified = capture_physical_settings_snapshot();
-      return verified && physical_settings_match(snapshot, *verified);
-    } catch (...) {
-      return false;
-    }
+    return rust_display_restore_physical(snapshot.get());
   }
 
   static std::string cleanup_target_key(const VDISPLAY::TrackedDisplayCleanupTarget &target) {
@@ -1212,14 +1028,9 @@ namespace {
               incident.known_physical_output_ids.begin(),
               incident.known_physical_output_ids.end(),
               [&](const auto &required_id) {
-                return std::any_of(
-                  physical_before->settings.m_modes.begin(),
-                  physical_before->settings.m_modes.end(),
-                  [&](const auto &active) { return boost::iequals(required_id, active.first); });
+                return rust_display_physical_covers(physical_before.get(), required_id.c_str());
               });
-          if (!physical_before || physical_before->settings.m_topology.empty() ||
-              physical_before->settings.m_modes.empty() || physical_before->settings.m_origins.empty() ||
-              !required_physical_output_active) {
+          if (!required_physical_output_active) {
             BOOST_LOG(info) << "Wake recovery cleanup: preserving managed displays because fresh physical-output verification is unavailable.";
             execution_lock.unlock();
             lifecycle_lock.unlock();
@@ -1252,8 +1063,7 @@ namespace {
             BOOST_LOG(warning) << "Wake recovery cleanup: targeted virtual display removal did not verify; preserving remaining targets.";
           }
 
-          const auto physical_after = capture_physical_settings_snapshot();
-          if (!physical_after || !physical_settings_match(*physical_before, *physical_after)) {
+          if (!rust_display_is_physical_unchanged(physical_before.get())) {
             BOOST_LOG(warning) << "Wake recovery cleanup: physical display state changed during targeted removal; restoring the just-verified pre-removal physical layout.";
             if (!current_incident(revision, stop) || !completion_current() ||
                 !g_restore_expected.load(std::memory_order_acquire) ||
@@ -1261,7 +1071,7 @@ namespace {
               BOOST_LOG(warning) << "Wake recovery cleanup: restore ticket changed; not applying the prior physical snapshot.";
               return;
             }
-            if (!restore_physical_settings_snapshot(*physical_before)) {
+            if (!restore_physical_settings_snapshot(physical_before)) {
               BOOST_LOG(error) << "Wake recovery cleanup: unable to reapply and verify the pre-removal physical display state.";
               return;
             }
@@ -2048,16 +1858,11 @@ namespace {
       return std::nullopt;
     }
 
-    bool ok = true;
-    std::string json = display_device::toJson(*request.configuration, 0u, &ok);
-    if (!ok) {
+    nlohmann::json j = *request.configuration;
+    try {
+      (void) j.dump();
+    } catch (const nlohmann::json::exception &) {
       BOOST_LOG(error) << "Display helper: failed to serialize configuration for helper APPLY payload.";
-      return std::nullopt;
-    }
-
-    nlohmann::json j = nlohmann::json::parse(json, nullptr, false);
-    if (j.is_discarded()) {
-      BOOST_LOG(error) << "Display helper: failed to parse serialized configuration JSON for helper APPLY payload.";
       return std::nullopt;
     }
 
@@ -2433,8 +2238,8 @@ namespace display_helper_integration {
       }
 
       const auto apply_result = apply_in_process(request);
-      if (apply_result != display_device::SettingsManagerInterface::ApplyResult::Ok) {
-        if (apply_result == display_device::SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+      if (apply_result != in_process_apply_e::ok) {
+        if (apply_result == in_process_apply_e::api_temporarily_unavailable) {
           maybe_queue_deferred_resolution_apply_on_api_unavailable(request);
         }
         BOOST_LOG(warning) << "Display helper: in-process APPLY failed.";
@@ -3162,52 +2967,12 @@ namespace display_helper_integration {
     }
 
     std::vector<std::byte> read_edid_for_device_id(const std::string &device_id) {
-      if (device_id.empty()) {
-        return {};
-      }
-      try {
-        display_device::DisplayRecoveryBehaviorGuard guard(display_device::DisplayRecoveryBehavior::Skip);
-        auto api = std::make_shared<display_device::WinApiLayer>();
-        auto display_data = api->queryDisplayConfig(display_device::QueryType::All);
-        if (!display_data) {
-          return {};
-        }
-
-        auto source_data = display_device::win_utils::collectSourceDataForMatchingPaths(*api, display_data->m_paths);
-        auto it = source_data.find(device_id);
-        if (it == source_data.end()) {
-          for (const auto &entry : source_data) {
-            if (boost::iequals(entry.first, device_id)) {
-              it = source_data.find(entry.first);
-              break;
-            }
-          }
-        }
-
-        if (it == source_data.end() || it->second.m_source_id_to_path_index.empty()) {
-          return {};
-        }
-
-        const UINT32 source_id = it->second.m_active_source.value_or(it->second.m_source_id_to_path_index.begin()->first);
-        const auto path_it = it->second.m_source_id_to_path_index.find(source_id);
-        if (path_it == it->second.m_source_id_to_path_index.end()) {
-          return {};
-        }
-
-        const std::size_t path_index = path_it->second;
-        if (path_index >= display_data->m_paths.size()) {
-          return {};
-        }
-
-        const auto &path = display_data->m_paths[path_index];
-        return api->getEdid(path);
-      } catch (const std::exception &ex) {
-        BOOST_LOG(warning) << "Display helper: failed to read EDID for device " << device_id << ": " << ex.what();
-      } catch (...) {
-        BOOST_LOG(warning) << "Display helper: failed to read EDID for device " << device_id << " due to unknown error.";
-      }
-
-      return {};
+      std::vector<std::byte> edid;
+      rust_display_read_edid(device_id.c_str(), &edid, [](void *context, const std::uint8_t *data, std::size_t length) {
+        const auto bytes = reinterpret_cast<const std::byte *>(data);
+        static_cast<std::vector<std::byte> *>(context)->assign(bytes, bytes + length);
+      });
+      return edid;
     }
 
     std::optional<display_device::EnumeratedDevice> find_device_for_hint(const std::string &hint) {
@@ -3292,10 +3057,7 @@ namespace display_helper_integration {
     display_device::DeviceEnumerationDetail detail
   ) {
     try {
-      display_device::DisplayRecoveryBehaviorGuard guard(display_device::DisplayRecoveryBehavior::Skip);
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice dd(api);
-      return dd.enumAvailableDevices(detail);
+      return display_device::enum_available_devices(detail, true).value_or(display_device::EnumeratedDeviceList {});
     } catch (...) {
       return std::nullopt;
     }
@@ -3303,10 +3065,9 @@ namespace display_helper_integration {
 
   std::optional<std::vector<std::vector<std::string>>> capture_current_topology() {
     try {
-      display_device::DisplayRecoveryBehaviorGuard guard(display_device::DisplayRecoveryBehavior::Skip);
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice dd(api);
-      return dd.getCurrentTopology();
+      std::string json;
+      rust_display_get_topology(&json, rust_write_string);
+      return nlohmann::json::parse(json).get<std::vector<std::vector<std::string>>>();
     } catch (...) {
       return std::nullopt;
     }
@@ -3349,93 +3110,11 @@ namespace display_helper_integration {
     return apply_topology_definition(topology, "remote-monitor coordinator");
   }
 
-  // The display library's null HDR state conflates unsupported and failed
-  // queries. Accept an SDR-only target only after an explicit successful
-  // capability query for this exact active path.
-  std::optional<bool> remote_monitor_hdr_unsupported_inner(const std::string &device_id) {
-    struct AdvancedColorInfo2 {
-      DISPLAYCONFIG_DEVICE_INFO_HEADER header;
-      union {
-        struct {
-          UINT32 advanced_color_supported : 1;
-          UINT32 advanced_color_active : 1;
-          UINT32 reserved1 : 1;
-          UINT32 limited_by_policy : 1;
-          UINT32 hdr_supported : 1;
-          UINT32 hdr_user_enabled : 1;
-          UINT32 wide_color_supported : 1;
-          UINT32 wide_color_user_enabled : 1;
-          UINT32 reserved : 24;
-        };
-        UINT32 value;
-      };
-      DISPLAYCONFIG_COLOR_ENCODING color_encoding;
-      UINT32 bits_per_color_channel;
-      UINT32 active_color_mode;
-    };
-    display_device::DisplayRecoveryBehaviorGuard guard(display_device::DisplayRecoveryBehavior::Skip);
-    display_device::WinApiLayer api;
-    const auto data = api.queryDisplayConfig(display_device::QueryType::Active);
-    if (!data) return std::nullopt;
-    const auto *path = display_device::win_utils::getActivePath(api, device_id, data->m_paths);
-    if (!path) return std::nullopt;
-    AdvancedColorInfo2 info {};
-    info.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2;
-    info.header.size = sizeof(info);
-    info.header.adapterId = path->targetInfo.adapterId;
-    info.header.id = path->targetInfo.id;
-    const LONG result = DisplayConfigGetDeviceInfo(&info.header);
-    if (result == ERROR_SUCCESS) return info.hdr_supported == 0;
-    if (result != ERROR_INVALID_FUNCTION && result != ERROR_INVALID_PARAMETER && result != ERROR_NOT_SUPPORTED) return std::nullopt;
-    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO legacy {};
-    legacy.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
-    legacy.header.size = sizeof(legacy);
-    legacy.header.adapterId = path->targetInfo.adapterId;
-    legacy.header.id = path->targetInfo.id;
-    if (DisplayConfigGetDeviceInfo(&legacy.header) != ERROR_SUCCESS) return std::nullopt;
-    return legacy.advancedColorSupported == 0;
-  }
-
-  std::optional<bool> remote_monitor_hdr_unsupported(const std::string &device_id) {
-    if (auto result = remote_monitor_hdr_unsupported_inner(device_id)) return result;
-    HANDLE token = platf::retrieve_users_token(false);
-    if (!token) return std::nullopt;
-    std::optional<bool> result;
-    const auto error = platf::impersonate_current_user(token, [&] {
-      result = remote_monitor_hdr_unsupported_inner(device_id);
-    });
-    CloseHandle(token);
-    return error ? std::nullopt : result;
-  }
-
   bool apply_remote_monitor_hdr_state(const std::string &device_id, bool enabled, bool allow_mutation) {
     if (device_id.empty()) return false;
     auto borrowed_output_mutation = rust_enter_display_mutation();
     if (!borrowed_output_mutation) return false;
-    auto ctx = make_settings_manager();
-    if (!ctx) return false;
-    const auto desired = enabled ? display_device::HdrState::Enabled : display_device::HdrState::Disabled;
-    try {
-      auto states = ctx->display->getCurrentHdrStates({device_id});
-      auto current = states.find(device_id);
-      if (current == states.end()) return false;
-      if (!current->second) return !enabled && remote_monitor_hdr_unsupported(device_id).value_or(false);
-      if (current == states.end() || current->second != desired) {
-        if (!allow_mutation) return false;
-        if (!ctx->display->setHdrStates({{device_id, desired}})) return false;
-        // Windows may acknowledge the request before advanced color settles.
-        for (int attempt = 0; attempt < 30; ++attempt) {
-          states = ctx->display->getCurrentHdrStates({device_id});
-          current = states.find(device_id);
-          if (current != states.end() && current->second == desired) return true;
-          std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-      }
-      return current != states.end() && current->second == desired;
-    } catch (...) {
-      BOOST_LOG(warning) << "Remote Monitor: unable to apply or verify the target HDR state.";
-      return false;
-    }
+    return rust_display_apply_hdr_state(device_id.c_str(), enabled, allow_mutation);
   }
 
   std::string enumerate_devices_json(display_device::DeviceEnumerationDetail detail) {
@@ -3455,7 +3134,7 @@ namespace display_helper_integration {
         devices->end()
       );
     }
-    return display_device::toJson(*devices);
+    return nlohmann::json(*devices).dump(2);
   }
 
   void start_watchdog() {

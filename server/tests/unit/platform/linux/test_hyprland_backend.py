@@ -28,7 +28,9 @@ namespace display_device {
 enum class DeviceEnumerationDetail { Full };
 struct EnumeratedDevice { std::string m_device_id, m_display_name, m_friendly_name; };
 using EnumeratedDeviceList = std::vector<EnumeratedDevice>;
-std::string toJson(const EnumeratedDeviceList&, std::nullopt_t) { return "[]"; }
+}
+namespace nlohmann {
+struct json { explicit json(const display_device::EnumeratedDeviceList&) {} std::string dump() const { return "[]"; } };
 }
 namespace config {
 struct video_t {

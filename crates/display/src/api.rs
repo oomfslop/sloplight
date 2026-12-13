@@ -155,6 +155,16 @@ pub fn observe_enumeration<T>(
     .then_some(result)
 }
 
+/// Runs `enumerate`, none if its last display config query failed
+pub fn observe_query<T>(enumerate: impl FnOnce() -> T) -> Option<T> {
+    OBSERVER.set(Some(Observation::default()));
+    let result = enumerate();
+    OBSERVER
+        .take()
+        .is_some_and(|observation| observation.query_available)
+        .then_some(result)
+}
+
 pub fn error_string(code: i32) -> String {
     let name = match WIN32_ERROR(code as u32) {
         ERROR_INVALID_PARAMETER => "ERROR_INVALID_PARAMETER".to_owned(),
@@ -930,14 +940,8 @@ fn advanced_color_v2_unavailable(result: i32) -> bool {
     .any(|e| e.0 as i32 == result)
 }
 
-pub fn get_hdr_state(path: &DISPLAYCONFIG_PATH_INFO) -> Option<HdrState> {
-    let state = |enabled: bool| {
-        if enabled {
-            HdrState::Enabled
-        } else {
-            HdrState::Disabled
-        }
-    };
+/// DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2's flags: bit 4 HDR supported, bit 5 HDR enabled
+fn query_advanced_color2(path: &DISPLAYCONFIG_PATH_INFO) -> Result<u32, i32> {
     // DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2
     let mut info = AdvancedColorInfo2 {
         header: create_header::<AdvancedColorInfo2>(15, path),
@@ -946,10 +950,39 @@ pub fn get_hdr_state(path: &DISPLAYCONFIG_PATH_INFO) -> Option<HdrState> {
         bits_per_color_channel: 0,
         active_color_mode: 0,
     };
-    let result = unsafe { DisplayConfigGetDeviceInfo(&mut info.header) };
-    if result == 0 {
-        return (info.value & (1 << 4) != 0).then(|| state(info.value & (1 << 5) != 0));
+    match unsafe { DisplayConfigGetDeviceInfo(&mut info.header) } {
+        0 => Ok(info.value),
+        result => Err(result),
     }
+}
+
+/// DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO's flags: bit 0 supported, bit 1 enabled
+pub fn query_advanced_color(path: &DISPLAYCONFIG_PATH_INFO) -> Result<u32, i32> {
+    let mut legacy = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: create_header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO.0,
+            path,
+        ),
+        ..Default::default()
+    };
+    match unsafe { DisplayConfigGetDeviceInfo(&mut legacy.header) } {
+        0 => Ok(unsafe { legacy.Anonymous.value }),
+        result => Err(result),
+    }
+}
+
+pub fn get_hdr_state(path: &DISPLAYCONFIG_PATH_INFO) -> Option<HdrState> {
+    let state = |enabled: bool| {
+        if enabled {
+            HdrState::Enabled
+        } else {
+            HdrState::Disabled
+        }
+    };
+    let result = match query_advanced_color2(path) {
+        Ok(value) => return (value & (1 << 4) != 0).then(|| state(value & (1 << 5) != 0)),
+        Err(result) => result,
+    };
     if !advanced_color_v2_unavailable(result) {
         error!(
             "{} failed to get advanced color info 2!",
@@ -961,23 +994,27 @@ pub fn get_hdr_state(path: &DISPLAYCONFIG_PATH_INFO) -> Option<HdrState> {
         "{} while probing advanced color info 2; falling back to the legacy API.",
         error_string(result)
     );
-    let mut legacy = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
-        header: create_header::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(
-            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO.0,
-            path,
-        ),
-        ..Default::default()
-    };
-    let result = unsafe { DisplayConfigGetDeviceInfo(&mut legacy.header) };
-    if result != 0 {
-        error!(
-            "{} failed to get advanced color info!",
-            error_string(result)
-        );
-        return None;
+    match query_advanced_color(path) {
+        Ok(value) => (value & 1 != 0).then(|| state(value & 2 != 0)),
+        Err(result) => {
+            error!(
+                "{} failed to get advanced color info!",
+                error_string(result)
+            );
+            None
+        }
     }
-    let value = unsafe { legacy.Anonymous.value };
-    (value & 1 != 0).then(|| state(value & 2 != 0))
+}
+
+/// Unlike `get_hdr_state`, tells an SDR-only display from a failed query
+pub fn is_hdr_supported(path: &DISPLAYCONFIG_PATH_INFO) -> Option<bool> {
+    match query_advanced_color2(path) {
+        Ok(value) => Some(value & (1 << 4) != 0),
+        Err(result) if advanced_color_v2_unavailable(result) => {
+            query_advanced_color(path).ok().map(|value| value & 1 != 0)
+        }
+        Err(_) => None,
+    }
 }
 
 pub fn set_hdr_state(path: &DISPLAYCONFIG_PATH_INFO, state: HdrState) -> bool {

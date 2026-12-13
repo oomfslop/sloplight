@@ -11,7 +11,10 @@
 #include <string>
 
 // lib includes
-#include <display_device/types.h>
+#include <nlohmann/json_fwd.hpp>
+
+// local includes
+#include "display_types.h"
 
 // forward declarations
 namespace platf {
@@ -32,10 +35,24 @@ namespace display_device {
   /**
    * @brief Map configured output name to a platform display identifier used by capture backends.
    *
-   * On Windows, if `output_name` is a device GUID from libdisplaydevice, this returns the
+   * On Windows, if `output_name` is a display device ID, this returns the
    * corresponding `\\\\.\\DISPLAY#` string. Otherwise returns `output_name` unchanged.
    */
   [[nodiscard]] std::string map_output_name(const std::string &output_name);
+
+  // libdisplaydevice's JSON
+  void to_json(nlohmann::json &json, const Point &point);
+  void to_json(nlohmann::json &json, const EnumeratedDevice &device);
+  void from_json(const nlohmann::json &json, EnumeratedDevice &device);
+  void to_json(nlohmann::json &json, const SingleDisplayConfiguration &config);
+
+#ifdef _WIN32
+  /**
+   * @brief Enumerate the available devices; none if the display config query failed.
+   * @param skip_recovery Skip the query retry sleeps and display stack recovery.
+   */
+  [[nodiscard]] std::optional<EnumeratedDeviceList> enum_available_devices(DeviceEnumerationDetail detail, bool skip_recovery = false);
+#endif
 
   /**
    * @brief Resolve an exact device ID to its current active Windows capture name.

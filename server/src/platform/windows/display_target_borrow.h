@@ -9,10 +9,7 @@
 #include "src/uuid.h"
 #include <array>
 
-#include <display_device/windows/win_api_layer.h>
-#include <display_device/windows/win_api_recovery.h>
-#include <display_device/windows/win_api_utils.h>
-#include <display_device/windows/win_display_device.h>
+#include "src/display_device.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,27 +19,13 @@
 
 namespace platf::windows_borrow {
   namespace detail {
-    inline std::optional<bool> observed_hdr(display_device::WinApiLayer &api,
-        const display_device::EnumeratedDevice &device) {
+    inline std::optional<bool> observed_hdr(const display_device::EnumeratedDevice &device) {
       if (device.m_info && device.m_info->m_hdr_state)
         return *device.m_info->m_hdr_state == display_device::HdrState::Enabled;
-      // The library uses nullopt for both unsupported HDR and failed queries.
+      // The enumeration uses nullopt for both unsupported HDR and failed queries.
       // Positively establish unsupported SDR; never turn a query error into
       // a false HDR bit that could admit the wrong existing output mode.
-      const auto config = api.queryDisplayConfig(display_device::QueryType::All);
-      if (!config) return std::nullopt;
-      const auto sources = display_device::win_utils::collectSourceDataForMatchingPaths(api, config->m_paths);
-      const auto found = sources.find(device.m_device_id);
-      if (found == sources.end() || !found->second.m_active_source) return std::nullopt;
-      const auto source = found->second.m_source_id_to_path_index.find(*found->second.m_active_source);
-      if (source == found->second.m_source_id_to_path_index.end() || source->second >= config->m_paths.size()) return std::nullopt;
-      const auto &path = config->m_paths[source->second];
-      DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO color {};
-      color.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO;
-      color.header.size = sizeof(color);
-      color.header.adapterId = path.targetInfo.adapterId;
-      color.header.id = path.targetInfo.id;
-      if (DisplayConfigGetDeviceInfo(&color.header) != ERROR_SUCCESS || color.advancedColorSupported) return std::nullopt;
+      if (!rust_display_is_sdr_only(device.m_device_id.c_str())) return std::nullopt;
       return false;
     }
 
@@ -70,10 +53,7 @@ namespace platf::windows_borrow {
 
     inline std::optional<display_target::observation_t> read_existing_exact_target(const display_target::descriptor_t &target,const std::string &shared_guid_snapshot) {
       if (target.platform != display_target::platform_e::windows_device || target.exact_id.empty()) return std::nullopt;
-      display_device::DisplayRecoveryBehaviorGuard recovery(display_device::DisplayRecoveryBehavior::Skip);
-      auto api = std::make_shared<display_device::WinApiLayer>();
-      display_device::WinDisplayDevice display(api);
-      const auto devices = display.enumAvailableDevices(display_device::DeviceEnumerationDetail::Full);
+      const auto devices = display_device::enum_available_devices(display_device::DeviceEnumerationDetail::Full, true).value_or(display_device::EnumeratedDeviceList {});
       const auto device = std::find_if(devices.begin(), devices.end(), [&](const auto &value) {
         return value.m_device_id == target.exact_id;
       });
@@ -81,7 +61,7 @@ namespace platf::windows_borrow {
       const auto virtual_output = VDISPLAY::is_any_managed_virtual_display_output(target.exact_id);
       if (!virtual_output || *virtual_output != (target.kind == display_target::kind_e::shared_virtual)) return std::nullopt;
       if(target.kind==display_target::kind_e::shared_virtual && !exact_shared_owner(target.exact_id,shared_guid_snapshot))return std::nullopt;
-      const auto hdr = observed_hdr(*api, *device);
+      const auto hdr = observed_hdr(*device);
       if (!hdr) return std::nullopt;
       const auto hz = std::visit([](const auto &value) -> double {
         using value_t = std::decay_t<decltype(value)>;

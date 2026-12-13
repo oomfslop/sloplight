@@ -96,9 +96,6 @@ namespace boost {
 }
 namespace display_device {
   enum class DeviceEnumerationDetail { Minimal };
-  enum class QueryType { All };
-  enum class DisplayRecoveryBehavior { Skip };
-  struct DisplayRecoveryBehaviorGuard { explicit DisplayRecoveryBehaviorGuard(DisplayRecoveryBehavior) {} };
   struct SingleDisplayConfiguration {
     enum class DevicePreparation { VerifyOnly, EnsureActive, EnsurePrimary, EnsureOnlyDisplay };
   };
@@ -110,27 +107,14 @@ namespace display_device {
     std::optional<Info> m_info;
   };
   using EnumeratedDeviceList = std::vector<EnumeratedDevice>;
-  struct PathAndModeData {};
   EnumeratedDeviceList devices, physical_devices;
   int query_count = 0, fail_query = 0, throw_query = 0;
-  class WinApiLayer {
-   public:
-    virtual ~WinApiLayer() = default;
-    virtual std::optional<PathAndModeData> queryDisplayConfig(QueryType) const {
-      ++query_count;
-      if (query_count == throw_query) throw std::runtime_error("enumeration failed");
-      if (query_count == fail_query) return std::nullopt;
-      return PathAndModeData {};
-    }
-  };
-  struct WinDisplayDevice {
-    std::shared_ptr<WinApiLayer> api;
-    explicit WinDisplayDevice(std::shared_ptr<WinApiLayer> value): api(std::move(value)) {}
-    EnumeratedDeviceList enumAvailableDevices(DeviceEnumerationDetail) {
-      if (!api->queryDisplayConfig(QueryType::All)) return {};
-      return devices;
-    }
-  };
+  std::optional<EnumeratedDeviceList> enum_available_devices(DeviceEnumerationDetail, bool = false) {
+    ++query_count;
+    if (query_count == throw_query) throw std::runtime_error("enumeration failed");
+    if (query_count == fail_query) return std::nullopt;
+    return devices;
+  }
 }
 bool driver_installed = true, helper_available = true;
 int helper_queries = 0, headless_queries = 0;

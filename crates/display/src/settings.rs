@@ -264,7 +264,7 @@ fn compute_new_hdr_states(
     states
 }
 
-fn get_primary_device(topology: &[Vec<String>]) -> String {
+pub fn get_primary_device(topology: &[Vec<String>]) -> String {
     flatten_topology(topology)
         .into_iter()
         .find(|id| is_device_primary(id))

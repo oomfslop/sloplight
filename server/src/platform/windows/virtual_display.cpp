@@ -710,18 +710,9 @@ namespace VDISPLAY {
   }
 
   std::optional<bool> is_any_managed_virtual_display_output(const std::string &output_identifier) {
-    if (output_identifier.empty()) return std::nullopt;
-    const auto tracked_targets = tracked_display_cleanup_targets();
-    if (std::any_of(tracked_targets.begin(), tracked_targets.end(), [&](const auto &target) {
-          return boost::iequals(target.device_id, output_identifier);
-        })) {
-      return true;
-    }
-    const auto sunshine = rust_vdisplay_classify_output(true, output_identifier.c_str());
-    const auto sudovda = rust_vdisplay_classify_output(false, output_identifier.c_str());
-    if (sunshine == 1 || sudovda == 1) return true;
-    if (sunshine == -1 || sudovda == -1) return std::nullopt;
-    return false;
+    const auto managed = rust_vdisplay_is_managed_output(output_identifier.c_str());
+    if (managed < 0) return std::nullopt;
+    return managed == 1;
   }
 
   void cleanup_retained_ensure_display() {

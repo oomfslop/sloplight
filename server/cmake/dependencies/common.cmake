@@ -8,9 +8,6 @@ find_package(OpenSSL REQUIRED)
 include(dependencies/Boost_Sunshine)
 
 # submodules
-# libdisplaydevice
-add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/libdisplaydevice")
-
 # libvirtualdisplay: Windows links it only for frame push
 include(dependencies/libvirtualdisplay_source)
 if(NOT WIN32 OR SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)

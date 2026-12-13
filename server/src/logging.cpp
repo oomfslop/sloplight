@@ -40,11 +40,6 @@
 // conditional includes
 #ifdef __ANDROID__
   #include <android/log.h>
-#else
-  // Include libdisplaydevice logging when enabled for main target or tests
-  #if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING) || defined(SETUP_LIBDISPLAYDEVICE_LOGGING)
-    #include <display_device/logging.h>
-  #endif
 #endif
 
 #ifdef SETUP_AV_LOGGING
@@ -488,11 +483,8 @@ namespace logging {
     }
 
 #ifndef __ANDROID__
-  #if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING)
+  #if defined(SUNSHINE_RECONFIGURE_AV_LOGGING)
     setup_av_logging(min_log_level);
-  #endif
-  #if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING) || defined(SETUP_LIBDISPLAYDEVICE_LOGGING)
-    setup_libdisplaydevice_logging(min_log_level);
   #endif
 #endif
 
@@ -571,11 +563,8 @@ namespace logging {
     }
 
 #ifndef __ANDROID__
-  #if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING)
+  #if defined(SUNSHINE_RECONFIGURE_AV_LOGGING)
     setup_av_logging(min_log_level);
-  #endif
-  #if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING) || defined(SETUP_LIBDISPLAYDEVICE_LOGGING)
-    setup_libdisplaydevice_logging(min_log_level);
   #endif
 #endif
 
@@ -658,50 +647,12 @@ namespace logging {
     // no-op
   }
 #endif
-#ifdef SETUP_LIBDISPLAYDEVICE_LOGGING
-  void setup_libdisplaydevice_logging(int min_log_level) {
-    constexpr int min_level {static_cast<int>(display_device::Logger::LogLevel::verbose)};
-    constexpr int max_level {static_cast<int>(display_device::Logger::LogLevel::fatal)};
-    const auto log_level {static_cast<display_device::Logger::LogLevel>(std::min(std::max(min_level, min_log_level), max_level))};
-
-    display_device::Logger::get().setLogLevel(log_level);
-    display_device::Logger::get().setCustomCallback([](const display_device::Logger::LogLevel level, const std::string &message) {
-      switch (level) {
-        case display_device::Logger::LogLevel::verbose:
-          BOOST_LOG(verbose) << message;
-          break;
-        case display_device::Logger::LogLevel::debug:
-          BOOST_LOG(debug) << message;
-          break;
-        case display_device::Logger::LogLevel::info:
-          BOOST_LOG(info) << message;
-          break;
-        case display_device::Logger::LogLevel::warning:
-          BOOST_LOG(warning) << message;
-          break;
-        case display_device::Logger::LogLevel::error:
-          BOOST_LOG(error) << message;
-          break;
-        case display_device::Logger::LogLevel::fatal:
-          BOOST_LOG(fatal) << message;
-          break;
-      }
-    });
-  }
-#else
-  void setup_libdisplaydevice_logging(int) {
-    // no-op
-  }
-#endif
 
   void reconfigure_min_log_level(int min_log_level) {
 // Reconfigure external logging subsystems first so their callbacks
 // respect the new level immediately.
-#if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING)
+#if defined(SUNSHINE_RECONFIGURE_AV_LOGGING)
     setup_av_logging(min_log_level);
-#endif
-#if defined(SUNSHINE_USE_DISPLAYDEVICE_LOGGING) || defined(SETUP_LIBDISPLAYDEVICE_LOGGING)
-    setup_libdisplaydevice_logging(min_log_level);
 #endif
 
     // If we have an existing sink, update its filter to the new level.

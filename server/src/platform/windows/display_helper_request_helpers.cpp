@@ -26,7 +26,6 @@
 
   #include <algorithm>
   #include <boost/algorithm/string/predicate.hpp>
-  #include <display_device/json.h>
   #include <limits>
   #include <type_traits>
 

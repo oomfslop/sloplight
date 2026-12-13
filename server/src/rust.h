@@ -694,6 +694,38 @@ extern "C" {
   // observe succeeded. fence_unknown closes the target leases for good.
   const void *rust_display_borrow_observe(void *context, bool (*observe)(void *context), void (*fence_unknown)());
   void rust_display_borrow_release(const void *hold);
+  // The devices as libdisplaydevice JSON; false, writing nothing, if the display config query failed
+  bool rust_display_enumerate(bool full, bool skip_recovery, void *context, rust_write_bytes_t write);
+  // Writes nothing unless the device is active
+  bool rust_display_get_display_name(const char *device_id, void *context, rust_write_bytes_t write);
+  // The active topology as JSON groups of device IDs
+  void rust_display_get_topology(void *context, rust_write_bytes_t write);
+  // topology: {topology, monitor_positions: {id: {x, y}}, primary_device}, primary_device empty if none.
+  // Display changes run as the console user and need the display mutation scope.
+  bool rust_display_apply_topology(const char *topology, const char *label);
+  // SettingsManager APPLY of the configuration JSON, then the topology's groups and positions.
+  // 0 ok, 1 display API temporarily unavailable, 2 failed
+  int rust_display_apply_in_process(const char *config, const char *topology);
+  // The physical displays' IDs, one write each; none unless every path's display is known
+  void rust_display_get_physical_ids(void *context, rust_write_bytes_t write);
+  // Topology, modes, HDR, primary and origins of the physical displays; null unless all were read
+  void *rust_display_capture_physical();
+  // Whether the device has a mode in the snapshot
+  bool rust_display_physical_covers(const void *snapshot, const char *device_id);
+  bool rust_display_is_physical_unchanged(const void *snapshot);
+  // Reapplies the snapshot and verifies it
+  bool rust_display_restore_physical(const void *snapshot);
+  void rust_display_free_physical(void *snapshot);
+  void rust_display_read_edid(const char *device_id, void *context, rust_write_bytes_t write);
+  // Whether the device's active path positively lacks advanced color
+  bool rust_display_is_sdr_only(const char *device_id);
+  // SDR-only displays count as SDR
+  bool rust_display_apply_hdr_state(const char *device_id, bool enabled, bool allow_mutation);
+  bool rust_display_restore_monitor_settings();
+  // Activates a physical display when none is: the display database, then one display at a time
+  bool rust_display_recover_physical(bool *database_restored);
+  // Whether the output is one of our or SudoVDA's virtual displays; -1 when unknown
+  int rust_vdisplay_is_managed_output(const char *output);
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
   bool rust_vdisplay_is_monitor_path(const wchar_t *path);
   // The primary display's Windows scale (our virtual displays skipped, else the last physical one seen); 0 if unknown

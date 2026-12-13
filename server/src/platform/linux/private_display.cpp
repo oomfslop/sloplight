@@ -44,7 +44,6 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
-#include <display_device/json.h>
 #include <filesystem>
 #include <fstream>
 #include <gio/gio.h>
@@ -3332,6 +3331,6 @@ namespace platf::linux_private_display {
     if (!devices) {
       return "[]";
     }
-    return display_device::toJson(*devices, std::nullopt);
+    return nlohmann::json(*devices).dump();
   }
 }  // namespace platf::linux_private_display

@@ -25,10 +25,6 @@
 	path = server/third-party/inputtino
 	url = https://github.com/Nonary/inputtino.git
 	branch = vibeshine
-[submodule "server/third-party/libdisplaydevice"]
-	path = server/third-party/libdisplaydevice
-	url = https://github.com/Nonary/libdisplaydevice.git
-	branch = display_rework_v2
 [submodule "server/third-party/nanors"]
 	path = server/third-party/nanors
 	url = https://github.com/sleepybishop/nanors.git

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile exact production HDR capability and DXGI observation with fake APIs."""
+"""Compile exact production DXGI color observation with fake APIs."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -29,61 +29,9 @@ def main():
     parser.add_argument('--compiler', default='g++')
     parser.add_argument('--source-dir', type=Path, default=Path(__file__).resolve().parents[2] / 'src')
     args = parser.parse_args()
-    support = (args.source_dir / 'platform/windows/display_helper_integration.cpp').read_text()
     dxgi = (args.source_dir / 'platform/windows/display_base.cpp').read_text()
     nvhttp = (args.source_dir / 'nvhttp.cpp').read_text()
     assert 'capture_output_hdr_state(*output)' in nvhttp
-    support_code = r'''
-#include <cassert>
-#include <cstdint>
-#include <cstring>
-#include <optional>
-#include <string>
-#include <vector>
-using UINT32 = std::uint32_t; using LONG = long;
-constexpr LONG ERROR_SUCCESS=0, ERROR_INVALID_FUNCTION=1, ERROR_INVALID_PARAMETER=2, ERROR_NOT_SUPPORTED=3, ERROR_ACCESS_DENIED=4;
-constexpr int DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2=1, DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO=2;
-struct LUID { unsigned low, high; };
-struct DISPLAYCONFIG_DEVICE_INFO_HEADER { int type; unsigned size; LUID adapterId; unsigned id; };
-using DISPLAYCONFIG_COLOR_ENCODING = unsigned;
-struct DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO { DISPLAYCONFIG_DEVICE_INFO_HEADER header; unsigned advancedColorSupported; };
-struct DISPLAYCONFIG_PATH_INFO { struct { LUID adapterId; unsigned id; } targetInfo; };
-int result2=0, result1=0; bool support2=false, support1=false, query_ok=true, path_ok=true;
-using HANDLE = int; bool token_available=false, impersonation_ok=true, fix_query_after_impersonation=false;
-void CloseHandle(HANDLE) {}
-namespace platf {
- HANDLE retrieve_users_token(bool) { return token_available ? 1 : 0; }
- template<class F> int impersonate_current_user(HANDLE, F fn) { if (!impersonation_ok) return 1; if (fix_query_after_impersonation) result2=0; fn(); return 0; }
-}
-LONG DisplayConfigGetDeviceInfo(DISPLAYCONFIG_DEVICE_INFO_HEADER *header) {
- if (header->type == DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2) {
-   if (result2 == 0) { const unsigned flags = support2 ? 16 : 0; std::memcpy(reinterpret_cast<char *>(header) + sizeof(*header), &flags, sizeof(flags)); }
-   return result2;
- }
- if (result1 == 0) reinterpret_cast<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO *>(header)->advancedColorSupported = support1;
- return result1;
-}
-namespace display_device {
- enum class QueryType { Active };
- enum class DisplayRecoveryBehavior { Skip };
- struct DisplayRecoveryBehaviorGuard { explicit DisplayRecoveryBehaviorGuard(DisplayRecoveryBehavior) {} };
- struct Data { std::vector<DISPLAYCONFIG_PATH_INFO> m_paths{{}}; };
- struct WinApiLayer { std::optional<Data> queryDisplayConfig(QueryType) { if (!query_ok) return std::nullopt; return Data{}; } };
- namespace win_utils { const DISPLAYCONFIG_PATH_INFO *getActivePath(WinApiLayer &, const std::string &, const std::vector<DISPLAYCONFIG_PATH_INFO> &paths) { return path_ok ? &paths.front() : nullptr; } }
-}
-''' + function(support, '  std::optional<bool> remote_monitor_hdr_unsupported_inner(') + '\n' + function(support, '  std::optional<bool> remote_monitor_hdr_unsupported(') + r'''
-int main() {
- assert(remote_monitor_hdr_unsupported("x") == true); support2=true; assert(remote_monitor_hdr_unsupported("x") == false);
- result2=ERROR_NOT_SUPPORTED; support1=false; assert(remote_monitor_hdr_unsupported("x") == true);
- support1=true; assert(remote_monitor_hdr_unsupported("x") == false);
- result1=ERROR_ACCESS_DENIED; assert(!remote_monitor_hdr_unsupported("x"));
- result2=ERROR_ACCESS_DENIED; result1=0; assert(!remote_monitor_hdr_unsupported("x"));
- query_ok=false; assert(!remote_monitor_hdr_unsupported("x"));
- query_ok=true; path_ok=false; assert(!remote_monitor_hdr_unsupported("x"));
- path_ok=true; result2=ERROR_ACCESS_DENIED; token_available=true; fix_query_after_impersonation=true; support2=false;
- assert(remote_monitor_hdr_unsupported("x") == true);
-}
-'''
     dxgi_code = r'''
 #include <cassert>
 #include <cctype>
@@ -165,10 +113,9 @@ int main() {
 '''
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        compile_run(args.compiler, root, 'capability', support_code)
         compile_run(args.compiler, root, 'dxgi', dxgi_code)
         compile_run(args.compiler, root, 'readiness', readiness_code)
-    print('Remote Monitor capability and effective DXGI color observation regressions passed')
+    print('Remote Monitor effective DXGI color observation regressions passed')
 
 
 if __name__ == '__main__':

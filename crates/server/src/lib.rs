@@ -27,6 +27,8 @@ mod dhclient;
 #[cfg_attr(target_os = "macos", path = "discovery/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "discovery/avahi.rs")]
 mod discovery;
+#[cfg(windows)]
+mod displays;
 mod history;
 mod http;
 mod input;
@@ -76,7 +78,9 @@ struct Logger(WriteLog);
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= Level::Warn || metadata.target().starts_with("sloplight_server")
+        metadata.level() <= Level::Warn
+            || metadata.target().starts_with("sloplight_server")
+            || metadata.target().starts_with("display::")
     }
 
     fn log(&self, record: &Record) {
@@ -2261,6 +2265,160 @@ unsafe extern "C" fn rust_display_helper_snapshot_within(
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_helper_has_acknowledged_apply() -> bool {
     dhclient::has_acknowledged_apply()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_enumerate(
+    full: bool,
+    skip_recovery: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    unsafe { write_string(displays::enumerate(full, skip_recovery), context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_get_display_name(
+    device_id: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let name = display::device::get_display_name_of(&to_str(device_id));
+    unsafe { write_string(Some(name).filter(|name| !name.is_empty()), context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_get_topology(context: *mut c_void, write: WriteBytes) {
+    let topology = serde_json::to_string(&displays::get_topology()).ok();
+    unsafe { write_string(topology, context, write) };
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_apply_topology(
+    topology: *const c_char,
+    label: *const c_char,
+) -> bool {
+    serde_json::from_str(&to_str(topology))
+        .is_ok_and(|topology| displays::apply_topology(&topology, &to_str(label)))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_apply_in_process(
+    config: *const c_char,
+    topology: *const c_char,
+) -> c_int {
+    let (Ok(config), Ok(topology)) = (
+        serde_json::from_str(&to_str(config)),
+        serde_json::from_str(&to_str(topology)),
+    ) else {
+        return 2;
+    };
+    match displays::apply_in_process(&config, &topology) {
+        display::settings::ApplyResult::Ok => 0,
+        display::settings::ApplyResult::ApiTemporarilyUnavailable => 1,
+        _ => 2,
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_get_physical_ids(context: *mut c_void, write: WriteBytes) {
+    for id in displays::get_physical_ids() {
+        unsafe { write(context, id.as_ptr(), id.len()) };
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_capture_physical() -> *mut display::types::Snapshot {
+    displays::capture_physical().map_or(ptr::null_mut(), |snapshot| {
+        Box::into_raw(Box::new(snapshot))
+    })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_physical_covers(
+    snapshot: *const display::types::Snapshot,
+    device_id: *const c_char,
+) -> bool {
+    let id = to_str(device_id);
+    unsafe { &*snapshot }
+        .modes
+        .keys()
+        .any(|active| active.eq_ignore_ascii_case(&id))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_is_physical_unchanged(
+    snapshot: *const display::types::Snapshot,
+) -> bool {
+    displays::capture_physical().is_some_and(|current| current == *unsafe { &*snapshot })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_restore_physical(
+    snapshot: *const display::types::Snapshot,
+) -> bool {
+    displays::restore_physical(unsafe { &*snapshot })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_free_physical(snapshot: *mut display::types::Snapshot) {
+    drop(unsafe { Box::from_raw(snapshot) });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_read_edid(
+    device_id: *const c_char,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let edid = displays::read_edid(&to_str(device_id));
+    unsafe { write(context, edid.as_ptr(), edid.len()) };
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_is_sdr_only(device_id: *const c_char) -> bool {
+    displays::is_sdr_only(&to_str(device_id))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_apply_hdr_state(
+    device_id: *const c_char,
+    enabled: bool,
+    allow_mutation: bool,
+) -> bool {
+    displays::apply_hdr_state(&to_str(device_id), enabled, allow_mutation)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_display_restore_monitor_settings() -> bool {
+    displays::restore_monitor_settings()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_recover_physical(database_restored: *mut bool) -> bool {
+    displays::recover_physical(unsafe { &mut *database_restored })
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_is_managed_output(output: *const c_char) -> c_int {
+    displays::is_managed_output(&to_str(output)).map_or(-1, c_int::from)
 }
 
 /// Null when the display mutation scope is closed
