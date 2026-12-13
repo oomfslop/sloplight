@@ -40,19 +40,6 @@ namespace VDISPLAY {
 
   inline constexpr const char *VIRTUAL_DISPLAY_SELECTION = "sunshine:virtual_display";
 
-  inline rust_stop_t to_rust_stop(std::stop_token token) {
-    if (!token.stop_possible()) return {};
-    return {
-      new std::stop_token(std::move(token)),
-      [](void *token) {
-        return static_cast<std::stop_token *>(token)->stop_requested();
-      },
-      [](void *token) {
-        delete static_cast<std::stop_token *>(token);
-      },
-    };
-  }
-
   inline std::optional<std::wstring> get_advanced_color_profile(const std::wstring &monitor_device_path, bool system_wide) {
     std::wstring profile;
     const auto write = [](void *context, const std::uint8_t *data, std::size_t length) {
@@ -177,7 +164,6 @@ namespace VDISPLAY {
     bool framegen_refresh_active = false,
     int framegen_refresh_multiplier = 1,
     std::optional<bool> hdr_requested = std::nullopt,
-    bool allow_pending_enumeration = false,
     bool replace_existing = true,
     bool preserve_peer_displays = false,
     bool requested_resolution_only = false
@@ -239,15 +225,8 @@ namespace VDISPLAY {
   std::optional<bool> is_any_managed_virtual_display_output(const std::string &output_identifier);
   bool is_virtual_display_selection(const std::string &output_identifier);
 
-  uint64_t client_uuid_to_virtual_display_id(const GUID &client_guid);
   uuid_util::uuid_t virtualDisplayUuidFromStableId(const std::string &stable_id);
   GUID sharedVirtualDisplayGuid();
-  bool is_sunshine_virtual_display_identity(
-    const std::string &device_path,
-    const std::string &friendly_name,
-    const std::string &edid_manufacturer_id,
-    const std::string &edid_product_code
-  );
 
   std::vector<std::wstring> matchDisplay(std::wstring sMatch);
 

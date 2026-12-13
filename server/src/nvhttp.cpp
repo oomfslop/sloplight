@@ -354,7 +354,7 @@ namespace nvhttp {
             client_uuid.c_str(), client_label.c_str(), nullptr,
             static_cast<std::uint32_t>(mode.width), static_cast<std::uint32_t>(mode.height),
             static_cast<std::uint32_t>(mode.refresh_hz * 1000), guid,
-            static_cast<std::uint32_t>(mode.refresh_hz * 1000), false, 1, mode.hdr, false, true, true
+            static_cast<std::uint32_t>(mode.refresh_hz * 1000), false, 1, mode.hdr, true, true
           ).has_value();
         },
         .apply_composed_topology = apply_remote_monitor_composition,
@@ -1831,7 +1831,6 @@ namespace nvhttp {
           recovery_params.framegen_refresh_active,
           recovery_params.framegen_refresh_multiplier,
           recovery_params.hdr_requested,
-          false,
           !shared_mode,
           preserve_owned_peers || !remote_display_topology::instance().protected_remote_monitor_client_ids().empty(),
           launch_session->requested_resolution_only

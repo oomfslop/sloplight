@@ -45,9 +45,9 @@ use crate::vdriver::{Cancel, DevInfo, Stop, get_instance_id, to_string};
 
 const SCALE_PERCENTAGES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
-/// Enters the display mutation scope shared with the display helper, waiting for it until
-/// cancelled when asked to; null when it's closed
-pub type EnterMutation = unsafe extern "C" fn(wait: bool, cancel: Cancel) -> *mut c_void;
+/// Enters the display mutation scope shared with the display helper; null when it's closed.
+/// Mode 0 waits only inside the helper's process, 1 waits until cancelled, 2 never waits
+pub type EnterMutation = unsafe extern "C" fn(mode: i32, cancel: Cancel) -> *mut c_void;
 pub type LeaveMutation = unsafe extern "C" fn(scope: *mut c_void);
 
 static MUTATION: OnceLock<(EnterMutation, LeaveMutation)> = OnceLock::new();
@@ -64,18 +64,23 @@ impl Drop for MutationScope {
     }
 }
 
-fn enter(wait: bool, cancel: Cancel) -> Option<MutationScope> {
-    let scope = unsafe { (MUTATION.get().expect("vdisplay::init wasn't called").0)(wait, cancel) };
+fn enter(mode: i32, cancel: Cancel) -> Option<MutationScope> {
+    let scope = unsafe { (MUTATION.get().expect("vdisplay::init wasn't called").0)(mode, cancel) };
     (!scope.is_null()).then_some(MutationScope(scope))
 }
 
 pub fn enter_mutation() -> Option<MutationScope> {
-    enter(false, Cancel::of(&Stop::default()))
+    enter(0, Cancel::of(&Stop::default()))
+}
+
+/// Fails when the display helper holds the scope
+pub fn try_mutation() -> Option<MutationScope> {
+    enter(2, Cancel::of(&Stop::default()))
 }
 
 /// Waits for the scope even while the display helper holds it
 pub fn wait_mutation(stop: &Stop) -> Option<MutationScope> {
-    enter(true, Cancel::of(stop))
+    enter(1, Cancel::of(stop))
 }
 
 #[repr(C)]
@@ -666,6 +671,14 @@ pub fn get_hdr_profile_peak_nits(selection: &str) -> Option<u32> {
     (peak.is_finite() && peak > 0.0 && peak <= 100_000.0).then(|| peak.round() as u32)
 }
 
+/// What libdisplaydevice reads from a valid EDID
+#[derive(Clone)]
+pub struct Edid {
+    pub manufacturer: String,
+    pub product_code: u16,
+    pub serial: u32,
+}
+
 /// A display as libdisplaydevice enumerates it, with its device IDs
 pub struct Device {
     pub device_id: String,
@@ -674,7 +687,7 @@ pub struct Device {
     /// Empty unless it comes from the EDID
     pub friendly_name: String,
     pub monitor_path: String,
-    pub edid_manufacturer: Option<String>,
+    pub edid: Option<Edid>,
     /// Of the source mode, known when active
     pub resolution: Option<(u32, u32)>,
 }
@@ -723,7 +736,7 @@ pub fn is_active(path: &DISPLAYCONFIG_PATH_INFO) -> bool {
 }
 
 /// libdisplaydevice's query of all paths when it skips display recovery
-fn query_all_paths() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
+pub fn query_all_paths() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     for flags in [QDC_ALL_PATHS | QDC_VIRTUAL_MODE_AWARE, QDC_ALL_PATHS] {
         for _ in 0..3 {
             match query_paths(flags) {
@@ -743,6 +756,24 @@ fn query_all_paths() -> Option<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_
     }
     error!("Giving up after retries while querying display config.");
     None
+}
+
+/// libdisplaydevice's device ID and monitor path of a path's target, empty when it has no
+/// monitor
+pub fn get_path_identity(path: &DISPLAYCONFIG_PATH_INFO) -> (String, String) {
+    let Some(target) = get_target_name(path) else {
+        return Default::default();
+    };
+    let monitor_wide = &target.monitorDevicePath;
+    let monitor_wide = &monitor_wide[..monitor_wide.iter().position(|&c| c == 0).unwrap_or(128)];
+    if monitor_wide.is_empty() {
+        return Default::default();
+    }
+    let instance = get_instance_id_and_edid(monitor_wide);
+    (
+        create_device_id(monitor_wide, instance.as_ref()),
+        to_utf8(monitor_wide),
+    )
 }
 
 /// The monitor's instance ID, NUL-terminated, and its EDID, empty when it has none
@@ -874,7 +905,7 @@ fn create_device_id(monitor_path: &[u16], instance: Option<&(Vec<u16>, Vec<u8>)>
     format!("{{{}}}", uuid::Uuid::new_v5(&uuid::Uuid::nil(), &data))
 }
 
-fn parse_edid_manufacturer(edid: &[u8]) -> Option<String> {
+fn parse_edid(edid: &[u8]) -> Option<Edid> {
     if edid.len() < 128 || edid[..8] != [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0] {
         return None;
     }
@@ -888,9 +919,11 @@ fn parse_edid_manufacturer(edid: &[u8]) -> Option<String> {
         b & 0x1f,
     ]
     .map(|c| b'@' + c);
-    id.iter()
-        .all(u8::is_ascii_uppercase)
-        .then(|| String::from_utf8_lossy(&id).into_owned())
+    id.iter().all(u8::is_ascii_uppercase).then(|| Edid {
+        manufacturer: String::from_utf8_lossy(&id).into_owned(),
+        product_code: u16::from_le_bytes([edid[10], edid[11]]),
+        serial: u32::from_le_bytes([edid[12], edid[13], edid[14], edid[15]]),
+    })
 }
 
 /// The available displays as libdisplaydevice enumerates them, ordered by device ID; empty when
@@ -1020,8 +1053,7 @@ pub fn enumerate_devices() -> Vec<Device> {
                     .map(|target| to_utf8(&target.monitorFriendlyDeviceName))
                     .unwrap_or_default(),
                 monitor_path: to_utf8(monitor_wide),
-                edid_manufacturer: get_instance(monitor_wide)
-                    .and_then(|(_, edid)| parse_edid_manufacturer(&edid)),
+                edid: get_instance(monitor_wide).and_then(|(_, edid)| parse_edid(&edid)),
                 resolution: source_mode.map(|mode| (mode.width, mode.height)),
                 device_id,
             }

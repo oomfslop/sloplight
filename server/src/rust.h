@@ -630,8 +630,8 @@ extern "C" {
   };
 
   // enter: the display mutation scope shared with the display helper, null when it's closed;
-  // wait: wait for it until cancelled, like the helper's own waiting entry
-  void rust_vdisplay_init(void *(*enter_mutation)(bool wait, rust_cancel_t cancel), void (*leave_mutation)(void *scope));
+  // mode 0 waits only inside the helper's process, 1 waits until cancelled, 2 never waits
+  void rust_vdisplay_init(void *(*enter_mutation)(int mode, rust_cancel_t cancel), void (*leave_mutation)(void *scope));
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
   bool rust_vdisplay_is_monitor_path(const wchar_t *path);
   // The primary display's Windows scale (our virtual displays skipped, else the last physical one seen); 0 if unknown
@@ -668,17 +668,6 @@ extern "C" {
   rust_color_profile_t rust_color_profile_add(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
   rust_color_profile_t rust_color_profile_remove(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
 
-  // A std::stop_token, released by Rust; null never stops
-  struct rust_stop_t {
-    void *token;
-    bool (*stopped)(void *token);
-    void (*release)(void *token);
-  };
-
-  // Re-enables or restarts our driver's device until probe answers
-  bool rust_vdisplay_recover_sunshine(bool (*probe)(), bool wait_cooldown, rust_stop_t stop);
-  bool rust_vdisplay_has_sunshine_node();
-
   // Protected displays outlive streams: only an explicit removal takes them down
   void rust_vdisplay_set_protected(const struct _GUID *guid, const wchar_t *device_name, bool protect);
   bool rust_vdisplay_is_protected(const struct _GUID *guid);
@@ -702,20 +691,31 @@ extern "C" {
   };
 
   // Null strings are absent
-  struct rust_sudovda_display_t {
+  struct rust_vdisplay_display_t {
     const char *display_name;
     const char *device_id;
     const char *client_name;
     const char *monitor_device_path;
     bool reused_existing;
+    bool confirmed_active;
+    // -1 when direct HDR handling didn't confirm the state
+    std::int8_t hdr_enabled;
+    // How long ago it was observed active; -1 when it wasn't
+    std::int64_t ready_age_ns;
   };
 
-  struct rust_sudovda_recovery_t {
+  struct rust_vdisplay_recovery_t {
     const struct _GUID *guid;
     std::uint32_t width;
     std::uint32_t height;
     std::uint32_t fps;
     std::uint32_t refresh_millihz;
+    // Our driver's mode descriptor rate
+    std::uint32_t descriptor_millihz;
+    // -1 leaves HDR alone
+    std::int8_t hdr_requested;
+    bool requested_resolution_only;
+    bool confirmed_active;
     const char *client_uid;
     const char *client_name;
     const char *hdr_profile;
@@ -726,11 +726,29 @@ extern "C" {
     void *context;
     bool (*should_abort)(void *context);
     // Publishes the recreation; false if it threw. rollback undoes the publication
-    bool (*on_success)(void *context, const rust_sudovda_display_t *display, rust_cancel_t cancel, const char *target, void **rollback);
+    bool (*on_success)(void *context, const rust_vdisplay_display_t *display, rust_cancel_t cancel, const char *target, void **rollback);
     // Runs the rollback if asked, then releases it
     void (*finish_rollback)(void *rollback, bool run, const char *target);
     void (*release)(void *context);
   };
+
+  // Lookups of a driver's displays: ours when sunshine, else SudoVDA's
+  // -1 when unknown
+  int rust_vdisplay_classify_output(bool sunshine, const char *output);
+  bool rust_vdisplay_resolve_device_id(bool sunshine, const char *display_name, void *context, rust_write_bytes_t write);
+  bool rust_vdisplay_resolve_device_id_for_client(bool sunshine, const char *client_name, void *context, rust_write_bytes_t write);
+  bool rust_vdisplay_resolve_active_device_id(bool sunshine, const char *preferred_output, const char *client_name, bool allow_any, void *context, rust_write_bytes_t write);
+  bool rust_vdisplay_resolve_any_device_id(bool sunshine, void *context, rust_write_bytes_t write);
+  // Ours only while our driver is installed
+  void rust_vdisplay_enumerate(bool sunshine, void *context, void (*write)(void *context, const char *device_name, const char *friendly_name, bool active, int width, int height));
+  // The GDI names of the active displays that aren't the driver's, one write each
+  void rust_vdisplay_get_physical_names(bool sunshine, void *context, rust_write_bytes_t write);
+  void rust_vdisplay_get_cleanup_targets(bool sunshine, void *context, void (*write)(void *context, const struct _GUID *guid, const std::uint8_t *device_id, std::size_t length));
+  bool rust_vdisplay_cleanup_target_matches(bool sunshine, const struct _GUID *guid, const char *device_id);
+  bool rust_vdisplay_remove_cleanup_target(bool sunshine, const struct _GUID *guid, const char *device_id);
+  // The selected profile on a physical output, restored by rust_vdisplay_restore_hdr_profiles
+  void rust_vdisplay_apply_hdr_profile(bool sunshine, const char *client_name, const char *hdr_profile, const char *device_id);
+  void rust_vdisplay_restore_hdr_profiles();
 
   void rust_sudovda_init(rust_sudovda_host_t host);
   // VDISPLAY::DRIVER_STATUS
@@ -747,31 +765,113 @@ extern "C" {
   bool rust_sudovda_set_render_adapter(const struct _LUID *luid, const wchar_t *name, std::uint64_t dedicated, std::uint64_t shared);
   bool rust_sudovda_render_adapter_matches(const struct _GUID *guid, const struct _LUID *luid, const char *context);
   void rust_sudovda_set_registry_defaults();
-  bool rust_sudovda_create(const char *client_uid, const char *client_name, const char *hdr_profile, std::uint32_t width, std::uint32_t height, std::uint32_t fps, std::uint32_t refresh_millihz, const struct _GUID *guid, bool replace_existing, bool preserve_peers, void *context, void (*write)(void *context, const rust_sudovda_display_t *display));
+  bool rust_sudovda_create(const char *client_uid, const char *client_name, const char *hdr_profile, std::uint32_t width, std::uint32_t height, std::uint32_t fps, std::uint32_t refresh_millihz, const struct _GUID *guid, bool replace_existing, bool preserve_peers, void *context, void (*write)(void *context, const rust_vdisplay_display_t *display));
   bool rust_sudovda_remove(const struct _GUID *guid);
   bool rust_sudovda_remove_all();
-  void rust_sudovda_apply_hdr_profile(const char *client_name, const char *hdr_profile, const char *device_id);
-  void rust_sudovda_restore_hdr_profiles();
   // Takes the context
-  void rust_sudovda_schedule_recovery(const rust_sudovda_recovery_t *recovery);
+  void rust_sudovda_schedule_recovery(const rust_vdisplay_recovery_t *recovery);
   void rust_sudovda_cancel_recovery(const struct _GUID *guid);
   void rust_sudovda_cancel_all_recovery();
   void rust_sudovda_shutdown_recovery();
   void rust_sudovda_join_recovery();
   bool rust_sudovda_is_tracked(const struct _GUID *guid);
-  void rust_sudovda_get_cleanup_targets(void *context, void (*write)(void *context, const struct _GUID *guid, const std::uint8_t *device_id, std::size_t length));
-  bool rust_sudovda_cleanup_target_matches(const struct _GUID *guid, const char *device_id);
-  bool rust_sudovda_remove_cleanup_target(const struct _GUID *guid, const char *device_id);
-  // -1 when unknown
-  int rust_sudovda_classify_output(const char *output);
-  bool rust_sudovda_resolve_device_id(const char *display_name, void *context, rust_write_bytes_t write);
-  bool rust_sudovda_resolve_device_id_for_client(const char *client_name, void *context, rust_write_bytes_t write);
-  bool rust_sudovda_resolve_active_device_id(const char *preferred_output, const char *client_name, bool allow_any, void *context, rust_write_bytes_t write);
   bool rust_sudovda_resolve_stable_device_id(const struct _GUID *guid, const char *stable_id, void *context, rust_write_bytes_t write);
-  bool rust_sudovda_resolve_any_device_id(void *context, rust_write_bytes_t write);
-  void rust_sudovda_enumerate(void *context, void (*write)(void *context, const char *device_name, const char *friendly_name, bool active, int width, int height));
-  // The GDI names of the active displays that aren't SudoVDA's, one write each
-  void rust_sudovda_get_physical_names(void *context, rust_write_bytes_t write);
+
+  struct rust_sunshine_config_t {
+    bool permanent_count_configured;
+    // Clamped to the driver's maximum
+    std::uint32_t permanent_count;
+    // As configured: 0 keeps Windows' cached DPI
+    std::int32_t scale_percent;
+    // Clamped to 400-2000
+    std::uint32_t hdr_peak_nits;
+  };
+
+  struct rust_sunshine_host_t {
+    void (*set_driver_status)(int status, int selection);
+    // VDISPLAY::applyConfiguredRenderAdapterPreference
+    bool (*apply_render_adapter)(const char *context);
+    rust_sunshine_config_t (*get_config)();
+    std::uint32_t (*get_scale_percent)(std::uint32_t width, std::uint32_t height);
+    // The secured private state directory, false when unavailable
+    bool (*get_private_directory)(void *context, rust_write_bytes_t write);
+    // The refresh rates Windows lists for the device; false when it isn't enumerated
+    bool (*get_refresh_rates)(const char *device_id, void *context, void (*write)(void *context, std::uint32_t numerator, std::uint32_t denominator));
+    // display_helper_integration::reactivate_owned_virtual_display
+    bool (*reactivate)(const char *device_id, void *context, bool (*validate)(void *context), bool (*cancelled)(void *context));
+    // A capture observation of the device's next fresh frame
+    void *(*watch_capture)(const char *device_id);
+    bool (*is_capture_observed)(void *observation);
+    void (*release_capture)(void *observation);
+    // Raises mail::switch_display
+    void (*switch_display)();
+  };
+
+  struct rust_sunshine_request_t {
+    const char *client_uid;
+    const char *client_name;
+    const char *hdr_profile;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t fps;
+    std::uint32_t refresh_millihz;
+    std::uint32_t descriptor_millihz;
+    const struct _GUID *guid;
+    // -1 leaves HDR alone
+    std::int8_t hdr_requested;
+    bool replace_existing;
+    bool preserve_peers;
+    bool requested_resolution_only;
+  };
+
+  struct rust_frame_push_target_t {
+    std::uint64_t lease_id;
+    std::uint64_t display_id;
+    std::uint64_t display_generation;
+    std::uint32_t width;
+    std::uint32_t height;
+    std::uint32_t format;
+    std::uint32_t color_space;
+    std::uint32_t adapter_luid_low_part;
+    std::int32_t adapter_luid_high_part;
+    std::uint8_t owner_capability[32];
+  };
+
+  // probe_guid: the encoder-probe display's
+  void rust_sunshine_init(rust_sunshine_host_t host, const struct _GUID *probe_guid);
+  // VDISPLAY::DRIVER_STATUS; opens the control device without recovering the driver
+  int rust_sunshine_open();
+  void rust_sunshine_close();
+  bool rust_sunshine_ensure_ready();
+  // Never repairs a missing device node
+  bool rust_sunshine_is_installed();
+  // Keeps the control device open until released; null when closed
+  const void *rust_sunshine_retain_transport();
+  void rust_sunshine_release_transport(const void *transport);
+  // Feeds the leases while there are any, feeding was asked for or within 30 s of starting; failed runs under the display mutation scope
+  bool rust_sunshine_start_watchdog(rust_callback_t failed);
+  void rust_sunshine_set_feeding(bool enable);
+  bool rust_sunshine_set_render_adapter(const struct _LUID *luid, const wchar_t *name, std::uint64_t dedicated, std::uint64_t shared);
+  bool rust_sunshine_render_adapter_matches(const struct _GUID *guid, const struct _LUID *luid, const char *context);
+  bool rust_sunshine_create(const rust_sunshine_request_t *request, void *context, void (*write)(void *context, const rust_vdisplay_display_t *display));
+  bool rust_sunshine_remove(const struct _GUID *guid);
+  bool rust_sunshine_remove_all();
+  // Takes the context
+  void rust_sunshine_schedule_recovery(const rust_vdisplay_recovery_t *recovery);
+  void rust_sunshine_cancel_recovery(const struct _GUID *guid);
+  void rust_sunshine_cancel_all_recovery();
+  void rust_sunshine_shutdown_recovery();
+  void rust_sunshine_join_recovery();
+  bool rust_sunshine_is_tracked(const struct _GUID *guid);
+  bool rust_sunshine_has_owned_displays();
+  bool rust_sunshine_allows_shared_capture();
+  bool rust_sunshine_supports_catalog();
+  // -1 while unverified
+  int rust_sunshine_catalog_matches(const struct _GUID *guid, std::uint32_t width, std::uint32_t height, bool requested_only);
+  bool rust_sunshine_resolve_stable_device_id(const struct _GUID *guid, const char *stable_id, const char *preferred_output, const char *client_name, bool allow_any, void *context, rust_write_bytes_t write);
+  bool rust_sunshine_supports_frame_push();
+  // Writes the control device's path
+  bool rust_sunshine_get_frame_push_target(const char *output, rust_frame_push_target_t *target, void *context, void (*write_path)(void *context, const wchar_t *path));
 #endif
   struct rust_input_t;
 

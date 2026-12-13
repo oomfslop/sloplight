@@ -69,14 +69,13 @@ if "output_state_e get_output_state(" in display:
     start = header.index("enum class output_state_e")
     output_state_declaration = header[start:header.index("};", start) + 2]
 
-source = (args.source_dir / "platform/windows/virtual_display_sunshine.cpp").read_text()
-driver_helpers = "\nnamespace VDISPLAY_SUNSHINE {\n"
-driver_helpers += "struct active_physical_snapshot_t { bool enumeration_available {}; std::vector<std::string> display_names; };\n"
-driver_helpers += "bool is_virtual_display_device(const display_device::EnumeratedDevice &d) { return d.virtual_display; }\n"
+source = (args.source_dir / "platform/windows/virtual_display.cpp").read_text()
+driver_helpers = "\nnamespace VDISPLAY_IMPL {\n"
+driver_helpers += "bool use_sunshine_driver() { return true; }\n"
 driver_helpers += "bool isVirtualDisplayDriverInstalled() { return driver_installed; }\n"
-driver_helpers += function(source, "active_physical_snapshot_t active_physical_displays(") + "\n}\n"
-driver_helpers += function(source, "bool VDISPLAY_SUNSHINE::has_active_physical_display(") + "\n"
-driver_helpers += function(source, "bool VDISPLAY_SUNSHINE::should_auto_enable_virtual_display(") + "\n"
+driver_helpers += "std::vector<std::string> get_physical_names(bool) { std::vector<std::string> names; for (const auto &d : display_device::physical_devices) if (!d.virtual_display && !d.m_display_name.empty()) names.push_back(d.m_display_name); return names; }\n"
+driver_helpers += function(source, "bool has_active_physical_display(") + "\n"
+driver_helpers += function(source, "bool should_auto_enable_virtual_display(") + "\n}\n"
 
 program = r'''
 #include <algorithm>
@@ -115,7 +114,6 @@ namespace display_device {
   struct PathAndModeData {};
   EnumeratedDeviceList devices, physical_devices;
   int query_count = 0, fail_query = 0, throw_query = 0;
-  bool physical_enumeration_available = true;
   class WinApiLayer {
    public:
     virtual ~WinApiLayer() = default;
@@ -152,13 +150,12 @@ namespace platf {
     struct Coordinator {
       static Coordinator &instance() { static Coordinator value; return value; }
       std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail) {
-        if (!display_device::physical_enumeration_available) return std::nullopt;
         return display_device::physical_devices;
       }
     };
   }
 }
-namespace VDISPLAY_SUNSHINE { bool has_active_physical_display(); bool should_auto_enable_virtual_display(); }
+namespace VDISPLAY_IMPL { bool should_auto_enable_virtual_display(); }
 namespace VDISPLAY {
   bool is_virtual_display_output(const std::string &name) {
     return std::any_of(display_device::devices.begin(), display_device::devices.end(), [&](const auto &d) {
@@ -167,7 +164,7 @@ namespace VDISPLAY {
   }
   bool should_auto_enable_virtual_display() {
     ++headless_queries;
-    return VDISPLAY_SUNSHINE::should_auto_enable_virtual_display();
+    return VDISPLAY_IMPL::should_auto_enable_virtual_display();
   }
 }
 namespace config {
@@ -244,7 +241,7 @@ int main() {
   auto reset = [&](EnumeratedDeviceList outputs, std::string selection) {
     devices = outputs; physical_devices = outputs; config::output = selection;
     query_count = fail_query = throw_query = helper_queries = headless_queries = 0;
-    driver_installed = helper_available = physical_enumeration_available = true;
+    driver_installed = helper_available = true;
     platf::automatic_adapter = platf::adapter_query_available = true; platf::adapter_outputs.clear();
     config::video = {}; launch_settings = {}; last_request_preparation.reset();
   };
@@ -286,7 +283,6 @@ int main() {
     reset({vdd}, "{vdd}"); fail_query = 1; check("failed Windows query preserves explicit target", prepare(), false);
     reset({vdd}, ""); fail_query = 1; check("failed Windows query preserves primary selection", prepare(), false);
     reset({vdd}, "{vdd}"); throw_query = 1; physical_devices.clear(); check("thrown enumeration preserves explicit target", prepare(), false);
-    reset({}, ""); physical_enumeration_available = false; check("unavailable physical detection stays fail-open", prepare(), false);
     reset({}, ""); driver_installed = false; check("uninstalled driver is not enabled", prepare(), false);
     reset({vdd}, "{vdd}"); check("explicit virtual mode still wins", prepare(false, true), true);
     reset({vdd}, "{vdd}"); check("selection initially available", prepare(), false);

@@ -11,9 +11,11 @@ include(dependencies/Boost_Sunshine)
 # libdisplaydevice
 add_subdirectory("${CMAKE_SOURCE_DIR}/third-party/libdisplaydevice")
 
-# libvirtualdisplay
+# libvirtualdisplay: Windows links it only for frame push
 include(dependencies/libvirtualdisplay_source)
-add_subdirectory("${SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/third-party/libvirtualdisplay")
+if(NOT WIN32 OR SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)
+    add_subdirectory("${SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/third-party/libvirtualdisplay")
+endif()
 
 # common dependencies
 include("${CMAKE_MODULE_PATH}/dependencies/nlohmann_json.cmake")

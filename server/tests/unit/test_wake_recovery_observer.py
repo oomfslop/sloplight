@@ -283,8 +283,3 @@ with tempfile.TemporaryDirectory(prefix="wake-recovery-observer-") as directory:
     subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-pthread",
                     "-I", str(root), *include_arguments, str(generated), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True, timeout=40)
-
-# The incident's target admission relies on the real backend-independent
-# facade; exercise its routing and fail-closed classification in this case.
-subprocess.run([sys.executable, str(root / "tests/unit/test_wake_recovery_backend.py"),
-                str(root), compiler, *sys.argv[3:]], check=True)

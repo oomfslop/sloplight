@@ -21,6 +21,7 @@
 
 // local includes
 #include "audio.h"
+#include "capture_recovery.h"
 #include "confighttp.h"
 #include "discovery.h"
 #include "entry_handler.h"
@@ -47,12 +48,16 @@
 
   #include "src/display_helper_integration.h"
   #include "src/platform/windows/display_helper_borrow_native.h"
+  #include "src/platform/windows/display_helper_coordinator.h"
+  #include "src/platform/windows/display_helper_reactivation.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
   #include "src/platform/windows/virtual_display_cleanup.h"
+
+  #include <boost/algorithm/string/predicate.hpp>
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
@@ -430,12 +435,13 @@ int main(int argc, char *argv[]) {
 #ifdef _WIN32
   platf::frame_limiter_nvcp::restore_pending_overrides();
   rust_vdisplay_init(
-    [](bool wait, rust_cancel_t cancel) -> void * {
+    [](int mode, rust_cancel_t cancel) -> void * {
       using display_helper::borrow::native_mutation_scope_t;
       std::function<bool()> cancelled;
       if (cancel.cancelled) cancelled = [cancel] { return cancel.cancelled(cancel.context); };
-      auto scope = wait ? native_mutation_scope_t::enter(true, cancelled) :
-                          native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
+      auto scope = mode == 1 ? native_mutation_scope_t::enter(true, cancelled) :
+                   mode == 2 ? native_mutation_scope_t::enter(false) :
+                               native_mutation_scope_t::enter(display_helper::borrow::helper_process().load(std::memory_order_acquire));
       return scope ? new native_mutation_scope_t(std::move(scope)) : nullptr;
     },
     [](void *scope) {
@@ -459,6 +465,76 @@ int main(int argc, char *argv[]) {
       statefile::save_virtual_display_guid(guid);
     },
   });
+  const auto probe_guid = VDISPLAY::sharedVirtualDisplayGuid();
+  rust_sunshine_init({
+    .set_driver_status = [](int status, int selection) {
+      proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
+    },
+    .apply_render_adapter = [](const char *context) {
+      return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
+    },
+    .get_config = [] {
+      return rust_sunshine_config_t {
+        .permanent_count_configured = config::video.dd.virtual_display_permanent_count_configured,
+        .permanent_count = static_cast<std::uint32_t>(std::clamp(config::video.dd.virtual_display_permanent_count, 0, config::SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT)),
+        .scale_percent = config::video.dd.virtual_display_scale_percent,
+        .hdr_peak_nits = static_cast<std::uint32_t>(std::clamp(config::video.rtx_hdr.peak_brightness, 400, 2000)),
+      };
+    },
+    .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
+      return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
+    },
+    .get_private_directory = [](void *context, rust_write_bytes_t write) {
+      const std::filesystem::path state_path = statefile::vibeshine_state_path();
+      if (state_path.empty() || state_path.parent_path().empty()) {
+        BOOST_LOG(error) << "Virtual display recovery state has no private config directory.";
+        return false;
+      }
+      const auto directory = state_path.parent_path() / "credentials";
+      std::error_code ec;
+      std::filesystem::create_directories(directory, ec);
+      if (ec || !std::filesystem::is_directory(directory, ec) || ec) {
+        BOOST_LOG(error) << "Unable to create private virtual display recovery directory '" << directory.string() << "': " << ec.message();
+        return false;
+      }
+      if (!statefile::secure_private_directory(directory.string())) {
+        BOOST_LOG(error) << "Private virtual display recovery ACL verification failed for '" << directory.string() << "'.";
+        return false;
+      }
+      const auto utf8 = directory.u8string();
+      write(context, reinterpret_cast<const std::uint8_t *>(utf8.data()), utf8.size());
+      return true;
+    },
+    .get_refresh_rates = [](const char *device_id, void *context, void (*write)(void *, std::uint32_t, std::uint32_t)) {
+      const auto devices = platf::display_helper::Coordinator::instance().enumerate_devices(display_device::DeviceEnumerationDetail::Full);
+      if (!devices) return false;
+      for (const auto &device : *devices) {
+        if (!boost::iequals(device.m_device_id, device_id)) continue;
+        for (const auto &rate : device.m_supported_refresh_rates) write(context, rate.m_numerator, rate.m_denominator);
+        return true;
+      }
+      return false;
+    },
+    .reactivate = [](const char *device_id, void *context, bool (*validate)(void *), bool (*cancelled)(void *)) {
+      return display_helper_integration::reactivate_owned_virtual_display(
+        device_id,
+        [&] { return validate(context); },
+        [context, cancelled] { return cancelled(context); }
+      );
+    },
+    .watch_capture = [](const char *device_id) -> void * {
+      return new std::shared_ptr(video::capture_recovery::observations().watch(std::vector<std::string> {device_id}));
+    },
+    .is_capture_observed = [](void *observation) {
+      return (*static_cast<std::shared_ptr<video::capture_recovery::observation_t> *>(observation))->frame_observed.load(std::memory_order_acquire);
+    },
+    .release_capture = [](void *observation) {
+      delete static_cast<std::shared_ptr<video::capture_recovery::observation_t> *>(observation);
+    },
+    .switch_display = [] {
+      mail::man->event<int>(mail::switch_display)->raise(-1);
+    },
+  }, &probe_guid);
   rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
     std::error_code ec;
     STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, nullptr, ec);

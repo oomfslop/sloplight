@@ -561,18 +561,6 @@ sunshine_register_component(NAME test_component_pairing_recovery TEST_SOURCE uni
                    $<$<PLATFORM_ID:Windows>:advapi32> $<$<PLATFORM_ID:Windows>:shell32>)
 sunshine_register_component(NAME test_component_virtual_display_scale TEST_SOURCE unit/test_virtual_display_scale.cpp)
 
-# The additive host policy deliberately compiles against the pinned 3.7 control
-# headers. A newer installed producer is authorized only by its queried ABI.
-set(SUNSHINE_TEST_VDD_DRIVER_ROOT "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/libvirtualdisplay/src/driver" CACHE PATH "libvirtualdisplay driver source for catalog consumer tests")
-if(EXISTS "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/control_client.cpp")
-    sunshine_register_component(NAME test_component_virtual_display_catalog_policy
-        TEST_SOURCE unit/platform/windows/test_virtual_display_catalog_policy.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/control_client.cpp"
-                        "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/control_protocol.cpp"
-                        "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/frame_transport_protocol.cpp"
-        INCLUDE_DIRECTORIES "${SUNSHINE_TEST_VDD_DRIVER_ROOT}/include")
-endif()
-
 sunshine_register_component(NAME test_component_color_profile_policy TEST_SOURCE unit/test_color_profile_policy.cpp)
 sunshine_register_component(NAME test_component_recovery_status_policy TEST_SOURCE unit/test_recovery_status_policy.cpp)
 sunshine_register_component(NAME test_component_wake_recovery_cleanup_policy
@@ -1460,8 +1448,6 @@ endif()
 
 # The repair waits for a frame from a newly initialized capture instance.
 sunshine_register_component(NAME test_component_capture_recovery TEST_SOURCE unit/test_capture_recovery.cpp)
-sunshine_register_component(NAME test_component_virtual_display_recovery_timing
-    TEST_SOURCE unit/test_virtual_display_recovery_timing.cpp)
 
 if(APPLE)
     # This file intentionally contains only portable C++ policy tests. Compile
@@ -1571,14 +1557,8 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_selected_output_fallback.py")
     add_test(NAME regression_virtual_display_refresh
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_refresh.py")
-    add_test(NAME regression_virtual_display_recovery_transport
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_recovery_transport.py")
-    add_test(NAME regression_virtual_display_recovery_modes
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_recovery_modes.py")
     add_test(NAME regression_virtual_display_reactivation
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_reactivation.py")
-    add_test(NAME regression_virtual_display_live_recovery
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_virtual_display_live_recovery.py")
 endif()
 
 # Compile extracted production AMF submission and delivery without a GPU.

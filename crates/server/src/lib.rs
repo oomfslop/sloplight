@@ -49,6 +49,12 @@ mod stream;
 #[cfg(windows)]
 mod sudovda;
 #[cfg(windows)]
+mod sunshine_vd;
+#[cfg(windows)]
+mod vdbackend;
+#[cfg(windows)]
+mod vdcontrol;
+#[cfg(windows)]
 mod vdisplay;
 #[cfg(windows)]
 mod vdriver;
@@ -1260,22 +1266,6 @@ unsafe extern "C" fn rust_color_profile_remove(
 }
 
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_vdisplay_recover_sunshine(
-    probe: extern "C" fn() -> bool,
-    wait_cooldown: bool,
-    stop: vdriver::StopToken,
-) -> bool {
-    vdriver::recover_sunshine(|| probe(), wait_cooldown, &stop.into())
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_vdisplay_has_sunshine_node() -> bool {
-    vdriver::has_sunshine_node()
-}
-
-#[cfg(windows)]
 fn to_guid(guid: *const windows::core::GUID) -> windows::core::GUID {
     unsafe { *guid }
 }
@@ -1334,7 +1324,7 @@ unsafe extern "C" fn rust_sudovda_duplicate_handle(handle: *mut *mut c_void) -> 
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_start_watchdog(failed: sudovda::Callback) -> bool {
+extern "C" fn rust_sudovda_start_watchdog(failed: vdbackend::Callback) -> bool {
     sudovda::start_watchdog(failed)
 }
 
@@ -1387,7 +1377,7 @@ unsafe extern "C" fn rust_sudovda_create(
     replace_existing: bool,
     preserve_peers: bool,
     context: *mut c_void,
-    write: unsafe extern "C" fn(context: *mut c_void, display: *const sudovda::RawDisplay),
+    write: unsafe extern "C" fn(context: *mut c_void, display: *const vdbackend::RawDisplay),
 ) -> bool {
     let request = sudovda::Request {
         client_uid: to_option(client_uid).map(Into::into),
@@ -1421,12 +1411,14 @@ extern "C" fn rust_sudovda_remove_all() -> bool {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_apply_hdr_profile(
+unsafe extern "C" fn rust_vdisplay_apply_hdr_profile(
+    sunshine: bool,
     client_name: *const c_char,
     hdr_profile: *const c_char,
     device_id: *const c_char,
 ) {
     sudovda::apply_physical_hdr_profile(
+        vdbackend::Driver::of(sunshine),
         to_option(client_name).as_deref(),
         to_option(hdr_profile).as_deref(),
         to_option(device_id).as_deref(),
@@ -1435,13 +1427,13 @@ unsafe extern "C" fn rust_sudovda_apply_hdr_profile(
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_sudovda_restore_hdr_profiles() {
+extern "C" fn rust_vdisplay_restore_hdr_profiles() {
     sudovda::restore_physical_hdr_profiles();
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_schedule_recovery(recovery: *const sudovda::RawRecovery) {
+unsafe extern "C" fn rust_sudovda_schedule_recovery(recovery: *const vdbackend::RawRecovery) {
     sudovda::schedule_recovery_monitor(unsafe { &*recovery });
 }
 
@@ -1477,90 +1469,65 @@ unsafe extern "C" fn rust_sudovda_is_tracked(guid: *const windows::core::GUID) -
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_get_cleanup_targets(
-    context: *mut c_void,
-    write: unsafe extern "C" fn(
-        context: *mut c_void,
-        guid: *const windows::core::GUID,
-        device_id: *const u8,
-        length: usize,
-    ),
-) {
-    for (guid, device_id) in sudovda::get_cleanup_targets() {
-        unsafe { write(context, &guid, device_id.as_ptr(), device_id.len()) };
-    }
+unsafe extern "C" fn rust_vdisplay_classify_output(sunshine: bool, output: *const c_char) -> i32 {
+    vdbackend::classify_output(vdbackend::Driver::of(sunshine), &to_str(output))
+        .map_or(-1, i32::from)
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_cleanup_target_matches(
-    guid: *const windows::core::GUID,
-    device_id: *const c_char,
-) -> bool {
-    sudovda::does_cleanup_target_match(to_guid(guid), &to_str(device_id))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_remove_cleanup_target(
-    guid: *const windows::core::GUID,
-    device_id: *const c_char,
-) -> bool {
-    sudovda::remove_cleanup_target(to_guid(guid), &to_str(device_id))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_classify_output(output: *const c_char) -> i32 {
-    sudovda::classify_output(&to_str(output)).map_or(-1, i32::from)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_resolve_device_id(
+unsafe extern "C" fn rust_vdisplay_resolve_device_id(
+    sunshine: bool,
     display_name: *const c_char,
     context: *mut c_void,
     write: WriteBytes,
 ) -> bool {
-    unsafe {
-        write_string(
-            sudovda::resolve_device_id(&to_str(display_name)),
-            context,
-            write,
-        )
-    }
+    let id = vdbackend::resolve_device_id(vdbackend::Driver::of(sunshine), &to_str(display_name));
+    unsafe { write_string(id, context, write) }
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_resolve_device_id_for_client(
+unsafe extern "C" fn rust_vdisplay_resolve_device_id_for_client(
+    sunshine: bool,
     client_name: *const c_char,
     context: *mut c_void,
     write: WriteBytes,
 ) -> bool {
-    unsafe {
-        write_string(
-            sudovda::resolve_device_id_for_client(&to_str(client_name)),
-            context,
-            write,
-        )
-    }
+    let id = vdbackend::resolve_device_id_for_client(
+        vdbackend::Driver::of(sunshine),
+        &to_str(client_name),
+    );
+    unsafe { write_string(id, context, write) }
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_resolve_active_device_id(
+unsafe extern "C" fn rust_vdisplay_resolve_active_device_id(
+    sunshine: bool,
     preferred_output: *const c_char,
     client_name: *const c_char,
     allow_any: bool,
     context: *mut c_void,
     write: WriteBytes,
 ) -> bool {
-    let id = sudovda::resolve_active_device_id(
+    let id = vdbackend::resolve_active_device_id(
+        vdbackend::Driver::of(sunshine),
         &to_str(preferred_output),
         &to_str(client_name),
         allow_any,
     );
+    unsafe { write_string(id, context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_resolve_any_device_id(
+    sunshine: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let id = vdbackend::resolve_any_device_id(vdbackend::Driver::of(sunshine));
     unsafe { write_string(id, context, write) }
 }
 
@@ -1578,16 +1545,8 @@ unsafe extern "C" fn rust_sudovda_resolve_stable_device_id(
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_resolve_any_device_id(
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    unsafe { write_string(sudovda::resolve_any_device_id(), context, write) }
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_enumerate(
+unsafe extern "C" fn rust_vdisplay_enumerate(
+    sunshine: bool,
     context: *mut c_void,
     write: unsafe extern "C" fn(
         context: *mut c_void,
@@ -1598,10 +1557,15 @@ unsafe extern "C" fn rust_sudovda_enumerate(
         height: i32,
     ),
 ) {
-    for display in sudovda::enumerate_displays() {
+    let displays = if sunshine {
+        sunshine_vd::enumerate_displays()
+    } else {
+        vdbackend::enumerate_displays(vdbackend::Driver::Sudovda)
+    };
+    for display in displays {
         let (device_name, friendly_name) = (
-            std::ffi::CString::new(display.device_name).unwrap_or_default(),
-            std::ffi::CString::new(display.friendly_name).unwrap_or_default(),
+            vdbackend::to_c_string(&display.device_name),
+            vdbackend::to_c_string(&display.friendly_name),
         );
         unsafe {
             write(
@@ -1618,10 +1582,345 @@ unsafe extern "C" fn rust_sudovda_enumerate(
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_get_physical_names(context: *mut c_void, write: WriteBytes) {
-    for name in sudovda::get_physical_display_names() {
+unsafe extern "C" fn rust_vdisplay_get_physical_names(
+    sunshine: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    for name in vdbackend::get_physical_display_names(vdbackend::Driver::of(sunshine)) {
         unsafe { write(context, name.as_ptr(), name.len()) };
     }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_get_cleanup_targets(
+    sunshine: bool,
+    context: *mut c_void,
+    write: unsafe extern "C" fn(
+        context: *mut c_void,
+        guid: *const windows::core::GUID,
+        device_id: *const u8,
+        length: usize,
+    ),
+) {
+    let targets = if sunshine {
+        sunshine_vd::get_cleanup_targets()
+    } else {
+        sudovda::get_cleanup_targets()
+    };
+    for (guid, device_id) in targets {
+        unsafe { write(context, &guid, device_id.as_ptr(), device_id.len()) };
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_cleanup_target_matches(
+    sunshine: bool,
+    guid: *const windows::core::GUID,
+    device_id: *const c_char,
+) -> bool {
+    let (guid, device_id) = (to_guid(guid), to_str(device_id));
+    if sunshine {
+        sunshine_vd::does_cleanup_target_match(guid, &device_id)
+    } else {
+        sudovda::does_cleanup_target_match(guid, &device_id)
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_vdisplay_remove_cleanup_target(
+    sunshine: bool,
+    guid: *const windows::core::GUID,
+    device_id: *const c_char,
+) -> bool {
+    let (guid, device_id) = (to_guid(guid), to_str(device_id));
+    if sunshine {
+        sunshine_vd::remove_cleanup_target(guid, &device_id)
+    } else {
+        sudovda::remove_cleanup_target(guid, &device_id)
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_init(
+    host: sunshine_vd::Host,
+    probe_guid: *const windows::core::GUID,
+) {
+    sunshine_vd::init(host, unsafe { *probe_guid });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_open() -> i32 {
+    sunshine_vd::open()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_close() {
+    sunshine_vd::close();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_ensure_ready() -> bool {
+    sunshine_vd::ensure_ready()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_is_installed() -> bool {
+    sunshine_vd::is_installed()
+}
+
+/// A reference keeping the control device open, null without one
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_retain_transport() -> *const c_void {
+    sunshine_vd::retain_transport().map_or(ptr::null(), |transport| Arc::into_raw(transport).cast())
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_release_transport(transport: *const c_void) {
+    drop(unsafe { Arc::from_raw(transport.cast::<vdcontrol::Transport>()) });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_start_watchdog(failed: vdbackend::Callback) -> bool {
+    sunshine_vd::start_watchdog(failed)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_set_feeding(enable: bool) {
+    sunshine_vd::set_feeding(enable);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_set_render_adapter(
+    luid: *const windows::Win32::Foundation::LUID,
+    name: *const u16,
+    dedicated: u64,
+    shared: u64,
+) -> bool {
+    let name = String::from_utf16_lossy(to_wide(name));
+    sunshine_vd::set_render_adapter(unsafe { *luid }, &name, dedicated, shared)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_render_adapter_matches(
+    guid: *const windows::core::GUID,
+    luid: *const windows::Win32::Foundation::LUID,
+    context: *const c_char,
+) -> bool {
+    sunshine_vd::does_render_adapter_match(to_guid(guid), unsafe { *luid }, &to_str(context))
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct SunshineRequest {
+    client_uid: *const c_char,
+    client_name: *const c_char,
+    hdr_profile: *const c_char,
+    width: u32,
+    height: u32,
+    fps: u32,
+    refresh_millihz: u32,
+    descriptor_millihz: u32,
+    guid: *const windows::core::GUID,
+    /// -1 leaves HDR alone
+    hdr_requested: i8,
+    replace_existing: bool,
+    preserve_peers: bool,
+    requested_resolution_only: bool,
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_create(
+    request: *const SunshineRequest,
+    context: *mut c_void,
+    write: unsafe extern "C" fn(context: *mut c_void, display: *const vdbackend::RawDisplay),
+) -> bool {
+    let raw = unsafe { &*request };
+    let request = sunshine_vd::Request {
+        client_uid: to_option(raw.client_uid).map(Into::into),
+        client_name: to_option(raw.client_name).map(Into::into),
+        hdr_profile: to_option(raw.hdr_profile).map(Into::into),
+        width: raw.width,
+        height: raw.height,
+        fps: raw.fps,
+        refresh_millihz: raw.refresh_millihz,
+        descriptor_millihz: raw.descriptor_millihz,
+        guid: to_guid(raw.guid),
+        hdr_requested: (raw.hdr_requested >= 0).then_some(raw.hdr_requested == 1),
+        replace_existing: raw.replace_existing,
+        preserve_peers: raw.preserve_peers,
+        requested_resolution_only: raw.requested_resolution_only,
+    };
+    request
+        .create()
+        .map(|created| created.with_raw(|raw| unsafe { write(context, raw) }))
+        .is_some()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_remove(guid: *const windows::core::GUID) -> bool {
+    sunshine_vd::remove(to_guid(guid))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_remove_all() -> bool {
+    sunshine_vd::remove_all()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_schedule_recovery(recovery: *const vdbackend::RawRecovery) {
+    sunshine_vd::schedule_recovery_monitor(unsafe { &*recovery });
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_cancel_recovery(guid: *const windows::core::GUID) {
+    sunshine_vd::cancel_recovery_monitor(to_guid(guid));
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_cancel_all_recovery() {
+    sunshine_vd::cancel_all_recovery_monitors();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_shutdown_recovery() {
+    sunshine_vd::request_recovery_shutdown();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_join_recovery() {
+    sunshine_vd::join_recovery_monitors();
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_is_tracked(guid: *const windows::core::GUID) -> bool {
+    sunshine_vd::is_tracked(to_guid(guid))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_has_owned_displays() -> bool {
+    sunshine_vd::has_owned_displays()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_allows_shared_capture() -> bool {
+    sunshine_vd::allows_shared_capture()
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_supports_catalog() -> bool {
+    sunshine_vd::supports_catalog()
+}
+
+/// -1 while unverified
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_catalog_matches(
+    guid: *const windows::core::GUID,
+    width: u32,
+    height: u32,
+    requested_only: bool,
+) -> i32 {
+    sunshine_vd::does_catalog_match(to_guid(guid), width, height, requested_only)
+        .map_or(-1, i32::from)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_resolve_stable_device_id(
+    guid: *const windows::core::GUID,
+    stable_id: *const c_char,
+    preferred_output: *const c_char,
+    client_name: *const c_char,
+    allow_any: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let id = sunshine_vd::resolve_stable_device_id(
+        to_guid(guid),
+        &to_str(stable_id),
+        &to_str(preferred_output),
+        &to_str(client_name),
+        allow_any,
+    );
+    unsafe { write_string(id, context, write) }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_sunshine_supports_frame_push() -> bool {
+    sunshine_vd::supports_frame_push()
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct FramePushTarget {
+    lease_id: u64,
+    display_id: u64,
+    display_generation: u64,
+    width: u32,
+    height: u32,
+    format: u32,
+    color_space: u32,
+    adapter_luid_low_part: u32,
+    adapter_luid_high_part: i32,
+    owner: [u8; 32],
+}
+
+/// Writes the control device's NUL-terminated path
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_sunshine_get_frame_push_target(
+    output: *const c_char,
+    target: *mut FramePushTarget,
+    context: *mut c_void,
+    write_path: unsafe extern "C" fn(context: *mut c_void, path: *const u16),
+) -> bool {
+    let Some((found, owner, path)) = sunshine_vd::get_frame_push_target(&to_str(output)) else {
+        return false;
+    };
+    unsafe {
+        *target = FramePushTarget {
+            lease_id: found.lease_id,
+            display_id: found.display_id,
+            display_generation: found.display_generation,
+            width: found.width,
+            height: found.height,
+            format: found.format,
+            color_space: found.color_space,
+            adapter_luid_low_part: found.adapter_luid.LowPart,
+            adapter_luid_high_part: found.adapter_luid.HighPart,
+            owner,
+        };
+        write_path(context, path.as_ptr());
+    }
+    true
 }
 
 #[cfg(windows)]

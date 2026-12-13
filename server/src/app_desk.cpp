@@ -749,7 +749,7 @@ namespace app_desk {
       } else {
         VDISPLAY::setWatchdogFeedingEnabled(true);
         created = VDISPLAY::createVirtualDisplay(id.c_str(), label, nullptr, static_cast<uint32_t>(w), static_cast<uint32_t>(h), static_cast<uint32_t>(fps),
-                                                 d.guid, 0, false, 1, std::nullopt, false, true, true, custom);
+                                                 d.guid, 0, false, 1, std::nullopt, true, true, custom);
       }
       d.sudovda = sudovda;
       if (!created) {

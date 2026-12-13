@@ -245,10 +245,12 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${CMAKE_THREAD_LIBS_INIT}
         ${SQLITE3_LIBRARIES}
         libdisplaydevice::display_device
-        libvirtualdisplay::driver
         nlohmann_json::nlohmann_json
         ${Opus_LIBRARY}
         ${FFMPEG_LIBRARIES}
         ${Boost_LIBRARIES}
         ${OPENSSL_LIBRARIES}
         ${PLATFORM_LIBRARIES})
+if(TARGET libvirtualdisplay::driver)
+    list(APPEND SUNSHINE_EXTERNAL_LIBRARIES libvirtualdisplay::driver)
+endif()

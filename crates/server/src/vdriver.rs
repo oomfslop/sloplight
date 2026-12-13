@@ -59,41 +59,9 @@ const SETTLE_DELAY: Duration = Duration::from_millis(200);
 const WARMUP_DELAY: Duration = Duration::from_millis(500);
 const WATCHDOG_GRACE: Duration = Duration::from_secs(30);
 
-/// A C++ std::stop_token, released when dropped; a null one never stops
-#[repr(C)]
-pub struct StopToken {
-    token: *mut c_void,
-    stopped: Option<unsafe extern "C" fn(token: *mut c_void) -> bool>,
-    release: Option<unsafe extern "C" fn(token: *mut c_void)>,
-}
-
-// std::stop_token is thread-safe
-unsafe impl Send for StopToken {}
-unsafe impl Sync for StopToken {}
-
-impl Drop for StopToken {
-    fn drop(&mut self) {
-        if let Some(release) = self.release {
-            unsafe { release(self.token) };
-        }
-    }
-}
-
 /// A stop request polled through a closure; the default never stops
 #[derive(Clone, Default)]
 pub struct Stop(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
-
-impl From<StopToken> for Stop {
-    fn from(token: StopToken) -> Self {
-        let Some(stopped) = token.stopped else {
-            return Self::default();
-        };
-        Self::new(move || {
-            let token = &token;
-            unsafe { stopped(token.token) }
-        })
-    }
-}
 
 impl Stop {
     pub fn new(stopped: impl Fn() -> bool + Send + Sync + 'static) -> Self {
