@@ -5,7 +5,6 @@
 #pragma once
 
 #include "src/config.h"
-#include "src/display_helper_builder.h"
 #include "src/rtsp.h"
 
 #include "src/display_types.h"
@@ -43,21 +42,23 @@ namespace display_helper_integration {
   // first-video timeout
   inline constexpr auto kStreamStartApplyVerificationTimeout = std::chrono::seconds(8);
 
-  inline bool apply(
-    const DisplayApplyRequest &request,
-    std::nullptr_t = nullptr,
+  // Builds the session's display request in Rust; false when nothing should change, else
+  // whether the APPLY succeeded
+  inline std::optional<bool> apply(
+    const std::string &session,
     const std::function<bool()> &cancellation_predicate = {},
     ApplyRetryPolicy retry_policy = ApplyRetryPolicy::Full,
     std::chrono::steady_clock::time_point startup_deadline = {},
     bool shutdown_class_caller = false
   ) {
-    return rust_display_apply(
-      serialize(request).c_str(),
+    const auto applied = rust_display_apply_session(
+      session.c_str(),
       rust_cancel_of(cancellation_predicate),
       retry_policy == ApplyRetryPolicy::StreamStart,
       startup_deadline == std::chrono::steady_clock::time_point {} ? -1 : rust_deadline_of(startup_deadline),
       shutdown_class_caller
     );
+    return applied < 0 ? std::nullopt : std::optional {applied == 1};
   }
 
   inline bool revert(
@@ -121,12 +122,6 @@ namespace display_helper_integration {
     return nlohmann::json(devices).dump(2);
   }
 
-  inline std::optional<std::vector<std::vector<std::string>>> capture_current_topology() {
-    std::string json;
-    rust_display_get_topology(&json, rust_write_string);
-    return nlohmann::json::parse(json).get<std::vector<std::vector<std::string>>>();
-  }
-
   // Without our virtual displays: capability discovery may keep one the stream replaces
   inline std::optional<std::vector<std::vector<std::string>>> capture_physical_topology() {
     std::string json;
@@ -135,14 +130,8 @@ namespace display_helper_integration {
   }
 
   // A remote-monitor composition, never a stream APPLY or REVERT
-  inline bool apply_remote_composed_topology(const DisplayTopologyDefinition &topology) {
-    return rust_display_apply_remote_topology(nlohmann::json {
-      {"topology", topology.topology},
-      {"monitor_positions", topology.monitor_positions},
-      {"primary_device", topology.primary_device.value_or("")},
-    }
-                                                .dump()
-                                                .c_str());
+  inline bool apply_remote_composed_topology(const nlohmann::json &topology) {
+    return rust_display_apply_remote_topology(topology.dump().c_str());
   }
 
   // False unless the requested state was verified
@@ -193,17 +182,10 @@ namespace display_helper_integration {
   #include "src/platform/linux/display.h"
 
 namespace display_helper_integration {
-  inline bool apply(const DisplayApplyRequest &request) {
-    if (request.action == DisplayApplyAction::Revert) {
-      return rust_linux_display_revert();
-    }
-    if (!request.session) {
-      return request.action == DisplayApplyAction::Skip;
-    }
-    // Linux applies and verifies synchronously, then publishes the verified
-    // HDR/readiness state back into the live launch session.
-    return request.mutable_session &&
-           platf::linux_display::apply_session(*request.mutable_session);
+  // Applies and verifies synchronously, then publishes the verified HDR and readiness state
+  // back into the launch session
+  inline bool apply(rtsp_stream::launch_session_t &session) {
+    return platf::linux_display::apply_session(session);
   }
 
   inline bool revert(bool = false) {
@@ -240,7 +222,7 @@ namespace display_helper_integration {
 
 namespace display_helper_integration {
   // Non-Windows: No-op implementations that allow callers to fallback to in-process logic
-  inline bool apply(const DisplayApplyRequest &) {
+  inline bool apply(rtsp_stream::launch_session_t &) {
     return false;
   }
 

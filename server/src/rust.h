@@ -604,6 +604,14 @@ extern "C" {
   // Ends the app's processes unless kept running, then undoes the prep commands
   void rust_process_terminate(bool keep_app_running);
   rust_process_state_t rust_process_get_state();
+  // An observed exact display target's mode
+  struct rust_display_mode_t {
+    int width;
+    int height;
+    std::uint32_t refresh_millihz;
+    bool hdr;
+  };
+
 #ifdef _WIN32
   // Stops watching for the game and restores Lossless Scaling's profile
   void rust_lossless_stop();
@@ -663,10 +671,32 @@ extern "C" {
   };
 
   void rust_display_host_init(rust_display_host_t host);
-  // APPLY of a display_helper_integration::serialize request; stream starts return once the
-  // setup is verified, others once the helper accepted. A cancel rules out the blocking
-  // in-process fallback; a negative deadline takes the default budget.
-  bool rust_display_apply(const char *request, rust_cancel_t cancel, bool stream_start, std::int64_t deadline_ns, bool shutdown_class);
+  struct rust_display_request_host_t {
+    // VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId without the generic fallback
+    bool (*resolve_stable_device_id)(const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write);
+    // remote_display_topology managed client identities, one write each
+    void (*get_managed_clients)(void *context, rust_write_bytes_t write);
+    // V-Sync is disabled without NVIDIA Control Panel frame limiting
+    bool (*is_best_effort_refresh)();
+    // remote_display_topology::coordinator_t::saved_stream_placement of a node and the live
+    // nodes as JSON; writes {"position": {"x", "y"} or null, "primary": bool}
+    void (*get_saved_placement)(const char *target, const char *nodes, void *context, rust_write_bytes_t write);
+  };
+
+  void rust_display_request_init(rust_display_request_host_t host);
+  // APPLY of the display request built from a launch session's JSON (nvhttp's
+  // display_session_json); -1 when it asks for no change. Stream starts return once the setup is
+  // verified, others once the helper accepted. A cancel rules out the blocking in-process
+  // fallback; a negative deadline takes the default budget.
+  int rust_display_apply_session(const char *session, rust_cancel_t cancel, bool stream_start, std::int64_t deadline_ns, bool shutdown_class);
+  // The mode a new virtual display for the session starts at: 0 for an unset size, -1 for an
+  // unset HDR state; false when the display configuration doesn't parse
+  bool rust_display_get_initial_mode(const char *session, std::uint32_t *width, std::uint32_t *height, int *hdr);
+  // The virtual display's own refresh rate, when an override or the OS limit changes it
+  bool rust_display_get_virtual_display_refresh(const char *session, std::uint32_t *millihz);
+  // An existing output a Remote Monitor can borrow, held until rust_display_borrow_release; writes
+  // its capture output. get_capture_outputs writes each DXGI output name.
+  const void *rust_display_observe_target(bool shared_virtual, const char *device_id, const char *shared_guid, rust_display_mode_t *mode, void (*get_capture_outputs)(void *context, rust_write_bytes_t write), void (*fence_unknown_release)(), void *output, rust_write_bytes_t write);
   // True if the helper accepted the REVERT. Ordinary ones wait until every managed owner released
   // its display; terminal user actions override them. retain_paused_game is only for an idle
   // paused app restoring on disconnect, remove_after_restore for a final ended-app restore.
@@ -724,14 +754,11 @@ extern "C" {
 
   // Borrows the display helper, or reuses the live borrow, and runs observe under it; null unless
   // observe succeeded. fence_unknown closes the target leases for good.
-  const void *rust_display_borrow_observe(void *context, bool (*observe)(void *context), void (*fence_unknown)());
   void rust_display_borrow_release(const void *hold);
   // The devices as libdisplaydevice JSON; false, writing nothing, if the display config query failed
   bool rust_display_enumerate(bool full, bool skip_recovery, void *context, rust_write_bytes_t write);
   // Writes nothing unless the device is active
   bool rust_display_get_display_name(const char *device_id, void *context, rust_write_bytes_t write);
-  // The active topology as JSON groups of device IDs
-  void rust_display_get_topology(void *context, rust_write_bytes_t write);
   // Whether the device's active path positively lacks advanced color
   bool rust_display_is_sdr_only(const char *device_id);
   // SDR-only displays count as SDR
@@ -1006,12 +1033,10 @@ extern "C" {
     void (*complete_restored_cleanup)();
     void (*shutdown_topology)();
     bool (*is_gamescope_selected)();
-    void (*parse_request)(void *context, rust_linux_display_session_t *session);
   };
 
   // A launch session's display fields; the glue copies them in and back out
   struct rust_linux_display_session_t {
-    void *context;  ///< the launch session, for parse_request
     std::uint32_t id;
     const char *client_name;
     const char *client_uuid;
@@ -1033,14 +1058,10 @@ extern "C" {
     int override_height;
     bool client_display_mode_override;
     std::uint32_t client_display_refresh_millihz;
-    // Set by parse_request: whether display_device::parse_configuration failed, else its request
-    bool parse_failed;
-    bool has_resolution;
-    std::uint32_t resolution_width;
-    std::uint32_t resolution_height;
-    bool has_refresh;
-    double refresh_hz;
-    std::int8_t hdr_state;  ///< -1 none
+    int framegen_refresh_rate;  ///< 0 none
+    std::uint32_t framegen_refresh_millihz;
+    std::uint8_t preparation;  ///< proc::display_policy::effective_preparation
+    bool rtx_hdr;
     bool virtual_display;
     bool virtual_display_failed;
     bool recreated_on_demand;
@@ -1067,13 +1088,6 @@ extern "C" {
     bool topology_restored;
     bool virtual_displays_removed;
     bool physical_display_recovered;
-  };
-
-  struct rust_linux_display_mode_t {
-    int width;
-    int height;
-    std::uint32_t refresh_millihz;
-    bool hdr;
   };
 
   // The display backend (Hyprland KMS, Gamescope, else private KScreen outputs) is selected from
@@ -1115,7 +1129,7 @@ extern "C" {
   // Releases the client's reservation only; topology apply does the disable
   bool rust_linux_display_remote_remove(const char *client);
   // An exact existing output: its mode and capture output, and a hold for rust_display_power_release
-  void *rust_linux_display_observe_target(bool shared_virtual, const char *exact_id, rust_linux_display_mode_t *mode, void *context, rust_write_bytes_t write);
+  void *rust_linux_display_observe_target(bool shared_virtual, const char *exact_id, rust_display_mode_t *mode, void *context, rust_write_bytes_t write);
   // Fences compositor and connector mutations for shutdown; safe from the signal wait path
   void rust_linux_display_preserve_for_shutdown();
   bool rust_linux_display_is_preserving_for_shutdown();

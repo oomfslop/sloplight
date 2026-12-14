@@ -30,37 +30,6 @@ namespace platf::linux_display {
       }
     }
 
-    void parse_request(void *context, rust_linux_display_session_t *raw) {
-      const auto &session = *static_cast<rtsp_stream::launch_session_t *>(context);
-      auto effective_video = config::video;
-      effective_video.output_name = session.virtual_display_device_id;
-      effective_video.dd.configuration_option = proc::display_policy::effective_preparation(config::video.dd.configuration_option, session);
-      const auto parsed = display_device::parse_configuration(effective_video, session);
-      raw->parse_failed = std::holds_alternative<display_device::failed_to_parse_tag_t>(parsed);
-      const auto floating_point = [](const display_device::FloatingPoint &value) {
-        if (const auto *number = std::get_if<double>(&value)) return *number;
-        const auto &rational = std::get<display_device::Rational>(value);
-        return rational.m_denominator == 0 ? 0.0 : static_cast<double>(rational.m_numerator) / rational.m_denominator;
-      };
-      if (const auto *request = std::get_if<display_device::SingleDisplayConfiguration>(&parsed)) {
-        raw->has_resolution = request->m_resolution.has_value();
-        if (request->m_resolution) {
-          raw->resolution_width = request->m_resolution->m_width;
-          raw->resolution_height = request->m_resolution->m_height;
-        }
-        raw->has_refresh = request->m_refresh_rate.has_value();
-        if (request->m_refresh_rate) raw->refresh_hz = floating_point(*request->m_refresh_rate);
-        raw->hdr_state = request->m_hdr_state ? *request->m_hdr_state == display_device::HdrState::Enabled : -1;
-      } else {
-        raw->has_resolution = true;
-        raw->resolution_width = std::max(1, session.resolution_override ? session.resolution_override->width : session.width);
-        raw->resolution_height = std::max(1, session.resolution_override ? session.resolution_override->height : session.height);
-        raw->has_refresh = true;
-        raw->refresh_hz = std::max(1, session.fps);
-        raw->hdr_state = -1;
-      }
-    }
-
     [[maybe_unused]] const bool host_registered = [] {
       rust_linux_display_init({
         .begin_mutation = []() -> void * {
@@ -143,7 +112,6 @@ namespace platf::linux_display {
           return false;
 #endif
         },
-        .parse_request = parse_request,
       });
       return true;
     }();
@@ -160,7 +128,6 @@ namespace platf::linux_display {
           return value.c_str();
         };
         raw = {
-          .context = &session,
           .id = session.id,
           .client_name = c_str(session.client_name),
           .client_uuid = c_str(session.client_uuid),
@@ -181,6 +148,10 @@ namespace platf::linux_display {
           .override_height = session.resolution_override ? session.resolution_override->height : 0,
           .client_display_mode_override = session.client_display_mode_override,
           .client_display_refresh_millihz = session.client_display_refresh_millihz,
+          .framegen_refresh_rate = session.framegen_refresh_rate.value_or(0),
+          .framegen_refresh_millihz = session.framegen_refresh_millihz.value_or(0),
+          .preparation = static_cast<std::uint8_t>(proc::display_policy::effective_preparation(config::video.dd.configuration_option, session)),
+          .rtx_hdr = rtsp_stream::rtx_hdr_enabled(config::video),
           .virtual_display = session.virtual_display,
           .virtual_display_failed = session.virtual_display_failed,
           .recreated_on_demand = session.virtual_display_recreated_on_demand,
@@ -271,7 +242,7 @@ namespace platf::linux_display {
   }
 
   void remote_resolve_mode(const std::string &client_uuid, remote_display_topology::mode_t &mode) {
-    // Mirrors display_device::parse_configuration on the coordinator's effective copy
+    // The HDR choice of the session display mode parsing, on the coordinator's effective copy
     const std::uint8_t policy = rtsp_stream::rtx_hdr_enabled(config::video) ? 0 :
                                 config::video.dd.wa.dummy_plug_hdr10     ? 1 :
                                 config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::disabled ? 2 :
@@ -304,7 +275,7 @@ namespace platf::linux_display {
 
   std::optional<display_target::observation_t> observe_exact_target(const display_target::descriptor_t &target) {
     if (target.platform != display_target::platform_e::linux_drm) return std::nullopt;
-    rust_linux_display_mode_t mode {};
+    rust_display_mode_t mode {};
     std::string output;
     auto *hold = rust_linux_display_observe_target(target.kind == display_target::kind_e::shared_virtual, target.exact_id.c_str(), &mode, &output, rust_write_string);
     if (!hold) return std::nullopt;

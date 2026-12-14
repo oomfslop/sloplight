@@ -71,20 +71,4 @@ namespace display_device {
     Minimal,
     Full
   };
-
-  struct SingleDisplayConfiguration {
-    enum class DevicePreparation {
-      VerifyOnly,
-      EnsureActive,
-      EnsurePrimary,
-      EnsureOnlyDisplay
-    };
-
-    /// Empty for the primary display
-    std::string m_device_id {};
-    DevicePreparation m_device_prep {};
-    std::optional<Resolution> m_resolution {};
-    std::optional<FloatingPoint> m_refresh_rate {};
-    std::optional<HdrState> m_hdr_state {};
-  };
 }  // namespace display_device

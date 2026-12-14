@@ -31,6 +31,8 @@ mod dhhost;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod display_power;
+#[cfg(any(windows, target_os = "linux"))]
+mod display_request;
 #[cfg(windows)]
 mod displays;
 mod history;
@@ -1327,7 +1329,7 @@ unsafe extern "C" fn rust_linux_display_remote_remove(client: *const c_char) -> 
     linux_display::remove_remote(&to_str(client))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(windows, target_os = "linux"))]
 #[repr(C)]
 struct ObservedMode {
     width: c_int,
@@ -2329,15 +2331,31 @@ extern "C" fn rust_display_host_init(host: dhhost::Host) {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_apply(
-    request: *const c_char,
+extern "C" fn rust_display_request_init(host: display_request::Host) {
+    display_request::init(host);
+}
+
+#[cfg(windows)]
+fn to_display_session(session: *const c_char) -> Option<display_request::Session> {
+    serde_json::from_str(&to_str(session))
+        .inspect_err(|e| error!("Invalid display request session: {e}"))
+        .ok()
+}
+
+/// -1 when the session asks for no display change, else whether the APPLY succeeded
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_apply_session(
+    session: *const c_char,
     cancel: vdriver::Cancel,
     stream_start: bool,
     deadline_ns: i64,
     shutdown_class: bool,
-) -> bool {
-    let Ok(request) = serde_json::from_str(&to_str(request)) else {
-        return false;
+) -> c_int {
+    let Some(request) =
+        to_display_session(session).and_then(|session| display_request::build_request(&session))
+    else {
+        return -1;
     };
     with_cancel(cancel, |cancel| {
         dhhost::apply(
@@ -2348,6 +2366,45 @@ unsafe extern "C" fn rust_display_apply(
             shutdown_class,
         )
     })
+    .into()
+}
+
+/// The mode a new virtual display starts at: 0 for an unset size, -1 for an unset HDR state
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_get_initial_mode(
+    session: *const c_char,
+    width: *mut u32,
+    height: *mut u32,
+    hdr: *mut c_int,
+) -> bool {
+    let Some(config) =
+        to_display_session(session).and_then(|session| session.get_initial_configuration())
+    else {
+        return false;
+    };
+    let (w, h) = config.resolution.unwrap_or_default();
+    unsafe {
+        *width = w;
+        *height = h;
+        *hdr = config.hdr.map_or(-1, c_int::from);
+    }
+    true
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_display_get_virtual_display_refresh(
+    session: *const c_char,
+    millihz: *mut u32,
+) -> bool {
+    let Some(refresh) =
+        to_display_session(session).and_then(|session| session.get_virtual_display_refresh())
+    else {
+        return false;
+    };
+    unsafe { *millihz = refresh };
+    true
 }
 
 #[cfg(windows)]
@@ -2556,13 +2613,6 @@ unsafe extern "C" fn rust_display_get_display_name(
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_get_topology(context: *mut c_void, write: WriteBytes) {
-    let topology = serde_json::to_string(&displays::get_topology()).ok();
-    unsafe { write_string(topology, context, write) };
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_display_is_sdr_only(device_id: *const c_char) -> bool {
     displays::is_sdr_only(&to_str(device_id))
 }
@@ -2602,13 +2652,50 @@ unsafe extern "C" fn rust_display_mutation_leave(scope: *mut c_void) {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_borrow_observe(
-    context: *mut c_void,
-    observe: unsafe extern "C" fn(context: *mut c_void) -> bool,
+unsafe extern "C" fn rust_display_observe_target(
+    shared_virtual: bool,
+    device_id: *const c_char,
+    shared_guid: *const c_char,
+    mode: *mut ObservedMode,
+    get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     fence_unknown: extern "C" fn(),
+    context: *mut c_void,
+    write: WriteBytes,
 ) -> *const c_void {
-    borrow::observe(&mut || unsafe { observe(context) }, fence_unknown)
-        .map_or(ptr::null(), |hold| Arc::into_raw(hold).cast())
+    unsafe extern "C" fn push(context: *mut c_void, data: *const u8, length: usize) {
+        let names = unsafe { &mut *context.cast::<Vec<String>>() };
+        names.push(
+            String::from_utf8_lossy(unsafe { slice::from_raw_parts(data, length) }).into_owned(),
+        );
+    }
+    let get_outputs = || {
+        let mut names = Vec::new();
+        unsafe { get_capture_outputs((&raw mut names).cast(), push) };
+        names
+    };
+    let Some((hold, observed)) = borrow::observe_target(
+        shared_virtual,
+        &to_str(device_id),
+        &to_str(shared_guid),
+        &get_outputs,
+        fence_unknown,
+    ) else {
+        return ptr::null();
+    };
+    unsafe {
+        *mode = ObservedMode {
+            width: observed.width,
+            height: observed.height,
+            refresh_millihz: observed.refresh_millihz,
+            hdr: observed.hdr,
+        };
+        write(
+            context,
+            observed.capture_output.as_ptr(),
+            observed.capture_output.len(),
+        );
+    }
+    Arc::into_raw(hold).cast()
 }
 
 #[cfg(windows)]

@@ -177,7 +177,7 @@ fn get_log_level() -> i64 {
         .clamp(0, 6)
 }
 
-fn uses_sunshine_driver() -> bool {
+pub fn uses_sunshine_driver() -> bool {
     get_dd()["use_sunshine_virtual_display_driver"]
         .as_bool()
         .unwrap_or(true)
@@ -239,7 +239,7 @@ fn enumerate_virtual_displays() -> Vec<vdbackend::DisplayInfo> {
     }
 }
 
-fn is_virtual_display_output(id: &str) -> bool {
+pub fn is_virtual_display_output(id: &str) -> bool {
     if uses_sunshine_driver() {
         vdbackend::classify_output(Driver::Sunshine, id) == Some(true)
     } else {

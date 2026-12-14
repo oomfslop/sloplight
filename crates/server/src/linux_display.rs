@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use crate::WriteBytes;
 use crate::config;
+use crate::display_request::{Mode, Parsed, parse_configuration};
 use crate::display_power::{self, Dpms, Hold, Observation};
 
 const OUTPUT_PUBLICATION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -66,8 +67,6 @@ pub struct Host {
     complete_restored_cleanup: extern "C" fn(),
     shutdown_topology: extern "C" fn(),
     is_gamescope_selected: extern "C" fn() -> bool,
-    /// Fills the session's parsed display request from its launch session context
-    parse_request: unsafe extern "C" fn(context: *mut c_void, session: *mut Session),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -2095,8 +2094,6 @@ fn initialize_desktop() -> bool {
 /// A launch session's display fields, as glue copies them in and back out
 #[repr(C)]
 pub struct Session {
-    /// The launch session, for parse_request
-    context: *mut c_void,
     id: u32,
     client_name: *const c_char,
     client_uuid: *const c_char,
@@ -2122,16 +2119,12 @@ pub struct Session {
     override_height: i32,
     client_display_mode_override: bool,
     client_display_refresh_millihz: u32,
-    /// Out of parse_request: the parsed display device configuration, whether it failed, else
-    /// its request
-    parse_failed: bool,
-    has_resolution: bool,
-    resolution_width: u32,
-    resolution_height: u32,
-    has_refresh: bool,
-    refresh_hz: f64,
-    /// -1 none
-    hdr_state: i8,
+    /// 0 none
+    framegen_refresh_rate: i32,
+    framegen_refresh_millihz: u32,
+    /// proc::display_policy::effective_preparation
+    preparation: u8,
+    rtx_hdr: bool,
     virtual_display: bool,
     virtual_display_failed: bool,
     recreated_on_demand: bool,
@@ -2706,16 +2699,46 @@ pub fn apply_session(session: &mut Session) -> bool {
         }
     }
 
-    unsafe { (host().parse_request)(session.context, session) };
-    if session.parse_failed {
-        error!("Linux private display: failed to parse the requested display mode.");
-        return use_current_output(session, &mut diagnostic);
-    }
-    let resolution = session
-        .has_resolution
-        .then_some((session.resolution_width, session.resolution_height));
-    let refresh = session.has_refresh.then_some(session.refresh_hz);
-    let parsed_hdr = (session.hdr_state >= 0).then_some(session.hdr_state == 1);
+    let mode = Mode {
+        width: session.width,
+        height: session.height,
+        fps: session.fps,
+        resolution_override: (session.override_width != 0)
+            .then_some((session.override_width, session.override_height)),
+        hdr_requested: session.hdr_requested,
+        client_display_mode_override: session.client_display_mode_override,
+        client_display_refresh_millihz: session.client_display_refresh_millihz,
+        framegen_refresh_rate: Some(session.framegen_refresh_rate),
+        framegen_refresh_millihz: Some(session.framegen_refresh_millihz),
+    };
+    let (resolution, refresh, parsed_hdr) =
+        match parse_configuration(session.preparation, &device, session.rtx_hdr, &mode) {
+            Parsed::Failed => {
+                error!("Linux private display: failed to parse the requested display mode.");
+                return use_current_output(session, &mut diagnostic);
+            }
+            Parsed::Configured(request) => (
+                request.resolution,
+                request.refresh.map(|(numerator, denominator)| {
+                    if denominator == 0 {
+                        0.0
+                    } else {
+                        f64::from(numerator) / f64::from(denominator)
+                    }
+                }),
+                request.hdr,
+            ),
+            Parsed::Disabled => {
+                let (width, height) = mode
+                    .resolution_override
+                    .unwrap_or((mode.width, mode.height));
+                (
+                    Some((width.max(1) as u32, height.max(1) as u32)),
+                    Some(f64::from(mode.fps.max(1))),
+                    None,
+                )
+            }
+        };
 
     diagnostic.requested_resolution = resolution;
     let prefer_highest = refresh.is_some_and(|hz| hz >= 9999.0);

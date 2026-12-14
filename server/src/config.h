@@ -158,10 +158,10 @@ namespace config {
 
       enum class config_option_e {
         disabled,  ///< Disable the configuration for the device.
-        verify_only,  ///< @seealso{display_device::SingleDisplayConfiguration::DevicePreparation}
-        ensure_active,  ///< @seealso{display_device::SingleDisplayConfiguration::DevicePreparation}
-        ensure_primary,  ///< @seealso{display_device::SingleDisplayConfiguration::DevicePreparation}
-        ensure_only_display  ///< @seealso{display_device::SingleDisplayConfiguration::DevicePreparation}
+        verify_only,
+        ensure_active,
+        ensure_primary,
+        ensure_only_display
       };
 
       enum class resolution_option_e {

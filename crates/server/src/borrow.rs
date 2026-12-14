@@ -309,3 +309,124 @@ pub fn observe(observe: &mut dyn FnMut() -> bool, fence: extern "C" fn()) -> Opt
     }
     Some(hold)
 }
+
+pub struct ObservedTarget {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_millihz: u32,
+    pub hdr: bool,
+    pub capture_output: String,
+}
+
+/// The persisted shared-game display owns exactly this device; the encoder probe display and
+/// other clients' displays don't, and an ambiguous owner never does
+fn is_exact_shared_owner(device_id: &str, shared_guid: &str) -> bool {
+    let is_hyphenated = shared_guid.len() == 36
+        && shared_guid.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    let Some(expected) = is_hyphenated
+        .then(|| uuid::Uuid::parse_str(shared_guid).ok())
+        .flatten()
+        .filter(|uuid| !uuid.is_nil())
+    else {
+        return false;
+    };
+    if device_id.is_empty() {
+        return false;
+    }
+    let expected = windows::core::GUID::from_u128(expected.as_u128());
+    let mut matches = 0;
+    let targets = sunshine_vd::get_cleanup_targets()
+        .into_iter()
+        .map(|target| (true, target))
+        .chain(
+            sudovda::get_cleanup_targets()
+                .into_iter()
+                .map(|target| (false, target)),
+        );
+    for (sunshine, (guid, id)) in targets {
+        if guid != expected {
+            continue;
+        }
+        let tracked = if sunshine {
+            sunshine_vd::does_cleanup_target_match(guid, &id)
+        } else {
+            sudovda::does_cleanup_target_match(guid, &id)
+        };
+        matches += 1;
+        if id != device_id || !tracked || matches != 1 {
+            return false;
+        }
+    }
+    matches == 1
+}
+
+/// An existing output's current mode, read while the helper is borrowed so it can't change
+pub fn observe_target(
+    shared_virtual: bool,
+    device_id: &str,
+    shared_guid: &str,
+    get_capture_outputs: &dyn Fn() -> Vec<String>,
+    fence: extern "C" fn(),
+) -> Option<(Arc<Hold>, ObservedTarget)> {
+    let mut observed = None;
+    let hold = observe(
+        &mut || {
+            observed = read_target(shared_virtual, device_id, shared_guid, get_capture_outputs);
+            observed.is_some()
+        },
+        fence,
+    )?;
+    Some((hold, observed?))
+}
+
+fn read_target(
+    shared_virtual: bool,
+    device_id: &str,
+    shared_guid: &str,
+    get_capture_outputs: &dyn Fn() -> Vec<String>,
+) -> Option<ObservedTarget> {
+    if device_id.is_empty() {
+        return None;
+    }
+    let device = crate::displays::enumerate_devices(true)
+        .into_iter()
+        .find(|device| device.device_id == device_id)?;
+    let info = device.info.filter(|_| !device.display_name.is_empty())?;
+    if crate::displays::is_managed_output(device_id)? != shared_virtual
+        || (shared_virtual && !is_exact_shared_owner(device_id, shared_guid))
+    {
+        return None;
+    }
+    // The enumeration reports no HDR state for both unsupported HDR and failed queries: a
+    // query error must not pass as SDR
+    let hdr = match info.hdr_state {
+        Some(state) => state == display::types::HdrState::Enabled,
+        None if crate::displays::is_sdr_only(device_id) => false,
+        None => return None,
+    };
+    let millihz = info.refresh_rate.to_f64().unwrap_or(0.0) * 1000.0;
+    let (width, height) = (info.resolution.width, info.resolution.height);
+    if !millihz.is_finite()
+        || millihz < 1.0
+        || millihz > f64::from(u32::MAX)
+        || width == 0
+        || height == 0
+        || width > i32::MAX as u32
+        || height > i32::MAX as u32
+    {
+        return None;
+    }
+    let capture_output = get_capture_outputs()
+        .into_iter()
+        .find(|name| name.eq_ignore_ascii_case(&device.display_name))?;
+    Some(ObservedTarget {
+        width: width as i32,
+        height: height as i32,
+        refresh_millihz: millihz.round() as u32,
+        hdr,
+        capture_output,
+    })
+}

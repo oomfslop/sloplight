@@ -483,6 +483,45 @@ int main(int argc, char *argv[]) {
       }
     },
   });
+  rust_display_request_init({
+    .resolve_stable_device_id = [](const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write) {
+      const auto id = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(stable_id, preferred_output, client_name, false);
+      if (id) write(context, reinterpret_cast<const std::uint8_t *>(id->data()), id->size());
+      return id.has_value();
+    },
+    .get_managed_clients = [](void *context, rust_write_bytes_t write) {
+      for (const auto &id : remote_display_topology::instance().managed_client_identity_ids()) {
+        write(context, reinterpret_cast<const std::uint8_t *>(id.data()), id.size());
+      }
+    },
+    .is_best_effort_refresh = [] {
+      return config::frame_limiter.disable_vsync && (!platf::has_nvidia_gpu() || !platf::frame_limiter_nvcp::is_available());
+    },
+    .get_saved_placement = [](const char *target, const char *nodes, void *context, rust_write_bytes_t write) {
+      const auto to_node = [](const nlohmann::json &json) {
+        return remote_display_topology::node_t {
+          .id = json.at("id").get<std::string>(),
+          .device_id = json.at("device_id").get<std::string>(),
+          .physical = json.at("physical").get<bool>(),
+          .active = json.at("active").get<bool>(),
+          .primary = json.at("primary").get<bool>(),
+          .x = json.at("x").get<int>(),
+          .y = json.at("y").get<int>(),
+          .configured_mode = {.width = json.at("configured_mode").at("width").get<int>(), .height = json.at("configured_mode").at("height").get<int>()},
+        };
+      };
+      std::vector<remote_display_topology::node_t> live_nodes;
+      for (const auto &node : nlohmann::json::parse(nodes)) {
+        live_nodes.push_back(to_node(node));
+      }
+      const auto saved = remote_display_topology::instance().saved_stream_placement(to_node(nlohmann::json::parse(target)), live_nodes);
+      const auto placement = nlohmann::json {
+        {"position", saved.position ? nlohmann::json {{"x", saved.position->x}, {"y", saved.position->y}} : nlohmann::json(nullptr)},
+        {"primary", saved.primary_requested},
+      }.dump();
+      write(context, reinterpret_cast<const std::uint8_t *>(placement.data()), placement.size());
+    },
+  });
   rust_sudovda_init({
     .set_driver_status = [](int status, int selection) {
       proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
