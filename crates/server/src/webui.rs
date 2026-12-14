@@ -20,7 +20,7 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, api, history, logs, lutris, steam};
+use crate::{WriteBytes, api, clients, history, logs, lutris, steam};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
@@ -516,8 +516,6 @@ pub struct Platform {
     /// Whether the web UI may be used from the address
     remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
     restart: unsafe extern "C" fn(),
-    /// Writes the paired clients as JSON
-    list_clients: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     pub unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
     unpair_all_clients: unsafe extern "C" fn() -> bool,
     disconnect_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
@@ -529,10 +527,8 @@ pub struct Platform {
     /// Returns whether they were applied now.
     pub apply_config: unsafe extern "C" fn(hot: bool) -> bool,
     pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool)>,
-    /// Sets `enabled` or an `allow_*` grant of a paired client, returning whether it was saved
-    pub set_client_flag: unsafe extern "C" fn(uuid: RawStr, field: RawStr, value: bool) -> bool,
-    /// Takes {uuid, hdr_profile} or {uuid, device: {the update_device_info arguments}}
-    pub update_client: Query,
+    /// Enables or disables a paired client, returning whether it was saved
+    pub set_client_enabled: unsafe extern "C" fn(uuid: RawStr, enabled: bool) -> bool,
     /// Takes {export}: {current, directory, recent}, flushed for an export
     pub list_logs: Query,
     /// {path, status}: the database the history reads, empty if none
@@ -1548,11 +1544,8 @@ fn list_clients(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let mut clients = Vec::new();
-    unsafe { (platform().list_clients)((&raw mut clients).cast(), apps_api::write_bytes) };
-    let clients: Value = serde_json::from_slice(&clients).unwrap_or_default();
     Some(send_json(
-        &json!({ "named_certs": clients, "status": true, "platform": PLATFORM_NAME }),
+        &json!({ "named_certs": clients::describe_all(), "status": true, "platform": PLATFORM_NAME }),
         Some("no-store"),
         &get_origin(),
     ))

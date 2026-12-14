@@ -56,9 +56,9 @@ mod provider_scan;
 mod providers;
 mod remote_session;
 mod rtsp;
-mod spawn;
 #[cfg(windows)]
 mod rtss;
+mod spawn;
 mod state;
 mod steam;
 mod stream;
@@ -407,33 +407,6 @@ unsafe extern "C" fn rust_launch_notify_input_lost(client: *const c_char, genera
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_serverinfo(request: *mut http::HttpRequest, state: *const c_char) {
-    nvhttp::serverinfo(unsafe { &mut *request }, &parse_json_object(state).into());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_applist(request: *mut http::HttpRequest, state: *const c_char) {
-    nvhttp::applist(unsafe { &mut *request }, &parse_json_object(state).into());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_appasset(
-    request: *mut http::HttpRequest,
-    id_text: *const c_char,
-    id: i32,
-    uuid: *const c_char,
-    running_app_id: i32,
-) {
-    nvhttp::appasset(
-        unsafe { &mut *request },
-        &to_str(id_text),
-        id,
-        &to_str(uuid),
-        running_app_id,
-    );
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_remote_clear_confirmation(replacement: bool, client: *const c_char) {
     let confirmations = if replacement {
         &remote_session::APP_REPLACEMENTS
@@ -575,33 +548,12 @@ unsafe extern "C" fn rust_clients_load(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_save(paths: *const RawPaths) -> bool {
-    clients::save(&to_paths(paths).unwrap())
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_add(
-    paths: *const RawPaths,
-    name: *const c_char,
-    cert: *const c_char,
-) -> bool {
-    clients::add(to_paths(paths).as_ref(), &to_str(name), &to_str(cert))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_set(
-    paths: *const RawPaths,
+unsafe extern "C" fn rust_clients_set_enabled(
     uuid: *const c_char,
-    field: *const c_char,
-    value: bool,
+    enabled: bool,
     previous: *mut bool,
 ) -> c_int {
-    match clients::set(
-        to_paths(paths).as_ref(),
-        &to_str(uuid),
-        &to_str(field),
-        value,
-    ) {
+    match clients::set(&to_str(uuid), "enabled", enabled) {
         Some((was, saved)) => {
             unsafe { *previous = was };
             saved.into()
@@ -611,30 +563,30 @@ unsafe extern "C" fn rust_clients_set(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_update(uuid: *const c_char, patch: *const c_char) -> bool {
-    serde_json::from_slice(unsafe { CStr::from_ptr(patch) }.to_bytes())
-        .is_ok_and(|patch| clients::update(&to_str(uuid), &patch))
+extern "C" fn rust_clients_save_state() -> bool {
+    clients::save_state()
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_remove(paths: *const RawPaths, uuid: *const c_char) -> bool {
-    clients::remove(to_paths(paths).as_ref(), &to_str(uuid))
+unsafe extern "C" fn rust_clients_mark_seen(uuid: *const c_char) {
+    clients::mark_seen(&to_str(uuid));
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_clear(
-    paths: *const RawPaths,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    clients::clear(to_paths(paths).as_ref())
+unsafe extern "C" fn rust_clients_remove(uuid: *const c_char) -> bool {
+    clients::remove(&to_str(uuid))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_clients_clear(context: *mut c_void, write: WriteBytes) -> bool {
+    clients::clear()
         .map(|uuids| write_json(&uuids, context, write))
         .is_some()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) {
-    write_json(&clients::list(), context, write);
+    write_json(&clients::describe_all(), context, write);
 }
 
 #[unsafe(no_mangle)]
@@ -969,7 +921,8 @@ unsafe extern "C" fn rust_process_update_live_overrides(
 ) -> bool {
     let overrides: Option<serde_json::Map<String, serde_json::Value>> =
         serde_json::from_str(&to_str(overrides)).ok();
-    overrides.is_some_and(|overrides| process::update_live_overrides(&to_str(uuid), Some(&overrides)))
+    overrides
+        .is_some_and(|overrides| process::update_live_overrides(&to_str(uuid), Some(&overrides)))
 }
 
 #[cfg(windows)]
@@ -995,7 +948,10 @@ extern "C" fn rust_process_contains_pid(pid: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_get_focus_identity(context: *mut c_void, write: WriteBytes) -> bool {
+unsafe extern "C" fn rust_process_get_focus_identity(
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
     let Some((steam_id, lutris_id, cmd)) = process::get_focus_identity() else {
         return false;
     };
@@ -1200,7 +1156,11 @@ extern "C" fn rust_linux_display_get_capabilities() -> linux_display::Capabiliti
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_enumerate(full: bool, context: *mut c_void, write: WriteBytes) -> bool {
+unsafe extern "C" fn rust_linux_display_enumerate(
+    full: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
     linux_display::enumerate_devices(full)
         .map(|devices| write_text(context, write, &devices.to_string()))
         .is_some()
@@ -1213,7 +1173,11 @@ unsafe extern "C" fn rust_linux_display_get_capture_target(
     context: *mut c_void,
     write: WriteBytes,
 ) {
-    write_text(context, write, &linux_display::get_capture_target(&to_str(requested)));
+    write_text(
+        context,
+        write,
+        &linux_display::get_capture_target(&to_str(requested)),
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1298,7 +1262,12 @@ unsafe extern "C" fn rust_linux_display_remote_get_capture_output(
     context: *mut c_void,
     write: WriteBytes,
 ) -> bool {
-    let mode = linux_display::RemoteMode { width, height, refresh_hz, hdr };
+    let mode = linux_display::RemoteMode {
+        width,
+        height,
+        refresh_hz,
+        hdr,
+    };
     linux_display::get_remote_capture_output(&to_str(client), &mode)
         .map(|output| write_text(context, write, &output))
         .is_some()
@@ -2165,7 +2134,11 @@ fn with_cancel<R>(
     function: impl FnOnce(Option<&dyn Fn() -> bool>) -> R,
 ) -> R {
     let cancelled = || cancel.is_cancelled();
-    function(cancel.is_possible().then_some(&cancelled as &dyn Fn() -> bool))
+    function(
+        cancel
+            .is_possible()
+            .then_some(&cancelled as &dyn Fn() -> bool),
+    )
 }
 
 #[cfg(windows)]

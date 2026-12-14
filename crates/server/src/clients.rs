@@ -5,9 +5,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use log::{error, info, warn};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 use crate::state::{self, Error, Load, MAX_CLIENTS, MAX_NAME_LENGTH, Paths, get_children, text};
+use crate::{launch, nvhttp, webui};
 
 const DEFAULT_LAYOUT: &str = r#"{"version":1,"placements":{}}"#;
 
@@ -41,7 +42,7 @@ pub struct Client {
     #[serde(skip_serializing_if = "is_false")]
     pub prefer_10bit_sdr: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    last_seen: Option<i64>,
+    pub last_seen: Option<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub config_overrides: BTreeMap<String, String>,
     #[serde(skip)]
@@ -294,11 +295,27 @@ pub fn save(paths: &Paths) -> bool {
     snapshot.save(paths, false)
 }
 
+/// C `isspace` trimming
+pub fn trim(text: &str) -> &str {
+    text.trim_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r'])
+}
+
+pub fn is_placeholder_name(name: &str) -> bool {
+    trim(name).eq_ignore_ascii_case("self")
+}
+
 /// Pairs a certificate, or re-enables the record it already has
-pub fn add(paths: Option<&Paths>, name: &str, cert: &str) -> bool {
+pub fn add(name: &str, cert: &str) -> bool {
     let Some(der) = state::identify(cert) else {
         return false;
     };
+    let name = match trim(name) {
+        name if name.is_empty() || is_placeholder_name(name) => "Moonlight Client",
+        name => name,
+    };
+    let paths = state::get_persisted_paths();
+    let paths = paths.as_ref();
+    let _lock = webui::lock_state();
     let mut clients = lock();
     if clients.refuse_unready(paths, "pair a client") {
         return false;
@@ -333,7 +350,7 @@ pub fn add(paths: Option<&Paths>, name: &str, cert: &str) -> bool {
 
 /// Sets an authorization flag, returning its previous value and whether it was saved. A failed save
 /// never leaves authority expanded.
-pub fn set(paths: Option<&Paths>, uuid: &str, field: &str, value: bool) -> Option<(bool, bool)> {
+pub fn set(uuid: &str, field: &str, value: bool) -> Option<(bool, bool)> {
     fn get_flag<'a>(client: &'a mut Client, field: &str) -> Option<&'a mut bool> {
         match field {
             "enabled" => Some(&mut client.enabled),
@@ -344,6 +361,9 @@ pub fn set(paths: Option<&Paths>, uuid: &str, field: &str, value: bool) -> Optio
             _ => None,
         }
     }
+    let paths = state::get_persisted_paths();
+    let paths = paths.as_ref();
+    let _lock = webui::lock_state();
     let mut clients = lock();
     if clients.refuse_unready(paths, "change pairing authorization") {
         return None;
@@ -360,8 +380,8 @@ pub fn set(paths: Option<&Paths>, uuid: &str, field: &str, value: bool) -> Optio
     Some((previous, saved))
 }
 
-/// Replaces the settings in `patch`, without saving
-pub fn update(uuid: &str, patch: &Value) -> bool {
+/// Replaces the settings in `patch`, saving them
+fn update(uuid: &str, patch: &Value) -> bool {
     let mut clients = lock();
     let Some(client) = clients.find(uuid) else {
         return false;
@@ -377,10 +397,14 @@ pub fn update(uuid: &str, patch: &Value) -> bool {
         grant: client.grant,
         ..updated
     };
+    drop(clients);
+    save_state();
     true
 }
 
-pub fn remove(paths: Option<&Paths>, uuid: &str) -> bool {
+pub fn remove(uuid: &str) -> bool {
+    let paths = state::get_persisted_paths();
+    let paths = paths.as_ref();
     let mut clients = lock();
     if clients.refuse_unready(paths, "remove pairing state") {
         return false;
@@ -391,7 +415,9 @@ pub fn remove(paths: Option<&Paths>, uuid: &str) -> bool {
 }
 
 /// Removes every client, returning their UUIDs
-pub fn clear(paths: Option<&Paths>) -> Option<Vec<String>> {
+pub fn clear() -> Option<Vec<String>> {
+    let paths = state::get_persisted_paths();
+    let paths = paths.as_ref();
     let mut clients = lock();
     if clients.refuse_unready(paths, "erase pairing state") {
         return None;
@@ -431,4 +457,146 @@ pub fn resolve(grant: u64) -> Option<Client> {
         .iter()
         .find(|client| client.grant == grant && client.enabled)
         .cloned()
+}
+
+/// Saves the clients, and on Windows the shared virtual display's GUID with the auxiliary state
+pub fn save_state() -> bool {
+    let Some(paths) = state::get_persisted_paths() else {
+        return true;
+    };
+    // Keep every persisted snapshot ordered with load_state(): state first,
+    // then client. A metadata save that began before a disable/unpair must not
+    // write an older authorization snapshot after that revocation is saved.
+    let _lock = webui::lock_state();
+    let saved = save(&paths);
+    #[cfg(windows)]
+    if saved {
+        let guid = launch::get_shared_guid();
+        if !guid.is_empty() {
+            state::update_aux(&paths, |root| {
+                root.insert("shared_virtual_display_guid".into(), guid.into());
+            });
+        }
+    }
+    saved
+}
+
+pub fn mark_seen(uuid: &str) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if !uuid.is_empty() {
+        update(uuid, &json!({ "last_seen": now }));
+    }
+}
+
+fn normalize_overrides(overrides: &BTreeMap<String, String>) -> Map<String, Value> {
+    let overrides: Map<String, Value> = overrides
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone().into()))
+        .collect();
+    launch::merge_overrides(&[&overrides])
+}
+
+/// Updates the settings of the web UI's device form, `{name, display_mode, ...}`, or only the HDR
+/// profile without a device
+pub fn update_device(uuid: &str, device: Option<&Value>, hdr_profile: Option<&str>) -> bool {
+    if uuid.is_empty() {
+        return false;
+    }
+    let mut patch = Map::new();
+    if let Some(device) = device {
+        let field = |name: &str| trim(device[name].as_str().unwrap_or_default()).to_owned();
+        let flag = |name: &str| device[name].as_bool().unwrap_or(false);
+        let name = field("name");
+        if name.len() > MAX_NAME_LENGTH {
+            warn!("Refusing oversized paired client name for '{uuid}'.");
+            return false;
+        }
+        if is_placeholder_name(&name) {
+            warn!("Refusing to update paired client '{uuid}' to reserved name '{name}'.");
+            return false;
+        }
+        let virtual_only = flag("always_use_virtual_display");
+        patch.insert("name".into(), name.into());
+        patch.insert("display_mode".into(), field("display_mode").into());
+        patch.insert("always_use_virtual_display".into(), virtual_only.into());
+        let output = if virtual_only {
+            String::new()
+        } else {
+            field("output_name_override")
+        };
+        patch.insert("output_name_override".into(), output.into());
+        patch.insert(
+            "virtual_display_mode".into(),
+            field("virtual_display_mode").into(),
+        );
+        patch.insert(
+            "virtual_display_layout".into(),
+            field("virtual_display_layout").into(),
+        );
+        patch.insert("prefer_10bit_sdr".into(), flag("prefer_10bit_sdr").into());
+        if let Some(only) = device.get("requested_resolution_only") {
+            patch.insert("requested_resolution_only".into(), only.clone());
+        }
+        if let Some(overrides) = device.get("config_overrides") {
+            let overrides = serde_json::from_value(overrides.clone()).unwrap_or_default();
+            patch.insert(
+                "config_overrides".into(),
+                normalize_overrides(&overrides).into(),
+            );
+        }
+    }
+    if let Some(profile) = hdr_profile {
+        patch.insert("hdr_profile".into(), trim(profile).into());
+    }
+    update(uuid, &patch.into())
+}
+
+/// The clients as the web UI lists them
+pub fn describe_all() -> Value {
+    #[cfg(windows)]
+    let catalog_supported = launch::supports_resolution_catalog();
+    let clients = list().into_iter().map(|client| {
+        let connected = nvhttp::has_session(&client.uuid);
+        let node_overrides = client.config_overrides.clone();
+        let mut node = json!({
+            "name": client.name,
+            "uuid": client.uuid,
+            "enabled": client.enabled,
+            "allow_sleep": client.allow_sleep,
+            "allow_clipboard": client.allow_clipboard,
+            "allow_windows": client.allow_windows,
+            "allow_admin": client.allow_admin,
+            "hdr_profile": client.hdr_profile,
+            "display_mode": client.display_mode,
+            "output_name_override": client.output_name_override,
+            "virtual_display_mode": client.virtual_display_mode,
+            "virtual_display_layout": client.virtual_display_layout,
+            "always_use_virtual_display": client.always_use_virtual_display,
+            "requested_resolution_only": client.requested_resolution_only,
+            "prefer_10bit_sdr": client.prefer_10bit_sdr,
+            "connected": connected,
+        });
+        #[cfg(windows)]
+        {
+            node["requested_resolution_catalog_supported"] = catalog_supported.into();
+        }
+        if let Some(seen) = client.last_seen.filter(|seen| *seen != 0) {
+            node["last_seen"] = seen.into();
+        }
+        let overrides: Map<String, Value> = normalize_overrides(&node_overrides)
+            .into_iter()
+            .filter(|(name, _)| !name.is_empty())
+            .map(|(name, value)| {
+                let text = text(&value);
+                (name, serde_json::from_str(&text).unwrap_or(text.into()))
+            })
+            .collect();
+        if !overrides.is_empty() {
+            node["config_overrides"] = overrides.into();
+        }
+        node
+    });
+    clients.collect()
 }

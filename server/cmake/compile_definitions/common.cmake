@@ -83,8 +83,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/main.h"
         "${CMAKE_SOURCE_DIR}/src/crypto.cpp"
         "${CMAKE_SOURCE_DIR}/src/crypto.h"
-        "${CMAKE_SOURCE_DIR}/src/http_pairing_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/http_pairing_policy.h"
         "${CMAKE_SOURCE_DIR}/src/pairing_recovery.cpp"
         "${CMAKE_SOURCE_DIR}/src/pairing_recovery.h"
         "${CMAKE_SOURCE_DIR}/src/remote_session.cpp"

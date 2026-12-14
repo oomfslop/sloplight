@@ -806,3 +806,73 @@ pub fn migrate_recent_keys(paths: &Paths) {
         }
     }
 }
+
+pub fn get_paths() -> Paths {
+    let path = |section, name| text(&crate::config::get_setting(section, name));
+    let sunshine = path("nvhttp", "file_state");
+    let vibeshine = Some(path("nvhttp", "vibeshine_file_state"))
+        .filter(|path| !path.is_empty())
+        .unwrap_or_else(|| sunshine.clone());
+    Paths {
+        sunshine,
+        vibeshine,
+        credentials: path("sunshine", "credentials_file"),
+    }
+}
+
+/// None under FRESH_STATE, which persists nothing. Call before locking the state.
+pub fn get_persisted_paths() -> Option<Paths> {
+    let fresh = crate::config::get_setting("sunshine", "flags")
+        .as_u64()
+        .unwrap_or(0)
+        & 2
+        != 0;
+    (!fresh).then(|| {
+        migrate_recent_keys_once();
+        get_paths()
+    })
+}
+
+/// Every scalar becomes its text and empty containers empty strings, as in a property tree
+pub fn to_property_tree(value: Value) -> Value {
+    match value {
+        Value::Object(object) if !object.is_empty() => Value::Object(
+            object
+                .into_iter()
+                .map(|(key, value)| (key, to_property_tree(value)))
+                .collect(),
+        ),
+        Value::Array(items) if !items.is_empty() => {
+            Value::Array(items.into_iter().map(to_property_tree).collect())
+        }
+        other => Value::String(text(&other)),
+    }
+}
+
+#[cfg(windows)]
+/// Changes `root` of the auxiliary state as a property tree, false if it couldn't be read or
+/// written. The caller holds the state lock.
+pub fn update_aux(paths: &Paths, change: impl FnOnce(&mut Map<String, Value>)) -> bool {
+    let (status, mut tree) = load(paths, &paths.vibeshine, true);
+    if status == Load::Failed {
+        return false;
+    }
+    change(get_root(&mut tree));
+    write(paths, &paths.vibeshine, &to_property_tree(tree))
+        .inspect_err(|e| {
+            error!(
+                "statefile: failed to write {}: {}",
+                paths.vibeshine,
+                e.to_string_lossy()
+            )
+        })
+        .is_ok()
+}
+
+pub fn migrate_recent_keys_once() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _lock = crate::webui::lock_state();
+        migrate_recent_keys(&get_paths());
+    });
+}

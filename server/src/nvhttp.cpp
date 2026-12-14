@@ -52,7 +52,6 @@
 #include "globals.h"
 #include "hardware_metrics.h"
 #include "httpcommon.h"
-#include "http_pairing_policy.h"
 #include "nvhttp_pending_peer.h"
 #include "virtual_display_scale.h"
 #include "hdr_request_policy.h"
@@ -828,35 +827,7 @@ namespace nvhttp {
   }  // namespace
 #endif
 
-  struct named_cert_t {
-    std::string name;
-    std::string uuid;
-    std::string hdr_profile;
-    std::string display_mode;
-    std::string output_name_override;
-    std::string virtual_display_mode;
-    std::string virtual_display_layout;
-    bool always_use_virtual_display = false;
-    bool requested_resolution_only = true;
-    bool enabled = true;
-    bool allow_sleep = false;
-    bool allow_clipboard = false;
-    bool allow_windows = false;
-    bool allow_admin = false;
-    bool prefer_10bit_sdr = false;
-    std::int64_t last_seen = 0;
-    std::unordered_map<std::string, std::string> config_overrides;
-  };
-
-  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(named_cert_t, name, uuid, hdr_profile, display_mode, output_name_override, virtual_display_mode, virtual_display_layout, always_use_virtual_display, requested_resolution_only, enabled, allow_sleep, allow_clipboard, allow_windows, allow_admin, prefer_10bit_sdr, last_seen, config_overrides)
-
   namespace {
-    std::int64_t now_seconds() {
-      return std::chrono::duration_cast<std::chrono::seconds>(
-               std::chrono::system_clock::now().time_since_epoch()
-      )
-        .count();
-    }
 
     class request_peer_t final: public pending_peer_t, public std::enable_shared_from_this<request_peer_t> {
     public:
@@ -935,28 +906,6 @@ namespace nvhttp {
       bool claimed = false;
     };
 
-    // Null under FRESH_STATE, which persists nothing. Call before locking the state.
-    const rust_state_paths_t *get_persisted_paths(rust_state_paths_t &paths) {
-      if (config::sunshine.flags[config::flag::FRESH_STATE]) {
-        return nullptr;
-      }
-      statefile::migrate_recent_state_keys();
-      paths = statefile::paths();
-      return &paths;
-    }
-
-    std::vector<named_cert_t> get_clients() {
-      std::string json;
-      rust_clients_list(&json, rust_write_string);
-      auto clients = nlohmann::json::parse(json).get<std::vector<named_cert_t>>();
-      for (auto &client : clients) {
-        std::unordered_map<std::string, std::string> normalized_overrides;
-        config::merge_config_overrides(normalized_overrides, client.config_overrides);
-        client.config_overrides = std::move(normalized_overrides);
-      }
-      return clients;
-    }
-
     nlohmann::json get_layout() {
       std::string layout;
       rust_clients_get_layout(&layout, rust_write_string);
@@ -1006,35 +955,6 @@ namespace nvhttp {
     return it->second;
   }
 
-  bool save_state() {
-    rust_state_paths_t storage;
-    const auto paths = get_persisted_paths(storage);
-    if (!paths) {
-      return true;
-    }
-    // Keep every persisted snapshot ordered with load_state(): state first,
-    // then client. A metadata save that began before a disable/unpair must not
-    // write an older authorization snapshot after that revocation is saved.
-    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-    if (!rust_clients_save(paths)) {
-      return false;
-    }
-#ifdef _WIN32
-    const auto guid = http::shared_virtual_display_guid_snapshot();
-    const auto &vibeshine_path = statefile::vibeshine_state_path();
-    pt::ptree vibeshine_tree;
-    if (!guid.empty() && statefile::load_json_for_update(vibeshine_path, vibeshine_tree)) {
-      vibeshine_tree.put("root.shared_virtual_display_guid", guid);
-      try {
-        statefile::write_json_atomic(vibeshine_path, vibeshine_tree);
-      } catch (const std::exception &e) {
-        BOOST_LOG(error) << "Couldn't write "sv << vibeshine_path << ": "sv << e.what();
-      }
-    }
-#endif
-    return true;
-  }
-
   bool load_state() {
     statefile::migrate_recent_state_keys();
     std::lock_guard layout_lock(display_layout_mutex);
@@ -1065,32 +985,18 @@ namespace nvhttp {
     return true;
   }
 
-  bool is_placeholder_client_name(const std::string &name) {
-    return pairing_policy::is_placeholder_client_name(name);
-  }
-
-  std::string display_client_name_for_session(const std::string &paired_name, const std::string &device_name, const std::string &host_name) {
-    return pairing_policy::display_client_name(paired_name, device_name, host_name);
-  }
-
-  bool add_authorized_client(const std::string &name, const std::string &cert) {
-    rust_state_paths_t storage;
-    const auto paths = get_persisted_paths(storage);
-    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-    return rust_clients_add(paths, display_client_name_for_session(name, std::string {}, "Moonlight Client"s).c_str(), cert.c_str());
-  }
-
-  std::optional<named_cert_t> get_remembered_tls_client_identity(req_https_t request) {
+  // Empty unless the request comes from an enabled paired client
+  std::string get_client_uuid(const req_https_t &request) {
     std::string json;
     if (!request || !request->grant || !rust_clients_resolve(request->grant, &json, rust_write_string)) {
-      return std::nullopt;
+      return {};
     }
-    return nlohmann::json::parse(json).get<named_cert_t>();
+    return nlohmann::json::parse(json).at("uuid").get<std::string>();
   }
 
 #if defined(__linux__) && !defined(_WIN32)
   pending_peer_factory_t pending_peer(const req_https_t &request) {
-    if (!get_remembered_tls_client_identity(request)) {
+    if (get_client_uuid(request).empty()) {
       return {};
     }
     return [request]() -> std::shared_ptr<pending_peer_t> {
@@ -1099,25 +1005,11 @@ namespace nvhttp {
   }
 #endif
 
-  std::string get_client_uuid_from_request(req_https_t request, std::string *client_name_out = nullptr) {
-    if (auto remembered = get_remembered_tls_client_identity(request)) {
-      if (client_name_out) {
-        *client_name_out = remembered->name;
-      }
-      return remembered->uuid;
-    }
-    return {};
-  }
-
-  named_cert_t resolve_client_identity_from_request(req_https_t request) {
-    return get_remembered_tls_client_identity(request).value_or(named_cert_t {});
-  }
-
   // Vibeshine grants stream viewing to every enabled paired client. Downstream
   // permission models must additionally require their current view|launch mask.
   hardware_metrics::access_t hardware_metrics_access(req_https_t request) {
     const auto settings = config::get_hardware_metrics_settings();
-    return {settings.enabled, !resolve_client_identity_from_request(request).uuid.empty(), settings.interval_ms};
+    return {settings.enabled, !get_client_uuid(request).empty(), settings.interval_ms};
   }
 
   void write_hardware_metrics(resp_https_t response, const hardware_metrics::response_t &result) {
@@ -1132,8 +1024,7 @@ namespace nvhttp {
       return hardware_metrics_access(request);
     },
                                           [&] {
-                                            const auto identity = resolve_client_identity_from_request(request);
-                                            return rtsp_stream::has_running_video_for_client(identity.uuid);
+                                            return rtsp_stream::has_running_video_for_client(get_client_uuid(request));
                                           });
     write_hardware_metrics(std::move(response), result);
   }
@@ -1236,183 +1127,6 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
-  template<bool https>
-  void serverinfo(resp_https_t response, req_https_t request) {
-    print_req<https>(request);
-
-    named_cert_t identity;
-    bool metrics_supported = false;
-    if constexpr (https) {
-      identity = resolve_client_identity_from_request(request);
-      metrics_supported = hardware_metrics::advertised(hardware_metrics_access(request));
-    }
-    const bool paired = !identity.uuid.empty();
-    const auto local_endpoint = request->local_endpoint();
-
-    nlohmann::json state {
-      {"https", https},
-      {"paired", paired},
-      {"allow_clipboard", identity.allow_clipboard},
-      {"allow_windows", identity.allow_windows && host_windows::supported()},
-      {"allow_admin", identity.allow_admin},
-      {"hostname", config::nvhttp.sunshine_name},
-      {"ServerSoftware", PROJECT_NAME},
-      {"ServerSoftwareVersion", PROJECT_VERSION},
-      {"SloplightVersion", 1},
-      {"uniqueid", http::unique_id},
-      {"HttpsPort", net::map_port(PORT_HTTPS)},
-      {"HardwareMetricsVersion", metrics_supported ? 1 : 0},
-      {"SleepSupported", power_action::native_sleep_supported() ? 1 : 0},
-      {"SleepAllowed", identity.allow_sleep ? 1 : 0},
-      {"ExternalPort", net::map_port(PORT_HTTP)},
-      // Moonlight clients track LAN IPv6 addresses separately from LocalIP which is expected to
-      // always be an IPv4 address. If we return that same IPv6 address here, it will clobber the
-      // stored LAN IPv4 address. To avoid this, we need to return an IPv4 address in this field
-      // when we get a request over IPv6.
-      //
-      // HACK: We should return the IPv4 address of local interface here, but we don't currently
-      // have that implemented. For now, we will emulate the behavior of GFE+GS-IPv6-Forwarder,
-      // which returns 127.0.0.1 as LocalIP for IPv6 connections. Moonlight clients with IPv6
-      // support know to ignore this bogus address.
-      {"LocalIP", local_endpoint.address().is_v6() && !local_endpoint.address().to_v6().is_v4_mapped() ? "127.0.0.1" : net::addr_to_normalized_string(local_endpoint.address())},
-      {"PyroWaveCriticalFecPercentage", config::stream.pyrowave_critical_fec_percentage},
-    };
-    // Optional Moonlight extension. These describe integration/configuration,
-    // not proof that a particular game's limiter was successfully applied.
-    // Virtual-display limiting is independent of the manual limiter switch.
-    // Report the configured default display path; app/client overrides and
-    // per-game provider success are resolved later at launch.
-    const bool automatic_virtual_limiter =
-      config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
-      config::frame_limiter.virtual_display_limiter_enabled();
-#ifdef _WIN32
-    state["FrameLimiterSupported"] = 1;
-    state["FrameLimiterEnabled"] = automatic_virtual_limiter || (config::frame_limiter.enable &&
-      !boost::iequals(config::frame_limiter.provider, "none") &&
-      !boost::iequals(config::frame_limiter.provider, "disabled")) ? 1 : 0;
-    state["VirtualDisplayFrameLimiterEnabled"] = config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
-    state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
-    // Artemis discovers virtual-display support from /serverinfo before launch.
-    // Driver readiness remains a separate runtime state so it can offer recovery
-    // when the Windows device is present but unavailable.
-    state["VirtualDisplayCapable"] = true;
-    state["VirtualDisplayDriverReady"] = VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
-    state["VirtualDisplayHDRCapable"] = true;
-#elif defined(__linux__)
-    const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
-    state["FrameLimiterSupported"] = 1;
-    state["FrameLimiterEnabled"] = limiter_provider_selected && (config::frame_limiter.enable || automatic_virtual_limiter) ? 1 : 0;
-    state["VirtualDisplayFrameLimiterEnabled"] = limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
-    state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
-    // Independent monitor support is separate from compositor HDR capture.
-    const auto display_capabilities = rust_linux_display_get_capabilities();
-    state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
-    state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
-    state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
-#else
-    (void) automatic_virtual_limiter;
-    state["FrameLimiterSupported"] = 0;
-    state["FrameLimiterEnabled"] = 0;
-    state["VirtualDisplayFrameLimiterEnabled"] = 0;
-    state["FrameLimiterFpsLimitMilliHz"] = 0;
-    state["VirtualDisplayCapable"] = false;
-    state["VirtualDisplayDriverReady"] = false;
-    state["VirtualDisplayHDRCapable"] = false;
-#endif
-
-    // Only include the MAC address for requests sent from paired clients over HTTPS.
-    // For HTTP requests, use a placeholder MAC address that Moonlight knows to ignore.
-    if constexpr (https) {
-      state["mac"] = platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address()));
-    }
-
-#ifdef _WIN32
-    const auto advertised_video = advertised_encoder_capabilities_for_http();
-#else
-    const auto advertised_video = video::advertised_encoder_capabilities(true);
-#endif
-    state["hevc_mode"] = advertised_video.hevc_mode;
-    state["av1_mode"] = advertised_video.av1_mode;
-    // pyrowave_mode is 2 only when the probe passed and the pyrowave option is enabled.
-    state["pyrowave_mode"] = advertised_video.pyrowave_mode;
-    state["yuv444"] = {advertised_video.yuv444_for_codec[0], advertised_video.yuv444_for_codec[1], advertised_video.yuv444_for_codec[2]};
-
-    // This is the host's outbound physical link, not measured end-to-end
-    // throughput. Unknown, wireless, and virtual routes report zero.
-#if defined(_WIN32) || defined(__linux__)
-    if (paired && advertised_video.pyrowave_mode >= 2) {
-      state["link_bps"] = platf::routed_link_bps(local_endpoint.address(), request->remote_endpoint().address());
-    }
-#endif
-
-    state["client"] = identity.uuid;
-    state["confirm_app_replacement"] = config::video.remote_monitor_confirm_app_replacement;
-
-    rust_nvhttp_serverinfo(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
-  }
-
-  nlohmann::json get_all_clients() {
-    nlohmann::json named_cert_nodes = nlohmann::json::array();
-#ifdef _WIN32
-    // A temporary control handle queries capability without changing driver state.
-    const bool catalog_supported = VDISPLAY::supportsRequestedResolutionCatalog();
-#endif
-    std::list<std::string> connected_uuids = rtsp_stream::get_all_session_client_uuids();
-    for (const auto &named_cert : get_clients()) {
-      nlohmann::json named_cert_node;
-      named_cert_node["name"] = named_cert.name;
-      named_cert_node["uuid"] = named_cert.uuid;
-      named_cert_node["enabled"] = named_cert.enabled;
-      named_cert_node["allow_sleep"] = named_cert.allow_sleep;
-      named_cert_node["allow_clipboard"] = named_cert.allow_clipboard;
-      named_cert_node["allow_windows"] = named_cert.allow_windows;
-      named_cert_node["allow_admin"] = named_cert.allow_admin;
-      named_cert_node["hdr_profile"] = named_cert.hdr_profile;
-      named_cert_node["display_mode"] = named_cert.display_mode;
-      named_cert_node["output_name_override"] = named_cert.output_name_override;
-      named_cert_node["virtual_display_mode"] = named_cert.virtual_display_mode;
-      named_cert_node["virtual_display_layout"] = named_cert.virtual_display_layout;
-      named_cert_node["always_use_virtual_display"] = named_cert.always_use_virtual_display;
-      named_cert_node["requested_resolution_only"] = named_cert.requested_resolution_only;
-#ifdef _WIN32
-      named_cert_node["requested_resolution_catalog_supported"] = catalog_supported;
-#endif
-      named_cert_node["prefer_10bit_sdr"] = named_cert.prefer_10bit_sdr;
-      if (named_cert.last_seen) {
-        named_cert_node["last_seen"] = named_cert.last_seen;
-      }
-      if (!named_cert.config_overrides.empty()) {
-        nlohmann::json overrides = nlohmann::json::object();
-        for (const auto &[k, v] : named_cert.config_overrides) {
-          if (k.empty()) {
-            continue;
-          }
-          try {
-            overrides[k] = nlohmann::json::parse(v);
-          } catch (...) {
-            overrides[k] = v;
-          }
-        }
-        named_cert_node["config_overrides"] = std::move(overrides);
-      }
-
-      bool connected = false;
-      if (!connected_uuids.empty()) {
-        for (auto it = connected_uuids.begin(); it != connected_uuids.end(); ++it) {
-          if (*it == named_cert.uuid) {
-            connected = true;
-            connected_uuids.erase(it);
-            break;
-          }
-        }
-      }
-      named_cert_node["connected"] = connected;
-      named_cert_nodes.push_back(named_cert_node);
-    }
-
-    return named_cert_nodes;
-  }
-
   nlohmann::json get_remote_display_layout() {
     return remote_display_topology::normalize_layout(get_layout());
   }
@@ -1420,36 +1134,16 @@ namespace nvhttp {
   bool set_remote_display_layout(const nlohmann::json &layout, std::string &error) {
     std::lock_guard layout_lock(display_layout_mutex);
     const auto physical_ids = remote_display_topology::instance().physical_node_ids();
+    std::string clients;
+    rust_clients_list(&clients, rust_write_string);
     std::vector<std::string> known_clients;
-    for (const auto &client : get_clients()) known_clients.push_back(client.uuid);
+    for (const auto &client : nlohmann::json::parse(clients)) known_clients.push_back(client.at("uuid"));
     if (!remote_display_topology::validate_layout(layout, known_clients, physical_ids, error)) return false;
     const auto canonical_layout = remote_display_topology::normalize_layout(layout);
     rust_clients_set_layout(canonical_layout.dump().c_str());
-    save_state();
+    rust_clients_save_state();
     remote_display_topology::instance().set_layout(canonical_layout);
     return true;
-  }
-
-  void mark_client_last_seen(const std::string &uuid) {
-    if (!uuid.empty() && rust_clients_update(uuid.c_str(), nlohmann::json {{"last_seen", now_seconds()}}.dump().c_str())) {
-      save_state();
-    }
-  }
-
-  void applist(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-
-#ifdef _WIN32
-    const auto advertised_video = advertised_encoder_capabilities_for_http();
-#else
-    const auto advertised_video = video::advertised_encoder_capabilities(true);
-#endif
-
-    const nlohmann::json state {
-      {"hdr", advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3},
-      {"client", resolve_client_identity_from_request(request).uuid},
-    };
-    rust_nvhttp_applist(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
 
   void cancel(resp_https_t response, req_https_t request) {
@@ -1466,8 +1160,8 @@ namespace nvhttp {
       tree.send(request);
     });
 
-    const auto identity = resolve_client_identity_from_request(request);
-    if (identity.uuid.empty()) {
+    const auto client_uuid = get_client_uuid(request);
+    if (client_uuid.empty()) {
       tree.put("root.cancel", 0);
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", "A paired TLS client identity is required");
@@ -1494,13 +1188,13 @@ namespace nvhttp {
     std::string active_client;
     std::uint64_t active_vdd_token;
     rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
-    if (rust_remote_has_owners() && identity.uuid != active_client) {
+    if (rust_remote_has_owners() && client_uuid != active_client) {
       tree.put("root.cancel", 0);
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", "Only the configured running-game owner may cancel this game while Remote Input or Remote Monitor is active");
       return;
     }
-    rust_remote_clear_confirmation(true, identity.uuid.c_str());
+    rust_remote_clear_confirmation(true, client_uuid.c_str());
 
     tree.put("root.cancel", 1);
     tree.put("root.<xmlattr>.status_code", 200);
@@ -1530,14 +1224,6 @@ namespace nvhttp {
       cleanup_virtual_display_if_idle();
     }
 #endif
-  }
-
-  void appasset(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-
-    auto args = request->parse_query_string();
-    const auto appid = get_arg(args, "appid", "0");
-    rust_nvhttp_appasset(request->get_handle(), appid.c_str(), util::from_view(appid), get_arg(args, "appuuid", "").c_str(), rust_process_poll_app());
   }
 
   namespace {
@@ -2062,9 +1748,10 @@ namespace nvhttp {
         .get_shared_guid = [](void *context, rust_write_bytes_t write) {
           confighttp::pass_string(context, write, http::shared_virtual_display_guid_snapshot());
         },
+        .supports_resolution_catalog = VDISPLAY::supportsRequestedResolutionCatalog,
         .set_shared_guid = [](rust_str_t guid) {
           http::set_shared_virtual_display_guid(std::string {to_view(guid)});
-          save_state();
+          rust_clients_save_state();
         },
         .does_render_adapter_match = [](const std::uint8_t *guid, rust_str_t context) {
           GUID display_guid;
@@ -2120,9 +1807,6 @@ namespace nvhttp {
         run(context);
         return true;
       },
-      .add_client = [](rust_str_t name, rust_str_t cert) {
-        return add_authorized_client({name.data, name.length}, {cert.data, cert.length});
-      },
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       .require_pin = system_tray::update_tray_require_pin,
 #else
@@ -2156,6 +1840,79 @@ namespace nvhttp {
         return png.has_value();
       },
       .desk = confighttp::run<call_desk>,
+      .get_encoder_caps = [](void *context, rust_write_bytes_t write) {
+#ifdef _WIN32
+        const auto caps = advertised_encoder_capabilities_for_http();
+#else
+        const auto caps = video::advertised_encoder_capabilities(true);
+#endif
+        const nlohmann::json json {
+          {"hevc_mode", caps.hevc_mode},
+          {"av1_mode", caps.av1_mode},
+          {"pyrowave_mode", caps.pyrowave_mode},
+          {"yuv444", caps.yuv444_for_codec},
+        };
+        confighttp::pass_string(context, write, json.dump());
+      },
+      .get_host_state = [](void *context, rust_write_bytes_t write) {
+        nlohmann::json state {
+          {"uniqueid", http::unique_id},
+          {"ServerSoftwareVersion", PROJECT_VERSION},
+        };
+        // Optional Moonlight extension. These describe integration/configuration,
+        // not proof that a particular game's limiter was successfully applied.
+        // Virtual-display limiting is independent of the manual limiter switch.
+        // Report the configured default display path; app/client overrides and
+        // per-game provider success are resolved later at launch.
+        const bool automatic_virtual_limiter =
+          config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
+          config::frame_limiter.virtual_display_limiter_enabled();
+#ifdef _WIN32
+        state["FrameLimiterSupported"] = 1;
+        state["FrameLimiterEnabled"] = automatic_virtual_limiter || (config::frame_limiter.enable &&
+          !boost::iequals(config::frame_limiter.provider, "none") &&
+          !boost::iequals(config::frame_limiter.provider, "disabled")) ? 1 : 0;
+        state["VirtualDisplayFrameLimiterEnabled"] = config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
+        state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
+        // Artemis discovers virtual-display support from /serverinfo before launch.
+        // Driver readiness remains a separate runtime state so it can offer recovery
+        // when the Windows device is present but unavailable.
+        state["VirtualDisplayCapable"] = true;
+        state["VirtualDisplayDriverReady"] = VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
+        state["VirtualDisplayHDRCapable"] = true;
+#elif defined(__linux__)
+        const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
+        state["FrameLimiterSupported"] = 1;
+        state["FrameLimiterEnabled"] = limiter_provider_selected && (config::frame_limiter.enable || automatic_virtual_limiter) ? 1 : 0;
+        state["VirtualDisplayFrameLimiterEnabled"] = limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
+        state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
+        // Independent monitor support is separate from compositor HDR capture.
+        const auto display_capabilities = rust_linux_display_get_capabilities();
+        state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
+        state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
+        state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
+#else
+        (void) automatic_virtual_limiter;
+        state["FrameLimiterSupported"] = 0;
+        state["FrameLimiterEnabled"] = 0;
+        state["VirtualDisplayFrameLimiterEnabled"] = 0;
+        state["FrameLimiterFpsLimitMilliHz"] = 0;
+        state["VirtualDisplayCapable"] = false;
+        state["VirtualDisplayDriverReady"] = false;
+        state["VirtualDisplayHDRCapable"] = false;
+#endif
+        confighttp::pass_string(context, write, state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+      },
+      .get_mac_address = [](rust_str_t local, void *context, rust_write_bytes_t write) {
+        confighttp::pass_string(context, write, platf::get_mac_address(net::addr_to_normalized_string(boost::asio::ip::make_address(to_view(local)))));
+      },
+      .get_link_bps = []([[maybe_unused]] rust_str_t local, [[maybe_unused]] rust_str_t remote) -> std::uint64_t {
+#if defined(_WIN32) || defined(__linux__)
+        return platf::routed_link_bps(boost::asio::ip::make_address(to_view(local)), boost::asio::ip::make_address(to_view(remote)));
+#else
+        return 0;
+#endif
+      },
     };
   }  // namespace
 
@@ -2373,6 +2130,7 @@ namespace nvhttp {
       },
     };
     rust_process_init(&platform);
+    rust_launch_init(&launch_platform);
   }
 
   void start() {
@@ -2409,17 +2167,11 @@ namespace nvhttp {
     auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
-    rust_launch_init(&launch_platform);
 
     http_server::server_t https_server;
     http_server::server_t http_server;
     thread_pool_util::ThreadPool blocking_route_pool;
     blocking_route_pool.start(1);
-    // Discovery routes are observation-only, so they must not queue behind the mutating
-    // routes. A launch/resume/cancel handler can hold the lifecycle gate across unbounded
-    // work, and on a single FIFO worker that made the host undiscoverable until restart.
-    thread_pool_util::ThreadPool discovery_route_pool;
-    discovery_route_pool.start(1);
     hardware_metrics::service_t metrics_service {[] {
       return platf::create_host_stats_provider();
     }};
@@ -2492,10 +2244,6 @@ namespace nvhttp {
     };
 #endif
 
-    auto run_discovery_nvhttp = [&discovery_route_pool, run_on_blocking_pool](auto task) {
-      run_on_blocking_pool(discovery_route_pool, std::move(task));
-    };
-
     // The routes Rust answers share the worker and the admission of launch, resume and cancel
     submit_mutation = [&blocking_route_pool, run_on_blocking_pool, mutation_admission
 #if defined(__linux__) && !defined(_WIN32)
@@ -2527,11 +2275,6 @@ namespace nvhttp {
 
     https_server.default_resource["GET"] = not_found<true>;
     https_server.default_resource["POST"] = not_found<true>;
-    https_server.resource["^/serverinfo$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
-      run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
-        serverinfo<true>(std::move(resp), std::move(req));
-      });
-    };
     https_server.resource["^/api/hardware-metrics$"]["GET"] =
       [&metrics_service, &metrics_route_pool, metrics_busy, run_on_blocking_pool](auto resp, auto req) {
         const auto access = hardware_metrics_access(req);
@@ -2539,7 +2282,7 @@ namespace nvhttp {
           write_hardware_metrics(std::move(resp), {403, {{"error", access.enabled ? "An authenticated viewer is required" : "Hardware metrics are disabled"}}});
           return;
         }
-        if (!rtsp_stream::has_running_video_for_client(resolve_client_identity_from_request(req).uuid)) {
+        if (!rtsp_stream::has_running_video_for_client(get_client_uuid(req))) {
           write_hardware_metrics(std::move(resp), {409, {{"error", "An active video stream is required"}}});
           return;
         }
@@ -2554,12 +2297,6 @@ namespace nvhttp {
           hardware_metrics_query(metrics_service, std::move(resp), std::move(req));
         });
       };
-    https_server.resource["^/applist$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
-      run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
-        applist(std::move(resp), std::move(req));
-      });
-    };
-    https_server.resource["^/appasset$"]["GET"] = appasset;
     const auto route_stream_start = [run_blocking_nvhttp
 #if defined(__linux__) && !defined(_WIN32)
                                      , run_linux_start_nvhttp
@@ -2619,11 +2356,6 @@ namespace nvhttp {
 
     http_server.default_resource["GET"] = not_found<false>;
     http_server.default_resource["POST"] = not_found<false>;
-    http_server.resource["^/serverinfo$"]["GET"] = [run_discovery_nvhttp](auto resp, auto req) {
-      run_discovery_nvhttp([resp = std::move(resp), req = std::move(req)]() mutable {
-        serverinfo<false>(std::move(resp), std::move(req));
-      });
-    };
 
     const auto bind_address = net::get_bind_address(address_family);
     if (!https_server.start(bind_address, port_https, clipboard_formats_max_bytes + 1024U * 1024U, cert.c_str(), pkey.c_str(), true) ||
@@ -2659,8 +2391,6 @@ namespace nvhttp {
     submit_mutation = {};
     blocking_route_pool.stop();
     blocking_route_pool.join();
-    discovery_route_pool.stop();
-    discovery_route_pool.join();
     metrics_route_pool.stop();
     metrics_route_pool.join();
     {
@@ -2682,9 +2412,8 @@ namespace nvhttp {
     std::vector<std::string> uuids;
     {
       std::lock_guard layout_lock(display_layout_mutex);
-      rust_state_paths_t storage;
       std::string json;
-      if (!rust_clients_clear(get_persisted_paths(storage), &json, rust_write_string)) {
+      if (!rust_clients_clear(&json, rust_write_string)) {
         return false;
       }
       uuids = nlohmann::json::parse(json).get<std::vector<std::string>>();
@@ -2706,78 +2435,9 @@ namespace nvhttp {
 #if defined(_WIN32) || defined(__linux__)
     cleanup_virtual_display_if_idle();
 #endif
-    return save_state();
+    return rust_clients_save_state();
   }
 
-  bool update_device_info(
-    const std::string &uuid,
-    const std::string &name,
-    const std::string &display_mode,
-    const std::string &output_name_override,
-    const bool always_use_virtual_display,
-    const std::string &virtual_display_mode,
-    const std::string &virtual_display_layout,
-    std::optional<std::unordered_map<std::string, std::string>> config_overrides,
-    const bool prefer_10bit_sdr,
-    const std::optional<std::string> hdr_profile,
-    const std::optional<bool> requested_resolution_only
-  ) {
-    if (uuid.empty()) {
-      return false;
-    }
-
-    const auto trimmed_name = boost::algorithm::trim_copy(name);
-    if (trimmed_name.size() > pairing_policy::max_paired_client_name_length) {
-      BOOST_LOG(warning) << "Refusing oversized paired client name for '" << uuid << "'.";
-      return false;
-    }
-    if (is_placeholder_client_name(trimmed_name)) {
-      BOOST_LOG(warning) << "Refusing to update paired client '" << uuid << "' to reserved name '" << trimmed_name << "'.";
-      return false;
-    }
-    const auto trimmed_display_mode = boost::algorithm::trim_copy(display_mode);
-    const auto trimmed_output_override = boost::algorithm::trim_copy(output_name_override);
-    const auto trimmed_vd_mode = boost::algorithm::trim_copy(virtual_display_mode);
-    const auto trimmed_vd_layout = boost::algorithm::trim_copy(virtual_display_layout);
-    if (config_overrides) {
-      std::unordered_map<std::string, std::string> normalized_overrides;
-      config::merge_config_overrides(normalized_overrides, *config_overrides);
-      config_overrides = std::move(normalized_overrides);
-    }
-
-    nlohmann::json patch {
-      {"name", trimmed_name},
-      {"display_mode", trimmed_display_mode},
-      {"always_use_virtual_display", always_use_virtual_display},
-      {"output_name_override", always_use_virtual_display ? "" : trimmed_output_override},
-      {"virtual_display_mode", trimmed_vd_mode},
-      {"virtual_display_layout", trimmed_vd_layout},
-      {"prefer_10bit_sdr", prefer_10bit_sdr},
-    };
-    if (requested_resolution_only) {
-      patch["requested_resolution_only"] = *requested_resolution_only;
-    }
-    if (config_overrides) {
-      patch["config_overrides"] = *config_overrides;
-    }
-    if (hdr_profile) {
-      patch["hdr_profile"] = boost::algorithm::trim_copy(*hdr_profile);
-    }
-    const bool updated = rust_clients_update(uuid.c_str(), patch.dump().c_str());
-    if (updated) {
-      save_state();
-    }
-    return updated;
-  }
-
-  bool set_client_hdr_profile(const std::string &uuid, const std::string &hdr_profile) {
-    const nlohmann::json patch {{"hdr_profile", boost::algorithm::trim_copy(hdr_profile)}};
-    const bool updated = !uuid.empty() && rust_clients_update(uuid.c_str(), patch.dump().c_str());
-    if (updated) {
-      save_state();
-    }
-    return updated;
-  }
 
   void revoke_paired_client_access(const std::string_view uuid) {
     host_stream_control::activity_guard_t activity;
@@ -2798,21 +2458,12 @@ namespace nvhttp {
 #endif
   }
 
-  namespace {
-    // -1 if refused or unknown, else whether it was saved. A failed save never expands authority.
-    int set_client_flag(std::string_view uuid, const char *field, bool value, bool &previous) {
-      rust_state_paths_t storage;
-      const auto paths = get_persisted_paths(storage);
-      std::lock_guard state_lock(statefile::state_mutex());
-      return rust_clients_set(paths, std::string {uuid}.c_str(), field, value, &previous);
-    }
-  }  // namespace
 
   bool set_client_enabled(std::string_view uuid, bool enabled) {
     host_stream_control::activity_guard_t activity;
     if (!activity) return false;
     bool previously_enabled = false;
-    const auto result = set_client_flag(uuid, "enabled", enabled, previously_enabled);
+    const auto result = rust_clients_set_enabled(std::string {uuid}.c_str(), enabled, &previously_enabled);
     if (result < 0) {
       return false;
     }
@@ -2823,25 +2474,6 @@ namespace nvhttp {
     return persisted;
   }
 
-  bool set_client_sleep_allowed(std::string_view uuid, bool allowed) {
-    bool previous = false;
-    return set_client_flag(uuid, "allow_sleep", allowed, previous) == 1;
-  }
-
-  bool set_client_clipboard_allowed(std::string_view uuid, bool allowed) {
-    bool previous = false;
-    return set_client_flag(uuid, "allow_clipboard", allowed, previous) == 1;
-  }
-
-  bool set_client_windows_allowed(std::string_view uuid, bool allowed) {
-    bool previous = false;
-    return set_client_flag(uuid, "allow_windows", allowed, previous) == 1;
-  }
-
-  bool set_client_admin_allowed(std::string_view uuid, bool allowed) {
-    bool previous = false;
-    return set_client_flag(uuid, "allow_admin", allowed, previous) == 1;
-  }
 
   bool disconnect_client(const std::string &uuid) {
     host_stream_control::activity_guard_t activity;
@@ -2894,8 +2526,7 @@ namespace nvhttp {
 
     {
       std::lock_guard layout_lock(display_layout_mutex);
-      rust_state_paths_t storage;
-      if (!rust_clients_remove(get_persisted_paths(storage), std::string {uuid}.c_str())) {
+      if (!rust_clients_remove(std::string {uuid}.c_str())) {
         return false;
       }
       auto layout = remote_display_topology::remove_client_from_layout(get_layout(), std::string {uuid});
@@ -2903,6 +2534,6 @@ namespace nvhttp {
       remote_display_topology::instance().set_layout(std::move(layout));
     }
     revoke_paired_client_access(uuid);
-    return save_state();
+    return rust_clients_save_state();
   }
 }  // namespace nvhttp

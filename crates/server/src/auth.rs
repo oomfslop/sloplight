@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 
 use crate::config::get_setting;
-use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
+use crate::state::{self, Load, get_children, get_flag, get_integer, text};
 use crate::webui::lock_state;
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-";
@@ -76,19 +76,6 @@ fn lock_store() -> MutexGuard<'static, Store> {
     STORE.lock().unwrap()
 }
 
-pub fn get_paths() -> Paths {
-    let path = |section, name| text(&get_setting(section, name));
-    let sunshine = path("nvhttp", "file_state");
-    let vibeshine = Some(path("nvhttp", "vibeshine_file_state"))
-        .filter(|path| !path.is_empty())
-        .unwrap_or_else(|| sunshine.clone());
-    Paths {
-        sunshine,
-        vibeshine,
-        credentials: path("sunshine", "credentials_file"),
-    }
-}
-
 /// The C++ server stored hashes as the SHA-256 digest's bytes reversed, in uppercase hex
 pub fn hash(text: &str) -> String {
     let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
@@ -120,29 +107,13 @@ fn get_ttl(name: &str) -> Duration {
     Duration::from_secs(get_setting("sunshine", name).as_u64().unwrap_or(0))
 }
 
-/// Every scalar becomes its text and empty containers empty strings, as in a property tree
-fn to_property_tree(value: Value) -> Value {
-    match value {
-        Value::Object(object) if !object.is_empty() => Value::Object(
-            object
-                .into_iter()
-                .map(|(key, value)| (key, to_property_tree(value)))
-                .collect(),
-        ),
-        Value::Array(items) if !items.is_empty() => {
-            Value::Array(items.into_iter().map(to_property_tree).collect())
-        }
-        other => Value::String(text(&other)),
-    }
-}
-
 fn exists(path: &str) -> bool {
     fs::exists(path).unwrap_or(false)
 }
 
 /// The web UI's state file, None if it can't be read
 pub fn load_auth_state() -> Option<Value> {
-    let paths = get_paths();
+    let paths = state::get_paths();
     let path = &paths.vibeshine;
     if !exists(path) && !exists(&state::backup(path)) {
         return Some(json!({}));
@@ -155,7 +126,7 @@ pub fn load_auth_state() -> Option<Value> {
 }
 
 pub fn save_auth_state(key: &str, value: Value) -> bool {
-    let paths = get_paths();
+    let paths = state::get_paths();
     let path = &paths.vibeshine;
     let _lock = lock_state();
     let mut tree = if exists(path) || exists(&state::backup(path)) {
@@ -170,14 +141,14 @@ pub fn save_auth_state(key: &str, value: Value) -> bool {
         json!({})
     };
     state::get_root(&mut tree).insert(key.into(), value);
-    state::write(&paths, path, &to_property_tree(tree))
+    state::write(&paths, path, &state::to_property_tree(tree))
         .inspect_err(|e| error!("Couldn't write {key}: {}", e.to_string_lossy()))
         .is_ok()
 }
 
 /// Loads the credentials file, false if it can't be used
 pub fn load_credentials() -> bool {
-    let path = get_paths().credentials;
+    let path = state::get_paths().credentials;
     let contents = match fs::metadata(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             info!(
@@ -218,7 +189,7 @@ pub fn load_credentials() -> bool {
 
 /// Writes new credentials, keeping the rest of the file. The caller holds the state lock.
 pub fn save_credentials(username: &str, password: &str) -> bool {
-    let paths = get_paths();
+    let paths = state::get_paths();
     let path = &paths.credentials;
     let mut tree = json!({});
     if exists(path) {
@@ -239,7 +210,7 @@ pub fn save_credentials(username: &str, password: &str) -> bool {
     object.insert("username".into(), username.into());
     object.insert("salt".into(), salt.as_str().into());
     object.insert("password".into(), password.as_str().into());
-    if let Err(e) = state::write(&paths, path, &to_property_tree(tree)) {
+    if let Err(e) = state::write(&paths, path, &state::to_property_tree(tree)) {
         error!(
             "error writing to the credentials file, perhaps try this again as an administrator? Details: {}",
             e.to_string_lossy()

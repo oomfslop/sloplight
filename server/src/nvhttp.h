@@ -70,11 +70,6 @@ namespace nvhttp {
   bool has_remote_role_owner();
 
   /**
-   * @brief Pick the client label used for display-facing behavior.
-   */
-  std::string display_client_name_for_session(const std::string &paired_name, const std::string &device_name, const std::string &host_name);
-
-  /**
    * @brief Remove single client.
    * @param uuid The UUID of the client to remove.
    * @examples
@@ -90,52 +85,9 @@ namespace nvhttp {
    * @return true if the client was found and updated.
    */
   bool set_client_enabled(std::string_view uuid, bool enabled);
-  // Administrator opt-in, separate from permission to stream. New and legacy
-  // pairings deny power control unless this grant was explicitly persisted.
-  bool set_client_sleep_allowed(std::string_view uuid, bool allowed);
-  // Administrator opt-in for Apollo-style clipboard sync (GET/POST
-  // /actions/clipboard) by this client while it is streaming. Off by default.
-  bool set_client_clipboard_allowed(std::string_view uuid, bool allowed);
-  // Administrator opt-in for app-window streaming: listing the host's
-  // windows, fetching their icons, acting on them (/actions/windows). Off by default.
-  bool set_client_windows_allowed(std::string_view uuid, bool allowed);
-  // Administrator opt-in for the web UI through the paired connection (/admin). Off by default.
-  bool set_client_admin_allowed(std::string_view uuid, bool allowed);
-
-  /**
-   * @brief Get all paired clients.
-   * @return The list of all paired clients.
-   * @examples
-   * nlohmann::json clients = nvhttp::get_all_clients();
-   * @examples_end
-   */
-  nlohmann::json get_all_clients();
 
   nlohmann::json get_remote_display_layout();
   bool set_remote_display_layout(const nlohmann::json &layout, std::string &error);
-
-  /**
-   * @brief Record a client's last seen time (seconds since epoch).
-   */
-  void mark_client_last_seen(const std::string &uuid);
-
-  /**
-   * @brief Update stored settings for a paired client.
-   * @return True if the client was found and updated.
-   */
-  bool update_device_info(
-    const std::string &uuid,
-    const std::string &name,
-    const std::string &display_mode,
-    const std::string &output_name_override,
-    bool always_use_virtual_display,
-    const std::string &virtual_display_mode,
-    const std::string &virtual_display_layout,
-    std::optional<std::unordered_map<std::string, std::string>> config_overrides,
-    bool prefer_10bit_sdr,
-    std::optional<std::string> hdr_profile,
-    std::optional<bool> requested_resolution_only = std::nullopt
-  );
 
   /**
    * @brief Disconnect any active sessions for a paired client.
@@ -160,12 +112,6 @@ namespace nvhttp {
 #endif
 
   /**
-   * @brief Persist a per-client HDR color profile selection (Windows only).
-   * @return True if the client was found and updated.
-   */
-  bool set_client_hdr_profile(const std::string &uuid, const std::string &hdr_profile);
-
-  /**
    * @brief Remove all paired clients.
    * @return True only when the cleared machine pairing state was persisted.
    * @examples
@@ -173,10 +119,4 @@ namespace nvhttp {
    * @examples_end
    */
   bool erase_all_clients();
-
-  /**
-   * @brief Persist current nvhttp-related state (paired clients, update subsystem markers, etc.).
-   * @note Exposed so subsystems (e.g. update) can trigger a save after mutating persisted fields.
-   */
-  bool save_state();
 }  // namespace nvhttp

@@ -684,7 +684,7 @@ namespace rtsp_stream {
       set_vulkan_hdr_layer_streaming_active(vulkan_hdr_layer_active);
 #endif
       if (has_uuid) {
-        nvhttp::mark_client_last_seen(client_uuid);
+        rust_clients_mark_seen(client_uuid.c_str());
       }
       BOOST_LOG(info) << "New streaming session started [active sessions: "sv << _session_state->sessions.size() << ']';
     }
@@ -771,7 +771,7 @@ namespace rtsp_stream {
       for (const auto &pending : removed_pending_sessions) reconcile_abandoned_monitor(pending);
 
       if (!to_cleanup.empty()) {
-        nvhttp::mark_client_last_seen(client_uuid);
+        rust_clients_mark_seen(client_uuid.c_str());
       }
       result.disconnected = removed_pending || !to_cleanup.empty();
       return result;

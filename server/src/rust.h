@@ -82,8 +82,6 @@ extern "C" {
     // Runs run holding the stream lifecycle gate unless streams are active, returning whether it ran.
     // A probe waits for the gate, a power action doesn't.
     bool (*run_idle)(bool probe, void *context, void (*run)(void *context));
-    // Adds a paired client under its display name
-    bool (*add_client)(rust_str_t name, rust_str_t cert);
     void (*require_pin)();  ///< null without a tray
     bool (*has_session)(rust_str_t client);  ///< an RTSP session
     // Returns how many of the client's sessions now stream at the bitrate
@@ -99,6 +97,13 @@ extern "C" {
     void (*get_window_icon)(std::uint64_t handle, void *context, rust_write_bytes_t write);
     bool (*get_launchable_icon)(rust_str_t key, void *context, rust_write_bytes_t write);
     rust_webui_query_t desk;  ///< host windows, desks, the launcher and the keyboard language
+    // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
+    void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
+    // The serverinfo fields of the host's identity, frame limiter and virtual displays
+    void (*get_host_state)(void *context, rust_write_bytes_t write);
+    void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
+    // The outbound physical link to the peer, 0 if unknown, wireless or virtual
+    std::uint64_t (*get_link_bps)(rust_str_t local, rust_str_t remote);
   };
 
   // Before the servers start; cert_pem and key_pem are the server's identity
@@ -108,12 +113,6 @@ extern "C" {
   // tree is a JSON object like {"root": {"<xmlattr>": {...}, ...}}, answered as GameStream XML.
   // A nonzero resume_trace logs the write as that Resume trace.
   void rust_nvhttp_reply(rust_http_request_t *request, const char *tree, std::uint64_t resume_trace);
-  // state: the serverinfo fields that aren't fixed, and identity and encoder capabilities
-  void rust_nvhttp_serverinfo(rust_http_request_t *request, const char *state);
-  // state: {hdr, client}
-  void rust_nvhttp_applist(rust_http_request_t *request, const char *state);
-  // id is util::from_view(id_text)
-  void rust_nvhttp_appasset(rust_http_request_t *request, const char *id_text, std::int32_t id, const char *uuid, std::int32_t running_app_id);
 
   // The launch session Rust built; strings borrow it for the call
   struct rust_launch_session_t {
@@ -267,6 +266,7 @@ extern "C" {
       void (*clear_adapter_hint)(std::uint64_t lease);
       int (*ensure_driver)();  ///< VDISPLAY::DRIVER_STATUS after opening the driver unless it's ready
       void (*get_shared_guid)(void *context, rust_write_bytes_t write);
+      bool (*supports_resolution_catalog)();  ///< VDISPLAY::supportsRequestedResolutionCatalog
       void (*set_shared_guid)(rust_str_t guid);  ///< persisted
       bool (*does_render_adapter_match)(const std::uint8_t *guid, rust_str_t context);
       bool (*should_auto_enable_virtual_display)();
@@ -386,7 +386,7 @@ extern "C" {
     const char *credentials;
   };
 
-  // Callers hold statefile::state_mutex() around rust_state_* calls and rust_clients_load, _save, _add and _set.
+  // Callers hold statefile::state_mutex() around rust_state_* calls and rust_clients_load.
   // Returns statefile::json_load_result_e and passes the JSON, an empty object unless loaded.
   int rust_state_load(const rust_state_paths_t *paths, const char *path, bool for_update, void *context, rust_write_bytes_t write);
   const char *rust_state_write(const rust_state_paths_t *paths, const char *path, const char *json);
@@ -394,17 +394,17 @@ extern "C" {
   void rust_state_migrate_recent_keys(const rust_state_paths_t *paths);
   bool rust_state_check_primary(const char *json);
 
-  // Null paths mean FRESH_STATE: nothing is persisted. Clients are JSON records.
   // 0 if the state is unavailable, 1 if loaded, 2 if a new profile got a new host identity
   int rust_clients_load(const rust_state_paths_t *paths, bool credentials_created, void *unique_id, void *layout, rust_write_bytes_t write);
-  bool rust_clients_save(const rust_state_paths_t *paths);
-  bool rust_clients_add(const rust_state_paths_t *paths, const char *name, const char *cert);
+  // Without the state lock. Saves nothing under FRESH_STATE, as the rest of these.
+  bool rust_clients_save_state();
   // -1 if refused or unknown, else whether it was saved
-  int rust_clients_set(const rust_state_paths_t *paths, const char *uuid, const char *field, bool value, bool *previous);
-  bool rust_clients_update(const char *uuid, const char *patch);
-  bool rust_clients_remove(const rust_state_paths_t *paths, const char *uuid);
+  int rust_clients_set_enabled(const char *uuid, bool enabled, bool *previous);
+  bool rust_clients_remove(const char *uuid);
   // Passes the removed UUIDs
-  bool rust_clients_clear(const rust_state_paths_t *paths, void *context, rust_write_bytes_t write);
+  bool rust_clients_clear(void *context, rust_write_bytes_t write);
+  void rust_clients_mark_seen(const char *uuid);
+  // Passes the clients as the web UI lists them
   void rust_clients_list(void *context, rust_write_bytes_t write);
   void rust_clients_get_layout(void *context, rust_write_bytes_t write);
   void rust_clients_set_layout(const char *layout);
@@ -428,8 +428,6 @@ extern "C" {
     void (*lock_state)(bool lock);  ///< statefile::state_mutex()
     bool (*remote_allowed)(rust_str_t address);
     void (*restart)();
-    // Passes the paired clients as JSON
-    void (*list_clients)(void *context, rust_write_bytes_t write);
     bool (*unpair_client)(rust_str_t uuid);
     bool (*unpair_all_clients)();
     bool (*disconnect_client)(rust_str_t uuid);
@@ -440,9 +438,7 @@ extern "C" {
     // Returns whether they were applied now.
     bool (*apply_config)(bool hot);
     void (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
-    // Sets enabled or an allow_* grant of a paired client, returning whether it was saved
-    bool (*set_client_flag)(rust_str_t uuid, rust_str_t field, bool value);
-    rust_webui_query_t update_client;  ///< {uuid, hdr_profile} or {uuid, device: the update_device_info arguments}
+    bool (*set_client_enabled)(rust_str_t uuid, bool enabled);  ///< whether it was saved
     rust_webui_query_t list_logs;  ///< {export}: {current, directory, recent}, flushed for an export
     rust_webui_query_t get_history;  ///< {path, status}: the database the history reads, empty if none
     int (*delete_history_session)(rust_str_t uuid);  ///< session_history::delete_result_e

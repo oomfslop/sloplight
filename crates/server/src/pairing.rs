@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::http::{HttpRequest, RawRequest};
 use crate::nvhttp::put_status;
-use crate::{config, nvhttp, webui};
+use crate::{clients, config, nvhttp, webui};
 
 type Error = &'static CStr;
 
@@ -285,9 +285,8 @@ fn answer_step(pending: &mut Pending, root: &mut Map<String, Value>, info: &RawR
             false
         }
         Ok((_, paired)) => {
-            let add = nvhttp::platform().add_client;
             if paired.is_some()
-                && !unsafe { add(pending.name.as_str().into(), (&*pending.cert).into()) }
+                && !clients::add(&pending.name, &String::from_utf8_lossy(&pending.cert))
             {
                 return fail(root, "Pairing database cannot accept this client");
             }

@@ -352,40 +352,6 @@ namespace confighttp {
       return output;
     }
 
-    nlohmann::json update_client(const std::string &input) {
-      const auto tree = nlohmann::json::parse(input);
-      const auto uuid = tree.at("uuid").get<std::string>();
-      if (!tree.contains("device")) {
-        return nvhttp::set_client_hdr_profile(uuid, tree.at("hdr_profile").get<std::string>());
-      }
-      const auto &device = tree["device"];
-      std::optional<std::unordered_map<std::string, std::string>> config_overrides;
-      if (device.contains("config_overrides")) {
-        config_overrides = device["config_overrides"].get<std::unordered_map<std::string, std::string>>();
-      }
-      std::optional<std::string> hdr_profile;
-      if (device.contains("hdr_profile")) {
-        hdr_profile = device["hdr_profile"].get<std::string>();
-      }
-      std::optional<bool> requested_resolution_only;
-      if (device.contains("requested_resolution_only")) {
-        requested_resolution_only = device["requested_resolution_only"].get<bool>();
-      }
-      return nvhttp::update_device_info(
-        uuid,
-        device["name"].get<std::string>(),
-        device["display_mode"].get<std::string>(),
-        device["output_name_override"].get<std::string>(),
-        device["always_use_virtual_display"].get<bool>(),
-        device["virtual_display_mode"].get<std::string>(),
-        device["virtual_display_layout"].get<std::string>(),
-        std::move(config_overrides),
-        device["prefer_10bit_sdr"].get<bool>(),
-        hdr_profile,
-        requested_resolution_only
-      );
-    }
-
     nlohmann::json close_app(const std::string &) {
       rust_process_terminate_app(false);
       return {{"status", true}};
@@ -478,8 +444,10 @@ namespace confighttp {
     }
 
     nlohmann::json snapshot_display_layout() {
+      std::string clients;
+      rust_clients_list(&clients, rust_write_string);
       std::vector<nlohmann::json> client_nodes;
-      for (const auto &client : nvhttp::get_all_clients()) client_nodes.push_back(client);
+      for (const auto &client : nlohmann::json::parse(clients)) client_nodes.push_back(client);
       auto output = remote_display_topology::instance().snapshot(client_nodes);
       output["layout"] = nvhttp::get_remote_display_layout();
       return output;
@@ -775,9 +743,6 @@ namespace confighttp {
       .restart = [] {
         platf::restart();
       },
-      .list_clients = [](void *context, rust_write_bytes_t write) {
-        pass_string(context, write, nvhttp::get_all_clients().dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-      },
       .unpair_client = [](rust_str_t uuid) {
         return nvhttp::unpair_client({uuid.data, uuid.length});
       },
@@ -821,16 +786,9 @@ namespace confighttp {
 #else
       .set_vulkan_hdr_layer = nullptr,
 #endif
-      .set_client_flag = [](rust_str_t uuid_text, rust_str_t field_text, bool value) {
-        const std::string uuid {uuid_text.data, uuid_text.length};
-        const std::string_view field {field_text.data, field_text.length};
-        return field == "enabled"         ? nvhttp::set_client_enabled(uuid, value) :
-               field == "allow_sleep"     ? nvhttp::set_client_sleep_allowed(uuid, value) :
-               field == "allow_clipboard" ? nvhttp::set_client_clipboard_allowed(uuid, value) :
-               field == "allow_windows"   ? nvhttp::set_client_windows_allowed(uuid, value) :
-                                            nvhttp::set_client_admin_allowed(uuid, value);
+      .set_client_enabled = [](rust_str_t uuid, bool enabled) {
+        return nvhttp::set_client_enabled({uuid.data, uuid.length}, enabled);
       },
-      .update_client = run<update_client>,
       .list_logs = run<list_logs>,
       .get_history = run<get_history>,
       .delete_history_session = [](rust_str_t uuid) {

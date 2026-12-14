@@ -202,19 +202,36 @@ fn parse_game(game: &Value) -> Game {
     }
 }
 
-/// Answers /serverinfo from the host state the C++ side gathered
-pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
-    let flag = |name: &str| state[name].as_bool().unwrap_or(false);
-    let (https, paired) = (flag("https"), flag("paired"));
+fn get_json(get: unsafe extern "C" fn(*mut c_void, WriteBytes)) -> Value {
+    let mut json = Vec::new();
+    unsafe { get((&raw mut json).cast(), write_bytes) };
+    serde_json::from_slice(&json).unwrap_or_default()
+}
+
+fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
+    log_request(info);
+    let platform = platform();
+    let identity = if https { get_identity(info) } else { None };
+    let paired = identity.is_some();
+    let grant = |get: fn(&Client) -> bool| identity.as_ref().is_some_and(get);
+    let host = get_json(platform.get_host_state);
+    let caps = get_json(platform.get_encoder_caps);
+    let local = info.get_local_address();
+    let port = config::get_setting("sunshine", "port")
+        .as_i64()
+        .unwrap_or(0);
     let mut permissions = 0;
     if paired {
         permissions = permission::INPUT | permission::APPS_AND_STREAMS;
-        for (name, bits) in [
-            ("allow_clipboard", permission::CLIPBOARD),
-            ("allow_windows", permission::APP_WINDOWS),
-            ("allow_admin", permission::ADMIN),
+        for (granted, bits) in [
+            (grant(|c| c.allow_clipboard), permission::CLIPBOARD),
+            (
+                grant(|c| c.allow_windows) && unsafe { (platform.windows_supported)() },
+                permission::APP_WINDOWS,
+            ),
+            (grant(|c| c.allow_admin), permission::ADMIN),
         ] {
-            if flag(name) {
+            if granted {
                 permissions |= bits;
             }
         }
@@ -222,31 +239,34 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     let mut root = Map::new();
     let copy = |root: &mut Map<String, Value>, names: &[&str]| {
         for name in names {
-            root.insert((*name).into(), state[*name].clone());
+            root.insert((*name).into(), host[*name].clone());
         }
     };
     root.insert("<xmlattr>".into(), json!({"status_code": 200}));
-    copy(&mut root, &["hostname"]);
+    root.insert(
+        "hostname".into(),
+        config::get_setting("nvhttp", "sunshine_name"),
+    );
     root.insert("appversion".into(), "7.1.431.-1".into());
     root.insert("GfeVersion".into(), "3.23.0.74".into());
-    copy(
-        &mut root,
-        &[
-            "ServerSoftware",
-            "ServerSoftwareVersion",
-            "SloplightVersion",
-        ],
-    );
+    root.insert("ServerSoftware".into(), "Vibeshine".into());
+    copy(&mut root, &["ServerSoftwareVersion"]);
+    root.insert("SloplightVersion".into(), 1.into());
     root.insert("Permission".into(), permissions.to_string().into());
-    copy(
-        &mut root,
-        &["uniqueid", "HttpsPort", "HardwareMetricsVersion"],
-    );
-    if https && paired {
+    copy(&mut root, &["uniqueid"]);
+    root.insert("HttpsPort".into(), (port - 5).into());
+    let metrics = paired && config::get_setting("sunshine", "hardware_metrics") == true;
+    root.insert("HardwareMetricsVersion".into(), i32::from(metrics).into());
+    if paired {
         root.insert("PowerActionVersion".into(), 1.into());
-        copy(&mut root, &["SleepSupported", "SleepAllowed"]);
+        let sleep = unsafe { (platform.sleep_supported)() };
+        root.insert("SleepSupported".into(), i32::from(sleep).into());
+        root.insert(
+            "SleepAllowed".into(),
+            i32::from(grant(|c| c.allow_sleep)).into(),
+        );
     }
-    copy(&mut root, &["ExternalPort"]);
+    root.insert("ExternalPort".into(), port.into());
     root.insert("KeepAppOnCancel".into(), 1.into());
     copy(
         &mut root,
@@ -260,25 +280,40 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
             "VirtualDisplayHDRCapable",
         ],
     );
-    let mac = if https {
-        get_text(&state["mac"])
-    } else {
-        "00:00:00:00:00:00".into()
+    // Only paired clients over HTTPS get the MAC address, Moonlight ignores this placeholder
+    let mut mac = b"00:00:00:00:00:00".to_vec();
+    if https {
+        mac.clear();
+        unsafe { (platform.get_mac_address)(local.into(), (&raw mut mac).cast(), write_bytes) };
+    }
+    root.insert(
+        "mac".into(),
+        String::from_utf8_lossy(&mac).into_owned().into(),
+    );
+    // Moonlight keeps LAN IPv6 addresses apart from LocalIP, which must stay IPv4: IPv6 requests
+    // get 127.0.0.1, which Moonlight ignores, as from GFE with GS-IPv6-Forwarder
+    let local_ip = match local
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.to_canonical())
+    {
+        Ok(std::net::IpAddr::V6(_)) => "127.0.0.1".to_owned(),
+        Ok(ip) => ip.to_string(),
+        Err(_) => local.to_owned(),
     };
-    root.insert("mac".into(), mac.into());
-    copy(&mut root, &["LocalIP"]);
-    let hevc = state["hevc_mode"].as_i64().unwrap_or(0) > 1;
+    root.insert("LocalIP".into(), local_ip.into());
+    let hevc = caps["hevc_mode"].as_i64().unwrap_or(0) > 1;
     root.insert(
         "MaxLumaPixelsHEVC".into(),
         if hevc { "1869449984" } else { "0" }.into(),
     );
     root.insert(
         "ServerCodecModeSupport".into(),
-        get_codec_modes(state).into(),
+        get_codec_modes(&caps).into(),
     );
-    if paired && state["pyrowave_mode"].as_i64().unwrap_or(0) >= 2 {
-        let link_mbps = state["link_bps"].as_u64().unwrap_or(0) / 1_000_000;
-        root.insert("PyroWaveHostLinkMbps".into(), link_mbps.into());
+    if paired && caps["pyrowave_mode"].as_i64().unwrap_or(0) >= 2 {
+        let remote = info.get_peer_address();
+        let link_bps = unsafe { (platform.get_link_bps)(local.into(), remote.into()) };
+        root.insert("PyroWaveHostLinkMbps".into(), (link_bps / 1_000_000).into());
         root.insert("PyroWaveBandwidthProbeBytes".into(), (32u32 << 20).into());
         for name in [
             "PyroWaveWireBudgetVersion",
@@ -288,11 +323,14 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
         ] {
             root.insert(name.into(), 1.into());
         }
-        copy(&mut root, &["PyroWaveCriticalFecPercentage"]);
+        root.insert(
+            "PyroWaveCriticalFecPercentage".into(),
+            config::get_setting("stream", "pyrowave_critical_fec_percentage"),
+        );
         root.insert("PyroWaveMinParityShards".into(), 2.into());
     }
     root.insert("PairStatus".into(), (paired as i32).into());
-    let client = get_text(&state["client"]);
+    let client = identity.map(|client| client.uuid).unwrap_or_default();
     let running = crate::process::get_running_game();
     let game = parse_game(&running);
     let owner = remote_session::get_owner_role(&client);
@@ -300,7 +338,7 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     if paired {
         if remote_session::has_owners() {
             remote_session::clear(&APP_REPLACEMENTS, &client);
-        } else if flag("confirm_app_replacement") {
+        } else if config::get_setting("video", "remote_monitor_confirm_app_replacement") == true {
             replacement = remote_session::is_replacement_pending(&client, game.generation);
         }
     }
@@ -331,13 +369,17 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     };
     root.insert("state".into(), busy.into());
     let tree = Map::from_iter([("root".to_owned(), Value::Object(root))]);
-    send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
+    send(&mut request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
 }
 
-/// Answers /applist with the catalogue projected for the client from `{hdr, client}`
-pub fn applist(request: &mut HttpRequest, state: &Value) {
-    let hdr = state["hdr"].as_bool().unwrap_or(false) as i32;
-    let client = get_text(&state["client"]);
+/// The catalogue projected for the client
+fn applist(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let caps = get_json(platform().get_encoder_caps);
+    let hdr = i32::from(caps["hevc_mode"] == 3 || caps["av1_mode"] == 3);
+    let client = get_identity(info)
+        .map(|client| client.uuid)
+        .unwrap_or_default();
     let running = crate::process::get_running_game();
     let game = parse_game(&running);
     let published = apps::get_published();
@@ -391,7 +433,7 @@ pub fn applist(request: &mut HttpRequest, state: &Value) {
         root.insert("App".into(), apps.into());
     }
     let tree = Map::from_iter([("root".to_owned(), Value::Object(root))]);
-    send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
+    send(&mut request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
 }
 
 /// By UUID, then by ID, then by an unambiguous retained ID
@@ -417,18 +459,20 @@ pub fn resolve<'a>(apps: &'a [App], id: &str, uuid: &str) -> Option<&'a App> {
     }
 }
 
-/// Answers /appasset; `id` is the numeric reading of `id_text`
-pub fn appasset(
-    request: &mut HttpRequest,
-    id_text: &str,
-    id: i32,
-    uuid: &str,
-    running_app_id: i32,
-) {
+fn appasset(info: &RawRequest, mut request: Box<HttpRequest>) {
+    log_request(info);
+    let query =
+        |name| String::from_utf8_lossy(info.get_query(name).unwrap_or_default()).into_owned();
+    let id_text = info
+        .get_query("appid")
+        .map_or_else(|| "0".to_owned(), |_| query("appid"));
+    let id = read_digits(id_text.as_bytes()) as i32;
+    let uuid = query("appuuid");
+    let running_app_id = crate::process::poll_app();
     let published = apps::get_published();
-    let control = identify_in(id, uuid, running_app_id, &get_configured(&published));
+    let control = identify_in(id, &uuid, running_app_id, &get_configured(&published));
     let image = match control {
-        Control::None => resolve(&published, id_text, uuid)
+        Control::None => resolve(&published, &id_text, &uuid)
             .or_else(|| resolve(&published, &id.to_string(), ""))
             .map(|app| app.image_path.clone()),
         Control::RunningGame => (running_app_id > 0)
@@ -443,7 +487,7 @@ pub fn appasset(
         .and_then(|path| apps::read_image(&path))
         .or_else(|| apps::read_image("box.png"))
         .unwrap_or_default();
-    send(request, 200, &[("Content-Type", "image/png")], &image);
+    send(&mut request, 200, &[("Content-Type", "image/png")], &image);
 }
 
 /// Called on the route threads
@@ -463,8 +507,6 @@ pub struct Platform {
         context: *mut c_void,
         run: unsafe extern "C" fn(context: *mut c_void),
     ) -> bool,
-    /// Adds a paired client under its display name
-    pub add_client: unsafe extern "C" fn(name: RawStr, cert: RawStr) -> bool,
     /// Tells the tray a PIN is awaited, null without one
     pub require_pin: Option<unsafe extern "C" fn()>,
     /// Whether the client has an RTSP session
@@ -484,6 +526,13 @@ pub struct Platform {
         unsafe extern "C" fn(key: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
     /// {call, ...}: host windows, desks, the launcher and the keyboard language
     pub desk: webui::Query,
+    /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
+    get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
+    /// The serverinfo fields of the host's identity, frame limiter and virtual displays
+    get_host_state: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
+    get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
+    /// The outbound physical link to the peer, 0 if unknown, wireless or virtual
+    get_link_bps: unsafe extern "C" fn(local: RawStr, remote: RawStr) -> u64,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -497,6 +546,13 @@ pub fn init(platform: Platform, cert_pem: String, key_pem: String) {
 
 pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_nvhttp_init wasn't called")
+}
+
+/// Whether the client has an RTSP session, none before the servers start
+pub fn has_session(client: &str) -> bool {
+    PLATFORM
+        .get()
+        .is_some_and(|platform| unsafe { (platform.has_session)(client.into()) })
 }
 
 pub fn get_cert_pem() -> &'static str {
@@ -587,7 +643,15 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
     Some(match (method, path) {
         ("GET" | "POST", "/pair" | "/pair/") => (Lane::Inline, pairing::pair),
         ("GET" | "POST", "/unpair" | "/unpair/") => (Lane::Inline, pairing::unpair),
+        ("GET", "/serverinfo") if https => (Lane::Discovery, |info, request| {
+            serverinfo(info, request, true)
+        }),
+        ("GET", "/serverinfo") => (Lane::Discovery, |info, request| {
+            serverinfo(info, request, false)
+        }),
         _ if !https => return None,
+        ("GET", "/applist") => (Lane::Discovery, applist),
+        ("GET", "/appasset") => (Lane::Inline, appasset),
         ("GET", "/bitrate") => (Lane::Mutation("bitrate"), set_bitrate),
         ("GET", "/api/abr/capabilities") => (Lane::Inline, get_abr_capabilities),
         ("GET", "/actions/clipboard") => (Lane::Mutation("clipboard"), get_clipboard),

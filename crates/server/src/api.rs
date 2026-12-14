@@ -10,7 +10,6 @@ use log::warn;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Map, Value, json};
 
-use crate::apps;
 use crate::apps_api::{get_str, write_bytes};
 use crate::config;
 use crate::http::RawRequest;
@@ -19,6 +18,7 @@ use crate::webui::{
     parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json,
     send_json_bytes,
 };
+use crate::{apps, clients};
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -959,7 +959,10 @@ fn require_bool(value: &Value) -> Result<bool, String> {
 }
 
 fn set_client_flag(uuid: &str, field: &str, value: bool) -> bool {
-    unsafe { (platform().set_client_flag)(uuid.into(), field.into(), value) }
+    if field == "enabled" {
+        return unsafe { (platform().set_client_enabled)(uuid.into(), value) };
+    }
+    clients::set(uuid, field, value).is_some_and(|(_, saved)| saved)
 }
 
 pub fn update_client(info: &RawRequest, _: &str) -> Option<Reply> {
@@ -994,11 +997,9 @@ pub fn update_client(info: &RawRequest, _: &str) -> Option<Reply> {
         let has_grant_fields = GRANTS.iter().any(|key| has(key));
         let respond = |output: Map<String, Value>| Ok(reply_json(output.into()));
         if !has_device_fields && !has_grant_fields && !has("enabled") {
-            let input = json!({ "uuid": uuid, "hdr_profile": hdr_profile.unwrap_or_default() });
-            output.insert(
-                "status".into(),
-                call_json(platform().update_client, &input)?,
-            );
+            let updated =
+                clients::update_device(&uuid, None, Some(&hdr_profile.unwrap_or_default()));
+            output.insert("status".into(), updated.into());
             return respond(output);
         }
         if let Some(grant) = GRANTS
@@ -1066,17 +1067,11 @@ pub fn update_client(info: &RawRequest, _: &str) -> Option<Reply> {
             }
             _ => {}
         }
-        if let Some(profile) = hdr_profile {
-            device["hdr_profile"] = profile.into();
-        }
         if let Some(value) = input.get("requested_resolution_only") {
             device["requested_resolution_only"] = require_bool(value)?.into();
         }
-        let input = json!({ "uuid": uuid, "device": device });
-        output.insert(
-            "status".into(),
-            call_json(platform().update_client, &input)?,
-        );
+        let updated = clients::update_device(&uuid, Some(&device), hdr_profile.as_deref());
+        output.insert("status".into(), updated.into());
         respond(output)
     })
 }

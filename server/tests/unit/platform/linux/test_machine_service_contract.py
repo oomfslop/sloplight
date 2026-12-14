@@ -533,15 +533,15 @@ forbid(unpair_body, "load_state()", "paired-client removal durability")
 # Wiring guard only: behavior of layout cleanup is tested in the topology unit.
 for needle in ("display_layout_mutex", "remove_client_from_layout", "rust_clients_set_layout(layout.dump().c_str())", "instance().set_layout(std::move(layout))", "save_state()"):
     require(unpair_body, needle, "paired-client layout cleanup")
-layout_put_body = nvhttp.split("bool set_remote_display_layout", 1)[1].split("void mark_client_last_seen", 1)[0]
+layout_put_body = nvhttp.split("bool set_remote_display_layout", 1)[1].split("void cancel(", 1)[0]
 require(layout_put_body, "display_layout_mutex", "layout PUT serialization")
-erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("bool update_device_info", 1)[0]
+erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("void revoke_paired_client_access", 1)[0]
 require(erase_all_body, "display_layout_mutex", "erase-all layout serialization")
 require(erase_all_body, "instance().set_layout(nlohmann::json {})", "erase-all runtime layout reset")
 
-erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("bool update_device_info", 1)[0]
+erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("void revoke_paired_client_access", 1)[0]
 require(erase_all_body, "acquire_stream_start_lifecycle_lock()", "bulk paired-client admission barrier")
-require(erase_all_body, "return save_state()", "bulk paired-client revocation durability")
+require(erase_all_body, "return rust_clients_save_state()", "bulk paired-client revocation durability")
 
 revoke_body = nvhttp.split("void revoke_paired_client_access", 1)[1].split("bool set_client_enabled", 1)[0]
 barrier_position = revoke_body.index("acquire_stream_start_lifecycle_lock()")

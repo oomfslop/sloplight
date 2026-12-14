@@ -42,8 +42,8 @@ namespace nvhttp {
 std::mutex lifecycle, launch_request_mutex;
 std::mutex &stream_lifecycle_mutex() {return lifecycle;}
 void notify_remote_input_transport_lost(const std::string &,std::uint64_t) { expiry_pause.wait(); if(physical) late_ordinary=true; ++config_applies; }
-void mark_client_last_seen(const std::string &) {}
 }
+extern "C" void rust_clients_mark_seen(const char *) {}
 namespace util {
 long from_view(std::string_view s) { parser_pause.wait(); return std::stol(std::string(s)); }
 template<class F> struct guard {F fn; ~guard(){fn();}};

@@ -159,6 +159,7 @@ struct WindowsPlatform {
     /// Opens the virtual display driver unless it's ready; VDISPLAY::DRIVER_STATUS
     ensure_driver: extern "C" fn() -> i32,
     get_shared_guid: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
+    supports_resolution_catalog: extern "C" fn() -> bool,
     /// Persists the shared virtual display GUID
     set_shared_guid: unsafe extern "C" fn(guid: RawStr),
     /// VDISPLAY::configuredRenderAdapterMatchesVirtualDisplay
@@ -171,6 +172,20 @@ struct WindowsPlatform {
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
+
+#[cfg(windows)]
+pub fn get_shared_guid() -> String {
+    read_string(|context, write| {
+        unsafe { (platform().windows.get_shared_guid)(context, write) };
+        true
+    })
+    .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub fn supports_resolution_catalog() -> bool {
+    (platform().windows.supports_resolution_catalog)()
+}
 
 pub fn init(platform: Platform) {
     let _ = PLATFORM.set(platform);
@@ -291,7 +306,7 @@ pub fn prepare_app(s: &LaunchSession, request: &Value) -> Value {
     .unwrap_or_default()
 }
 
-fn merge_overrides(layers: &[&Map<String, Value>]) -> Map<String, Value> {
+pub fn merge_overrides(layers: &[&Map<String, Value>]) -> Map<String, Value> {
     let layers = serde_json::to_string(layers).unwrap_or_default();
     read_string(|context, write| {
         unsafe { (platform().merge_overrides)(layers.as_str().into(), context, write) };
@@ -969,10 +984,6 @@ fn resolve_known_client_uuid(launch_id: &str) -> String {
     String::new()
 }
 
-fn is_placeholder_client_name(name: &str) -> bool {
-    trim(name).eq_ignore_ascii_case("self")
-}
-
 /// Only a literal virtualDisplay=0 requests the warning: whether removing it would ask for a
 /// virtual display, from the same snapshots the session is built from
 fn is_display_warning_requested(
@@ -1041,18 +1052,19 @@ fn make_launch_session(
         s.device_name = name.into();
     }
     let original_client_name = trim(&s.client_name).to_owned();
-    s.client_name =
-        if !original_client_name.is_empty() && is_placeholder_client_name(&original_client_name) {
-            warn!("Resolved an unsafe paired-client display name to a host-derived label.");
-            [&s.client_name, &s.device_name, &config.sunshine_name]
-                .iter()
-                .map(|name| trim(name))
-                .find(|name| !name.is_empty() && !is_placeholder_client_name(name))
-                .unwrap_or("Sunshine")
-                .into()
-        } else {
-            original_client_name
-        };
+    s.client_name = if !original_client_name.is_empty()
+        && clients::is_placeholder_name(&original_client_name)
+    {
+        warn!("Resolved an unsafe paired-client display name to a host-derived label.");
+        [&s.client_name, &s.device_name, &config.sunshine_name]
+            .iter()
+            .map(|name| trim(name))
+            .find(|name| !name.is_empty() && !clients::is_placeholder_name(name))
+            .unwrap_or("Sunshine")
+            .into()
+    } else {
+        original_client_name
+    };
 
     s.gcm_key = decode_hex(request.get_or("rikey", ""));
     s.host_audio = host_audio;
@@ -3932,11 +3944,7 @@ mod win {
                 || session_requests_virtual,
         ) || client_requests_virtual;
         let shared = s.get_virtual_display_mode(config) == SHARED;
-        let shared_guid = read_string(|context, write| {
-            unsafe { (windows().get_shared_guid)(context, write) };
-            true
-        })
-        .unwrap_or_default();
+        let shared_guid = get_shared_guid();
         let shared_uuid = parse_uuid(&shared_guid)
             .filter(|_| shared)
             .unwrap_or_else(get_persistent_guid);
@@ -4232,11 +4240,7 @@ mod win {
             );
         }
         let session_uuid = if shared {
-            let persisted = read_string(|context, write| {
-                unsafe { (windows().get_shared_guid)(context, write) };
-                true
-            })
-            .unwrap_or_default();
+            let persisted = get_shared_guid();
             let uuid = parse_uuid(&persisted).unwrap_or_else(|| {
                 let generated = get_persistent_guid();
                 let text = format_uuid(generated);
