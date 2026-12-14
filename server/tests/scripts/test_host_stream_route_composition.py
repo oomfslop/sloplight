@@ -41,8 +41,9 @@ rtsp_methods = [method(rtsp, '    template<class Function>\n    void run_startup
 
 nv_parts = [statement(nv, '    auto run_on_blocking_pool ='),
             statement(nv, '    auto run_blocking_nvhttp ='),
-            statement(nv, '    https_server.resource["^/launch$"'),
-            statement(nv, '    https_server.resource["^/resume$"')]
+            statement(nv, '    const auto route_stream_start ='),
+            '    https_server.resource["^/launch$"]["GET"] = route_stream_start(false);',
+            '    https_server.resource["^/resume$"]["GET"] = route_stream_start(true);']
 support = r'''
 #include "src/host_stream_control.h"
 #include "src/nvhttp_dispatch.h"
@@ -66,7 +67,16 @@ struct Response {
     status = static_cast<int>(code); body = value;
   }
 };
-struct Request { bool authenticated = true; };
+struct Address { std::string to_string() const { return "127.0.0.1"; } };
+struct Endpoint { Address address() const { return {}; } };
+struct Request {
+  bool authenticated = true;
+  std::string query_string;
+  std::uint64_t grant = 0;
+  Endpoint local_endpoint() const { return {}; }
+  Endpoint remote_endpoint() const { return {}; }
+  void *get_handle() const { return nullptr; }
+};
 using resp_https_t = std::shared_ptr<Response>;
 using req_https_t = std::shared_ptr<Request>;
 using Handler = std::function<void(resp_https_t, req_https_t)>;
@@ -85,8 +95,17 @@ std::mutex lifecycle;
 std::unique_lock<std::mutex> acquire_stream_start_lifecycle_lock() { return std::unique_lock{lifecycle}; }
 int launches = 0, resumes = 0;
 std::uint64_t last_launch_trace_id = 0, last_resume_trace_id = 0;
-void launch(int &, resp_https_t, req_https_t, int, std::uint64_t trace_id = 0) { ++launches; last_launch_trace_id = trace_id; }
-void resume(int &, resp_https_t, req_https_t, int, bool = true, bool = false, std::uint64_t trace_id = 0) { ++resumes; last_resume_trace_id = trace_id; }
+struct rust_str_t { const char *data; std::size_t length; };
+struct rust_stream_request_t { rust_str_t query; std::uint64_t grant; rust_str_t local_address; rust_str_t remote_address; };
+void rust_launch_start_stream(void *, const rust_stream_request_t *, bool resume, int, std::uint64_t trace_id) {
+  if (resume) {
+    ++resumes;
+    last_resume_trace_id = trace_id;
+  } else {
+    ++launches;
+    last_launch_trace_id = trace_id;
+  }
+}
 bool authenticate(resp_https_t response, req_https_t request) {
   if (!request->authenticated) response->status = 401;
   return request->authenticated;
@@ -106,7 +125,6 @@ void nv_routes() {
   namespace dispatch = nvhttp::dispatch;
   thread_pool_util::ThreadPool blocking_route_pool;
   Server https_server;
-  int host_audio = 0;
   auto mutation_admission = std::make_shared<single_flight::admission_t>();
 '''
 nv_checks = r'''
@@ -128,15 +146,12 @@ nv_checks = r'''
   fresh(std::make_shared<Response>(), std::make_shared<Request>());
   blocking_route_pool.run();
   check(launches == before_fresh + 1, "real NVHTTP route accepts fresh post-terminal request");
-  check(last_launch_trace_id != 0 && !dispatch::include_request_identity_log_fields(last_launch_trace_id),
-        "real launch route supplies a redacted request-detail logging context");
+  check(last_launch_trace_id != 0, "real launch route supplies a trace");
   const int before_fresh_resume = resumes;
   auto &fresh_resume = https_server.resource["^/resume$"]["GET"];
   fresh_resume(std::make_shared<Response>(), std::make_shared<Request>());
   blocking_route_pool.run();
-  check(resumes == before_fresh_resume + 1 && last_resume_trace_id != 0 &&
-        !dispatch::include_request_identity_log_fields(last_resume_trace_id),
-        "real resume route supplies a redacted request-detail logging context");
+  check(resumes == before_fresh_resume + 1 && last_resume_trace_id != 0, "real resume route supplies a trace");
 }
 '''
 rtsp_support = r'''

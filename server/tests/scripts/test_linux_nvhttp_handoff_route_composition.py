@@ -23,8 +23,9 @@ def statement(start):
 parts = [statement('    auto run_on_blocking_pool ='),
          statement('    auto run_blocking_nvhttp ='),
          statement('    auto run_linux_start_nvhttp ='),
-         statement('    https_server.resource["^/launch$"'),
-         statement('    https_server.resource["^/resume$"'),
+         statement('    const auto route_stream_start ='),
+         '    https_server.resource["^/launch$"]["GET"] = route_stream_start(false);',
+         '    https_server.resource["^/resume$"]["GET"] = route_stream_start(true);',
          statement('    https_server.resource["^/cancel$"')]
 
 support = r'''
@@ -45,11 +46,20 @@ struct Peer: pending_peer_t {
  void stop() override {}
 };
 struct Response {bool close_connection_after_response=false;std::string body;void write(const std::string &s){body=s;}};
-struct Request {std::shared_ptr<Peer> peer=std::make_shared<Peer>();};
+struct Address {std::string to_string() const {return "127.0.0.1";}};
+struct Endpoint {Address address() const {return {};}};
+struct Request {
+ std::shared_ptr<Peer> peer=std::make_shared<Peer>();
+ std::string query_string;
+ std::uint64_t grant=0;
+ Endpoint local_endpoint() const {return {};}
+ Endpoint remote_endpoint() const {return {};}
+ void *get_handle() const {return nullptr;}
+};
 using resp_https_t=std::shared_ptr<Response>;
 using req_https_t=std::shared_ptr<Request>;
 using Handler=std::function<void(resp_https_t,req_https_t)>;
-struct Identities {pending_peer_factory_t pending_peer(req_https_t r){return [r]{return r->peer;};}} tls_client_identities;
+pending_peer_factory_t pending_peer(const req_https_t &r){return [r]{return r->peer;};}
 namespace thread_pool_util {
  struct ThreadPool {
   std::vector<std::function<void()>> tasks;
@@ -62,8 +72,9 @@ namespace proc {struct Process {void running(){} int current_app_id(){return 0;}
 std::mutex lifecycle,launch_request_mutex;
 std::unique_lock<std::mutex> acquire_stream_start_lifecycle_lock(){return std::unique_lock{lifecycle};}
 int launches=0,resumes=0,cancels=0;
-void launch(int&,resp_https_t,req_https_t,int,std::uint64_t){++launches;}
-void resume(int&,resp_https_t,req_https_t,int,bool,bool,std::uint64_t){++resumes;}
+struct rust_str_t {const char *data;std::size_t length;};
+struct rust_stream_request_t {rust_str_t query;std::uint64_t grant;rust_str_t local_address;rust_str_t remote_address;};
+void rust_launch_start_stream(void *,const rust_stream_request_t *,bool resume,int,std::uint64_t){++(resume?resumes:launches);}
 void cancel(resp_https_t,req_https_t){++cancels;}
 #define BOOST_LOG(level) std::cerr
 int failures=0;
@@ -71,7 +82,6 @@ void check(bool value,const char *label){std::cout<<(value?"PASS ":"FAIL ")<<lab
 int main(){
  thread_pool_util::ThreadPool blocking_route_pool;
  Server https_server;
- int host_audio=0;
  auto mutation_admission=std::make_shared<single_flight::admission_t>();
  auto linux_handoff=std::make_shared<handoff::admission_t>();
 '''

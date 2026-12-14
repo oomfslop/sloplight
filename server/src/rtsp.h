@@ -34,6 +34,7 @@ namespace stream {
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;
 
+  // A copy of the launch session Rust built, plus the pending launch's own state
   struct launch_session_t {
     // Pending Linux launches must keep the display awake before capture and
     // until the active capture has acquired its own reference. Deliberately
@@ -56,8 +57,6 @@ namespace rtsp_stream {
     bool monitor_stream_published = false;
     // Bound to this pending launch and then to the admitted stream generation.
     std::string monitor_profile_uuid;
-    std::optional<display_target::descriptor_t> exact_monitor_target;
-    std::shared_ptr<void> exact_target_hold;
     // The exact topology-owned capture target for Remote Monitor. Empty means
     // no target was verified and must never fall back to a physical display.
     std::optional<std::string> remote_capture_output;
@@ -75,7 +74,6 @@ namespace rtsp_stream {
     std::string client_name;
     std::string audio_codec_offered;  ///< Dolby codec offered during DESCRIBE, or empty when using Opus.
     std::string device_name;
-    std::optional<std::string> hdr_profile;
     int width;
     int height;
     int fps;
@@ -83,15 +81,6 @@ namespace rtsp_stream {
     bool gcpersist = false;
     input::guide_button_config_t guide_button;
     int playstation_gamepad_mask {};
-    int appid;
-
-    struct app_metadata_t {
-      std::string id;
-      std::string name;
-      bool virtual_screen;
-    };
-
-    std::optional<app_metadata_t> app_metadata;
     int surround_info;
     std::string surround_params;
     bool continuous_audio;
@@ -109,28 +98,18 @@ namespace rtsp_stream {
     // Moonlight's VRR request passed its launch-time VSync, display-refresh,
     // and adaptive-headroom checks. The renderer may still fall back later.
     bool client_vrr_requested = false;
-    bool requested_resolution_only = false;
     bool hide_cursor = false;  ///< client draws its own cursor: leave the host cursor out of the capture
     bool efficient_encoding = false;  ///< a quality ceiling: fewer bits for the same picture (the client's Efficient setting)
-    int display_scale_percent = 0;  ///< Windows scaling for this client's virtual display (a phone wants more than a monitor); 0: the host's setting
     bool quiet_idle = false;  ///< nothing repeated faster than about a frame a second while the picture stands still
     std::string desk_display;  ///< desk session: capture this display (the client's desk) instead of a window
     bool desk_audio = false;  ///< desk session with the host's audio (phones: one app at a time, its sound with it)
-    std::string virtual_display_catalog_error;
     bool client_display_mode_override;
     // Exact refresh requested by a per-client display-mode override, expressed
     // in millihertz. fps remains the existing whole-number compatibility value.
     std::uint32_t client_display_refresh_millihz = 0;
-    std::uint32_t exact_requested_refresh_millihz = 0;
-    bool client_requests_virtual_display;
     // A transport joining another client's running game cannot change host-wide stream settings.
     bool secondary_game_client = false;
-    // Present only when the client explicitly selected a virtual or physical display.
-    std::optional<bool> client_virtual_display_override;
-    bool client_display_warning_requested = false;  ///< Ephemeral intent captured from request-time display snapshots.
     bool virtual_display;
-    bool normal_vdd_capacity_rejected = false;
-    bool normal_vdd_identity_newly_reserved = false;
     std::uint64_t normal_vdd_identity_token = 0;
     // Linux resumes retain the running app's display owner across TLS clients.
     // client_uuid remains the authenticated transport identity.
@@ -138,28 +117,11 @@ namespace rtsp_stream {
     // Host/display resolution derived from a launch-time client override. The RTSP
     // negotiated viewport remains in width/height.
     std::optional<resolution_override_t> resolution_override;
-    bool virtual_display_failed;
-    bool virtual_display_detach_with_app;
-    std::optional<config::video_t::virtual_display_mode_e> virtual_display_mode_override;
-    std::optional<config::video_t::virtual_display_layout_e> virtual_display_layout_override;
-    std::optional<config::video_t::dd_t::config_option_e> dd_config_option_override;
-    bool virtual_display_preparation_override = false;  ///< Lift inherited VerifyOnly for a virtual target only.
-    std::optional<std::string> output_name_override;
     bool display_config_preapplied = false;
     // Preserve startup-owned displays and deferred setup across app replacement,
     // even when the lock screen prevented APPLY from completing.
     bool display_config_preapply_attempted = false;
     std::array<std::uint8_t, 16> virtual_display_guid_bytes {};
-    std::string virtual_display_device_id;
-    std::optional<std::chrono::steady_clock::time_point> virtual_display_ready_since;
-    std::optional<bool> virtual_display_hdr_enabled;
-    bool virtual_display_recreated_on_demand = false;
-    bool virtual_display_needs_resume_apply = false;
-    std::optional<std::vector<std::vector<std::string>>> virtual_display_topology_snapshot;
-
-    /// @brief Pre-virtual-display device refresh rates captured before VD creation.
-    /// Maps device_id to {numerator, denominator} of the original refresh rate.
-    std::optional<std::map<std::string, std::pair<unsigned int, unsigned int>>> pre_virtual_display_refresh_rates;
     bool gen1_framegen_fix;
     bool gen2_framegen_fix;
     bool frame_generation_enabled = false;
@@ -174,8 +136,6 @@ namespace rtsp_stream {
     std::optional<int> lossless_scaling_rtss_limit;
 
     bool rtsp_encrypted = false;
-    std::string rtsp_url_scheme;
-    std::string client_cert;
   };
 
   struct client_disconnect_result_t {

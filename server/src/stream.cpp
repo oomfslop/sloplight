@@ -407,8 +407,6 @@ namespace stream {
     std::shared_ptr<void> display_power_guard;
     std::shared_ptr<void> audio_context_guard;
     std::shared_ptr<void> normal_display_capture;
-    std::optional<display_target::descriptor_t> exact_monitor_target;
-    std::shared_ptr<void> exact_target_hold;
     config_t config;
     int stream_fps = 0;
     std::uint32_t client_display_refresh_millihz = 0;
@@ -1844,7 +1842,6 @@ namespace stream {
       // this capture has joined and released every encoder/conversion import.
       session.normal_display_capture.reset();
       session.config.monitor.capture_target_valid = {};
-      session.exact_target_hold.reset();
       remote_display_topology::instance().release_drained_normal_game_identities();
       nvhttp::reconcile_remote_monitor_owners();
 
@@ -1864,7 +1861,7 @@ namespace stream {
           remote_session::notify_monitor_transport_lost(session.device_uuid, session.remote_role_generation);
         }
       } else if (session.remote_role == remote_session::role_e::input && !session.device_uuid.empty()) {
-        nvhttp::notify_remote_input_transport_lost(session.device_uuid, session.remote_role_generation);
+        rust_launch_notify_input_lost(session.device_uuid.c_str(), session.remote_role_generation);
       }
 
       auto lifecycle_teardown_reservation = util::fail_guard([&]() {
@@ -2222,13 +2219,6 @@ namespace stream {
       if (session->hide_cursor) video::add_cursor_hide_request(1);
       session->remote_role_generation = launch_session.role_generation;
       session->monitor_profile_uuid = launch_session.monitor_profile_uuid;
-      session->exact_monitor_target = launch_session.exact_monitor_target;
-      session->exact_target_hold = launch_session.exact_target_hold;
-      if (session->exact_target_hold) {
-        if (!remote_session::exact_target_still_valid(session->exact_target_hold)) throw std::runtime_error("The retained exact target is missing or its mode changed");
-        session->config.monitor.capture_target_valid = [hold = session->exact_target_hold] { return remote_session::exact_target_still_valid(hold); };
-      }
-      if (session->exact_monitor_target && !session->exact_target_hold) return nullptr;
 #if defined(_WIN32) || defined(__linux__)
       if (launch_session.role == remote_session::role_e::game) {
         const auto app = proc::proc.active_session_guard();

@@ -1,6 +1,6 @@
 /**
  * @file src/platform/linux/display.cpp
- * @brief Launch session marshaling and host callbacks for the Linux session displays in Rust.
+ * @brief Host callbacks for the Linux session displays in Rust.
  */
 #include "display.h"
 #include "display_restore_capture.h"
@@ -116,100 +116,11 @@ namespace platf::linux_display {
       return true;
     }();
 
-    struct session_t {
-      rtsp_stream::launch_session_t &session;
-      std::string requested_output;
-      rust_linux_display_session_t raw {};
-
-      explicit session_t(rtsp_stream::launch_session_t &session):
-          session(session),
-          requested_output(session.output_name_override.value_or(config::video.output_name)) {
-        const auto c_str = [](const std::string &value) {
-          return value.c_str();
-        };
-        raw = {
-          .id = session.id,
-          .client_name = c_str(session.client_name),
-          .client_uuid = c_str(session.client_uuid),
-          .owner_uuid = c_str(session.normal_vdd_owner_uuid),
-          .unique_id = c_str(session.unique_id),
-          .mode = static_cast<std::uint8_t>(session.virtual_display_mode_override.value_or(config::video.virtual_display_mode)),
-          .layout = static_cast<std::uint8_t>(session.virtual_display_layout_override.value_or(config::video.virtual_display_layout)),
-          .client_virtual_override = static_cast<std::int8_t>(session.client_virtual_display_override ? *session.client_virtual_display_override : -1),
-          .client_requests_virtual = session.client_requests_virtual_display,
-          .output_name_override = session.output_name_override ? session.output_name_override->c_str() : nullptr,
-          .requested_output = requested_output.c_str(),
-          .hdr_requested = rtsp_stream::effective_hdr_requested(session),
-          .hdr_capture_required = rtsp_stream::hdr_capture_required(session, config::video),
-          .width = session.width,
-          .height = session.height,
-          .fps = session.fps,
-          .override_width = session.resolution_override ? session.resolution_override->width : 0,
-          .override_height = session.resolution_override ? session.resolution_override->height : 0,
-          .client_display_mode_override = session.client_display_mode_override,
-          .client_display_refresh_millihz = session.client_display_refresh_millihz,
-          .framegen_refresh_rate = session.framegen_refresh_rate.value_or(0),
-          .framegen_refresh_millihz = session.framegen_refresh_millihz.value_or(0),
-          .preparation = static_cast<std::uint8_t>(proc::display_policy::effective_preparation(config::video.dd.configuration_option, session)),
-          .rtx_hdr = rtsp_stream::rtx_hdr_enabled(config::video),
-          .virtual_display = session.virtual_display,
-          .virtual_display_failed = session.virtual_display_failed,
-          .recreated_on_demand = session.virtual_display_recreated_on_demand,
-          .needs_resume_apply = session.virtual_display_needs_resume_apply,
-          .force_sdr = session.force_sdr,
-          .device_id = c_str(session.virtual_display_device_id),
-          .hdr_enabled = static_cast<std::int8_t>(session.virtual_display_hdr_enabled ? *session.virtual_display_hdr_enabled : -1),
-          .has_power_guard = session.display_power_guard != nullptr,
-        };
-      }
-
-      void publish(const std::string &output_name = {}) {
-        session.virtual_display = raw.virtual_display;
-        session.virtual_display_failed = raw.virtual_display_failed;
-        session.virtual_display_recreated_on_demand = raw.recreated_on_demand;
-        session.virtual_display_needs_resume_apply = raw.needs_resume_apply;
-        session.force_sdr = raw.force_sdr;
-        if (!raw.device_id) session.virtual_display_device_id = raw.virtual_display ? output_name : std::string {};
-        if (raw.hdr_enabled < 0) {
-          session.virtual_display_hdr_enabled.reset();
-        } else {
-          session.virtual_display_hdr_enabled = raw.hdr_enabled != 0;
-        }
-        if (raw.ready_since == 1) session.virtual_display_ready_since.reset();
-        if (raw.ready_since == 2) session.virtual_display_ready_since = std::chrono::steady_clock::now();
-        if (raw.power_guard) session.display_power_guard = std::shared_ptr<void>(raw.power_guard, rust_display_power_release);
-        if (raw.disable_mode_override) session.virtual_display_mode_override = config::video_t::virtual_display_mode_e::disabled;
-        if (raw.set_output_override) session.output_name_override = output_name;
-      }
-    };
-
     std::optional<std::string> read_string(const std::function<bool(void *, rust_write_bytes_t)> &read) {
       std::string result;
       return read(&result, rust_write_string) ? std::make_optional(std::move(result)) : std::nullopt;
     }
   }  // namespace
-
-  prepared_display_t prepare_session(rtsp_stream::launch_session_t &session, bool no_active_sessions, bool allow_display_changes) {
-    session_t marshaled {session};
-    prepared_display_t result;
-    rust_linux_display_prepare(&marshaled.raw, no_active_sessions, allow_display_changes, &result.output_name, &result.error, rust_write_string);
-    marshaled.publish(result.output_name);
-    return result;
-  }
-
-  bool apply_session(rtsp_stream::launch_session_t &session) {
-    session_t marshaled {session};
-    const bool applied = rust_linux_display_apply(&marshaled.raw);
-    marshaled.publish();
-    return applied;
-  }
-
-  bool publish_current_session_state(rtsp_stream::launch_session_t &session) {
-    session_t marshaled {session};
-    const bool published = rust_linux_display_publish(&marshaled.raw);
-    marshaled.publish();
-    return published;
-  }
 
   std::optional<display_device::EnumeratedDeviceList> enumerate_devices(display_device::DeviceEnumerationDetail detail) {
     const auto devices = read_string([&](void *context, rust_write_bytes_t write) {
@@ -234,11 +145,6 @@ namespace platf::linux_display {
     return read_string([&](void *context, rust_write_bytes_t write) {
       return rust_linux_display_get_client_output(client_uuid.c_str(), context, write);
     });
-  }
-
-  std::shared_ptr<void> acquire_display_power() {
-    auto *hold = rust_display_power_acquire();
-    return hold ? std::shared_ptr<void>(hold, rust_display_power_release) : nullptr;
   }
 
   void remote_resolve_mode(const std::string &client_uuid, remote_display_topology::mode_t &mode) {

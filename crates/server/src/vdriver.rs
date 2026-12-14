@@ -99,16 +99,6 @@ impl Cancel {
         self.cancelled
             .is_some_and(|cancelled| unsafe { cancelled(self.context) })
     }
-
-    pub fn of(stop: &Stop) -> Self {
-        unsafe extern "C" fn cancelled(context: *const c_void) -> bool {
-            unsafe { &*context.cast::<Stop>() }.is_stopped()
-        }
-        Self {
-            context: ptr::from_ref(stop).cast(),
-            cancelled: stop.is_possible().then_some(cancelled as _),
-        }
-    }
 }
 
 pub fn wait_unless(duration: Duration, stopped: impl Fn() -> bool) -> bool {

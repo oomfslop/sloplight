@@ -65,8 +65,8 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
 use crate::vdbackend::{
-    self, Callback, Created, Driver, RawRecovery, RecoveryCallbacks, Registry, find_monitor_path,
-    format_guid, matches_name, retry_as_user,
+    self, Callback, Created, Driver, RecoveryCallbacks, Registry, find_monitor_path, format_guid,
+    matches_name, retry_as_user,
 };
 use crate::vdcontrol::{
     self, CreateOwnedRequest, CreateRequest, FrameTransportTarget, FrameTransportTargetRequest,
@@ -4604,7 +4604,7 @@ struct Monitor {
     callbacks: RecoveryCallbacks,
 }
 
-// The C++ side builds callbacks that may run on any thread; the observation is a shared_ptr
+// The observation is a shared_ptr
 unsafe impl Send for Monitor {}
 
 impl Monitor {
@@ -5181,37 +5181,25 @@ impl Monitor {
 }
 
 /// Recreates the display when it disappears and reactivates it when it stays inactive
-pub fn schedule_recovery_monitor(raw: &RawRecovery) {
-    let to_option = vdbackend::to_option;
+pub fn schedule_recovery_monitor(request: Request, display: Created, callbacks: RecoveryCallbacks) {
     let monitor = Monitor {
         request: Request {
-            client_uid: Some(to_option(raw.client_uid).unwrap_or_default()),
-            client_name: Some(to_option(raw.client_name).unwrap_or_default()),
-            hdr_profile: to_option(raw.hdr_profile),
-            width: raw.width,
-            height: raw.height,
-            fps: raw.fps,
-            refresh_millihz: raw.refresh_millihz,
-            descriptor_millihz: raw.descriptor_millihz,
-            guid: unsafe { *raw.guid },
-            hdr_requested: (raw.hdr_requested >= 0).then_some(raw.hdr_requested == 1),
+            client_uid: Some(request.client_uid.unwrap_or_default()),
+            client_name: Some(request.client_name.unwrap_or_default()),
             replace_existing: true,
             preserve_peers: false,
-            requested_resolution_only: raw.requested_resolution_only,
+            ..request
         },
-        max_attempts: raw.max_attempts,
-        confirmed_active: raw.confirmed_active,
+        max_attempts: 3,
+        confirmed_active: display.confirmed_active,
         target: RecoveryTarget {
-            display_name: to_option(raw.display_name),
-            device_id: to_option(raw.device_id),
-            monitor_path: to_option(raw.monitor_path),
+            display_name: display.display_name,
+            device_id: display.device_id,
+            monitor_path: display.monitor_path,
         },
         watched: None,
-        callbacks: raw.take_callbacks(),
+        callbacks,
     };
-    if monitor.max_attempts == 0 {
-        return;
-    }
     if RECOVERY_MONITORS.is_shutdown() {
         debug!("Virtual display recovery monitor skipped during process shutdown.");
         return;

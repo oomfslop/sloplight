@@ -124,78 +124,6 @@ namespace {
     return rust_sudovda_start_watchdog(to_rust_callback(std::move(failed), "SudoVDA watchdog"));
   }
 
-  void schedule_recovery_monitor(const VDISPLAY::VirtualDisplayRecoveryParams &params, bool sunshine) {
-    struct context_t {
-      std::function<bool()> should_abort;
-      decltype(params.on_recovery_success) on_recovery_success;
-      bool sunshine;
-    };
-    const auto display_name = params.display_name ? std::optional {platf::to_utf8(*params.display_name)} : std::nullopt;
-    const auto monitor_path = params.monitor_device_path ? std::optional {platf::to_utf8(*params.monitor_device_path)} : std::nullopt;
-    const auto c_str = [](const auto &value) {
-      return value ? value->c_str() : nullptr;
-    };
-    const auto refresh = get_creation_refresh(params.fps, params.base_fps_millihz, params.framegen_refresh_active, params.framegen_refresh_multiplier, params.height);
-    const rust_vdisplay_recovery_t recovery {
-      .guid = &params.guid,
-      .width = params.width,
-      .height = params.height,
-      .fps = params.fps,
-      .refresh_millihz = refresh.requested_millihz,
-      .descriptor_millihz = refresh.descriptor_millihz,
-      .hdr_requested = to_rust_hdr(params.hdr_requested),
-      .requested_resolution_only = params.requested_resolution_only,
-      .confirmed_active = params.confirmed_active_at_schedule,
-      .client_uid = params.client_uid.c_str(),
-      .client_name = params.client_name.c_str(),
-      .hdr_profile = c_str(params.hdr_profile),
-      .display_name = c_str(display_name),
-      .device_id = c_str(params.device_id),
-      .monitor_device_path = c_str(monitor_path),
-      .max_attempts = params.max_attempts,
-      .context = new context_t {params.should_abort, params.on_recovery_success, sunshine},
-      .should_abort = [](void *context) {
-        const auto &should_abort = static_cast<context_t *>(context)->should_abort;
-        return should_abort && should_abort();
-      },
-      .on_success = [](void *context, const rust_vdisplay_display_t *display, rust_cancel_t cancel, const char *target, void **rollback) {
-        *rollback = nullptr;
-        const auto &[should_abort, on_success, sunshine] = *static_cast<context_t *>(context);
-        if (!on_success) return true;
-        try {
-          if (auto publication = on_success(to_creation_result(*display, sunshine), [cancel] { return cancel.cancelled && cancel.cancelled(cancel.context); })) {
-            *rollback = new std::function<void()>(std::move(publication));
-          }
-          return true;
-        } catch (const std::exception &e) {
-          BOOST_LOG(error) << "Virtual display recovery callback failed for " << target << ": " << e.what();
-        } catch (...) {
-          BOOST_LOG(error) << "Virtual display recovery callback failed for " << target << '.';
-        }
-        return false;
-      },
-      .finish_rollback = [](void *rollback, bool run, const char *target) {
-        const std::unique_ptr<std::function<void()>> publication(static_cast<std::function<void()> *>(rollback));
-        if (!publication || !run) return;
-        try {
-          (*publication)();
-        } catch (const std::exception &e) {
-          BOOST_LOG(error) << "Virtual display recovery publication rollback failed for " << target << ": " << e.what();
-        } catch (...) {
-          BOOST_LOG(error) << "Virtual display recovery publication rollback failed for " << target << '.';
-        }
-      },
-      .release = [](void *context) {
-        delete static_cast<context_t *>(context);
-      },
-    };
-    if (sunshine) {
-      rust_sunshine_schedule_recovery(&recovery);
-    } else {
-      rust_sudovda_schedule_recovery(&recovery);
-    }
-  }
-
   std::vector<std::string> get_physical_names(bool sunshine) {
     std::vector<std::string> names;
     rust_vdisplay_get_physical_names(sunshine, &names, [](void *context, const std::uint8_t *data, std::size_t length) {
@@ -367,32 +295,13 @@ namespace VDISPLAY {
     return result;
   }
 
-  bool hasOwnedSunshineVirtualDisplays() {
-    return rust_sunshine_has_owned_displays();
-  }
 
-  bool allowsSharedCatalogCapture() {
-    // The current create-backend choice does not identify an existing capture.
-    // Keep inspecting Sunshine until its last owned lease has been released.
-    return (!use_sunshine_driver() && !hasOwnedSunshineVirtualDisplays()) ||
-           rust_sunshine_allows_shared_capture();
-  }
 
   bool supportsRequestedResolutionCatalog() {
     return use_sunshine_driver() && rust_sunshine_supports_catalog();
   }
 
-  std::optional<bool> virtualDisplayCatalogMatches(const GUID &guid, uint32_t width, uint32_t height, bool requested_only) {
-    if (!use_sunshine_driver() && !hasOwnedSunshineVirtualDisplays()) return requested_only ? std::optional<bool> {} : std::optional<bool> {true};
-    const auto matches = rust_sunshine_catalog_matches(&guid, width, height, requested_only);
-    return matches < 0 ? std::nullopt : std::optional<bool> {matches == 1};
-  }
 
-  void applyHdrProfileToOutput(const char *s_client_name, const char *s_hdr_profile, const char *s_device_id) {
-    auto borrowed_output_mutation = rust_enter_display_mutation();
-    if (!borrowed_output_mutation) return ;
-    rust_vdisplay_apply_hdr_profile(use_sunshine_driver(), s_client_name, s_hdr_profile, s_device_id);
-  }
 
   void restorePhysicalHdrProfiles() {
     auto borrowed_output_mutation = rust_enter_display_mutation();
@@ -456,9 +365,6 @@ namespace VDISPLAY {
     return use_sunshine_driver() ? rust_sunshine_remove_all() : rust_sudovda_remove_all();
   }
 
-  void schedule_virtual_display_recovery_monitor(const VirtualDisplayRecoveryParams &params) {
-    schedule_recovery_monitor(params, use_sunshine_driver());
-  }
 
   void cancel_virtual_display_recovery_monitor(const GUID &guid) {
     // The display may have been created by either backend before a
@@ -485,9 +391,6 @@ namespace VDISPLAY {
     rust_sudovda_join_recovery();
   }
 
-  bool is_virtual_display_guid_tracked(const GUID &guid) {
-    return use_sunshine_driver() ? rust_sunshine_is_tracked(&guid) : rust_sudovda_is_tracked(&guid);
-  }
 
   std::optional<std::string> resolveVirtualDisplayDeviceId(const std::wstring &display_name) {
     return read_rust_string([&](void *context, rust_write_bytes_t write) {
@@ -695,12 +598,6 @@ namespace VDISPLAY {
     return result;
   }
 
-  bool tracked_display_cleanup_target_matches(const TrackedDisplayCleanupTarget &target) {
-    if (target.backend == ensure_display_backend_e::none) return false;
-    GUID guid {};
-    std::memcpy(&guid, target.guid_bytes.data(), sizeof(guid));
-    return rust_vdisplay_cleanup_target_matches(target.backend == ensure_display_backend_e::sunshine, &guid, target.device_id.c_str());
-  }
 
   bool remove_tracked_display_cleanup_target(const TrackedDisplayCleanupTarget &target) {
     if (target.backend == ensure_display_backend_e::none) return false;

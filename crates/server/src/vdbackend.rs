@@ -2,7 +2,7 @@
 //! recovery callbacks and lookups of their displays
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -25,7 +25,7 @@ use crate::vdisplay::{
     self, Device, get_source_name, get_target_name, is_active, normalize_display_name, query_paths,
     to_utf8,
 };
-use crate::vdriver::{Cancel, Stop};
+use crate::vdriver::Stop;
 use crate::win::{get_user_token, impersonate};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,10 +141,6 @@ pub struct Created {
 
 pub fn to_c_string(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
-}
-
-pub fn to_option(s: *const c_char) -> Option<String> {
-    (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
 }
 
 impl Created {
@@ -357,84 +353,20 @@ impl Registry {
     }
 }
 
-/// A recovery monitor's parameters; the callbacks are C++'s
-#[repr(C)]
-pub struct RawRecovery {
-    pub guid: *const GUID,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub refresh_millihz: u32,
-    /// Our driver's mode descriptor rate
-    pub descriptor_millihz: u32,
-    /// -1 leaves HDR alone
-    pub hdr_requested: i8,
-    pub requested_resolution_only: bool,
-    pub confirmed_active: bool,
-    pub client_uid: *const c_char,
-    pub client_name: *const c_char,
-    pub hdr_profile: *const c_char,
-    pub display_name: *const c_char,
-    pub device_id: *const c_char,
-    pub monitor_path: *const c_char,
-    pub max_attempts: u32,
-    context: *mut c_void,
-    should_abort: unsafe extern "C" fn(context: *mut c_void) -> bool,
-    /// Publishes the recreation; false if it threw. The rollback undoes the publication
-    on_success: unsafe extern "C" fn(
-        context: *mut c_void,
-        display: *const RawDisplay,
-        cancel: Cancel,
-        target: *const c_char,
-        rollback: *mut *mut c_void,
-    ) -> bool,
-    /// Runs the rollback if asked, then releases it
-    finish_rollback: unsafe extern "C" fn(rollback: *mut c_void, run: bool, target: *const c_char),
-    release: unsafe extern "C" fn(context: *mut c_void),
-}
-
+/// What a recovery monitor asks its session
 pub struct RecoveryCallbacks {
-    context: *mut c_void,
-    should_abort: unsafe extern "C" fn(context: *mut c_void) -> bool,
-    on_success: unsafe extern "C" fn(
-        *mut c_void,
-        *const RawDisplay,
-        Cancel,
-        *const c_char,
-        *mut *mut c_void,
-    ) -> bool,
-    finish_rollback: unsafe extern "C" fn(*mut c_void, bool, *const c_char),
-    release: unsafe extern "C" fn(*mut c_void),
-}
-
-// The C++ side builds callbacks that may run on any thread
-unsafe impl Send for RecoveryCallbacks {}
-
-impl Drop for RecoveryCallbacks {
-    fn drop(&mut self) {
-        unsafe { (self.release)(self.context) };
-    }
-}
-
-impl RawRecovery {
-    pub fn take_callbacks(&self) -> RecoveryCallbacks {
-        RecoveryCallbacks {
-            context: self.context,
-            should_abort: self.should_abort,
-            on_success: self.on_success,
-            finish_rollback: self.finish_rollback,
-            release: self.release,
-        }
-    }
+    pub should_abort: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Publishes the recreation; the returned rollback undoes the publication
+    pub on_success:
+        Box<dyn Fn(&Created, &dyn Fn() -> bool) -> Option<Box<dyn FnOnce() + Send>> + Send + Sync>,
 }
 
 impl RecoveryCallbacks {
     pub fn should_abort(&self) -> bool {
-        unsafe { (self.should_abort)(self.context) }
+        (self.should_abort)()
     }
 
     /// Publishes the recreation and rolls it back when aborted() says so; false if aborted
-    /// or the publication threw
     pub fn publish(
         &self,
         created: &Created,
@@ -442,26 +374,15 @@ impl RecoveryCallbacks {
         target: &str,
         aborted: impl FnOnce() -> bool,
     ) -> bool {
-        let target_c = to_c_string(target);
-        let mut rollback = ptr::null_mut();
-        let published = created.with_raw(|raw| unsafe {
-            (self.on_success)(
-                self.context,
-                raw,
-                Cancel::of(stop),
-                target_c.as_ptr(),
-                &mut rollback,
-            )
-        });
-        if !published {
-            return false;
+        let rollback = (self.on_success)(created, &|| stop.is_stopped());
+        if !aborted() {
+            return true;
         }
-        let aborted = aborted();
-        if aborted {
-            debug!("Virtual display recovery aborted after callback for {target}");
+        debug!("Virtual display recovery aborted after callback for {target}");
+        if let Some(rollback) = rollback {
+            rollback();
         }
-        unsafe { (self.finish_rollback)(rollback, aborted, target_c.as_ptr()) };
-        !aborted
+        false
     }
 }
 

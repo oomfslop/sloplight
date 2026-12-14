@@ -80,20 +80,6 @@ TEST(SunshineVirtualDisplay, EnsureDisplayReservedIdentityNeverCollidesWithClien
   EXPECT_NE(reserved, VDISPLAY::virtualDisplayUuidFromStableId("2430544F-24C6-860F-B981-B84D70E57BFF"));
 }
 
-TEST(SunshineVirtualDisplay, EncoderProbeEnsureDisplaySkippedForPerClientVirtualDisplay) {
-  EXPECT_TRUE(VDISPLAY::policy::should_ensure_probe_display(false));
-  EXPECT_FALSE(VDISPLAY::policy::should_ensure_probe_display(true));
-}
-
-TEST(SunshineVirtualDisplay, ResumeRequiresExactVirtualDisplayMatch) {
-  EXPECT_FALSE(VDISPLAY::policy::allow_generic_resume_fallback());
-}
-
-TEST(SunshineVirtualDisplay, ActiveRtspJoinSkipsVirtualDisplayPreparation) {
-  EXPECT_FALSE(VDISPLAY::policy::should_prepare_display_for_new_session(false));
-  EXPECT_TRUE(VDISPLAY::policy::should_prepare_display_for_new_session(true));
-}
-
 TEST(SunshineVirtualDisplay, AcceptsVirtualDisplaySentinel) {
   EXPECT_TRUE(VDISPLAY::policy::is_virtual_display_selection("sunshine:virtual_display", false));
   EXPECT_TRUE(VDISPLAY::policy::is_virtual_display_selection("SUNSHINE:VIRTUAL_DISPLAY", false));

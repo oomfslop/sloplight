@@ -556,7 +556,7 @@ pub fn log_request(info: &RawRequest) {
 }
 
 /// `util::from_view`: digits by position, whatever the characters are
-fn read_digits(text: &[u8]) -> i64 {
+pub fn read_digits(text: &[u8]) -> i64 {
     let Some((first, rest)) = text.split_first() else {
         return 0;
     };

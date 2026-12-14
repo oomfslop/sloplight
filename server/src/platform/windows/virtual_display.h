@@ -97,10 +97,6 @@ namespace VDISPLAY {
   bool configuredRenderAdapterMatchesVirtualDisplay(const GUID &guid, std::string_view context);
   void ensureVirtualDisplayRegistryDefaults();
   bool supportsRequestedResolutionCatalog();
-  bool hasOwnedSunshineVirtualDisplays();
-  bool allowsSharedCatalogCapture();
-  // nullopt is an unverified state; false requires a session-boundary create.
-  std::optional<bool> virtualDisplayCatalogMatches(const GUID &guid, uint32_t width, uint32_t height, bool requested_only);
 
   struct VirtualDisplayCreationResult {
     std::optional<std::wstring> display_name;
@@ -117,34 +113,6 @@ namespace VDISPLAY {
     // an activation hint and skip their own activation wait, so publishing it for
     // a merely-enumerated target lets them skip a wait that was never satisfied.
     std::optional<std::chrono::steady_clock::time_point> ready_since;
-  };
-
-  struct VirtualDisplayRecoveryParams {
-    GUID guid;
-    uint32_t width;
-    uint32_t height;
-    uint32_t fps;
-    uint32_t base_fps_millihz = 0;
-    bool requested_resolution_only = false;
-    bool framegen_refresh_active = false;
-    int framegen_refresh_multiplier = 1;
-    // Unset preserves Windows' HDR setting, including during recovery.
-    // Explicit true/false requests HDR/SDR respectively.
-    std::optional<bool> hdr_requested = std::nullopt;
-    std::string client_uid;
-    std::string client_name;
-    std::optional<std::string> hdr_profile;
-    std::optional<std::wstring> display_name;
-    std::optional<std::string> device_id;
-    std::optional<std::wstring> monitor_device_path;
-    bool confirmed_active_at_schedule = false;
-    unsigned int max_attempts = 3;
-    // A successful callback may publish state (such as a runtime output
-    // override) before the monitor makes its final cancellation decision.
-    // Return rollback work for the monitor to invoke if that final decision
-    // rejects the recreation; discard it on a committed recovery.
-    std::function<std::function<void()>(const VirtualDisplayCreationResult &, const std::function<bool()> &cancelled)> on_recovery_success;
-    std::function<bool()> should_abort;
   };
 
   // hdr_requested: nullopt leaves HDR unchanged; true enables it; false disables it.
@@ -165,14 +133,6 @@ namespace VDISPLAY {
     bool requested_resolution_only = false
   );
 
-  // Apply an HDR color profile to a physical output (best-effort).
-  // If s_hdr_profile is null/empty, we fall back to matching by client name.
-  void applyHdrProfileToOutput(
-    const char *s_client_name,
-    const char *s_hdr_profile,
-    const char *s_device_id
-  );
-
   // Restore any physical display color profiles that Sunshine overrode for streaming.
   // Virtual display associations are not restored.
   void restorePhysicalHdrProfiles();
@@ -191,7 +151,6 @@ namespace VDISPLAY {
   void set_virtual_display_protected(const GUID &guid, const std::wstring &device_name, bool protect);
   bool is_virtual_display_protected(const GUID &guid);
   bool is_virtual_display_protected(const std::wstring &device_name);
-  void schedule_virtual_display_recovery_monitor(const VirtualDisplayRecoveryParams &params);
   // Stop recovery for one ended display without removing or untracking it.
   void cancel_virtual_display_recovery_monitor(const GUID &guid);
   // Stop session recovery workers without removing or untracking their displays.
@@ -199,7 +158,6 @@ namespace VDISPLAY {
   void cancel_all_virtual_display_recovery_monitors();
   void request_virtual_display_recovery_shutdown();
   void join_virtual_display_recovery_monitors();
-  bool is_virtual_display_guid_tracked(const GUID &guid);
 
   std::optional<std::string> resolveVirtualDisplayDeviceId(const std::wstring &display_name);
   std::optional<std::string> resolveVirtualDisplayDeviceIdForClient(const std::string &client_name);
@@ -249,7 +207,6 @@ namespace VDISPLAY {
   // Snapshot exact in-process managed identities with their resolved driver
   // lease device IDs. Targets without a resolved identity are omitted.
   std::vector<TrackedDisplayCleanupTarget> tracked_display_cleanup_targets();
-  bool tracked_display_cleanup_target_matches(const TrackedDisplayCleanupTarget &target);
   bool remove_tracked_display_cleanup_target(const TrackedDisplayCleanupTarget &target);
 
   bool isVirtualDisplayDriverInstalled();

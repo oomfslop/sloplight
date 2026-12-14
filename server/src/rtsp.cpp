@@ -150,7 +150,6 @@ namespace rtsp_stream {
     snapshot->role = source.role;
     snapshot->role_generation = source.role_generation;
     snapshot->monitor_profile_uuid = source.monitor_profile_uuid;
-    snapshot->exact_monitor_target = source.exact_monitor_target;
     snapshot->remote_capture_output = source.remote_capture_output;
     snapshot->desk_display = source.desk_display;
     snapshot->desk_audio = source.desk_audio;
@@ -295,12 +294,11 @@ namespace rtsp_stream {
     // Retire its resources explicitly, without destroying them under the map
     // mutex. Copying into an admitted startup uses the same mutex.
     void release_pending_runtime_holds(const std::shared_ptr<launch_session_t> &pending) {
-      std::shared_ptr<void> audio_hold, power_hold, target_hold;
+      std::shared_ptr<void> audio_hold, power_hold;
       {
         std::lock_guard lock {pending_launches_mutex};
         audio_hold = std::move(pending->audio_context_guard);
         power_hold = std::move(pending->display_power_guard);
-        target_hold = std::move(pending->exact_target_hold);
       }
     }
 
@@ -310,7 +308,6 @@ namespace rtsp_stream {
       if (it == pending_launches.end() || it->second.session->unique_id != snapshot->unique_id) return false;
       snapshot->audio_context_guard = it->second.session->audio_context_guard;
       snapshot->display_power_guard = it->second.session->display_power_guard;
-      snapshot->exact_target_hold = it->second.session->exact_target_hold;
       return true;
     }
 
@@ -418,7 +415,7 @@ namespace rtsp_stream {
           reconcile_abandoned_monitor_locked(launch_session);
         }
         if (launch_session->role == remote_session::role_e::input) {
-          nvhttp::notify_remote_input_transport_lost(launch_session->client_uuid, launch_session->role_generation);
+          rust_launch_notify_input_lost(launch_session->client_uuid.c_str(), launch_session->role_generation);
         }
         abandoned_startup_virtual_display_guid_bytes = launch_session->virtual_display_guid_bytes;
         const stream::session::shared_runtime_finalize_context_t finalize_context {
@@ -512,7 +509,7 @@ namespace rtsp_stream {
         owners.push_back({.role = launch_session->role, .client_uuid = launch_session->client_uuid, .generation = launch_session->role_generation});
       }
       for (const auto &owner : pending_policy::expired_remote_input_owners(owners)) {
-        nvhttp::notify_remote_input_transport_lost(owner.client_uuid, owner.generation);
+        rust_launch_notify_input_lost(owner.client_uuid.c_str(), owner.generation);
       }
       if (!expired.empty()) set_pending_vulkan_hdr_layer_stream(pending_hdr_active());
     }
@@ -1282,7 +1279,6 @@ namespace rtsp_stream {
         auto release_startup_holds = util::fail_guard([&] {
           launch_session->audio_context_guard.reset();
           launch_session->display_power_guard.reset();
-          launch_session->exact_target_hold.reset();
         });
         config::maybe_apply_deferred();
         auto _hot_apply_gate = config::acquire_apply_read_gate();

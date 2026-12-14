@@ -549,17 +549,6 @@ disconnect_position = revoke_body.index("disconnect_client_sessions")
 if barrier_position >= disconnect_position:
     raise AssertionError("paired-client revocation must cross admission before disconnecting sessions")
 
-launch_admission_rechecks = re.findall(
-    r"paired_client_uuid_enabled\(launch_session->client_uuid\).*?launch_session_raise\(launch_session\)",
-    nvhttp,
-    re.DOTALL,
-)
-if len(launch_admission_rechecks) != 3:
-    raise AssertionError("every launch/resume admission path must revalidate live pairing authorization")
-launch_body = nvhttp.split("void launch(", 1)[1].split("void resume(", 1)[0]
-forbid(launch_body, "proc::proc.terminate();", "lifecycle-owned launch termination")
-if len(re.findall(r"proc::proc\.terminate\(false,\s*true(?:,\s*true)?\)", launch_body)) < 3:
-    raise AssertionError("every lifecycle-owned launch termination must transfer the held gate")
 require(host, "configure) [[ $# == 2 ]]", "desktop-user-only machine policy")
 require(host, "capability_clean_exec /usr/bin/env -i", "private host capability-clean exec")
 require(host, "/usr/bin/setpriv --inh-caps=-all --ambient-caps=-all", "private host capability-clean exec")

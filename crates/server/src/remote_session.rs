@@ -369,11 +369,11 @@ pub fn project(client: &str, game: &Game, owner: Role, configured: &[Tile]) -> V
 #[repr(C)]
 #[derive(Default)]
 pub struct Dispatch {
-    allowed: bool,
-    resume: bool,
-    terminate: bool,
-    already_complete: bool,
-    resume_role: Role,
+    pub allowed: bool,
+    pub resume: bool,
+    pub terminate: bool,
+    pub already_complete: bool,
+    pub resume_role: Role,
 }
 
 /// A paired caller's request for a control

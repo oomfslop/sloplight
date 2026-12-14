@@ -20,30 +20,30 @@ pub struct Client {
     pub name: String,
     cert: String,
     pub uuid: String,
-    enabled: bool,
+    pub enabled: bool,
     pub allow_sleep: bool,
     pub allow_clipboard: bool,
     pub allow_windows: bool,
     pub allow_admin: bool,
-    requested_resolution_only: bool,
+    pub requested_resolution_only: bool,
     #[serde(skip_serializing_if = "String::is_empty")]
-    hdr_profile: String,
+    pub hdr_profile: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    display_mode: String,
+    pub display_mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    output_name_override: String,
+    pub output_name_override: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    virtual_display_mode: String,
+    pub virtual_display_mode: String,
     #[serde(skip_serializing_if = "String::is_empty")]
-    virtual_display_layout: String,
+    pub virtual_display_layout: String,
     #[serde(skip_serializing_if = "is_false")]
-    always_use_virtual_display: bool,
+    pub always_use_virtual_display: bool,
     #[serde(skip_serializing_if = "is_false")]
-    prefer_10bit_sdr: bool,
+    pub prefer_10bit_sdr: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_seen: Option<i64>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    config_overrides: BTreeMap<String, String>,
+    pub config_overrides: BTreeMap<String, String>,
     #[serde(skip)]
     der: Vec<u8>,
     /// Identifies the authorization a TLS connection was admitted under, disabling replaces it

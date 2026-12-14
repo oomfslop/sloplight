@@ -273,12 +273,6 @@ namespace {
     EXPECT_FALSE(stale_bitrate);
   }
 
-  TEST_F(NvhttpDispatch, RequestIdentityLogFieldsAreLimitedToUntracedCalls) {
-    EXPECT_TRUE(nvhttp::dispatch::include_request_identity_log_fields(0));
-    EXPECT_FALSE(nvhttp::dispatch::include_request_identity_log_fields(1));
-    EXPECT_FALSE(nvhttp::dispatch::include_request_identity_log_fields(0x443));
-  }
-
   TEST_F(NvhttpDispatch, ResumeTraceDistinguishesBusyRejectionFromHandlerEntry) {
     using stage_e = nvhttp::dispatch::trace_stage_e;
     auto launch_response = std::make_shared<response_t>();

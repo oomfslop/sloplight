@@ -38,6 +38,7 @@ mod displays;
 mod history;
 mod http;
 mod input;
+mod launch;
 #[cfg(target_os = "linux")]
 mod linux_display;
 mod logs;
@@ -372,6 +373,39 @@ unsafe extern "C" fn rust_nvhttp_reply(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rust_launch_init(platform: *const launch::Platform) {
+    launch::init(unsafe { ptr::read(platform) });
+}
+
+/// /launch or /resume, with the stream lifecycle gate held
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_launch_start_stream(
+    request: *mut http::HttpRequest,
+    raw: *const launch::RawStreamRequest,
+    resume: bool,
+    current_appid: i32,
+    trace_id: u64,
+) {
+    launch::start_stream(
+        unsafe { &mut *request },
+        unsafe { &*raw },
+        resume,
+        current_appid,
+        trace_id,
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_launch_hold_free(hold: *mut launch::Hold) {
+    drop(unsafe { Box::from_raw(hold) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_launch_notify_input_lost(client: *const c_char, generation: u64) {
+    launch::notify_input_lost(&to_str(client), generation);
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_nvhttp_serverinfo(request: *mut http::HttpRequest, state: *const c_char) {
     nvhttp::serverinfo(unsafe { &mut *request }, &parse_json_object(state).into());
 }
@@ -398,72 +432,6 @@ unsafe extern "C" fn rust_nvhttp_appasset(
     );
 }
 
-fn write_str(context: *mut c_void, write: WriteBytes, text: &str) {
-    unsafe { write(context, text.as_ptr(), text.len()) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_identify(id: i32, uuid: *const c_char, running_app_id: i32) -> u8 {
-    let configured = remote_session::get_configured(&apps::get_published());
-    remote_session::identify_in(id, &to_str(uuid), running_app_id, &configured) as u8
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_resolve_cached_game(
-    client: *const c_char,
-    id: i32,
-    uuid: *const c_char,
-    app_id: *mut i32,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> u8 {
-    let configured = remote_session::get_configured(&apps::get_published());
-    match remote_session::resolve_tile(&to_str(client), id, &to_str(uuid), &configured) {
-        remote_session::CachedGame::Unknown => 0,
-        remote_session::CachedGame::Resolved(app) => {
-            unsafe { *app_id = app.id };
-            write_str(context, write, &app.uuid);
-            1
-        }
-        remote_session::CachedGame::Unavailable => 2,
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_remote_is_removed(control: u8) -> bool {
-    remote_session::is_removed(control.into())
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_dispatch(
-    client: *const c_char,
-    control: u8,
-    game_running: bool,
-) -> remote_session::Dispatch {
-    let owner = remote_session::get_owner_role(&to_str(client));
-    remote_session::dispatch(control.into(), owner, game_running)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_remote_get_completion(control: u8) -> *const c_char {
-    remote_session::get_completion(control.into()).map_or(ptr::null(), CStr::as_ptr)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_confirm(
-    replacement: bool,
-    client: *const c_char,
-    generation: u64,
-    app_id: i32,
-) -> bool {
-    let confirmations = if replacement {
-        &remote_session::APP_REPLACEMENTS
-    } else {
-        &remote_session::TERMINATIONS
-    };
-    remote_session::confirm(confirmations, &to_str(client), generation, app_id)
-}
-
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_remote_clear_confirmation(replacement: bool, client: *const c_char) {
     let confirmations = if replacement {
@@ -472,11 +440,6 @@ unsafe extern "C" fn rust_remote_clear_confirmation(replacement: bool, client: *
         &remote_session::TERMINATIONS
     };
     remote_session::clear(confirmations, &to_str(client));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_get_owner_role(client: *const c_char) -> u8 {
-    remote_session::get_owner_role(&to_str(client)) as u8
 }
 
 #[unsafe(no_mangle)]
@@ -493,17 +456,6 @@ unsafe extern "C" fn rust_remote_get_owner_generation(
     remote_session::get_owner_generation(&to_str(client), role.into())
         .map(|value| unsafe { *generation = value })
         .is_some()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_remember_owner(
-    client: *const c_char,
-    role: u8,
-    generation: u64,
-    monitor_profile: *const c_char,
-) {
-    let profile = (!monitor_profile.is_null()).then(|| parse_json_object(monitor_profile).into());
-    remote_session::remember_owner(&to_str(client), role.into(), generation, profile);
 }
 
 #[unsafe(no_mangle)]
@@ -529,20 +481,6 @@ unsafe extern "C" fn rust_remote_reconcile_monitor_owners(
             remote_session::forget_owner(&client, remote_session::Role::Monitor, generation);
         }
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_select_profile(
-    client: *const c_char,
-    selected: *const c_char,
-    resume: bool,
-    monitor: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    remote_session::select_profile(&to_str(client), &to_str(selected), resume, monitor)
-        .map(|profile| write_str(context, write, &profile.to_string()))
-        .is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -1140,37 +1078,6 @@ extern "C" fn rust_linux_display_init(host: linux_display::Host) {
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_prepare(
-    session: *mut linux_display::Session,
-    no_active_sessions: bool,
-    allow_display_changes: bool,
-    output: *mut c_void,
-    error: *mut c_void,
-    write: WriteBytes,
-) {
-    let prepared = linux_display::prepare_session(
-        unsafe { &mut *session },
-        no_active_sessions,
-        allow_display_changes,
-    );
-    write_text(output, write, &prepared.output);
-    write_text(error, write, &prepared.error);
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_apply(session: *mut linux_display::Session) -> bool {
-    linux_display::apply_session(unsafe { &mut *session })
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_publish(session: *mut linux_display::Session) -> bool {
-    linux_display::publish_session_state(unsafe { &mut *session })
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_initialize() -> bool {
     linux_display::initialize()
 }
@@ -1376,12 +1283,6 @@ extern "C" fn rust_linux_display_is_preserving_for_shutdown() -> bool {
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_display_power_acquire() -> *mut c_void {
-    display_power::acquire().map_or(ptr::null_mut(), |hold| Box::into_raw(Box::new(hold)).cast())
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_display_power_release(hold: *mut c_void) {
     drop(unsafe { Box::from_raw(hold.cast::<display_power::Hold>()) });
 }
@@ -1475,25 +1376,11 @@ unsafe extern "C" fn rust_vdisplay_is_monitor_path(path: *const u16) -> bool {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_vdisplay_get_primary_scale() -> u32 {
-    vdisplay::get_primary_scale_percent().unwrap_or(0)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_vdisplay_set_scale(
     path: *const u16,
     percent: u32,
 ) -> vdisplay::ScaleResult {
     vdisplay::set_scale_percent(to_wide(path), percent)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_hdr_profile_peak_nits(selection: *const c_char, nits: *mut u32) -> bool {
-    vdisplay::get_hdr_profile_peak_nits(&to_str(selection))
-        .map(|peak| unsafe { *nits = peak })
-        .is_some()
 }
 
 #[cfg(windows)]
@@ -1675,30 +1562,8 @@ extern "C" fn rust_sudovda_remove_all() -> bool {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_vdisplay_apply_hdr_profile(
-    sunshine: bool,
-    client_name: *const c_char,
-    hdr_profile: *const c_char,
-    device_id: *const c_char,
-) {
-    sudovda::apply_physical_hdr_profile(
-        vdbackend::Driver::of(sunshine),
-        to_option(client_name).as_deref(),
-        to_option(hdr_profile).as_deref(),
-        to_option(device_id).as_deref(),
-    );
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 extern "C" fn rust_vdisplay_restore_hdr_profiles() {
     sudovda::restore_physical_hdr_profiles();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_schedule_recovery(recovery: *const vdbackend::RawRecovery) {
-    sudovda::schedule_recovery_monitor(unsafe { &*recovery });
 }
 
 #[cfg(windows)]
@@ -1723,12 +1588,6 @@ extern "C" fn rust_sudovda_shutdown_recovery() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_sudovda_join_recovery() {
     sudovda::join_recovery_monitors();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sudovda_is_tracked(guid: *const windows::core::GUID) -> bool {
-    sudovda::is_tracked(to_guid(guid))
 }
 
 #[cfg(windows)]
@@ -1875,21 +1734,6 @@ unsafe extern "C" fn rust_vdisplay_get_cleanup_targets(
     };
     for (guid, device_id) in targets {
         unsafe { write(context, &guid, device_id.as_ptr(), device_id.len()) };
-    }
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_vdisplay_cleanup_target_matches(
-    sunshine: bool,
-    guid: *const windows::core::GUID,
-    device_id: *const c_char,
-) -> bool {
-    let (guid, device_id) = (to_guid(guid), to_str(device_id));
-    if sunshine {
-        sunshine_vd::does_cleanup_target_match(guid, &device_id)
-    } else {
-        sudovda::does_cleanup_target_match(guid, &device_id)
     }
 }
 
@@ -2050,12 +1894,6 @@ extern "C" fn rust_sunshine_remove_all() -> bool {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sunshine_schedule_recovery(recovery: *const vdbackend::RawRecovery) {
-    sunshine_vd::schedule_recovery_monitor(unsafe { &*recovery });
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_sunshine_cancel_recovery(guid: *const windows::core::GUID) {
     sunshine_vd::cancel_recovery_monitor(to_guid(guid));
 }
@@ -2080,39 +1918,8 @@ extern "C" fn rust_sunshine_join_recovery() {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sunshine_is_tracked(guid: *const windows::core::GUID) -> bool {
-    sunshine_vd::is_tracked(to_guid(guid))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_sunshine_has_owned_displays() -> bool {
-    sunshine_vd::has_owned_displays()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_sunshine_allows_shared_capture() -> bool {
-    sunshine_vd::allows_shared_capture()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 extern "C" fn rust_sunshine_supports_catalog() -> bool {
     sunshine_vd::supports_catalog()
-}
-
-/// -1 while unverified
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sunshine_catalog_matches(
-    guid: *const windows::core::GUID,
-    width: u32,
-    height: u32,
-    requested_only: bool,
-) -> i32 {
-    sunshine_vd::does_catalog_match(to_guid(guid), width, height, requested_only)
-        .map_or(-1, i32::from)
 }
 
 #[cfg(windows)]
@@ -2299,14 +2106,6 @@ unsafe extern "C" fn rust_webui_get_relay_token(
         .is_some()
 }
 
-/// Remaining nanoseconds, negative for none
-#[cfg(windows)]
-fn to_deadline(remaining_ns: i64) -> dhclient::Deadline {
-    u64::try_from(remaining_ns)
-        .ok()
-        .map(|ns| std::time::Instant::now() + Duration::from_nanos(ns))
-}
-
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_helper_init(shutdown_requested: extern "C" fn() -> bool) {
@@ -2333,78 +2132,6 @@ extern "C" fn rust_display_host_init(host: dhhost::Host) {
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_request_init(host: display_request::Host) {
     display_request::init(host);
-}
-
-#[cfg(windows)]
-fn to_display_session(session: *const c_char) -> Option<display_request::Session> {
-    serde_json::from_str(&to_str(session))
-        .inspect_err(|e| error!("Invalid display request session: {e}"))
-        .ok()
-}
-
-/// -1 when the session asks for no display change, else whether the APPLY succeeded
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_apply_session(
-    session: *const c_char,
-    cancel: vdriver::Cancel,
-    stream_start: bool,
-    deadline_ns: i64,
-    shutdown_class: bool,
-) -> c_int {
-    let Some(request) =
-        to_display_session(session).and_then(|session| display_request::build_request(&session))
-    else {
-        return -1;
-    };
-    with_cancel(cancel, |cancel| {
-        dhhost::apply(
-            &request,
-            cancel,
-            stream_start,
-            to_deadline(deadline_ns),
-            shutdown_class,
-        )
-    })
-    .into()
-}
-
-/// The mode a new virtual display starts at: 0 for an unset size, -1 for an unset HDR state
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_get_initial_mode(
-    session: *const c_char,
-    width: *mut u32,
-    height: *mut u32,
-    hdr: *mut c_int,
-) -> bool {
-    let Some(config) =
-        to_display_session(session).and_then(|session| session.get_initial_configuration())
-    else {
-        return false;
-    };
-    let (w, h) = config.resolution.unwrap_or_default();
-    unsafe {
-        *width = w;
-        *height = h;
-        *hdr = config.hdr.map_or(-1, c_int::from);
-    }
-    true
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_get_virtual_display_refresh(
-    session: *const c_char,
-    millihz: *mut u32,
-) -> bool {
-    let Some(refresh) =
-        to_display_session(session).and_then(|session| session.get_virtual_display_refresh())
-    else {
-        return false;
-    };
-    unsafe { *millihz = refresh };
-    true
 }
 
 #[cfg(windows)]
@@ -2459,37 +2186,6 @@ extern "C" fn rust_display_start_restore_observer() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_stop_restore_observer() {
     dhhost::stop_observer();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_disarm(
-    cancel: vdriver::Cancel,
-    deadline_ns: i64,
-    reconnect_for_stream_start: bool,
-) -> bool {
-    with_cancel(cancel, |cancel| {
-        dhhost::disarm(cancel, to_deadline(deadline_ns), reconnect_for_stream_start)
-    })
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_is_restore_in_progress(
-    cancel: vdriver::Cancel,
-    deadline_ns: i64,
-) -> bool {
-    with_cancel(cancel, |cancel| {
-        dhhost::is_restore_in_progress(cancel, to_deadline(deadline_ns))
-    })
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_snapshot(cancel: vdriver::Cancel, deadline_ns: i64) -> bool {
-    with_cancel(cancel, |cancel| {
-        dhhost::snapshot(cancel, to_deadline(deadline_ns))
-    })
 }
 
 #[cfg(windows)]

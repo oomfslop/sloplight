@@ -708,35 +708,8 @@ namespace proc {
 #endif
     _active_client_uuid = launch_session ? launch_session->client_uuid : std::string();
     _active_client_vdd_identity_token = launch_session ? launch_session->normal_vdd_identity_token : 0;
-    launch_session->gen1_framegen_fix = _app.gen1_framegen_fix;
-    launch_session->gen2_framegen_fix = _app.gen2_framegen_fix;
-    launch_session->frame_generation_enabled = _app.frame_generation_enabled;
-    launch_session->lossless_scaling_framegen = _app.lossless_scaling_framegen;
-    launch_session->lossless_scaling_target_fps = _app.lossless_scaling_target_fps;
-    launch_session->lossless_scaling_rtss_limit = _app.lossless_scaling_rtss_limit;
-    launch_session->frame_generation_provider = _app.frame_generation_provider;
-    std::optional<int> effective_lossless_target = launch_session->lossless_scaling_target_fps;
-    if (
-      (!effective_lossless_target || *effective_lossless_target <= 0) &&
-      launch_session->fps > 0
-    ) {
-      effective_lossless_target = launch_session->fps;
-    }
-    launch_session->lossless_scaling_target_fps = effective_lossless_target;
-
-    std::optional<int> effective_lossless_rtss = launch_session->lossless_scaling_rtss_limit;
-    if (
-      (!effective_lossless_rtss || *effective_lossless_rtss <= 0) &&
-      effective_lossless_target && *effective_lossless_target > 0
-    ) {
-      int computed_limit = (int) std::lround(*effective_lossless_target * 0.5);
-      if (computed_limit > 0) {
-        effective_lossless_rtss = computed_limit;
-      } else {
-        effective_lossless_rtss.reset();
-      }
-    }
-    launch_session->lossless_scaling_rtss_limit = effective_lossless_rtss;
+    const auto effective_lossless_target = launch_session->lossless_scaling_target_fps;
+    const auto effective_lossless_rtss = launch_session->lossless_scaling_rtss_limit;
 
     // Add Stream-specific environment variables
     const auto render_width = launch_session->resolution_override ? launch_session->resolution_override->width : launch_session->width;

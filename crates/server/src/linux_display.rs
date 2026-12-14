@@ -2094,54 +2094,54 @@ fn initialize_desktop() -> bool {
 /// A launch session's display fields, as glue copies them in and back out
 #[repr(C)]
 pub struct Session {
-    id: u32,
-    client_name: *const c_char,
-    client_uuid: *const c_char,
-    owner_uuid: *const c_char,
-    unique_id: *const c_char,
+    pub id: u32,
+    pub client_name: *const c_char,
+    pub client_uuid: *const c_char,
+    pub owner_uuid: *const c_char,
+    pub unique_id: *const c_char,
     /// config::video_t::virtual_display_mode_e and virtual_display_layout_e, session overrides applied
-    mode: u8,
-    layout: u8,
+    pub mode: u8,
+    pub layout: u8,
     /// -1 none
-    client_virtual_override: i8,
-    client_requests_virtual: bool,
+    pub client_virtual_override: i8,
+    pub client_requests_virtual: bool,
     /// null without an override
-    output_name_override: *const c_char,
+    pub output_name_override: *const c_char,
     /// the override, else output_name
-    requested_output: *const c_char,
-    hdr_requested: bool,
-    hdr_capture_required: bool,
-    width: i32,
-    height: i32,
-    fps: i32,
+    pub requested_output: *const c_char,
+    pub hdr_requested: bool,
+    pub hdr_capture_required: bool,
+    pub width: i32,
+    pub height: i32,
+    pub fps: i32,
     /// 0 without a resolution override
-    override_width: i32,
-    override_height: i32,
-    client_display_mode_override: bool,
-    client_display_refresh_millihz: u32,
+    pub override_width: i32,
+    pub override_height: i32,
+    pub client_display_mode_override: bool,
+    pub client_display_refresh_millihz: u32,
     /// 0 none
-    framegen_refresh_rate: i32,
-    framegen_refresh_millihz: u32,
+    pub framegen_refresh_rate: i32,
+    pub framegen_refresh_millihz: u32,
     /// proc::display_policy::effective_preparation
-    preparation: u8,
-    rtx_hdr: bool,
-    virtual_display: bool,
-    virtual_display_failed: bool,
-    recreated_on_demand: bool,
-    needs_resume_apply: bool,
-    force_sdr: bool,
-    device_id: *const c_char,
+    pub preparation: u8,
+    pub rtx_hdr: bool,
+    pub virtual_display: bool,
+    pub virtual_display_failed: bool,
+    pub recreated_on_demand: bool,
+    pub needs_resume_apply: bool,
+    pub force_sdr: bool,
+    pub device_id: *const c_char,
     /// -1 none
-    hdr_enabled: i8,
+    pub hdr_enabled: i8,
     /// out: 0 keep, 1 reset, 2 now
-    ready_since: u8,
-    has_power_guard: bool,
+    pub ready_since: u8,
+    pub has_power_guard: bool,
     /// out: a new rust_display_power hold
-    power_guard: *mut c_void,
+    pub power_guard: *mut c_void,
     /// out: the virtual display mode override becomes disabled
-    disable_mode_override: bool,
+    pub disable_mode_override: bool,
     /// out: the output name override becomes the prepared output
-    set_output_override: bool,
+    pub set_output_override: bool,
 }
 
 const MODE_DISABLED: u8 = 0;
@@ -4732,8 +4732,8 @@ pub fn terminate_all() -> Termination {
 pub struct Capabilities {
     backend_name: *const c_char,
     /// Independent monitors, separate from capture HDR support
-    independent_outputs: bool,
-    independent_outputs_ready: bool,
+    pub independent_outputs: bool,
+    pub independent_outputs_ready: bool,
     independent_outputs_hdr: bool,
 }
 

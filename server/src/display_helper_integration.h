@@ -23,11 +23,6 @@
   #include <vector>
 
 namespace display_helper_integration {
-  enum class ApplyRetryPolicy {
-    Full,
-    StreamStart
-  };
-
   enum class RevertOwnershipPolicy {
     AllOwnersMustRelease,
     RetainPausedNormalGame,
@@ -37,29 +32,6 @@ namespace display_helper_integration {
     Retain,
     RemoveAfterRestore,
   };
-
-  // APPLY and its verification share this budget, so capture can begin before the client's
-  // first-video timeout
-  inline constexpr auto kStreamStartApplyVerificationTimeout = std::chrono::seconds(8);
-
-  // Builds the session's display request in Rust; false when nothing should change, else
-  // whether the APPLY succeeded
-  inline std::optional<bool> apply(
-    const std::string &session,
-    const std::function<bool()> &cancellation_predicate = {},
-    ApplyRetryPolicy retry_policy = ApplyRetryPolicy::Full,
-    std::chrono::steady_clock::time_point startup_deadline = {},
-    bool shutdown_class_caller = false
-  ) {
-    const auto applied = rust_display_apply_session(
-      session.c_str(),
-      rust_cancel_of(cancellation_predicate),
-      retry_policy == ApplyRetryPolicy::StreamStart,
-      startup_deadline == std::chrono::steady_clock::time_point {} ? -1 : rust_deadline_of(startup_deadline),
-      shutdown_class_caller
-    );
-    return applied < 0 ? std::nullopt : std::optional {applied == 1};
-  }
 
   inline bool revert(
     bool prefer_golden_if_current_missing = true,
@@ -76,28 +48,6 @@ namespace display_helper_integration {
       ownership_policy == RevertOwnershipPolicy::RetainPausedNormalGame,
       display_policy == FinalRestoreDisplayPolicy::RemoveAfterRestore
     );
-  }
-
-  inline bool disarm_pending_restore(
-    const std::function<bool()> &cancellation_predicate = {},
-    std::chrono::steady_clock::time_point operation_deadline = std::chrono::steady_clock::time_point::max(),
-    bool reconnect_for_stream_start = false
-  ) {
-    return rust_display_disarm(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline), reconnect_for_stream_start);
-  }
-
-  inline bool restore_in_progress(
-    const std::function<bool()> &cancellation_predicate = {},
-    std::chrono::steady_clock::time_point operation_deadline = std::chrono::steady_clock::time_point::max()
-  ) {
-    return rust_display_is_restore_in_progress(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline));
-  }
-
-  inline bool snapshot_current_display_state(
-    const std::function<bool()> &cancellation_predicate = {},
-    std::chrono::steady_clock::time_point operation_deadline = std::chrono::steady_clock::time_point::max()
-  ) {
-    return rust_display_snapshot(rust_cancel_of(cancellation_predicate), rust_deadline_of(operation_deadline));
   }
 
   inline bool apply_pending_if_ready(const std::function<bool()> &cancellation_predicate = {}) {
@@ -182,12 +132,6 @@ namespace display_helper_integration {
   #include "src/platform/linux/display.h"
 
 namespace display_helper_integration {
-  // Applies and verifies synchronously, then publishes the verified HDR and readiness state
-  // back into the launch session
-  inline bool apply(rtsp_stream::launch_session_t &session) {
-    return platf::linux_display::apply_session(session);
-  }
-
   inline bool revert(bool = false) {
     // Match Windows: success means the helper restore request was accepted.
     return rust_linux_display_revert();
@@ -222,10 +166,6 @@ namespace display_helper_integration {
 
 namespace display_helper_integration {
   // Non-Windows: No-op implementations that allow callers to fallback to in-process logic
-  inline bool apply(rtsp_stream::launch_session_t &) {
-    return false;
-  }
-
   inline bool revert(bool = false) {
     return false;
   }

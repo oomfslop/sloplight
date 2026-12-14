@@ -724,6 +724,18 @@ async fn handle_request(
         .unwrap_or_else(|_| create_status_response(StatusCode::INTERNAL_SERVER_ERROR)))
 }
 
+/// The named pairs of a query, values decoded
+pub fn parse_query(query: &str) -> Vec<(&str, Vec<u8>)> {
+    query
+        .split('&')
+        .filter_map(|pair| {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let value: Vec<u8> = percent_decode(value.replace('+', " ").as_bytes()).collect();
+            (!name.is_empty()).then_some((name, value))
+        })
+        .collect()
+}
+
 fn call_handler(
     callbacks: &Callbacks,
     request: *mut HttpRequest,
@@ -741,14 +753,7 @@ fn call_handler(
         .map(|(name, value)| raw((name.as_str(), value.as_bytes())))
         .collect();
     let query = head.uri.query().unwrap_or_default();
-    let query_values: Vec<_> = query
-        .split('&')
-        .filter_map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            let value: Vec<u8> = percent_decode(value.replace('+', " ").as_bytes()).collect();
-            (!name.is_empty()).then_some((name, value))
-        })
-        .collect();
+    let query_values = parse_query(query);
     let query_pairs: Vec<_> = query_values
         .iter()
         .map(|(name, value)| raw((name, value)))

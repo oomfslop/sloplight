@@ -63,7 +63,7 @@ fn parse_double(text: &str) -> Option<f64> {
 }
 
 /// A query of the desk platform; on failure the request goes unanswered
-fn call(name: &str, mut input: Value) -> Option<Value> {
+pub fn call(name: &str, mut input: Value) -> Option<Value> {
     input["call"] = name.into();
     call_json(platform().desk, &input)
         .inspect_err(|e| error!("Blocking NVHTTP handler failed: {e}"))

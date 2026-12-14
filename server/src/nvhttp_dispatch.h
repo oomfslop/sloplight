@@ -42,12 +42,6 @@ namespace nvhttp::dispatch {
     return counter.fetch_add(1, std::memory_order_relaxed) + 1;
   }
 
-  // The default untraced call path keeps legacy detail logs. Correlated route
-  // traces omit request-derived and client-identity fields.
-  inline bool include_request_identity_log_fields(std::uint64_t trace_id) noexcept {
-    return trace_id == 0;
-  }
-
   inline const char *trace_stage_name(trace_stage_e stage) noexcept {
     switch (stage) {
       case trace_stage_e::submit_returned:
