@@ -496,6 +496,40 @@ unsafe extern "C" fn rust_state_check_primary(json: *const c_char) -> bool {
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_open(
+    path: *const c_char,
+    schema_version: c_int,
+) -> *mut history::Store {
+    history::Store::open(&to_str(path), schema_version)
+        .map_or(ptr::null_mut(), |store| Box::into_raw(Box::new(store)))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_close(store: *mut history::Store) {
+    drop(unsafe { Box::from_raw(store) });
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_exec(store: *const history::Store, sql: *const c_char) -> bool {
+    unsafe { &*store }.exec(&to_str(sql))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_apply(
+    store: *const history::Store,
+    command: *const c_char,
+) -> c_int {
+    let command =
+        serde_json::from_slice(unsafe { CStr::from_ptr(command) }.to_bytes()).unwrap_or_default();
+    unsafe { &*store }.apply(&command)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_restrict_permissions(path: *const c_char) {
+    history::restrict_permissions(std::path::Path::new(&*to_str(path)));
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_load(
     credentials_created: bool,
     unique_id: *mut c_void,

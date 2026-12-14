@@ -21,6 +21,10 @@
 
 namespace session_history {
 
+  inline double now_unix() {
+    return std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  }
+
   // ── Types ──────────────────────────────────────────────────────────
 
   struct session_metadata_t {

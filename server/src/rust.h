@@ -410,6 +410,17 @@ extern "C" {
   // grant identifies the authorization until the client is disabled or unpaired
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 
+  // The session history database
+  struct rust_history_store_t;
+  // Creates the database or migrates it to schema_version, null if it can't be used
+  rust_history_store_t *rust_history_open(const char *path, int schema_version);
+  void rust_history_close(rust_history_store_t *store);
+  bool rust_history_exec(rust_history_store_t *store, const char *sql);
+  // Applies a writer command {kind, ...}: 1 if applied; for delete 0 deleted, 1 not found, 2 failed
+  int rust_history_apply(rust_history_store_t *store, const char *command);
+  // Owner-only on the database, its WAL files and its session_history directory
+  void rust_history_restrict_permissions(const char *path);
+
   // assets is SUNSHINE_ASSETS_DIR
   void rust_apps_init(const rust_apps_platform_t *platform, const char *assets);
 

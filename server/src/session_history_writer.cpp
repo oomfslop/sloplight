@@ -18,11 +18,19 @@
 
 // local includes
 #include "session_history_writer.h"
-#include "session_history_storage.h"
 #include "session_history_policy.h"
 #include "logging.h"
+#include "rust.h"
+
+#include <nlohmann/json.hpp>
 
 using namespace std::literals;
+
+namespace session_history {
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(session_metadata_t, uuid, protocol, client_name, device_name, app_name, width, height, target_fps, encoder_bitrate_kbps, requested_bitrate_kbps, codec, hdr, yuv444, audio_channels, server_version, host_cpu_model, host_gpu_model, stream_gpu_model)
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(session_sample_t, session_uuid, timestamp_unix, bytes_sent_total, packets_sent_video, frames_sent, last_frame_index, video_dropped, audio_dropped, client_reported_losses, idr_requests, ref_invalidations, encode_latency_ms, actual_fps, actual_bitrate_kbps, frame_interval_jitter_ms, host_cpu_percent, host_gpu_percent, host_gpu_encoder_percent, host_ram_percent, host_vram_percent, host_cpu_temp_c, host_gpu_temp_c, host_net_rx_bps, host_net_tx_bps)
+  NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(session_event_t, session_uuid, timestamp_unix, event_type, payload)
+}  // namespace session_history
 
 namespace session_history::writer {
   namespace {
@@ -51,7 +59,7 @@ namespace session_history::writer {
       std::shared_ptr<std::promise<bool>> bool_completion;
     };
 
-    storage::db_ptr g_write_db;
+    std::unique_ptr<rust_history_store_t, decltype(&rust_history_close)> g_write_db {nullptr, rust_history_close};
     std::mutex g_db_mutex;
 
     std::mutex g_queue_mutex;
@@ -113,16 +121,6 @@ namespace session_history::writer {
     queue_limits_t current_queue_limits() {
       std::lock_guard lk {g_limits_mutex};
       return g_queue_limits;
-    }
-
-    storage::prune_options_t current_prune_options() {
-      const auto settings = current_settings();
-
-      storage::prune_options_t options;
-      options.max_history_sessions = MAX_HISTORY_SESSIONS;
-      options.prune_sessions_ended_before_unix = policy::retention_cutoff_unix(settings.ttl_days, storage::now_unix());
-      options.max_db_size_bytes = settings.max_db_size_bytes;
-      return options;
     }
 
     bool has_pending_commands() {
@@ -279,41 +277,43 @@ namespace session_history::writer {
       return batch;
     }
 
+    bool apply(rust_history_store_t *db, const nlohmann::json &command) {
+      return rust_history_apply(db, command.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str()) == 1;
+    }
+
     bool apply_write_cmd(
-      sqlite3 *db,
+      rust_history_store_t *db,
       write_cmd_t &cmd,
       std::vector<delete_completion_t> &delete_completions,
       std::vector<bool_completion_t> &bool_completions) {
       switch (cmd.type) {
         case cmd_type::begin_session:
-          return storage::process_begin(db, cmd.metadata);
+          return apply(db, {{"kind", "begin"}, {"metadata", cmd.metadata}});
         case cmd_type::end_session:
-          return storage::process_end(db, cmd.uuid);
+          return apply(db, {{"kind", "end"}, {"uuid", cmd.uuid}});
         case cmd_type::delete_session: {
-          auto result = storage::process_delete(db, cmd.uuid);
+          const nlohmann::json command {{"kind", "delete"}, {"uuid", cmd.uuid}};
+          const auto result = rust_history_apply(db, command.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
           if (cmd.delete_completion) {
-            delete_result_e delete_result = delete_result_e::failed;
-            switch (result) {
-              case storage::delete_apply_e::deleted:
-                delete_result = delete_result_e::deleted;
-                break;
-              case storage::delete_apply_e::not_found:
-                delete_result = delete_result_e::not_found;
-                break;
-              case storage::delete_apply_e::failed:
-                delete_result = delete_result_e::failed;
-                break;
-            }
+            const auto delete_result = result == 0 ? delete_result_e::deleted :
+                                       result == 1 ? delete_result_e::not_found :
+                                                     delete_result_e::failed;
             delete_completions.push_back(delete_completion_t {cmd.delete_completion, delete_result});
           }
-          return result != storage::delete_apply_e::failed;
+          return result != 2;
         }
         case cmd_type::insert_sample:
-          return storage::process_sample(db, cmd.sample, MAX_SAMPLES_PER_SESSION);
+          return apply(db, {{"kind", "sample"}, {"sample", cmd.sample}, {"limit", MAX_SAMPLES_PER_SESSION}});
         case cmd_type::insert_event:
-          return storage::process_event(db, cmd.event, MAX_EVENTS_PER_SESSION);
+          return apply(db, {{"kind", "event"}, {"event", cmd.event}, {"limit", MAX_EVENTS_PER_SESSION}});
         case cmd_type::prune: {
-          const bool pruned = storage::process_prune(db, current_prune_options());
+          const auto settings = current_settings();
+          const bool pruned = apply(db, {
+            {"kind", "prune"},
+            {"max_sessions", MAX_HISTORY_SESSIONS},
+            {"ended_before", policy::retention_cutoff_unix(settings.ttl_days, now_unix())},
+            {"max_bytes", settings.max_db_size_bytes},
+          });
           if (cmd.bool_completion) {
             bool_completions.push_back(bool_completion_t {cmd.bool_completion, pruned});
           }
@@ -321,7 +321,7 @@ namespace session_history::writer {
         }
         case cmd_type::set_end_time_for_tests: {
 #ifdef SUNSHINE_TESTS
-          const bool updated = storage::force_set_end_time(db, cmd.uuid, cmd.timestamp_unix);
+          const bool updated = apply(db, {{"kind", "set_end_time"}, {"uuid", cmd.uuid}, {"time", cmd.timestamp_unix}});
           if (cmd.bool_completion) {
             bool_completions.push_back(bool_completion_t {cmd.bool_completion, updated});
           }
@@ -379,7 +379,7 @@ namespace session_history::writer {
         return false;
       }
 
-      if (!storage::exec(g_write_db.get(), "BEGIN IMMEDIATE TRANSACTION")) {
+      if (!rust_history_exec(g_write_db.get(), "BEGIN IMMEDIATE TRANSACTION")) {
         BOOST_LOG(error) << "session_history: failed to begin transaction";
         record_writer_failure();
         for (auto &cmd : batch) {
@@ -405,14 +405,14 @@ namespace session_history::writer {
 
       bool committed = false;
       if (ok) {
-        committed = storage::exec(g_write_db.get(), "COMMIT");
+        committed = rust_history_exec(g_write_db.get(), "COMMIT");
         if (!committed) {
           BOOST_LOG(error) << "session_history: failed to commit transaction";
         }
       }
       if (!committed) {
         record_writer_failure();
-        storage::exec(g_write_db.get(), "ROLLBACK");
+        rust_history_exec(g_write_db.get(), "ROLLBACK");
       }
 
       if (committed) {
@@ -420,9 +420,9 @@ namespace session_history::writer {
           return cmd.type == cmd_type::prune;
         });
         if (saw_prune) {
-          storage::checkpoint(g_write_db.get());
+          rust_history_exec(g_write_db.get(), "PRAGMA wal_checkpoint(TRUNCATE)");
           if (!g_history_db_path.empty()) {
-            storage::tighten_history_db_permissions(g_history_db_path);
+            rust_history_restrict_permissions(g_history_db_path.string().c_str());
           }
         }
       }
@@ -513,18 +513,11 @@ namespace session_history::writer {
       if (g_running.load(std::memory_order_acquire) && g_write_db) {
         return;
       }
-      if (!storage::open_write_db(db_path, g_write_db)) {
-        return;
-      }
-      sqlite3_busy_timeout(g_write_db.get(), 3000);
-      storage::exec(g_write_db.get(), "PRAGMA foreign_keys = ON");
-
-      if (!storage::apply_schema_and_migrations(g_write_db.get(), SESSION_HISTORY_SCHEMA_VERSION)) {
-        g_write_db.reset();
+      g_write_db.reset(rust_history_open(db_path.c_str(), SESSION_HISTORY_SCHEMA_VERSION));
+      if (!g_write_db) {
         return;
       }
     }
-    storage::tighten_history_db_permissions(g_history_db_path);
 
     g_next_sequence.store(0, std::memory_order_relaxed);
     g_failed_write_count.store(0, std::memory_order_relaxed);
@@ -579,7 +572,7 @@ namespace session_history::writer {
     cmd.type = cmd_type::insert_sample;
     cmd.sample = std::move(sample);
     if (cmd.sample.timestamp_unix <= 0) {
-      cmd.sample.timestamp_unix = storage::now_unix();
+      cmd.sample.timestamp_unix = now_unix();
     }
     return enqueue(std::move(cmd));
   }

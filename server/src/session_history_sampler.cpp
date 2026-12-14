@@ -17,7 +17,6 @@
 #include "host_stats.h"
 #include "logging.h"
 #include "rtsp.h"
-#include "session_history_storage.h"
 #include "stream.h"
 #include "session_history_writer.h"
 
@@ -268,7 +267,7 @@ namespace session_history::sampler {
         }
 
         if (has_active && writer::is_available()) {
-          const double ts = storage::now_unix();
+          const double ts = now_unix();
           const auto host = host_stats::latest();
           sample_rtsp_sessions(ts, host);
         }

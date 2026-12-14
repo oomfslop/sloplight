@@ -4,6 +4,7 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use log::{debug, error, info, warn};
+use windows::Win32::Foundation::GENERIC_ALL;
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_ACL, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES,
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
@@ -14,17 +15,18 @@ use windows::Win32::Security::Authorization::{
     TRUSTEE_TYPE, TRUSTEE_W,
 };
 use windows::Win32::Security::{
-    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, AdjustTokenPrivileges,
-    CONTAINER_INHERIT_ACE, CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
-    EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetTokenInformation,
-    ImpersonateLoggedOnUser, IsValidSid, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
-    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED,
-    SECURITY_MAX_SID_SIZE, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ADJUST_PRIVILEGES,
-    TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
-    TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken,
-    TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE,
-    WinBuiltinAdministratorsSid, WinLocalSystemSid,
+    ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
+    AdjustTokenPrivileges, CONTAINER_INHERIT_ACE, CheckTokenMembership, CopySid,
+    CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
+    GetSecurityDescriptorControl, GetTokenInformation, ImpersonateLoggedOnUser, IsValidSid,
+    LookupPrivilegeValueW, NO_INHERITANCE, OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    RevertToSelf, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SECURITY_MAX_SID_SIZE,
+    SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION_TYPE,
+    TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
+    TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken, TokenUser,
+    UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE, WinBuiltinAdministratorsSid,
+    WinLocalSystemSid,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
@@ -278,7 +280,7 @@ fn set_privilege(name: PCWSTR, enable: bool) -> bool {
         && unsafe { GetLastError() } == ERROR_SUCCESS
 }
 
-fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<[u8; SECURITY_MAX_SID_SIZE as usize]> {
+fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Sid> {
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut size = sid.len() as u32;
     unsafe { CreateWellKnownSid(kind, None, Some(PSID(sid.as_mut_ptr().cast())), &mut size) }
@@ -442,30 +444,10 @@ pub fn secure_private_directory(path: &Path) -> bool {
     let administrators = PSID(administrators.as_mut_ptr().cast());
     // The running host never loses access to its own credentials, as when run directly as a
     // non-admin user; as the LocalSystem service no other principal is added
-    let mut token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+    let Some(mut user) = get_process_user() else {
         return false;
-    }
-    let token = own(token);
-    let mut user = [0u64; (SECURITY_MAX_SID_SIZE as usize + size_of::<TOKEN_USER>()) / 8 + 2];
-    let mut length = 0;
-    if unsafe {
-        GetTokenInformation(
-            borrow(&token),
-            TokenUser,
-            Some(user.as_mut_ptr().cast()),
-            size_of_val(&user) as u32,
-            &mut length,
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-    let user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() }.User.Sid;
-    if user.is_invalid() || !unsafe { IsValidSid(user) }.as_bool() {
-        return false;
-    }
+    };
+    let user = PSID(user.as_mut_ptr().cast());
     let mut sids = vec![
         (system, TRUSTEE_IS_USER),
         (administrators, TRUSTEE_IS_GROUP),
@@ -473,24 +455,9 @@ pub fn secure_private_directory(path: &Path) -> bool {
     if unsafe { EqualSid(user, system) }.is_err() {
         sids.push((user, TRUSTEE_IS_UNKNOWN));
     }
-    let entries: Vec<EXPLICIT_ACCESS_W> = sids
-        .iter()
-        .map(|&(sid, kind)| EXPLICIT_ACCESS_W {
-            grfAccessPermissions: FILE_ALL_ACCESS.0,
-            grfAccessMode: SET_ACCESS,
-            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-            Trustee: TRUSTEE_W {
-                TrusteeForm: TRUSTEE_IS_SID,
-                TrusteeType: kind,
-                ptstrName: PWSTR(sid.0.cast()),
-                ..Default::default()
-            },
-        })
-        .collect();
-    let mut dacl: *mut ACL = std::ptr::null_mut();
-    if unsafe { SetEntriesInAclW(Some(&entries), None, &mut dacl) }.0 != 0 || dacl.is_null() {
+    let Ok(dacl) = create_dacl(&sids, FILE_ALL_ACCESS.0, SUB_CONTAINERS_AND_OBJECTS_INHERIT) else {
         return false;
-    }
+    };
     let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
     let mut status = set_security(path, info, None, Some(dacl));
     if status != 0 && take_ownership(path) {
@@ -577,4 +544,110 @@ fn is_dacl_exact(path: &[u16], sids: &[(PSID, TRUSTEE_TYPE)]) -> (u32, bool) {
     };
     unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
     (status, verified)
+}
+
+type Sid = [u8; SECURITY_MAX_SID_SIZE as usize];
+
+/// The SID of this process's user
+fn get_process_user() -> Option<Sid> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.ok()?;
+    let token = own(token);
+    let mut buffer = [0u64; (SECURITY_MAX_SID_SIZE as usize + size_of::<TOKEN_USER>()) / 8 + 2];
+    let mut length = 0;
+    unsafe {
+        GetTokenInformation(
+            borrow(&token),
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
+            &mut length,
+        )
+    }
+    .ok()?;
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() }.User.Sid;
+    if user.is_invalid() || !unsafe { IsValidSid(user) }.as_bool() {
+        return None;
+    }
+    let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+    unsafe { CopySid(sid.len() as u32, PSID(sid.as_mut_ptr().cast()), user) }.ok()?;
+    Some(sid)
+}
+
+/// An ACL of allow entries, freed with LocalFree; the Windows error if it fails
+fn create_dacl(
+    sids: &[(PSID, TRUSTEE_TYPE)],
+    access: u32,
+    inheritance: ACE_FLAGS,
+) -> Result<*mut ACL, u32> {
+    let entries: Vec<EXPLICIT_ACCESS_W> = sids
+        .iter()
+        .map(|&(sid, kind)| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: access,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: inheritance,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: kind,
+                ptstrName: PWSTR(sid.0.cast()),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    match unsafe { SetEntriesInAclW(Some(&entries), None, &mut dacl) }.0 {
+        0 if !dacl.is_null() => Ok(dacl),
+        status => Err(status),
+    }
+}
+
+/// Full control for Administrators, LocalSystem and this process's user only
+pub fn restrict_to_administrators(path: &Path, directory: bool) {
+    let (Some(mut administrators), Some(mut system)) = (
+        create_sid(WinBuiltinAdministratorsSid),
+        create_sid(WinLocalSystemSid),
+    ) else {
+        warn!(
+            "session_history: failed to allocate SIDs for {}",
+            path.display()
+        );
+        return;
+    };
+    let administrators = PSID(administrators.as_mut_ptr().cast());
+    let system = PSID(system.as_mut_ptr().cast());
+    let mut user = get_process_user();
+    let mut sids = vec![
+        (administrators, TRUSTEE_IS_GROUP),
+        (system, TRUSTEE_IS_USER),
+    ];
+    if let Some(user) = user.as_mut().map(|user| PSID(user.as_mut_ptr().cast()))
+        && unsafe { EqualSid(user, administrators) }.is_err()
+        && unsafe { EqualSid(user, system) }.is_err()
+    {
+        sids.push((user, TRUSTEE_IS_USER));
+    }
+    let inheritance = if directory {
+        SUB_CONTAINERS_AND_OBJECTS_INHERIT
+    } else {
+        NO_INHERITANCE
+    };
+    let dacl = match create_dacl(&sids, GENERIC_ALL.0, inheritance) {
+        Ok(dacl) => dacl,
+        Err(status) => {
+            warn!(
+                "session_history: SetEntriesInAclW failed for {} (error={status})",
+                path.display()
+            );
+            return;
+        }
+    };
+    let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    let status = set_security(path, info, None, Some(dacl));
+    unsafe { LocalFree(Some(HLOCAL(dacl.cast()))) };
+    if status != 0 {
+        warn!(
+            "session_history: SetNamedSecurityInfoW failed for {} (error={status})",
+            path.display()
+        );
+    }
 }
