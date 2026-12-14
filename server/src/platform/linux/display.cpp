@@ -8,7 +8,6 @@
 #include "src/config.h"
 #include "src/display_device.h"
 #include "src/nvhttp.h"
-#include "src/process.h"
 #include "src/rtsp.h"
 #include "src/session_display_policy.h"
 #include "src/state_storage.h"
@@ -69,9 +68,6 @@ namespace platf::linux_display {
           statefile::save_virtual_display_scale(identity, scale);
         },
         .clear_scales = statefile::clear_virtual_display_scales,
-        .is_app_running = [] {
-          return proc::proc.current_app_id() > 0;
-        },
         .has_capture_owner = [] {
           return stream::session::has_capture_runtime_owner();
         },
@@ -82,7 +78,7 @@ namespace platf::linux_display {
         // paused app can keep its managed identity after capture ends.
         .has_recovery_owner = [] {
           return stream::session::has_capture_runtime_owner() ||
-                 proc::proc.current_app_id() > 0 ||
+                 rust_process_get_app_id() > 0 ||
                  remote_display_topology::instance().has_live_managed_client_identity() ||
                  !remote_display_topology::instance().protected_remote_monitor_client_ids().empty() ||
                  nvhttp::has_remote_role_owner();

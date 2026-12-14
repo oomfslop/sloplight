@@ -5,7 +5,7 @@
 #include "foreground_app.h"
 
 #include "focus_utils.h"
-#include "src/process.h"
+#include "src/rust.h"
 #include "utf_utils.h"
 
 #include <algorithm>
@@ -525,17 +525,17 @@ namespace platf::foreground_app {
       }
     }
 
-    const auto app = proc::proc.running_app_state();
-    state.has_active_app = app.has_active_app;
-    state.active_app_name = app.name;
+    bool app_trackable = false;
+    state.active_app_name.clear();
+    state.has_active_app = rust_process_get_running_app(&app_trackable, &state.active_app_name, rust_write_string);
 
     if (capture_rect) {
-      bool require_active_app_match = state.has_active_app && app.trackable;
+      bool require_active_app_match = state.has_active_app && app_trackable;
 
       active_window_matcher_t matcher;
-      if (app.trackable) {
+      if (app_trackable) {
         matcher = [](const DWORD pid, std::string_view) {
-          return proc::proc.running_app_contains_pid(pid);
+          return rust_process_contains_pid(pid);
         };
       } else if (game_hint_pid != 0 || !game_hint_exe.empty()) {
         require_active_app_match = true;
@@ -621,7 +621,7 @@ namespace platf::foreground_app {
         state.foreground_pid = visible_game.pid;
         state.foreground_exe = visible_game.executable;
         state.active_app_exe = visible_game.executable;
-        if (app.trackable) {
+        if (app_trackable) {
           state.source = "process-visible";
         } else {
           state.source = "fullscreen-visible";
@@ -640,14 +640,14 @@ namespace platf::foreground_app {
       return state;
     }
 
-    if (state.foreground_pid != 0 && proc::proc.running_app_contains_pid(state.foreground_pid)) {
+    if (state.foreground_pid != 0 && rust_process_contains_pid(state.foreground_pid)) {
       state.matches_active_app = true;
       state.active_app_exe = state.foreground_exe;
       state.source = "process";
       return state;
     }
 
-    if (!app.trackable && state.fullscreen_on_capture_display) {
+    if (!app_trackable && state.fullscreen_on_capture_display) {
       state.matches_active_app = true;
       state.active_app_exe = state.foreground_exe;
       state.source = "fullscreen-foreground";

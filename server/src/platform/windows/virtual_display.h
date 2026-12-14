@@ -5,6 +5,7 @@
 #include "src/uuid.h"
 #include "src/platform/windows/virtual_display_policy.h"
 
+#include <atomic>
 #include <chrono>
 #include <array>
 #include <cstdint>
@@ -76,6 +77,18 @@ namespace VDISPLAY {
   };
 
   extern HANDLE VIRTUAL_DISPLAY_DRIVER_HANDLE;
+
+  // The driver the streams use
+  extern std::atomic<DRIVER_STATUS> vDisplayDriverStatus;
+  extern std::atomic<DRIVER_SELECTION> vDisplayDriverSelection;
+  struct vdisplay_driver_status_snapshot_t {
+    DRIVER_STATUS status;
+    DRIVER_SELECTION selection;
+  };
+  vdisplay_driver_status_snapshot_t vDisplayDriverStatusSnapshot();
+  void setVDisplayDriverStatus(DRIVER_STATUS status);
+  void setVDisplayDriverStatus(DRIVER_STATUS status, DRIVER_SELECTION selection);
+  void initVDisplayDriver();
 
   void closeVDisplayDevice();
   DRIVER_STATUS openVDisplayDevice();

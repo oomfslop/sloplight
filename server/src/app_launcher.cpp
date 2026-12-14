@@ -105,7 +105,7 @@ namespace app_launcher {
         std::error_code ec;
         boost::filesystem::path working_dir;
         platf::bp::environment env = platf::bp::this_process::env();
-        auto child = platf::run_command(false, false, "\"" + utf_utils::to_utf8(tool) + "\"", working_dir, env, file, ec, nullptr);
+        auto child = platf::run_command(false, false, "\"" + utf_utils::to_utf8(tool) + "\"", working_dir, env, file, ec);
         if (ec) {
           BOOST_LOG(warning) << "App launcher: couldn't run the launchables tool: " << ec.message();
         } else {
@@ -137,7 +137,7 @@ namespace app_launcher {
       std::error_code ec;
       boost::filesystem::path working_dir(user_home());
       platf::bp::environment env = platf::bp::this_process::env();
-      auto child = platf::run_command(false, console, cmd, working_dir, env, nullptr, ec, nullptr);
+      auto child = platf::run_command(false, console, cmd, working_dir, env, nullptr, ec);
       if (ec) {
         error = ec.message();
         BOOST_LOG(warning) << "App launcher: couldn't start [" << cmd << "]: " << error;

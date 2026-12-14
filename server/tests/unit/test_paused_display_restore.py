@@ -79,9 +79,10 @@ namespace config {
   void maybe_apply_deferred() {}
 }
 namespace proc {
-  struct Proc { int app_id = 1; int current_app_id() const { return app_id; } } proc;
-  bool consume_deferred_display_revert() { return false; }
+  struct Proc { int app_id = 1; } proc;
 }
+int rust_process_get_app_id() { return proc::proc.app_id; }
+bool rust_process_consume_deferred_revert() { return false; }
 namespace rtsp_stream {
   bool has_pending_launch_or_startup() { return fake::rtsp_pending; }
   unsigned session_count_no_cleanup() { return fake::rtsp_sessions; }

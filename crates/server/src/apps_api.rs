@@ -10,7 +10,6 @@ use serde_json::{Map, Value, json};
 
 use crate::apps::{
     self, App, get_monitor_profile_error, is_monitor_profile, parse_file, parse_int_prefix,
-    platform, write_string,
 };
 use crate::http::{HttpRequest, RawRequest};
 use crate::remote_session::{INPUT_UUID, MONITOR_UUID};
@@ -242,7 +241,7 @@ fn write_apps(path: &str, tree: &Value) {
     if let Err(e) = state::write_file(path, &content) {
         warn!("Couldn't write {path}: {e}");
     }
-    unsafe { (platform().refresh)() };
+    crate::process::refresh();
 }
 
 fn get_configured_error(app: &Value, tree: &Value) -> Result<Option<&'static str>, String> {
@@ -313,16 +312,7 @@ pub fn save(tree: &mut Value) -> Result<(), String> {
 }
 
 fn get_image_version(app: &App) -> String {
-    let mut version = String::new();
-    unsafe {
-        (platform().version_image)(
-            app.image_path.as_str().into(),
-            app.art_version.as_str().into(),
-            (&raw mut version).cast(),
-            write_string,
-        )
-    };
-    version
+    apps::get_image_version(&app.image_path, &app.art_version)
 }
 
 fn add_remote_apps(tree: &mut Value) -> Result<bool, String> {
@@ -646,7 +636,7 @@ fn save_app(body: &[u8], origin: &str) -> Result<Reply, String> {
     save(&mut tree)?;
     let uuid = get_str(&input, "uuid")?;
     if !uuid.is_empty() {
-        unsafe { (platform().apply_live_overrides)(uuid.into()) };
+        crate::process::update_live_overrides(uuid, None);
     }
     Ok(send_json(&json!({ "status": true }), None, origin))
 }
@@ -751,19 +741,12 @@ fn get_cover(uuid: &str, expected_version: &str, origin: &str) -> Reply {
     if !expected_version.is_empty() && expected_version != version {
         return fail(409, COVER_CHANGED);
     }
-    let mut image = Vec::new();
-    if !unsafe {
-        (platform().read_image)(
-            app.image_path.as_str().into(),
-            (&raw mut image).cast(),
-            write_bytes,
-        )
-    } {
+    let Some(image) = apps::read_image(&app.image_path) else {
         return fail(
             404,
             &format!("{COVER_UNAVAILABLE} Use a readable PNG file no larger than 16 MiB."),
         );
-    }
+    };
     if get_image_version(app) != version {
         return fail(409, COVER_CHANGED);
     }

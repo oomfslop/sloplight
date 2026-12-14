@@ -6,7 +6,6 @@
 #include "src/logging.h"
 #include "src/display_helper_integration.h"
 #include "src/platform/windows/misc.h"
-#include "src/process.h"
 
 #include <algorithm>
 #include <array>
@@ -20,6 +19,47 @@
 
 namespace VDISPLAY {
   HANDLE VIRTUAL_DISPLAY_DRIVER_HANDLE = INVALID_HANDLE_VALUE;
+  std::atomic<DRIVER_STATUS> vDisplayDriverStatus {DRIVER_STATUS::UNKNOWN};
+  std::atomic<DRIVER_SELECTION> vDisplayDriverSelection {DRIVER_SELECTION::UNKNOWN};
+  std::mutex vdisplay_driver_status_mutex;
+
+  vdisplay_driver_status_snapshot_t vDisplayDriverStatusSnapshot() {
+    std::lock_guard<std::mutex> lock(vdisplay_driver_status_mutex);
+    return {
+      vDisplayDriverStatus.load(std::memory_order_acquire),
+      vDisplayDriverSelection.load(std::memory_order_acquire),
+    };
+  }
+
+  void setVDisplayDriverStatus(const DRIVER_STATUS status) {
+    std::lock_guard<std::mutex> lock(vdisplay_driver_status_mutex);
+    vDisplayDriverStatus.store(status, std::memory_order_release);
+  }
+
+  void setVDisplayDriverStatus(const DRIVER_STATUS status, const DRIVER_SELECTION selection) {
+    std::lock_guard<std::mutex> lock(vdisplay_driver_status_mutex);
+    vDisplayDriverSelection.store(selection, std::memory_order_release);
+    vDisplayDriverStatus.store(status, std::memory_order_release);
+  }
+
+  void onVDisplayWatchdogFailed() {
+    setVDisplayDriverStatus(DRIVER_STATUS::WATCHDOG_FAILED);
+    closeVDisplayDevice();
+  }
+
+  void initVDisplayDriver() {
+    ensureVirtualDisplayRegistryDefaults();
+    setVDisplayDriverStatus(DRIVER_STATUS::UNKNOWN, DRIVER_SELECTION::UNKNOWN);
+    if (!ensure_driver_is_ready()) {
+      BOOST_LOG(warning) << "Sunshine virtual display driver reported unavailable during initialization; attempting to continue.";
+    }
+    const auto status = openVDisplayDevice();
+    if (status == DRIVER_STATUS::OK) {
+      if (!startPingThread(onVDisplayWatchdogFailed)) {
+        onVDisplayWatchdogFailed();
+      }
+    }
+  }
 }
 
 namespace {
@@ -315,7 +355,7 @@ namespace VDISPLAY {
     static bool pinging = false;
     std::lock_guard lock(mutex);
     // The process-wide driver status is the streams' driver's: keep it
-    const auto before = proc::vDisplayDriverStatusSnapshot();
+    const auto before = vDisplayDriverStatusSnapshot();
     bool ok = rust_sudovda_open() == static_cast<int>(DRIVER_STATUS::OK);
     if (!ok && rust_sudovda_ensure_ready()) ok = rust_sudovda_open() == static_cast<int>(DRIVER_STATUS::OK);
     if (ok && !pinging) {
@@ -324,15 +364,15 @@ namespace VDISPLAY {
       });
     }
     if (ok) rust_sudovda_set_feeding(true);
-    proc::setVDisplayDriverStatus(before.status, before.selection);
+    setVDisplayDriverStatus(before.status, before.selection);
     return ok && pinging;
   }
 
   std::optional<VirtualDisplayCreationResult> createSudovdaDisplay(const char *s_client_uid, const char *s_client_name, uint32_t width, uint32_t height, uint32_t fps, const GUID &guid) {
     sudovda_scope_t scope;
-    const auto before = proc::vDisplayDriverStatusSnapshot();
+    const auto before = vDisplayDriverStatusSnapshot();
     auto result = create_sudovda_display(s_client_uid, s_client_name, nullptr, width, height, fps, guid, 0, false, 1, true, true);
-    proc::setVDisplayDriverStatus(before.status, before.selection);
+    setVDisplayDriverStatus(before.status, before.selection);
     return result;
   }
 

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Compile actual app-start admission and terminal bodies.
 
-Process execution uses the unchanged production entry up to its first application
-operation, then a controlled endpoint. The full execute translation unit is a
-separate syntax/build check. No process, display, provider or Windows API runs.
+Process execution is its start admission, then a controlled endpoint. No process,
+display, provider or Windows API runs.
 """
 import argparse
 from pathlib import Path
@@ -17,10 +16,13 @@ p.add_argument('--boost-include',default='')
 a=p.parse_args();root=a.source.resolve();build=a.build_dir.resolve();build.mkdir(parents=True,exist_ok=True)
 def body(text,signature):
  start=text.index(signature);end=text.index('\n  }',start)+len('\n  }');return text[start:end]
-nv=(root/'src/nvhttp.cpp').read_text();process=(root/'src/process.cpp').read_text()
-whole_execute=body(process,'  int proc_t::execute(')
-cut=whole_execute.index('#ifdef _WIN32') if 'const ctx_t &app' in whole_execute else whole_execute.index('    // Ensure starting from a clean slate')
-execute_entry=whole_execute[:cut]
+nv=(root/'src/nvhttp.cpp').read_text()
+# The admission the Rust execute takes first, through rust_process_platform_t::enter_start
+execute_entry=r'''
+  int proc_t::execute(int app_id,std::shared_ptr<rtsp_stream::launch_session_t> launch_session,bool config_read_gate_held){
+    host_stream_control::start_guard_t admission {host_stream_control::request_ticket()};
+    if (!admission) return 503;
+'''
 rtsp=(root/'src/rtsp.cpp').read_text()
 rtsp_start=rtsp.index('    template<class Function>\n    void run_startup(')
 rtsp_end=rtsp.index('\n    }',rtsp_start)+len('\n    }')

@@ -72,7 +72,7 @@
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
-#include "src/process.h"
+#include "src/rust.h"
 #include "src/utility.h"
 #include "image_convert.h"
 #include "utf_utils.h"
@@ -888,17 +888,16 @@ namespace platf {
   /**
    * @brief Create a `STARTUPINFOEXW` structure for launching a process.
    * @param file A pointer to a `FILE` object that will be used as the standard output and error for the new process, or null if not needed.
-   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info!
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
    * @return A structure that contains information about how to launch the new process.
    */
-  STARTUPINFOEXW create_startup_info(FILE *file, HANDLE *job, std::error_code &ec) {
+  STARTUPINFOEXW create_startup_info(FILE *file, std::error_code &ec) {
     // Initialize a zeroed-out STARTUPINFOEXW structure and set its size
     STARTUPINFOEXW startup_info = {};
     startup_info.StartupInfo.cb = sizeof(startup_info);
 
-    // Allocate a process attribute list with space for 2 elements
-    startup_info.lpAttributeList = allocate_proc_thread_attr_list(2);
+    // Allocate a process attribute list with space for 1 element
+    startup_info.lpAttributeList = allocate_proc_thread_attr_list(1);
     if (startup_info.lpAttributeList == nullptr) {
       // If the allocation failed, set ec to an appropriate error code and return the structure
       ec = std::make_error_code(std::errc::not_enough_memory);
@@ -921,14 +920,6 @@ namespace platf {
       // Note: The value we point to here must be valid for the lifetime of the attribute list,
       // so we need to point into the STARTUPINFO instead of our log_file_variable on the stack.
       UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &startup_info.StartupInfo.hStdOutput, sizeof(startup_info.StartupInfo.hStdOutput), nullptr, nullptr);
-    }
-
-    if (job) {
-      // Atomically insert the new process into the specified job.
-      //
-      // Note: The value we point to here must be valid for the lifetime of the attribute list,
-      // so we take a HANDLE* instead of just a HANDLE to use the caller's stack storage.
-      UpdateProcThreadAttribute(startup_info.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof(*job), nullptr, nullptr);
     }
 
     return startup_info;
@@ -1339,13 +1330,11 @@ namespace platf {
    * @param env The environment variables to use for the new process.
    * @param file A file object to redirect the child process's output to (may be `nullptr`).
    * @param ec An error code, set to indicate any errors that occur during the launch process.
-   * @param group A pointer to a `bp::group` object to which the new process should belong (may be `nullptr`).
    * @return A `bp::child` object representing the new process, or an empty `bp::child` object if the launch fails.
    */
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec) {
     std::wstring start_dir = utf_utils::from_utf8(working_dir.string());
-    HANDLE job = group ? group->native_handle() : nullptr;
-    STARTUPINFOEXW startup_info = create_startup_info(file, job ? &job : nullptr, ec);
+    STARTUPINFOEXW startup_info = create_startup_info(file, ec);
     PROCESS_INFORMATION process_info;
 
     // Clone the environment to create a local copy. Boost.Process (bp) shares the environment with all spawned processes.
@@ -1461,7 +1450,7 @@ namespace platf {
 
     const std::string explorer_cmd = "explorer.exe \"" + url + "\"";
 
-    auto child = run_command(false, false, explorer_cmd, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(false, false, explorer_cmd, working_dir, _env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {
@@ -1627,7 +1616,7 @@ namespace platf {
     // If the client disconnected without /cancel, Sunshine can leave the app running to allow /resume.
     // In that "paused" state, we must keep feeding the display helper heartbeat to prevent it from
     // autonomously reverting the virtual display configuration.
-    const bool is_paused = proc::proc.current_app_id() > 0;
+    const bool is_paused = rust_process_get_app_id() > 0;
     if (!is_paused) {
       display_helper_integration::stop_watchdog();
     } else {
@@ -1696,90 +1685,6 @@ namespace platf {
 
   int unset_env(const std::string &name) {
     return services::process_environment().unset(name);
-  }
-
-  struct enum_wnd_context_t {
-    std::set<DWORD> process_ids;
-    bool requested_exit;
-  };
-
-  static BOOL CALLBACK prgrp_enum_windows(HWND hwnd, LPARAM lParam) {
-    auto enum_ctx = (enum_wnd_context_t *) lParam;
-
-    // Find the owner PID of this window
-    DWORD wnd_process_id;
-    if (!GetWindowThreadProcessId(hwnd, &wnd_process_id)) {
-      // Continue enumeration
-      return TRUE;
-    }
-
-    // Check if this window is owned by a process we want to terminate
-    if (enum_ctx->process_ids.find(wnd_process_id) != enum_ctx->process_ids.end()) {
-      // Send an async WM_CLOSE message to this window
-      if (SendNotifyMessageW(hwnd, WM_CLOSE, 0, 0)) {
-        BOOST_LOG(debug) << "Sent WM_CLOSE to PID: "sv << wnd_process_id;
-        enum_ctx->requested_exit = true;
-      } else {
-        auto error = GetLastError();
-        BOOST_LOG(warning) << "Failed to send WM_CLOSE to PID ["sv << wnd_process_id << "]: " << error;
-      }
-    }
-
-    // Continue enumeration
-    return TRUE;
-  }
-
-  bool request_process_group_exit(std::uintptr_t native_handle) {
-    auto job_handle = (HANDLE) native_handle;
-
-    // Get list of all processes in our job object
-    bool success;
-    DWORD required_length = sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST);
-    auto process_id_list = (PJOBOBJECT_BASIC_PROCESS_ID_LIST) calloc(1, required_length);
-    auto fg = util::fail_guard([&process_id_list]() {
-      free(process_id_list);
-    });
-    while (!(success = QueryInformationJobObject(job_handle, JobObjectBasicProcessIdList, process_id_list, required_length, &required_length)) &&
-           GetLastError() == ERROR_MORE_DATA) {
-      free(process_id_list);
-      process_id_list = (PJOBOBJECT_BASIC_PROCESS_ID_LIST) calloc(1, required_length);
-      if (!process_id_list) {
-        return false;
-      }
-    }
-
-    if (!success) {
-      auto err = GetLastError();
-      BOOST_LOG(warning) << "Failed to enumerate processes in group: "sv << err;
-      return false;
-    } else if (process_id_list->NumberOfProcessIdsInList == 0) {
-      // If all processes are already dead, treat it as a success
-      return true;
-    }
-
-    enum_wnd_context_t enum_ctx = {};
-    enum_ctx.requested_exit = false;
-    for (DWORD i = 0; i < process_id_list->NumberOfProcessIdsInList; i++) {
-      enum_ctx.process_ids.emplace(process_id_list->ProcessIdList[i]);
-    }
-
-    // Enumerate all windows belonging to processes in the list
-    EnumWindows(prgrp_enum_windows, (LPARAM) &enum_ctx);
-
-    // Return success if we told at least one window to close
-    return enum_ctx.requested_exit;
-  }
-
-  bool process_group_running(std::uintptr_t native_handle) {
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting_info;
-
-    if (!QueryInformationJobObject((HANDLE) native_handle, JobObjectBasicAccountingInformation, &accounting_info, sizeof(accounting_info), nullptr)) {
-      auto err = GetLastError();
-      BOOST_LOG(error) << "Failed to get job accounting info: "sv << err;
-      return false;
-    }
-
-    return accounting_info.ActiveProcesses != 0;
   }
 
   SOCKADDR_IN to_sockaddr(boost::asio::ip::address_v4 address, uint16_t port) {
@@ -3308,7 +3213,7 @@ namespace platf {
       SetHandleInformation(output_read, HANDLE_FLAG_INHERIT, 0);
 
       std::error_code startup_error;
-      STARTUPINFOEXW startup_info = create_startup_info(nullptr, nullptr, startup_error);
+      STARTUPINFOEXW startup_info = create_startup_info(nullptr, startup_error);
       if (startup_error) {
         return std::nullopt;
       }

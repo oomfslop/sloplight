@@ -58,6 +58,8 @@ namespace nvhttp {
    * nvhttp::start();
    * @examples_end
    */
+  // Registers what the app processes need
+  void init_process();
   void start();
 
   void notify_remote_monitor_released(std::string_view client_uuid, std::uint64_t generation);

@@ -111,11 +111,10 @@ namespace platf {
   /**
    * @brief Create a `STARTUPINFOEXW` structure for launching a process.
    * @param file A pointer to a `FILE` object that will be used as the standard output and error for the new process, or null if not needed.
-   * @param job A job object handle to insert the new process into. This pointer must remain valid for the life of this startup info!
    * @param ec A reference to a `std::error_code` object that will store any error that occurred during the creation of the structure.
    * @return A structure that contains information about how to launch the new process.
    */
-  STARTUPINFOEXW create_startup_info(FILE *file, HANDLE *job, std::error_code &ec);
+  STARTUPINFOEXW create_startup_info(FILE *file, std::error_code &ec);
 
   /**
    * @brief Free the attribute list allocated in create_startup_info.

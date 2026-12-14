@@ -122,8 +122,7 @@ namespace config {
 
     // NVIDIA TrueHDR (RTX HDR) SDR->HDR synthesis. Conversion is opt-in per app via
     // runtime overrides.
-    // Tuning dials mirror the NVIDIA App RTX HDR overlay. Per-app overrides live in apps.json
-    // (see proc::ctx_t).
+    // Tuning dials mirror the NVIDIA App RTX HDR overlay. Per-app overrides live in apps.json.
     struct rtx_hdr_t {
       bool enabled;  ///< Enables conversion when an app/client runtime override opts the stream in.
       bool force_sdr;  ///< Legacy compatibility setting; app-enabled RTX HDR always forces SDR source.
@@ -500,6 +499,7 @@ namespace config {
   // and before this apply dispatches REVERT. It cannot veto REVERT and must not
   // recursively enter the configuration gate.
   void apply_config_now(const display_transition::before_mutation_f &before_display_mutation = {});
+  bool is_applying_on_this_thread();
   void mark_deferred_reload();
   void maybe_apply_deferred();
 

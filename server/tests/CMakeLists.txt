@@ -492,10 +492,6 @@ function(sunshine_register_component)
     )
 endfunction()
 
-if(SUNSHINE_TEST_ENABLE_COMPONENT)
-    add_subdirectory(process_catalog)
-endif()
-
 find_package(Threads REQUIRED)
 
 sunshine_register_component(NAME test_component_stream_protocol TEST_SOURCE unit/test_stream.cpp)
@@ -511,8 +507,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 sunshine_register_component(NAME test_component_hdr_request_policy TEST_SOURCE unit/test_hdr_request_policy.cpp)
 sunshine_register_component(NAME test_component_single_flight TEST_SOURCE unit/test_single_flight.cpp)
-sunshine_register_component(NAME test_component_paused_app_monitor TEST_SOURCE unit/test_paused_app_monitor.cpp
-    LINK_LIBRARIES Threads::Threads)
 sunshine_register_component(NAME test_component_remote_display_topology TEST_SOURCE unit/test_remote_display_topology.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/remote_display_topology.cpp"
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
@@ -542,9 +536,7 @@ sunshine_register_component(NAME test_component_http_policy TEST_SOURCE unit/tes
 sunshine_register_component(NAME test_component_network_policy TEST_SOURCE unit/test_network.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/network_policy.cpp"
     LINK_LIBRARIES Boost::algorithm Boost::asio ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-sunshine_register_component(NAME test_component_process_policy TEST_SOURCE unit/test_process.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/app_catalog_policy.cpp"
-    LINK_LIBRARIES Boost::crc)
+sunshine_register_component(NAME test_component_process_policy TEST_SOURCE unit/test_process.cpp)
 sunshine_register_component(NAME test_component_hardware_metrics TEST_SOURCE unit/test_hardware_metrics.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/hardware_metrics.cpp"
     LINK_LIBRARIES nlohmann_json::nlohmann_json)

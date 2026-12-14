@@ -110,7 +110,7 @@ extern "C" {
   void rust_nvhttp_reply(rust_http_request_t *request, const char *tree, std::uint64_t resume_trace);
   // state: the serverinfo fields that aren't fixed, and identity and encoder capabilities
   void rust_nvhttp_serverinfo(rust_http_request_t *request, const char *state);
-  // state: {hdr, client, game: {id, owner, generation, app?: {id, uuid, title, art_version}}}
+  // state: {hdr, client}
   void rust_nvhttp_applist(rust_http_request_t *request, const char *state);
   // id is util::from_view(id_text)
   void rust_nvhttp_appasset(rust_http_request_t *request, const char *id_text, std::int32_t id, const char *uuid, std::int32_t running_app_id);
@@ -182,12 +182,6 @@ extern "C" {
   struct rust_launch_hold_t;
   void rust_launch_hold_free(rust_launch_hold_t *hold);
 
-  struct rust_launch_active_game_t {
-    bool has_active_app;
-    std::uint64_t generation;  ///< the launch start in nanoseconds, 0 without an app
-    std::uint64_t normal_vdd_identity_token;
-  };
-
   struct rust_launch_monitor_state_t {
     bool accepted;
     bool ready;
@@ -204,17 +198,11 @@ extern "C" {
   // Called on the route worker with the stream lifecycle gate held. JSON objects of config
   // overrides map raw config keys to values.
   struct rust_launch_platform_t {
-    // Writes the client UUID
-    void (*get_active_game)(rust_launch_active_game_t *game, void *context, rust_write_bytes_t write);
-    int (*get_current_app_id)();
-    // Writes {id, uuid, name, cmd, virtual_screen, remote_monitor_profile, prefer_10bit_sdr?, gen1_framegen_fix,
-    // gen2_framegen_fix, frame_generation_enabled, lossless_scaling_framegen, lossless_scaling_target_fps?,
-    // lossless_scaling_rtss_limit?, frame_generation_provider, virtual_display_mode?, virtual_display_layout?,
-    // dd_configuration_option?, output_name_override?, config_overrides}
-    bool (*resolve_app)(rust_str_t id, rust_str_t uuid, void *context, rust_write_bytes_t write);
-    // proc::proc.execute with the config read gate held: 0 or an HTTP status
-    int (*execute)(int app_id, const rust_launch_session_t *session);
-    void (*terminate_app)(bool config_read_gate_held);
+    // The stream's side of an app launch: the frame limiter's warmup, and on Linux the launch environment.
+    // Takes {app: {steam_id, cmd, working_dir, frame_generation_enabled, frame_generation_provider,
+    // lossless_scaling_framegen}, env: [[name, value]], lossless_warmup} and writes {status, cmd, working_dir,
+    // env: [[name, value]], stream_keys}
+    void (*prepare_app_launch)(const rust_launch_session_t *session, rust_str_t request, void *context, rust_write_bytes_t write);
     // Writes {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
     // hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect, terminate_on_first_request,
     // confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz, vrr_fixed_refresh_millihz, rtx_hdr,
@@ -384,20 +372,12 @@ extern "C" {
   void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
 
   struct rust_apps_platform_t {
-    // Passes the path a configured image is served from, false for the default image
-    bool (*validate_image)(rust_str_t path, void *context, rust_write_bytes_t write);
-    // Passes the SHA-256 of an image file in hex
-    bool (*hash_image)(rust_str_t path, void *context, rust_write_bytes_t write);
-    // Passes the key the web UI caches a configured image under
-    void (*version_image)(rust_str_t path, rust_str_t art_version, void *context, rust_write_bytes_t write);
-    // Passes a configured image, false if it isn't a readable PNG
-    bool (*read_image)(rust_str_t path, void *context, rust_write_bytes_t write);
     // Locks or unlocks the apps file for this thread, recursively
     void (*lock_file)(bool lock);
-    // Reloads the apps file, now or once the stream lifecycle allows it
-    void (*refresh)();
-    // Applies the saved app's live overrides to the session running it
-    void (*apply_live_overrides)(rust_str_t uuid);
+#ifdef __linux__
+    // platf::linux_security::open_readonly_beneath, for kernels without openat2
+    int (*open_beneath)(int root, rust_str_t relative, std::uint64_t device, std::uint32_t owner, bool private_root);
+#endif
   };
 
   struct rust_state_paths_t {
@@ -431,10 +411,11 @@ extern "C" {
   // grant identifies the authorization until the client is disabled or unpaired
   bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 
-  void rust_apps_init(const rust_apps_platform_t *platform);
-  // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). settings is
-  // {path, prep_cmds, legacy_auto_detect}. Publishes the apps and passes {env, apps}, the apps shaped like proc::ctx_t.
-  bool rust_apps_load(const rust_state_paths_t *paths, const char *settings, void *context, rust_write_bytes_t write);
+  // assets is SUNSHINE_ASSETS_DIR
+  void rust_apps_init(const rust_apps_platform_t *platform, const char *assets);
+  // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). Publishes the
+  // apps of the configured file.
+  bool rust_apps_load(const rust_state_paths_t *paths);
 
   struct rust_web_file_t {
     rust_str_t path;
@@ -718,30 +699,12 @@ extern "C" {
     std::size_t skipped;
     bool complete;
   };
-  struct rust_process_state_t {
-    bool placebo;
-    bool tracked;  ///< the game's processes were found
-    std::uint32_t pid;  ///< of the app's command, 0 for none
-  };
-  // Called with the stream lifecycle lock held. A child is a bp::child the platform made.
+  // What the app's processes need
   struct rust_process_platform_t {
-    bool (*find_working_directory)(rust_str_t cmd, void *context, rust_write_bytes_t write);
-    // Returns the child also when it couldn't start: then error is 1 for a denied permission, else 2
-    void *(*spawn)(rust_str_t cmd, rust_str_t working_dir, bool elevated, bool app, int *error, void *context, rust_write_bytes_t write_error);
-    bool (*wait)(void *child, int *exit_code, void *context, rust_write_bytes_t write_error);
-    bool (*running)(void *child);
-    std::int64_t (*native_exit_code)(void *child);
-    // 0 for a child that didn't start
-    std::uint32_t (*pid)(void *child);
-    void (*release)(void *child, bool detach);
-    bool (*group_running)();
-    bool (*request_group_exit)();
-    void (*terminate_group)();
-    void (*reset_group)(bool keep_processes);
-    // launcher picks the launcher tracker instead of the game one
+    // Captures the processes before the game, or its launcher, starts in its directories
     bool (*begin_tracking)(bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing);
-    // 0 if associated, 2 if not because the processes were unavailable, else 1
-    int (*finish_tracking)(bool launcher, std::size_t *processes);
+    // 0 if associated, 2 if not because the processes were unavailable, else 1; writes the tracked PIDs, 4 bytes each
+    int (*finish_tracking)(bool launcher, void *context, rust_write_bytes_t write);
     bool (*tracked_alive)(bool launcher);
     void (*clear_tracking)(bool launcher);
     // False if no game process is tracked
@@ -749,20 +712,72 @@ extern "C" {
     bool (*path_is_within)(rust_str_t path, rust_str_t directory);
     bool (*shows_windows)(rust_str_t directory);
     void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
+    void (*stop_focus)();
     bool (*shutdown_requested)();
+    // Collects the C++ side's detached children that exited
+    void (*reap_detached)();
+    // host_stream_control's admission of a new start, null when refused
+    void *(*enter_start)();
+    void (*leave_start)(void *admission);
+    void *(*enter_activity)();  ///< null while host end-stream cleanup runs
+    void (*leave_activity)(void *activity);
+    void (*lock_lifecycle)();
+    bool (*try_lock_lifecycle)();
+    void (*unlock_lifecycle)();
+    // The lifecycle, configuration read and apps file gates, null when one is busy or a
+    // configuration applies on this thread
+    void *(*enter_refresh)();
+    void (*leave_refresh)(void *gates);
+    // rust_apps_load with the state file locked
+    bool (*load_apps)();
+    bool (*has_capture_owner)();
+    bool (*has_shared_owner)();
+    void *(*reserve_cleanup)();
+    void (*release_cleanup)(void *reservation);
+    void (*release_game_identity)(rust_str_t client, std::uint64_t token);
+    void (*show_stopped)(rust_str_t name);
+    // Clears the runtime config overrides, then applies the config now or once idle
+    void (*restore_config)(bool apply_now);
+    // The app no longer owns the Linux frame limiter's Proton hook
+    void (*stop_frame_limiter)();
+    void (*remove_limiter_state)(rust_str_t steam_id);
+    void (*set_application_active)(bool active);
+    int (*get_session_count)();
+    // Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix, gen2_framegen_fix,
+    // lossless_scaling_framegen, frame_generation_provider, virtual_screen, virtual_display_mode_override,
+    // output_name_override}; true to wait for RTSS
+    bool (*prepare_deferred_launch)(rust_str_t app, int rtss_limit);
   };
   void rust_process_init(const rust_process_platform_t *platform);
-  // Takes the app to launch as JSON: {name, cmd, working_dir, elevated, auto_detach, wait_all, exit_timeout,
-  // prep_cmds, detached, game_paths, steam_id, steam_install_dir, lutris_id, lutris_directory, lossless},
-  // lossless being Lossless Scaling's options (Windows)
-  void rust_process_prepare(const char *app);
-  // Runs the prep commands, then the detached ones and the app's
-  bool rust_process_launch();
-  // 0 while the app runs, 1 if it ended and needs terminating, 2 if nothing runs
-  int rust_process_poll(int app_id);
-  // Ends the app's processes unless kept running, then undoes the prep commands
-  void rust_process_terminate(bool keep_app_running);
-  rust_process_state_t rust_process_get_state();
+  // Starts checking whether a paused app still runs
+  void rust_process_start();
+  // Stops that and ends the app
+  void rust_process_stop();
+  // Reloads the apps file, now or once the stream lifecycle allows it
+  void rust_process_refresh();
+  // The running app's ID, 0 before any and -1 after one ended
+  int rust_process_get_app_id();
+  // The running app's ID, 0 if none, ending the session of an app that exited
+  int rust_process_poll_app();
+  // Ends the running app and its session, keeping its processes if asked
+  void rust_process_terminate_app(bool keep_app_running);
+  bool rust_process_is_launch_deferred();
+  // An app-triggered display revert waiting for the final stream to end, once
+  bool rust_process_consume_deferred_revert();
+  // Whether an app runs; writes its client's UUID
+  bool rust_process_get_active_game(std::uint64_t *vdd_token, void *context, rust_write_bytes_t write);
+  // The app last launched
+  void rust_process_get_app_name(void *context, rust_write_bytes_t write);
+  // Applies the app's RTX HDR overrides (a JSON object) to the session running it
+  bool rust_process_update_live_overrides(const char *uuid, const char *overrides);
+#ifdef _WIN32
+  // Whether an app runs; writes its name. trackable is whether its processes are known.
+  bool rust_process_get_running_app(bool *trackable, void *context, rust_write_bytes_t write);
+  bool rust_process_contains_pid(std::uint32_t pid);
+#elif defined(__linux__)
+  // Writes [provider, identity] of the running app, false while its state is busy
+  bool rust_process_get_focus_identity(void *context, rust_write_bytes_t write);
+#endif
   // An observed exact display target's mode
   struct rust_display_mode_t {
     int width;
@@ -772,11 +787,6 @@ extern "C" {
   };
 
 #ifdef _WIN32
-  // Stops watching for the game and restores Lossless Scaling's profile
-  void rust_lossless_stop();
-  // The Lossless Scaling executable: the configured one, else the first found
-  bool rust_lossless_resolve_executable(const char *configured, void *context, rust_write_bytes_t write);
-
   // Launches the command as the console user, hidden and outside our job; null on failure
   void rust_rtss_init(void *(*launch)(rust_str_t cmd, rust_str_t working_dir));
   // 0 if another limiter may be used, 1 if applied, 2 if RTSS may still limit without the
@@ -791,7 +801,6 @@ extern "C" {
   // Starts RTSS ahead of a game launch so its hooks attach before the game starts
   bool rust_rtss_warm_up();
   bool rust_rtss_is_configured();
-  bool rust_rtss_process_running();
 
   // A Rust stop request lent for one call; null cancelled when it never stops
   struct rust_cancel_t {
@@ -817,12 +826,9 @@ extern "C" {
     bool (*is_streaming)();
     // RTSP sessions, without reaping the stopping ones
     bool (*has_sessions)();
-    bool (*is_app_running)();
     // remote_display_topology: generic virtual display cleanup allowed
     bool (*is_cleanup_allowed)();
     bool (*is_physical_restore_allowed)();
-    void (*defer_revert)();
-    void (*clear_deferred_revert)();
     bool (*is_lock_screen_active)();
     void (*remember_virtual_display)(const char *device_id);
     // The remembered virtual display device IDs, one write each
@@ -1118,7 +1124,6 @@ extern "C" {
     bool (*load_scale)(const char *identity, double *scale);
     void (*save_scale)(const char *identity, double scale);
     void (*clear_scales)();
-    bool (*is_app_running)();
     bool (*has_capture_owner)();
     bool (*has_remote_monitor)();
     // Capture, a running app, a managed client identity, a Remote Monitor or a remote role

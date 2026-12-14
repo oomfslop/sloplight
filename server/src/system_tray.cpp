@@ -48,7 +48,7 @@
   #include "logging.h"
   #include "platform/common.h"
   #include "platform/windows/service_constants.h"
-  #include "process.h"
+  #include "rust.h"
   #include "src/entry_handler.h"
   #include "system_tray_lifecycle.h"
 

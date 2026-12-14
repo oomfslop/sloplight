@@ -33,7 +33,6 @@
 #include "nvhttp.h"
 #include "app_desk.h"
 #include "pairing_recovery.h"
-#include "process.h"
 #include "pyrowave_host.h"
 #include "rtsp.h"
 #include "system_tray.h"
@@ -446,7 +445,7 @@ int main(int argc, char *argv[]) {
              stream::session::running_sessions.load(std::memory_order_acquire) == 0 &&
              stream::session::teardown_sessions.load(std::memory_order_acquire) == 0 &&
              !stream::session::has_capture_runtime_owner() &&
-             proc::proc.current_app_id() <= 0 &&
+             rust_process_get_app_id() <= 0 &&
              !nvhttp::has_remote_role_owner() &&
              !remote_display_topology::instance().has_live_managed_client_identity();
     },
@@ -462,17 +461,12 @@ int main(int argc, char *argv[]) {
     .has_sessions = [] {
       return rtsp_stream::session_count_no_cleanup() != 0;
     },
-    .is_app_running = [] {
-      return proc::proc.current_app_id() > 0;
-    },
     .is_cleanup_allowed = [] {
       return remote_display_topology::instance().generic_virtual_display_cleanup_allowed();
     },
     .is_physical_restore_allowed = [] {
       return remote_display_topology::instance().physical_display_restore_allowed();
     },
-    .defer_revert = proc::defer_display_revert,
-    .clear_deferred_revert = proc::clear_deferred_display_revert,
     .is_lock_screen_active = platf::is_lock_screen_active,
     .remember_virtual_display = [](const char *device_id) {
       statefile::remember_virtual_display_device(device_id);
@@ -524,10 +518,10 @@ int main(int argc, char *argv[]) {
   });
   rust_sudovda_init({
     .set_driver_status = [](int status, int selection) {
-      proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
+      VDISPLAY::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
     },
     .get_driver_status = [] {
-      return static_cast<int>(proc::vDisplayDriverStatus.load(std::memory_order_acquire));
+      return static_cast<int>(VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire));
     },
     .apply_render_adapter = [](const char *context) {
       return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
@@ -542,7 +536,7 @@ int main(int argc, char *argv[]) {
   const auto probe_guid = VDISPLAY::sharedVirtualDisplayGuid();
   rust_sunshine_init({
     .set_driver_status = [](int status, int selection) {
-      proc::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
+      VDISPLAY::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
     },
     .apply_render_adapter = [](const char *context) {
       return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
@@ -604,7 +598,7 @@ int main(int argc, char *argv[]) {
   }, &probe_guid);
   rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
     std::error_code ec;
-    STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, nullptr, ec);
+    STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Failed to allocate startup info for RTSS launch"sv;
       return nullptr;
@@ -930,7 +924,8 @@ int main(int argc, char *argv[]) {
 #endif
 
   confighttp::init();
-  proc::refresh(config::stream.file_apps);
+  nvhttp::init_process();
+  rust_process_refresh();
 
   // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
   // This allows access to the UI to fix configuration problems or view the logs.
@@ -990,10 +985,8 @@ int main(int argc, char *argv[]) {
     return lifetime::desired_exit_code;
   }
 
-  auto proc_deinit_guard = proc::init();
-  if (!proc_deinit_guard) {
-    BOOST_LOG(error) << "Proc failed to initialize"sv;
-  }
+  rust_process_start();
+  auto proc_deinit_guard = util::fail_guard(rust_process_stop);
 
   if (shutdown_event->peek()) {
     return lifetime::desired_exit_code;

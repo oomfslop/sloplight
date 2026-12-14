@@ -151,7 +151,7 @@ namespace {
     const std::wstring command = L"\"" + helper.wstring() + L"\" \"" + pipe_name + L"\" " +
                                  std::to_wstring(GetCurrentProcessId()) + L" " + std::to_wstring(config.key) + L" " + std::to_wstring(config.modifiers);
     std::error_code error;
-    auto startup = platf::create_startup_info(nullptr, nullptr, error);
+    auto startup = platf::create_startup_info(nullptr, error);
     if (error) {
       return false;
     }

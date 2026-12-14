@@ -55,7 +55,6 @@ extern "C" {
 #include "nvhttp.h"
 #include "host_stream_control.h"
 #include "platform/common.h"
-#include "process.h"
 #include "pyrowave_protocol.h"
 #include "remote_display_topology.h"
 #include "rtsp.h"
@@ -253,7 +252,7 @@ namespace stream {
           return;
         }
 
-        if (proc::proc.current_app_id() <= 0) {
+        if (rust_process_get_app_id() <= 0) {
           return;
         }
 
@@ -1013,9 +1012,9 @@ namespace stream {
     // running() performs synchronous process cleanup when it observes an
     // exited app. current_app_id() then gives the logical lifetime without
     // mistaking lifecycle-gate contention for a terminal app exit.
-    (void) proc::proc.running();
+    (void) rust_process_poll_app();
     const bool launch_or_startup_pending = rtsp_stream::has_pending_launch_or_startup();
-    const bool game_runtime_active = proc::proc.current_app_id() > 0;
+    const bool game_runtime_active = rust_process_get_app_id() > 0;
     bool has_processless_live_session = false;
     bool haptics_client = false;
     bool has_game_session_pending_or_draining = false;
@@ -1547,7 +1546,7 @@ namespace stream {
       auto &topology = remote_display_topology::instance();
 #ifdef __linux__
       topology.release_idle_normal_game_identities(
-        proc::proc.current_app_id() > 0,
+        rust_process_get_app_id() > 0,
         has_capture_runtime_owner(context)
       );
 #else
@@ -1593,7 +1592,7 @@ namespace stream {
         // platform lifetime. Remote Monitors (even on the same identity) and
         // every live/startup/teardown capture owner remain protected.
         if (!capture_runtime_owned && !shared_runtime_paused_restore_dispatched &&
-            proc::proc.current_app_id() > 0 && config::video.dd.config_revert_on_disconnect &&
+            rust_process_get_app_id() > 0 && config::video.dd.config_revert_on_disconnect &&
             topology.physical_display_restore_allowed()) {
           shared_runtime_paused_restore_dispatched = display_helper_integration::revert(
             true, false, false, nullptr,
@@ -1610,10 +1609,10 @@ namespace stream {
       clear_deferred_stream_start_actions();
 #endif
 
-      const bool is_paused = proc::proc.current_app_id() > 0;
+      const bool is_paused = rust_process_get_app_id() > 0;
 #ifdef _WIN32
       const bool deferred_app_revert =
-        !is_paused && proc::consume_deferred_display_revert();
+        !is_paused && rust_process_consume_deferred_revert();
 #else
       constexpr bool deferred_app_revert = false;
 #endif
@@ -1710,7 +1709,7 @@ namespace stream {
       // A Remote Input/Monitor record can own the runtime configuration without
       // ever launching a process. Restore the global settings once the last
       // shared owner has gone away, while preserving overrides for a paused app.
-      if (proc::proc.current_app_id() <= 0) {
+      if (rust_process_get_app_id() <= 0) {
         config::clear_runtime_config_overrides();
         config::apply_config_now();
       }
@@ -1824,7 +1823,7 @@ namespace stream {
       // Watchdog coverage ends with the thread joins, which are the unbounded and
       // unrecoverable part. Everything below waits on the process-wide lifecycle
       // gate, which other threads legitimately hold for much longer than
-      // kJoinDeadline: proc_t::terminate() blocks per undo command, nvhttp
+      // kJoinDeadline: rust_process_terminate_app() blocks per undo command, nvhttp
       // launch/resume runs execute() plus two encoder probes under it. Trapping on
       // that is a false positive that would kill every other live stream.
 
@@ -1891,8 +1890,10 @@ namespace stream {
 #endif
       if (last_rtsp_session) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-        if (proc::proc.current_app_id() > 0) {
-          system_tray::update_tray_pausing(proc::proc.get_last_run_app_name());
+        if (rust_process_get_app_id() > 0) {
+          std::string app_name;
+          rust_process_get_app_name(&app_name, rust_write_string);
+          system_tray::update_tray_pausing(app_name);
         }
 #endif
 
@@ -1907,7 +1908,7 @@ namespace stream {
           session::has_shared_runtime_owner(finalize_context);
         platf::frame_limiter_streaming_stop(
           platf::frame_limiter_owner::rtsp,
-          proc::proc.current_app_id() > 0 || shared_runtime_still_owned
+          rust_process_get_app_id() > 0 || shared_runtime_still_owned
         );
 #else
 #ifdef __linux__
@@ -2035,7 +2036,7 @@ namespace stream {
           meta.device_name = session.history_device_name;
           meta.stream_gpu_model = session.stream_gpu_model;
         }
-        meta.app_name = proc::proc.get_last_run_app_name();
+        rust_process_get_app_name(&meta.app_name, rust_write_string);
         meta.width = session.config.monitor.width;
         meta.height = session.config.monitor.height;
         meta.target_fps = session.stream_fps;
@@ -2165,7 +2166,9 @@ namespace stream {
 #endif
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
         if (first_rtsp_session) {
-          system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
+          std::string app_name;
+          rust_process_get_app_name(&app_name, rust_write_string);
+          system_tray::update_tray_playing(app_name);
   #if defined(_WIN32)
           // Notify only when neither virtual-gamepad backend is installed and usable.
           try {
@@ -2221,13 +2224,15 @@ namespace stream {
       session->monitor_profile_uuid = launch_session.monitor_profile_uuid;
 #if defined(_WIN32) || defined(__linux__)
       if (launch_session.role == remote_session::role_e::game) {
-        const auto app = proc::proc.active_session_guard();
+        std::string app_client;
+        std::uint64_t app_vdd_token;
+        rust_process_get_active_game(&app_vdd_token, &app_client, rust_write_string);
         const auto token = launch_session.normal_vdd_identity_token != 0 ?
                              launch_session.normal_vdd_identity_token :
-                             app.normal_vdd_identity_token;
+                             app_vdd_token;
         const auto owner = launch_session.normal_vdd_identity_token != 0 ?
                              (launch_session.normal_vdd_owner_uuid.empty() ? session->device_uuid : launch_session.normal_vdd_owner_uuid) :
-                             app.client_uuid;
+                             app_client;
         if (token != 0) {
           session->normal_display_capture = remote_display_topology::instance().retain_normal_game_capture(owner, token);
           if (!session->normal_display_capture) {

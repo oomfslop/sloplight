@@ -10,8 +10,10 @@ use log::{debug, error, info, warn};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::apps::App;
 use crate::apps_api::write_bytes;
 use crate::http::{HttpRequest, RawStr};
+use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
 use crate::{WriteBytes, audio, clients, nvhttp};
 
@@ -23,20 +25,6 @@ const EXCLUSIVE: u8 = 0;
 const VERIFY_ONLY: u8 = 1;
 const ENSURE_ACTIVE: u8 = 2;
 const ENCRYPTION_MODE_MANDATORY: i32 = 2;
-
-#[repr(C)]
-#[derive(Default)]
-struct RawActiveGame {
-    has_active_app: bool,
-    /// The launch start in nanoseconds, 0 without an app
-    generation: u64,
-    normal_vdd_identity_token: u64,
-}
-
-struct ActiveGame {
-    raw: RawActiveGame,
-    client_uuid: String,
-}
 
 #[repr(C)]
 #[derive(Default)]
@@ -58,23 +46,16 @@ struct RawReservation {
 /// The C++ launch and resume use; called on the route worker with the stream lifecycle gate held
 #[repr(C)]
 pub struct Platform {
-    get_active_game:
-        unsafe extern "C" fn(game: *mut RawActiveGame, context: *mut c_void, write: WriteBytes),
-    get_current_app_id: extern "C" fn() -> i32,
-    /// {id, uuid, name, cmd, virtual_screen, remote_monitor_profile, prefer_10bit_sdr?, gen1_framegen_fix,
-    /// gen2_framegen_fix, frame_generation_enabled, lossless_scaling_framegen, lossless_scaling_target_fps?,
-    /// lossless_scaling_rtss_limit?, frame_generation_provider, virtual_display_mode?, virtual_display_layout?,
-    /// dd_configuration_option?, output_name_override?, config_overrides}
-    resolve_app: unsafe extern "C" fn(
-        id: RawStr,
-        uuid: RawStr,
+    /// The stream's side of an app launch: the frame limiter's warmup, and on Linux the launch
+    /// environment. Takes {app: {steam_id, cmd, working_dir, frame_generation_enabled,
+    /// frame_generation_provider, lossless_scaling_framegen}, env: [[name, value]], lossless_warmup}
+    /// and writes {status, cmd, working_dir, env: [[name, value]], stream_keys}
+    prepare_app_launch: unsafe extern "C" fn(
+        session: *const RawLaunchSession,
+        request: RawStr,
         context: *mut c_void,
         write: WriteBytes,
-    ) -> bool,
-    /// proc::proc.execute with the lifecycle gate and config read gate held; 0 or an HTTP status
-    execute: unsafe extern "C" fn(app_id: i32, session: *const RawLaunchSession) -> i32,
-    /// proc::proc.terminate with the lifecycle gate held
-    terminate_app: extern "C" fn(config_read_gate_held: bool),
+    ),
     /// {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
     /// hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect,
     /// terminate_on_first_request, confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz,
@@ -248,7 +229,7 @@ fn reserve_cleanup() -> Guard {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Config {
+pub struct Config {
     sunshine_name: String,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     output_name: String,
@@ -265,12 +246,12 @@ struct Config {
     refresh_multiplier: i32,
     fixed_refresh_millihz: u32,
     vrr_fixed_refresh_millihz: u32,
-    rtx_hdr: bool,
+    pub rtx_hdr: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     windows_build: Option<u32>,
 }
 
-fn get_config() -> Config {
+pub fn get_config() -> Config {
     read_string(|context, write| {
         unsafe { (platform().get_config)(context, write) };
         true
@@ -280,52 +261,34 @@ fn get_config() -> Config {
 }
 
 fn get_active_game() -> ActiveGame {
-    let mut raw = RawActiveGame::default();
-    let client_uuid = read_string(|context, write| {
-        unsafe { (platform().get_active_game)(&mut raw, context, write) };
-        true
-    })
-    .unwrap_or_default();
-    ActiveGame { raw, client_uuid }
+    process::get_active_game()
 }
 
 fn has_stream_activity() -> bool {
     (platform().has_stream_activity)(true)
 }
 
-#[derive(Deserialize, Default, Clone)]
-#[serde(default)]
-struct App {
-    id: String,
-    uuid: String,
-    name: String,
-    cmd: String,
-    virtual_screen: bool,
-    remote_monitor_profile: bool,
-    prefer_10bit_sdr: Option<bool>,
-    gen1_framegen_fix: bool,
-    gen2_framegen_fix: bool,
-    frame_generation_enabled: bool,
-    lossless_scaling_framegen: bool,
-    lossless_scaling_target_fps: Option<i32>,
-    lossless_scaling_rtss_limit: Option<i32>,
-    frame_generation_provider: String,
-    virtual_display_mode: Option<u8>,
-    virtual_display_layout: Option<u8>,
-    dd_configuration_option: Option<u8>,
-    output_name_override: Option<String>,
-    config_overrides: Map<String, Value>,
-}
-
 fn resolve_app(id: &str, uuid: &str) -> Option<App> {
-    read_string(|context, write| unsafe {
-        (platform().resolve_app)(id.into(), uuid.into(), context, write)
-    })
-    .and_then(|app| serde_json::from_str(&app).ok())
+    let mut app = process::resolve_app(id, uuid)?;
+    app.config_overrides = merge_overrides(&[&app.config_overrides]);
+    Some(app)
 }
 
 fn resolve_app_id(id: i32) -> Option<App> {
     (id > 0).then(|| resolve_app(&id.to_string(), "")).flatten()
+}
+
+/// The frame limiter's warmup and, on Linux, the app's launch environment
+pub fn prepare_app(s: &LaunchSession, request: &Value) -> Value {
+    let request = request.to_string();
+    read_string(|context, write| {
+        unsafe {
+            (platform().prepare_app_launch)(&s.to_raw(), request.as_str().into(), context, write)
+        };
+        true
+    })
+    .and_then(|reply| serde_json::from_str(&reply).ok())
+    .unwrap_or_default()
 }
 
 fn merge_overrides(layers: &[&Map<String, Value>]) -> Map<String, Value> {
@@ -343,7 +306,7 @@ fn are_overrides_compatible(overrides: &Map<String, Value>) -> bool {
     unsafe { (platform().are_overrides_compatible)(overrides.as_str().into()) }
 }
 
-fn get_runtime_overrides() -> Map<String, Value> {
+pub fn get_runtime_overrides() -> Map<String, Value> {
     read_string(|context, write| {
         unsafe { (platform().get_runtime_overrides)(context, write) };
         true
@@ -352,7 +315,7 @@ fn get_runtime_overrides() -> Map<String, Value> {
     .unwrap_or_default()
 }
 
-fn set_runtime_overrides(overrides: &Map<String, Value>) {
+pub fn set_runtime_overrides(overrides: &Map<String, Value>) {
     let overrides = Value::from(overrides.clone()).to_string();
     unsafe { (platform().set_runtime_overrides)(overrides.as_str().into()) };
 }
@@ -396,7 +359,7 @@ fn is_client_enabled(uuid: &str) -> bool {
 
 /// Captures the host's audio roles before the first display change
 #[derive(Default)]
-struct AudioHold {
+pub struct AudioHold {
     hold: Option<Arc<audio::Hold>>,
 }
 
@@ -429,7 +392,7 @@ impl AudioHold {
     }
 }
 
-fn apply_config(hold: Option<&mut AudioHold>) {
+pub fn apply_config(hold: Option<&mut AudioHold>) {
     unsafe extern "C" fn capture(context: *mut c_void) {
         if !context.is_null() {
             unsafe { &mut *context.cast::<AudioHold>() }.capture();
@@ -467,29 +430,29 @@ pub struct LaunchSession {
     iv: [u8; 16],
     av_ping_payload: String,
     control_connect_data: u32,
-    host_audio: bool,
+    pub host_audio: bool,
     unique_id: String,
-    client_uuid: String,
+    pub client_uuid: String,
     client_name: String,
     device_name: String,
     hdr_profile: Option<String>,
-    width: i32,
-    height: i32,
-    fps: i32,
-    gcmap: i32,
+    pub width: i32,
+    pub height: i32,
+    pub fps: i32,
+    pub gcmap: i32,
     gcpersist: bool,
     guide_button: (i32, i32),
     playstation_gamepad_mask: i32,
     appid: i32,
     /// The app's virtual_screen, none without an app
     app_virtual_screen: Option<bool>,
-    surround_info: i32,
-    surround_params: String,
+    pub surround_info: i32,
+    pub surround_params: String,
     continuous_audio: bool,
     enable_hdr: bool,
     prefer_sdr_10bit: bool,
     force_sdr: bool,
-    enable_sops: bool,
+    pub enable_sops: bool,
     client_vrr_requested: bool,
     requested_resolution_only: bool,
     hide_cursor: bool,
@@ -510,17 +473,17 @@ pub struct LaunchSession {
     virtual_display: bool,
     normal_vdd_capacity_rejected: bool,
     normal_vdd_identity_newly_reserved: bool,
-    normal_vdd_identity_token: u64,
+    pub normal_vdd_identity_token: u64,
     normal_vdd_owner_uuid: String,
-    resolution_override: Option<(i32, i32)>,
+    pub resolution_override: Option<(i32, i32)>,
     virtual_display_failed: bool,
     virtual_display_mode_override: Option<u8>,
     virtual_display_layout_override: Option<u8>,
     dd_config_option_override: Option<u8>,
     virtual_display_preparation_override: bool,
     output_name_override: Option<String>,
-    display_config_preapplied: bool,
-    display_config_preapply_attempted: bool,
+    pub display_config_preapplied: bool,
+    pub display_config_preapply_attempted: bool,
     virtual_display_guid_bytes: [u8; 16],
     virtual_display_device_id: String,
     virtual_display_ready_since: Option<Instant>,
@@ -540,8 +503,8 @@ pub struct LaunchSession {
     framegen_refresh_multiplier: i32,
     framegen_fixed_refresh: bool,
     frame_generation_provider: String,
-    lossless_scaling_target_fps: Option<i32>,
-    lossless_scaling_rtss_limit: Option<i32>,
+    pub lossless_scaling_target_fps: Option<i32>,
+    pub lossless_scaling_rtss_limit: Option<i32>,
     rtsp_encrypted: bool,
     holds: Holds,
 }
@@ -559,7 +522,7 @@ fn rounded_fps_from_millihz(millihz: u32) -> i32 {
 }
 
 impl LaunchSession {
-    fn is_hdr_requested(&self) -> bool {
+    pub fn is_hdr_requested(&self) -> bool {
         self.enable_hdr && !self.prefer_sdr_10bit && !self.force_sdr
     }
 
@@ -1030,7 +993,7 @@ fn is_display_warning_requested(
         mode = parse_virtual_display_mode(&client.virtual_display_mode);
     }
     if let Some(app) = app {
-        mode = mode.or(app.virtual_display_mode);
+        mode = mode.or(app.virtual_display_mode_override);
         output = output.or_else(|| app.output_name_override.clone());
     }
     let output_choice = output.map(|output| {
@@ -1159,7 +1122,7 @@ fn make_launch_session(
     s.unique_id = request.get_or("uniqueid", "unknown").into();
     let appid_arg = request.get_or("appid", "0");
     let appuuid_arg = request.get_or("appuuid", "");
-    let current_app_id = (platform().get_current_app_id)();
+    let current_app_id = process::get_app_id();
     let control = identify_control(
         nvhttp::read_digits(appid_arg.as_bytes()) as i32,
         appuuid_arg,
@@ -1192,14 +1155,15 @@ fn make_launch_session(
             is_display_warning_requested(request, client.as_ref(), Some(&app), &config);
         s.app_virtual_screen = Some(app.virtual_screen);
         s.virtual_display = app.virtual_screen;
-        s.virtual_display_mode_override =
-            s.virtual_display_mode_override.or(app.virtual_display_mode);
+        s.virtual_display_mode_override = s
+            .virtual_display_mode_override
+            .or(app.virtual_display_mode_override);
         s.virtual_display_layout_override = s
             .virtual_display_layout_override
-            .or(app.virtual_display_layout);
+            .or(app.virtual_display_layout_override);
         if s.dd_config_option_override.is_none() {
             s.dd_config_option_override = app
-                .dd_configuration_option
+                .dd_config_option_override
                 .or_else(|| get_preparation_override(&app.config_overrides));
         }
         if s.output_name_override.is_none() {
@@ -1353,7 +1317,7 @@ pub fn notify_input_lost(client: &str, generation: u64) {
         // Do not expire other pending launches while holding the cleanup gate:
         // their callbacks reenter here. A paused game still owns its overrides.
         if (platform().has_stream_activity)(false)
-            || (platform().get_current_app_id)() > 0
+            || process::get_app_id() > 0
             || !get_topology_clients(true).is_empty()
         {
             return;
@@ -1740,7 +1704,7 @@ fn launch_control(
     let uuid = identity.uuid.as_str();
     let active_game = get_active_game();
     let active_app = resolve_app_id(current_appid);
-    let game_generation = active_game.raw.generation;
+    let game_generation = active_game.generation;
     let owner = remote_session::get_owner_role(uuid);
     if removed_builtin
         && !((control == Control::Input && owner == Role::Input)
@@ -1804,7 +1768,7 @@ fn launch_control(
         (platform().release_terminated_game_displays)();
         // Role-scoped transport teardown deliberately preserves Remote Monitor
         // and Remote Input, but it does not end the configured application.
-        (platform().terminate_app)(false);
+        process::terminate(false, true, false, false);
         reply.put("resume", 0);
         reply.put("gamesession", 0);
         if !disconnected {
@@ -1897,7 +1861,7 @@ fn launch_control(
             disconnect_role(uuid, Role::Input, generation);
         }
     }
-    let no_active_sessions = !has_stream_activity() && (platform().get_current_app_id)() <= 0;
+    let no_active_sessions = !has_stream_activity() && process::get_app_id() <= 0;
     let monitor_request = control != Control::Input;
     // Generic Resume resolves the retained profile, including after its app
     // entry has been deleted. A cached different tile cannot replace it.
@@ -2401,7 +2365,7 @@ fn launch_app(
             return;
         }
         if get_config().confirm_app_replacement {
-            let generation = get_active_game().raw.generation;
+            let generation = get_active_game().generation;
             if !remote_session::confirm(
                 &remote_session::APP_REPLACEMENTS,
                 uuid,
@@ -2423,7 +2387,7 @@ fn launch_app(
         }
         info!("NVHTTP launch trace #{trace_id} app replacement requested.");
         (platform().disconnect_game_sessions)();
-        (platform().terminate_app)(false);
+        process::terminate(false, true, false, false);
     }
 
     let host_audio = request.get_number("localAudioPlayMode", "0") != 0;
@@ -2581,7 +2545,7 @@ fn admit_app(
             let limit = (f64::from(target) * 0.5).round() as i32;
             s.lossless_scaling_rtss_limit = (limit > 0).then_some(limit);
         }
-        let error = unsafe { (platform().execute)(appid as i32, &s.to_raw()) };
+        let error = process::execute(appid as i32, s);
         if error != 0 {
             fail(
                 reply,
@@ -2602,7 +2566,7 @@ fn admit_app(
     let admitted = is_client_enabled(&s.client_uuid);
     if !admitted || !raise(s) {
         if appid > 0 {
-            (platform().terminate_app)(true);
+            process::terminate(false, true, true, false);
         }
         if admitted {
             fail(reply, 409, "RTSP pending session admission was rejected");
@@ -2660,7 +2624,7 @@ fn resume(
     reply: &mut Reply,
     revert_display: &mut bool,
 ) {
-    // proc_t::terminate() leaves the app id at -1 and nothing resets it to 0, so any
+    // process::terminate() leaves the app id at -1 and nothing resets it to 0, so any
     // non-positive id means nothing is running. Comparing against 0 alone would let a
     // stale /resume run the whole resume path for an app that no longer exists.
     if current_appid <= 0 {
@@ -2729,8 +2693,8 @@ fn resume(
     if no_active_sessions
         && retained_output.is_some()
         && let Some(device_id) = &retained_device_id
-        && active_game.raw.has_active_app
-        && active_game.raw.normal_vdd_identity_token != 0
+        && active_game.has_active_app
+        && active_game.vdd_token != 0
         && !active_game.client_uuid.is_empty()
         && active_game.client_uuid == uuid
     {
@@ -2870,8 +2834,8 @@ fn admit_resume(
     #[cfg(windows)]
     let retained_owner_eligible = joined.no_active_sessions
         && !joined.secondary_game_client
-        && active_game.raw.has_active_app
-        && active_game.raw.normal_vdd_identity_token != 0
+        && active_game.has_active_app
+        && active_game.vdd_token != 0
         && !active_game.client_uuid.is_empty();
     #[cfg(windows)]
     let mut recovery = None;
@@ -2909,12 +2873,11 @@ fn admit_resume(
     #[cfg(target_os = "linux")]
     {
         let owner = get_active_game();
-        s.normal_vdd_owner_uuid =
-            if owner.raw.normal_vdd_identity_token != 0 && !owner.client_uuid.is_empty() {
-                owner.client_uuid
-            } else {
-                s.client_uuid.clone()
-            };
+        s.normal_vdd_owner_uuid = if owner.vdd_token != 0 && !owner.client_uuid.is_empty() {
+            owner.client_uuid
+        } else {
+            s.client_uuid.clone()
+        };
     }
     if joined.joining_existing_output {
         // A secondary game transport attaches to the display already owned by

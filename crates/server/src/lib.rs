@@ -56,6 +56,7 @@ mod provider_scan;
 mod providers;
 mod remote_session;
 mod rtsp;
+mod spawn;
 #[cfg(windows)]
 mod rtss;
 mod state;
@@ -718,23 +719,15 @@ unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_init(platform: *const apps::Platform) {
-    apps::init(unsafe { ptr::read(platform) });
+unsafe extern "C" fn rust_apps_init(platform: *const apps::Platform, assets: *const c_char) {
+    apps::init(unsafe { ptr::read(platform) }, to_str(assets).into_owned());
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_load(
-    paths: *const RawPaths,
-    settings: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let result = serde_json::from_slice(unsafe { CStr::from_ptr(settings) }.to_bytes())
-        .map_err(|e| e.to_string())
-        .and_then(|settings| apps::load(&to_paths(paths).unwrap(), &settings));
-    match result {
-        Ok(catalog) => {
-            unsafe { write(context, catalog.as_ptr(), catalog.len()) };
+unsafe extern "C" fn rust_apps_load(paths: *const RawPaths) -> bool {
+    match apps::load(&to_paths(paths).unwrap()) {
+        Ok(env) => {
+            process::publish(env);
             true
         }
         Err(e) => {
@@ -913,31 +906,112 @@ unsafe extern "C" fn rust_process_init(platform: *const process::Platform) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_prepare(app: *const c_char) {
-    match serde_json::from_slice(unsafe { CStr::from_ptr(app) }.to_bytes()) {
-        Ok(app) => process::prepare(app),
-        Err(e) => error!("Invalid app: {e}"),
-    }
+extern "C" fn rust_process_start() {
+    process::start();
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_process_launch() -> bool {
-    process::launch()
+extern "C" fn rust_process_stop() {
+    process::stop();
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_process_poll(app_id: c_int) -> c_int {
-    process::poll(app_id)
+extern "C" fn rust_process_refresh() {
+    process::refresh();
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_process_terminate(keep_app_running: bool) {
-    process::terminate(keep_app_running);
+extern "C" fn rust_process_get_app_id() -> c_int {
+    process::get_app_id()
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_process_get_state() -> process::State {
-    process::get_state()
+extern "C" fn rust_process_poll_app() -> c_int {
+    process::poll_app()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_terminate_app(keep_app_running: bool) {
+    process::terminate(false, false, false, keep_app_running);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_is_launch_deferred() -> bool {
+    process::is_launch_deferred()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_consume_deferred_revert() -> bool {
+    process::consume_deferred_display_revert()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_get_active_game(
+    vdd_token: *mut u64,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let game = process::get_active_game();
+    unsafe { *vdd_token = game.vdd_token };
+    write_text(context, write, &game.client_uuid);
+    game.has_active_app
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_get_app_name(context: *mut c_void, write: WriteBytes) {
+    write_text(context, write, &process::get_last_app_name());
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_update_live_overrides(
+    uuid: *const c_char,
+    overrides: *const c_char,
+) -> bool {
+    let overrides: Option<serde_json::Map<String, serde_json::Value>> =
+        serde_json::from_str(&to_str(overrides)).ok();
+    overrides.is_some_and(|overrides| process::update_live_overrides(&to_str(uuid), Some(&overrides)))
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_get_running_app(
+    trackable: *mut bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let Some((name, known)) = process::get_running_app() else {
+        return false;
+    };
+    unsafe { *trackable = known };
+    write_text(context, write, &name);
+    true
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_contains_pid(pid: u32) -> bool {
+    process::is_app_process(pid)
+}
+
+#[cfg(target_os = "linux")]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_process_get_focus_identity(context: *mut c_void, write: WriteBytes) -> bool {
+    let Some((steam_id, lutris_id, cmd)) = process::get_focus_identity() else {
+        return false;
+    };
+    let target;
+    let identity = if !steam_id.is_empty() {
+        ["steam", steam_id.as_str()]
+    } else if !lutris_id.is_empty() {
+        ["lutris", lutris_id.as_str()]
+    } else {
+        target = spawn::split_unix(&cmd)
+            .and_then(|parts| parts.into_iter().next())
+            .unwrap_or_default();
+        ["executable", target.as_str()]
+    };
+    write_json(&identity, context, write);
+    true
 }
 
 fn write_text(context: *mut c_void, write: WriteBytes, text: &str) {
@@ -1289,28 +1363,6 @@ unsafe extern "C" fn rust_display_power_release(hold: *mut c_void) {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_lossless_stop() {
-    lossless::stop();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_lossless_resolve_executable(
-    configured: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let configured = unsafe { CStr::from_ptr(configured) }.to_string_lossy();
-    let Some(path) = lossless::resolve_executable(&configured) else {
-        return false;
-    };
-    let path = path.to_string_lossy();
-    unsafe { write(context, path.as_ptr(), path.len()) };
-    true
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 extern "C" fn rust_rtss_init(launch: rtss::Launch) {
     rtss::init(launch);
 }
@@ -1355,12 +1407,6 @@ extern "C" fn rust_rtss_warm_up() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rust_rtss_is_configured() -> bool {
     rtss::get_status().is_configured()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_rtss_process_running() -> bool {
-    rtss::is_process_running()
 }
 
 #[cfg(windows)]

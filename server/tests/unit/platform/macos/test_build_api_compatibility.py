@@ -32,13 +32,13 @@ def check_process(root, compiler, includes, process_library, directory):
 namespace bp = boost_process_shim;
 namespace v2 = boost::process::v2;
 ''' + production)
-    # Check every production launch branch, including grouped/ungrouped launches
-    # and an empty working directory, with the actual process and shim types.
+    # Check every production launch branch, including an empty working
+    # directory, with the actual process and shim types.
     subprocess.run([compiler, '-std=c++23', '-fsyntax-only', '-I', str(root),
                     *includes, str(cpp)], check=True)
 
     initializers = re.findall(r'auto start = [^;]+;', production)
-    assert len(initializers) == 2, 'Expected grouped and ungrouped cwd initializers'
+    assert len(initializers) == 1, 'Expected one cwd initializer'
     cases = '\n'.join('''
 void case_INDEX(const std::string &directory) {
   v2::filesystem::path working_dir(directory);

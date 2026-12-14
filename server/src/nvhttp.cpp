@@ -68,18 +68,24 @@
 #include "state_storage.h"
 #include "session_display_policy.h"
 #include "single_flight.h"
+#include "managed_app_focus.h"
+#include "steam_process_tracker.h"
 #ifdef _WIN32
   #include "platform/windows/desk_hold.h"
   #include "platform/windows/display.h"
+  #include "platform/windows/dualsense_usbip_gamepad.h"
+  #include "platform/windows/focus_utils.h"
+  #include "platform/windows/frame_limiter.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
 #elif defined(__linux__)
   #include "platform/linux/display.h"
+  #include "platform/linux/frame_limiter.h"
   #include "platform/linux/routed_link.h"
   #include "platform/linux/mangohud_policy.h"
+  #include "platform/linux/mangohud_state.h"
 #endif
 
-#include "process.h"
 #include "rtsp.h"
 #include "app_desk.h"
 #include "app_launcher.h"
@@ -97,12 +103,6 @@ using namespace std::literals;
 namespace nvhttp {
 
   namespace {
-    std::uint64_t active_session_generation(const proc::active_session_guard_t &session) {
-      if (!session.has_active_app) return 0;
-      const auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(session.launch_started_at.time_since_epoch()).count();
-      return ticks > 0 ? static_cast<std::uint64_t>(ticks) : 0;
-    }
-
     std::optional<std::uint64_t> remote_owner_generation(const std::string &uuid, remote_session::role_e role) {
       std::uint64_t generation {};
       return rust_remote_get_owner_generation(uuid.c_str(), static_cast<std::uint8_t>(role), &generation) ? std::make_optional(generation) : std::nullopt;
@@ -171,7 +171,9 @@ namespace nvhttp {
           }
         }
       }
-      const auto active_game = proc::proc.active_session_guard();
+      std::string active_client;
+      std::uint64_t active_vdd_token;
+      rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
       std::vector<remote_display_topology::node_t> baseline;
       for (const auto &device : *devices) {
         if (device.m_device_id.empty() || device.m_display_name.empty() || !device.m_info) continue;
@@ -192,9 +194,9 @@ namespace nvhttp {
           continue;
         }
         remote_display_topology::node_t node;
-        const bool owner_already_managed = std::find(managed_client_ids.begin(), managed_client_ids.end(), active_game.client_uuid) != managed_client_ids.end();
-        node.id = is_virtual && !active_game.client_uuid.empty() ?
-                    active_game.client_uuid + (owner_already_managed ? ":streamed" : "") :
+        const bool owner_already_managed = std::find(managed_client_ids.begin(), managed_client_ids.end(), active_client) != managed_client_ids.end();
+        node.id = is_virtual && !active_client.empty() ?
+                    active_client + (owner_already_managed ? ":streamed" : "") :
                     device.m_device_id;
         node.device_id = device.m_device_id;
         node.label = device.m_friendly_name.empty() ? device.m_display_name : device.m_friendly_name;
@@ -445,7 +447,9 @@ namespace nvhttp {
         }
       }
 
-      const auto active_game = proc::proc.active_session_guard();
+      std::string active_client;
+      std::uint64_t active_vdd_token;
+      rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
       std::vector<remote_display_topology::node_t> baseline;
       for (const auto &device : *devices) {
         if (device.m_device_id.empty() || device.m_display_name.empty() || !device.m_info) {
@@ -467,9 +471,9 @@ namespace nvhttp {
 
         remote_display_topology::node_t node;
         const bool owner_already_managed =
-          std::find(managed_client_ids.begin(), managed_client_ids.end(), active_game.client_uuid) != managed_client_ids.end();
-        node.id = is_private && !active_game.client_uuid.empty() ?
-                    active_game.client_uuid + (owner_already_managed ? ":streamed" : "") :
+          std::find(managed_client_ids.begin(), managed_client_ids.end(), active_client) != managed_client_ids.end();
+        node.id = is_private && !active_client.empty() ?
+                    active_client + (owner_already_managed ? ":streamed" : "") :
                     device.m_device_id;
         node.device_id = device.m_device_id;
         node.label = device.m_friendly_name.empty() ? device.m_display_name : device.m_friendly_name;
@@ -767,7 +771,7 @@ namespace nvhttp {
           return;
         }
 
-        cleanup_virtual_display_state(proc::consume_deferred_display_revert());
+        cleanup_virtual_display_state(rust_process_consume_deferred_revert());
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "Virtual display cleanup failed: " << e.what();
       } catch (...) {
@@ -1152,7 +1156,7 @@ namespace nvhttp {
       // Joins acquire lifecycle themselves; admission is closed without holding
       // lifecycle, so terminal-owned nested cleanup cannot deadlock on it.
       rtsp_stream::terminate_sessions(false);
-      proc::proc.terminate();
+      rust_process_terminate_app(false);
       remote_session::notify_monitor_shutdown();
       {
         // Old queued RTSP workers no longer own this epoch. Complete ordinary
@@ -1232,18 +1236,6 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
-  // {id, owner, generation, app?: {id, uuid, title, art_version}}
-  nlohmann::json get_running_game() {
-    const auto current_appid = proc::proc.running();
-    const auto current_app = proc::proc.resolve_app(current_appid);
-    const auto active_session = proc::proc.active_session_guard();
-    nlohmann::json game {{"id", current_appid}, {"owner", active_session.client_uuid}, {"generation", active_session_generation(active_session)}, {"app", nullptr}};
-    if (current_app) {
-      game["app"] = {{"id", util::from_view(current_app->id)}, {"uuid", current_app->uuid}, {"title", current_app->name}, {"art_version", current_app->art_version}};
-    }
-    return game;
-  }
-
   template<bool https>
   void serverinfo(resp_https_t response, req_https_t request) {
     print_req<https>(request);
@@ -1304,7 +1296,7 @@ namespace nvhttp {
     // Driver readiness remains a separate runtime state so it can offer recovery
     // when the Windows device is present but unavailable.
     state["VirtualDisplayCapable"] = true;
-    state["VirtualDisplayDriverReady"] = proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
+    state["VirtualDisplayDriverReady"] = VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
     state["VirtualDisplayHDRCapable"] = true;
 #elif defined(__linux__)
     const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
@@ -1354,7 +1346,6 @@ namespace nvhttp {
 #endif
 
     state["client"] = identity.uuid;
-    state["game"] = get_running_game();
     state["confirm_app_replacement"] = config::video.remote_monitor_confirm_app_replacement;
 
     rust_nvhttp_serverinfo(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
@@ -1457,7 +1448,6 @@ namespace nvhttp {
     const nlohmann::json state {
       {"hdr", advertised_video.hevc_mode == 3 || advertised_video.av1_mode == 3},
       {"client", resolve_client_identity_from_request(request).uuid},
-      {"game", get_running_game()},
     };
     rust_nvhttp_applist(request->get_handle(), state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
   }
@@ -1492,7 +1482,7 @@ namespace nvhttp {
       return;
     }
 
-    const bool has_running_app = proc::proc.running() > 0;
+    const bool has_running_app = rust_process_poll_app() > 0;
     if (!has_running_app) {
       // Natural app exit clears its owner before the client sends the final
       // cancel request. Acknowledge the completed operation without touching
@@ -1501,7 +1491,10 @@ namespace nvhttp {
       tree.put("root.<xmlattr>.status_code", 200);
       return;
     }
-    if (rust_remote_has_owners() && identity.uuid != proc::proc.active_session_guard().client_uuid) {
+    std::string active_client;
+    std::uint64_t active_vdd_token;
+    rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
+    if (rust_remote_has_owners() && identity.uuid != active_client) {
       tree.put("root.cancel", 0);
       tree.put("root.<xmlattr>.status_code", 403);
       tree.put("root.<xmlattr>.status_message", "Only the configured running-game owner may cancel this game while Remote Input or Remote Monitor is active");
@@ -1515,7 +1508,7 @@ namespace nvhttp {
 #ifdef _WIN32
     const bool preserve_deferred_launch =
       has_running_app &&
-      proc::proc.is_launch_deferred() &&
+      rust_process_is_launch_deferred() &&
       rtsp_stream::session_count_no_cleanup() == 0;
     if (preserve_deferred_launch) {
       BOOST_LOG(info) << "Cancel requested while app launch is deferred; preserving deferred app and virtual display state.";
@@ -1526,9 +1519,9 @@ namespace nvhttp {
     rtsp_stream::terminate_sessions(preserve_deferred_launch);
 
     if (has_running_app && !preserve_deferred_launch) {
-      proc::proc.terminate(false, false, false, get_arg(request->parse_query_string(), "keep_app", "0") == "1"sv);
+      rust_process_terminate_app(get_arg(request->parse_query_string(), "keep_app", "0") == "1"sv);
     }
-    // The config needs to be reverted regardless of whether "proc::proc.terminate()" was called or not.
+    // The config needs to be reverted regardless of whether the app was terminated or not.
 
 #ifdef _WIN32
     if (!preserve_deferred_launch) {
@@ -1544,7 +1537,7 @@ namespace nvhttp {
 
     auto args = request->parse_query_string();
     const auto appid = get_arg(args, "appid", "0");
-    rust_nvhttp_appasset(request->get_handle(), appid.c_str(), util::from_view(appid), get_arg(args, "appuuid", "").c_str(), proc::proc.running());
+    rust_nvhttp_appasset(request->get_handle(), appid.c_str(), util::from_view(appid), get_arg(args, "appuuid", "").c_str(), rust_process_poll_app());
   }
 
   namespace {
@@ -1830,31 +1823,6 @@ namespace nvhttp {
       return session;
     }
 
-    nlohmann::json to_json(const proc::ctx_t &app) {
-      nlohmann::json json {
-        {"id", app.id},
-        {"uuid", app.uuid},
-        {"name", app.name},
-        {"cmd", app.cmd},
-        {"virtual_screen", app.virtual_screen},
-        {"remote_monitor_profile", app.remote_monitor_profile},
-        {"gen1_framegen_fix", app.gen1_framegen_fix},
-        {"gen2_framegen_fix", app.gen2_framegen_fix},
-        {"frame_generation_enabled", app.frame_generation_enabled},
-        {"lossless_scaling_framegen", app.lossless_scaling_framegen},
-        {"frame_generation_provider", app.frame_generation_provider},
-        {"config_overrides", app.config_overrides},
-      };
-      if (app.prefer_10bit_sdr) json["prefer_10bit_sdr"] = *app.prefer_10bit_sdr;
-      if (app.lossless_scaling_target_fps) json["lossless_scaling_target_fps"] = *app.lossless_scaling_target_fps;
-      if (app.lossless_scaling_rtss_limit) json["lossless_scaling_rtss_limit"] = *app.lossless_scaling_rtss_limit;
-      if (app.virtual_display_mode_override) json["virtual_display_mode"] = static_cast<int>(*app.virtual_display_mode_override);
-      if (app.virtual_display_layout_override) json["virtual_display_layout"] = static_cast<int>(*app.virtual_display_layout_override);
-      if (app.dd_config_option_override) json["dd_configuration_option"] = static_cast<int>(*app.dd_config_option_override);
-      if (app.output_name_override) json["output_name_override"] = *app.output_name_override;
-      return json;
-    }
-
     void pass_list(const std::vector<std::string> &list, void *context, rust_write_bytes_t write) {
       for (const auto &item : list) {
         confighttp::pass_string(context, write, item);
@@ -1862,24 +1830,26 @@ namespace nvhttp {
     }
 
     const rust_launch_platform_t launch_platform {
-      .get_active_game = [](rust_launch_active_game_t *game, void *context, rust_write_bytes_t write) {
-        const auto active = proc::proc.active_session_guard();
-        *game = {active.has_active_app, active_session_generation(active), active.normal_vdd_identity_token};
-        confighttp::pass_string(context, write, active.client_uuid);
-      },
-      .get_current_app_id = [] {
-        return proc::proc.current_app_id();
-      },
-      .resolve_app = [](rust_str_t id, rust_str_t uuid, void *context, rust_write_bytes_t write) {
-        const auto app = proc::proc.resolve_app(std::string {to_view(id)}, std::string {to_view(uuid)});
-        if (app) confighttp::pass_string(context, write, to_json(*app).dump());
-        return app.has_value();
-      },
-      .execute = [](int app_id, const rust_launch_session_t *session) {
-        return proc::proc.execute(app_id, to_launch_session(*session), true);
-      },
-      .terminate_app = [](bool config_read_gate_held) {
-        proc::proc.terminate(false, true, config_read_gate_held);
+      .prepare_app_launch = [](const rust_launch_session_t *session, rust_str_t request, void *context, rust_write_bytes_t write) {
+        auto launch = nlohmann::json::parse(to_view(request));
+        const auto launch_session = to_launch_session(*session);
+        nlohmann::json result {{"status", 0}};
+#ifdef _WIN32
+        if (launch.at("lossless_warmup").get<bool>()) {
+          platf::frame_limiter_prepare_launch(rtsp_stream::make_framegen_stream_start_policy(
+            *launch_session,
+            launch_session->lossless_scaling_rtss_limit.value_or(0) > 0 ? launch_session->lossless_scaling_rtss_limit : std::nullopt,
+            config::video.capture,
+            platf::dxgi::should_use_wgc_default(),
+            config::frame_limiter.virtual_display_limiter_enabled(),
+            config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
+            config::frame_limiter.fixed_virtual_display_refresh_millihz(launch_session->client_vrr_requested)
+          ));
+        }
+#elif defined(__linux__)
+        result = platf::prepare_app_environment(*launch_session, launch.at("app"), launch.at("env"));
+#endif
+        confighttp::pass_string(context, write, result.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
       },
       .get_config = [](void *context, rust_write_bytes_t write) {
         nlohmann::json json {
@@ -2011,7 +1981,7 @@ namespace nvhttp {
       .has_successful_encoder_probe = video::has_successful_encoder_probe,
       .is_virtual_display_ready = [] {
 #ifdef _WIN32
-        return proc::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
+        return VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
 #else
         return false;
 #endif
@@ -2084,10 +2054,10 @@ namespace nvhttp {
           (void) video::clear_pending_virtual_display_adapter_hint(lease);
         },
         .ensure_driver = [] {
-          if (proc::vDisplayDriverStatus.load(std::memory_order_acquire) != VDISPLAY::DRIVER_STATUS::OK) {
-            proc::initVDisplayDriver();
+          if (VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) != VDISPLAY::DRIVER_STATUS::OK) {
+            VDISPLAY::initVDisplayDriver();
           }
-          return static_cast<int>(proc::vDisplayDriverStatus.load(std::memory_order_acquire));
+          return static_cast<int>(VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire));
         },
         .get_shared_guid = [](void *context, rust_write_bytes_t write) {
           confighttp::pass_string(context, write, http::shared_virtual_display_guid_snapshot());
@@ -2137,7 +2107,7 @@ namespace nvhttp {
         }
         // An app retained for Resume counts; its liveness isn't polled while the gate is held
         const bool activity[] {
-          proc::proc.current_app_id() > 0,
+          rust_process_get_app_id() > 0,
           rtsp_stream::has_pending_launch_or_startup(),
           rtsp_stream::session_count_no_cleanup() > 0,
           stream::session::running_sessions.load(std::memory_order_acquire) != 0,
@@ -2188,6 +2158,222 @@ namespace nvhttp {
       .desk = confighttp::run<call_desk>,
     };
   }  // namespace
+
+  void init_process() {
+    static platf::steam::lifecycle::tracker game_tracker;
+    static platf::steam::lifecycle::tracker launcher_tracker;
+    static std::unique_ptr<managed_app_focus::session> focus;
+    static constexpr auto to_string = [](rust_str_t value) {
+      return std::string {value.data, value.length};
+    };
+    static constexpr auto to_paths = [](const rust_str_t *dirs, std::size_t count) {
+      std::vector<std::filesystem::path> paths;
+      for (std::size_t i = 0; i < count; ++i) paths.emplace_back(to_string(dirs[i]));
+      return paths;
+    };
+    static constexpr auto get_tracker = [](bool launcher) -> platf::steam::lifecycle::tracker & {
+      return launcher ? launcher_tracker : game_tracker;
+    };
+    struct refresh_gates_t {
+      std::unique_lock<std::mutex> lifecycle;
+      std::shared_lock<std::shared_mutex> configuration;
+      std::unique_lock<std::recursive_mutex> apps_file;
+    };
+    static const rust_process_platform_t platform {
+      .begin_tracking = [](bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing) {
+        return get_tracker(launcher).begin(to_paths(dirs, count), {.adopt_existing = adopt_existing});
+      },
+      .finish_tracking = [](bool launcher, void *context, rust_write_bytes_t write) {
+        auto &tracker = get_tracker(launcher);
+        const auto result = tracker.finish();
+        for (const auto &[pid, _] : tracker.tree().processes) {
+          const auto id = static_cast<std::uint32_t>(pid);
+          write(context, reinterpret_cast<const std::uint8_t *>(&id), sizeof(id));
+        }
+        return result.associated() ? 0 : result.reason.find("unavailable") == std::string::npos ? 1 : 2;
+      },
+      .tracked_alive = [](bool launcher) {
+        return get_tracker(launcher).retained_processes_alive();
+      },
+      .clear_tracking = [](bool launcher) {
+        get_tracker(launcher).clear();
+      },
+      .stop_tracked = [](std::uint64_t grace_ms, rust_process_stop_t *result) {
+        if (game_tracker.tree().empty()) {
+          return false;
+        }
+        const auto stopped = platf::steam::lifecycle::stop_tree(
+          game_tracker.tree(),
+          *platf::steam::lifecycle::native_process_controller(),
+          {.grace_period = std::chrono::milliseconds(grace_ms)}
+        );
+        *result = {stopped.terminate_sent, stopped.kill_sent, stopped.skipped, stopped.complete};
+        return true;
+      },
+      .path_is_within = [](rust_str_t path, rust_str_t directory) {
+        return platf::steam::lifecycle::path_is_within(to_string(path), to_string(directory));
+      },
+      .shows_windows = []([[maybe_unused]] rust_str_t directory) {
+#ifdef _WIN32
+        return !platf::focus::discover_game_windows(std::filesystem::path(to_string(directory)).wstring()).empty();
+#else
+        return false;
+#endif
+      },
+      .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
+        focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, managed_app_focus::settings);
+      },
+      .stop_focus = [] {
+        focus.reset();
+      },
+      .shutdown_requested = [] {
+        return mail::man && mail::man->event<bool>(mail::shutdown)->peek();
+      },
+      .reap_detached = [] {
+#ifndef _WIN32
+        boost_process_shim::child::reap_detached();
+#endif
+      },
+      .enter_start = []() -> void * {
+        auto admission = std::make_unique<host_stream_control::start_guard_t>(host_stream_control::request_ticket());
+        return *admission ? admission.release() : nullptr;
+      },
+      .leave_start = [](void *admission) {
+        delete static_cast<host_stream_control::start_guard_t *>(admission);
+      },
+      .enter_activity = []() -> void * {
+        auto activity = std::make_unique<host_stream_control::activity_guard_t>();
+        return *activity ? activity.release() : nullptr;
+      },
+      .leave_activity = [](void *activity) {
+        delete static_cast<host_stream_control::activity_guard_t *>(activity);
+      },
+      .lock_lifecycle = [] {
+        stream_lifecycle_mutex().lock();
+      },
+      .try_lock_lifecycle = [] {
+        return stream_lifecycle_mutex().try_lock();
+      },
+      .unlock_lifecycle = [] {
+        stream_lifecycle_mutex().unlock();
+      },
+      // A configuration callback can already own the lifecycle mutex or the configuration write
+      // gate on this thread, and deleteApp can own the apps file while it waits for the write gate
+      .enter_refresh = []() -> void * {
+        if (config::is_applying_on_this_thread()) return nullptr;
+        std::unique_lock lifecycle {stream_lifecycle_mutex(), std::try_to_lock};
+        if (!lifecycle) return nullptr;
+        std::shared_lock configuration {config::apply_gate_mutex(), std::try_to_lock};
+        if (!configuration) return nullptr;
+        std::unique_lock apps_file {confighttp::apps_file_mutex(), std::try_to_lock};
+        if (!apps_file) return nullptr;
+        return new refresh_gates_t {std::move(lifecycle), std::move(configuration), std::move(apps_file)};
+      },
+      .leave_refresh = [](void *gates) {
+        delete static_cast<refresh_gates_t *>(gates);
+      },
+      .load_apps = [] {
+        statefile::migrate_recent_state_keys();
+        std::lock_guard lock {statefile::state_mutex()};
+        const auto paths = statefile::paths();
+        return rust_apps_load(&paths);
+      },
+      .has_capture_owner = [] {
+        return stream::session::has_capture_runtime_owner();
+      },
+      .has_shared_owner = [] {
+        return stream::session::has_shared_runtime_owner();
+      },
+      .reserve_cleanup = []() -> void * {
+        return new stream::session::cleanup_reservation_t;
+      },
+      .release_cleanup = [](void *reservation) {
+        delete static_cast<stream::session::cleanup_reservation_t *>(reservation);
+      },
+      .release_game_identity = []([[maybe_unused]] rust_str_t client, [[maybe_unused]] std::uint64_t token) {
+#if defined(_WIN32) || defined(__linux__)
+        remote_display_topology::instance().release_normal_game_identity(to_string(client), token);
+#endif
+      },
+      .show_stopped = []([[maybe_unused]] rust_str_t name) {
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+        system_tray::update_tray_stopped(to_string(name));
+#endif
+      },
+      .restore_config = [](bool apply_now) {
+        config::clear_runtime_config_overrides();
+        if (apply_now) {
+          config::apply_config_now();
+        } else {
+          config::mark_deferred_reload();
+        }
+      },
+      .stop_frame_limiter = [] {
+#ifdef __linux__
+        platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::application);
+#endif
+      },
+      .remove_limiter_state = []([[maybe_unused]] rust_str_t steam_id) {
+#ifdef __linux__
+        platf::mangohud::remove_state(to_string(steam_id));
+#endif
+      },
+      .set_application_active = []([[maybe_unused]] bool active) {
+#ifdef _WIN32
+        platf::dualsense_usbip_gamepad::set_application_active(active);
+#endif
+      },
+      .get_session_count = rtsp_stream::session_count_no_cleanup,
+      .prepare_deferred_launch = []([[maybe_unused]] rust_str_t request, [[maybe_unused]] int rtss_limit) {
+#ifdef _WIN32
+        const auto app = nlohmann::json::parse(to_view(request));
+        const std::optional<int> rtss_warmup_limit = rtss_limit > 0 ? std::make_optional(rtss_limit) : std::nullopt;
+        const bool frame_generation_enabled = app.at("frame_generation_enabled").get<bool>();
+        const bool gen1_framegen_fix = app.at("gen1_framegen_fix").get<bool>();
+        const bool gen2_framegen_fix = app.at("gen2_framegen_fix").get<bool>();
+        const bool wants_frame_limit = config::frame_limiter.enable ||
+                                       frame_generation_enabled ||
+                                       gen1_framegen_fix ||
+                                       gen2_framegen_fix ||
+                                       rtss_warmup_limit;
+        if (!wants_frame_limit) {
+          return false;
+        }
+        bool warmup_uses_virtual =
+          app.at("virtual_screen").get<bool>() ||
+          config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled;
+        if (const auto &mode = app.at("virtual_display_mode_override"); !mode.is_null()) {
+          warmup_uses_virtual = static_cast<config::video_t::virtual_display_mode_e>(mode.get<int>()) != config::video_t::virtual_display_mode_e::disabled;
+        }
+        if (const auto &output = app.at("output_name_override"); !output.is_null() && !output.get<std::string>().empty() && !VDISPLAY::is_virtual_display_selection(output.get<std::string>())) {
+          warmup_uses_virtual = false;
+        }
+        platf::frame_limiter_prepare_launch(framegen::make_stream_start_policy({
+          .fps = 0,
+          .frame_generation_enabled = frame_generation_enabled,
+          .gen1_framegen_fix = gen1_framegen_fix,
+          .gen2_framegen_fix = gen2_framegen_fix,
+          .lossless_scaling_framegen = app.at("lossless_scaling_framegen").get<bool>(),
+          .lossless_rtss_limit = rtss_warmup_limit,
+          .frame_generation_provider = app.at("frame_generation_provider").get<std::string>(),
+          .uses_virtual_display = warmup_uses_virtual,
+          .capture_mode = config::video.capture,
+          .auto_capture_uses_wgc = platf::dxgi::should_use_wgc_default(),
+          .auto_virtual_framegen_limiter = config::frame_limiter.virtual_display_limiter_enabled(),
+          .virtual_display_refresh_multiplier = config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
+          .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(),
+        }));
+        const bool provider_auto = config::frame_limiter.provider.empty() ||
+                                   boost::iequals(config::frame_limiter.provider, "auto");
+        const bool provider_rtss = boost::iequals(config::frame_limiter.provider, "rtss");
+        return rust_rtss_is_configured() && (provider_auto || provider_rtss || frame_generation_enabled || gen1_framegen_fix || gen2_framegen_fix);
+#else
+        return false;
+#endif
+      },
+    };
+    rust_process_init(&platform);
+  }
 
   void start() {
     platf::set_thread_name("nvhttp");
@@ -2394,14 +2580,14 @@ namespace nvhttp {
         auto peer = pending_peer(req);
 #endif
         auto task = [resume, label, resp, req = std::move(req), trace_id]() mutable {
-          (void) proc::proc.running();
+          (void) rust_process_poll_app();
           const auto lifecycle_wait_started = std::chrono::steady_clock::now();
           auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
           const auto lifecycle_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
                                         std::chrono::steady_clock::now() - lifecycle_wait_started
           )
                                         .count();
-          const int current_appid = proc::proc.current_app_id();
+          const int current_appid = rust_process_get_app_id();
           BOOST_LOG(info) << "NVHTTP " << label << " trace #" << trace_id
                           << " acquired stream lifecycle gate after " << lifecycle_wait
                           << " ms.";

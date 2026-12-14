@@ -10,7 +10,7 @@ use log::warn;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Map, Value, json};
 
-use crate::apps::platform as apps_platform;
+use crate::apps;
 use crate::apps_api::{get_str, write_bytes};
 use crate::config;
 use crate::http::RawRequest;
@@ -1206,28 +1206,14 @@ pub fn get_cover(info: &RawRequest, index: &str) -> Option<Reply> {
             Value::Null => "",
             _ => get_str(app, "image-path")?,
         };
-        let mut validated = Vec::new();
-        let valid = unsafe {
-            (apps_platform().validate_image)(
-                image_path.into(),
-                (&raw mut validated).cast(),
-                write_bytes,
-            )
-        };
-        if !valid {
+        let Some(validated) = apps::validate_image(image_path) else {
             log::debug!("Application at index {index} does not have a valid cover image");
             return Ok(reply_not_found_with("Cover image not found"));
-        }
-        let mut image = Vec::new();
-        if !unsafe {
-            (apps_platform().read_image)(image_path.into(), (&raw mut image).cast(), write_bytes)
-        } {
-            warn!(
-                "Unable to read cover image file: {}",
-                String::from_utf8_lossy(&validated)
-            );
+        };
+        let Some(image) = apps::read_image(image_path) else {
+            warn!("Unable to read cover image file: {validated}");
             return Err("Unable to read cover image file".into());
-        }
+        };
         Ok(Reply {
             status: 200,
             headers: vec![

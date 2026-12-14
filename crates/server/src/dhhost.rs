@@ -41,7 +41,7 @@ use windows::core::{GUID, PCWSTR, PWSTR, w};
 use crate::dhclient::{self, Deadline};
 use crate::vdbackend::{self, Driver};
 use crate::win::{self, borrow, own};
-use crate::{WriteBytes, config, displays, sudovda, sunshine_vd, vdisplay};
+use crate::{WriteBytes, config, displays, process, sudovda, sunshine_vd, vdisplay};
 
 #[repr(C)]
 pub struct Host {
@@ -55,12 +55,9 @@ pub struct Host {
     is_streaming: extern "C" fn() -> bool,
     /// RTSP sessions, without reaping the stopping ones
     has_sessions: extern "C" fn() -> bool,
-    is_app_running: extern "C" fn() -> bool,
     /// remote_display_topology: generic virtual display cleanup allowed
     is_cleanup_allowed: extern "C" fn() -> bool,
     is_physical_restore_allowed: extern "C" fn() -> bool,
-    defer_revert: extern "C" fn(),
-    clear_deferred_revert: extern "C" fn(),
     is_lock_screen_active: extern "C" fn() -> bool,
     remember_virtual_display: unsafe extern "C" fn(device_id: *const c_char),
     /// The remembered virtual display device IDs, one write each
@@ -1849,7 +1846,7 @@ pub fn apply_pending(cancel: Cancel) -> bool {
     if check_idle_stop {
         // The watchdog's worker may observe session teardown: don't join it holding the gate
         drop(execution);
-        if !(host().is_streaming)() && !(host().is_app_running)() {
+        if !(host().is_streaming)() && process::get_app_id() <= 0 {
             stop_watchdog(false);
         }
     }
@@ -2196,7 +2193,7 @@ pub fn revert(
     let cleanup_allowed = (host().is_cleanup_allowed)();
     let retained_allowed = retain_paused_game && (host().is_physical_restore_allowed)();
     if !cleanup_allowed && !override_owners && !retained_allowed {
-        (host().defer_revert)();
+        process::defer_display_revert();
         info!(
             "Display helper: deferring REVERT until all managed client display sessions release ownership."
         );
@@ -2483,7 +2480,7 @@ fn run_watchdog(stop: &AtomicBool) {
             dhclient::send_ping();
         }
         // RTSP's session count reaps stopping sessions, whose join may stop this watchdog
-        let suspended = !(host().has_sessions)() && (host().is_app_running)();
+        let suspended = !(host().has_sessions)() && process::get_app_id() > 0;
         sleep_interruptible(if suspended {
             Duration::from_secs(20)
         } else {
@@ -2731,7 +2728,7 @@ pub fn run_cleanup(
     let cleanup_allowed = (host().is_cleanup_allowed)();
     if !cleanup_allowed && !override_owners {
         if enforce_restore {
-            (host().defer_revert)();
+            process::defer_display_revert();
         }
         info!(
             "Virtual display cleanup: deferred (reason={reason}) until the remaining managed client display sessions release ownership."
@@ -2803,7 +2800,7 @@ pub fn terminate_all(reason: &str) -> CleanupResult {
     let _terminal = TERMINAL_CLEANUP.lock().unwrap();
     let _reservation = CleanupReservation::new();
     // This consumes a restore an ordinary cleanup queued behind the owners it overrides
-    (host().clear_deferred_revert)();
+    process::clear_deferred_display_revert();
     let mut result = run_cleanup(reason, true, None, true, true);
     // Closing the driver transport stops its ping worker; a later session may open it again
     if let Some(_scope) = vdisplay::enter_mutation() {

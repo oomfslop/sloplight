@@ -55,7 +55,6 @@ pub struct Host {
     load_scale: unsafe extern "C" fn(identity: *const c_char, scale: *mut f64) -> bool,
     save_scale: unsafe extern "C" fn(identity: *const c_char, scale: f64),
     clear_scales: extern "C" fn(),
-    is_app_running: extern "C" fn() -> bool,
     has_capture_owner: extern "C" fn() -> bool,
     has_remote_monitor: extern "C" fn() -> bool,
     /// Capture, a running app, a managed client identity, a Remote Monitor or a remote role
@@ -1852,7 +1851,7 @@ fn snapshot_configuration_if_needed(state: &mut State, configuration: &Value) ->
 fn restore_after_failed_preparation() {
     let dd = config::get_setting("video", "dd");
     let paused_secs = dd["paused_virtual_display_timeout_secs"].as_i64().unwrap_or(0);
-    let delay = if (host().is_app_running)() && dd["config_revert_on_disconnect"] != true {
+    let delay = if crate::process::get_app_id() > 0 && dd["config_revert_on_disconnect"] != true {
         if paused_secs <= 0 {
             return;
         }

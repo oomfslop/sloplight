@@ -293,7 +293,8 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     }
     root.insert("PairStatus".into(), (paired as i32).into());
     let client = get_text(&state["client"]);
-    let game = parse_game(&state["game"]);
+    let running = crate::process::get_running_game();
+    let game = parse_game(&running);
     let owner = remote_session::get_owner_role(&client);
     let mut replacement = false;
     if paired {
@@ -312,13 +313,13 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     root.insert(
         "currentgame".into(),
         if exposed {
-            state["game"]["id"].clone()
+            running["id"].clone()
         } else {
             0.into()
         },
     );
     let uuid = if exposed {
-        get_text(&state["game"]["app"]["uuid"])
+        get_text(&running["app"]["uuid"])
     } else {
         String::new()
     };
@@ -333,11 +334,12 @@ pub fn serverinfo(request: &mut HttpRequest, state: &Value) {
     send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
 }
 
-/// Answers /applist with the catalogue projected for the client from `{hdr, client, game}`
+/// Answers /applist with the catalogue projected for the client from `{hdr, client}`
 pub fn applist(request: &mut HttpRequest, state: &Value) {
     let hdr = state["hdr"].as_bool().unwrap_or(false) as i32;
     let client = get_text(&state["client"]);
-    let game = parse_game(&state["game"]);
+    let running = crate::process::get_running_game();
+    let game = parse_game(&running);
     let published = apps::get_published();
     let configured = get_configured(&published);
     let owner = remote_session::get_owner_role(&client);
@@ -357,9 +359,9 @@ pub fn applist(request: &mut HttpRequest, state: &Value) {
             let control = identify(tile.id, &tile.uuid);
             let configured = published.iter().find(|app| app.uuid == tile.uuid);
             let art_version = match (tile.synthetic, configured) {
-                (true, _) if control == Control::RunningGame && !state["game"]["app"].is_null() => {
+                (true, _) if control == Control::RunningGame && !running["app"].is_null() => {
                     remote_session::remember_tile(&client, tile.id, &game.app);
-                    get_text(&state["game"]["app"]["art_version"])
+                    get_text(&running["app"]["art_version"])
                 }
                 (_, Some(app)) => app.art_version.clone(),
                 (true, None) => "remote-session-v6".into(),
@@ -392,7 +394,7 @@ pub fn applist(request: &mut HttpRequest, state: &Value) {
     send(request, 200, &NO_CACHE, render_xml(&tree).as_bytes());
 }
 
-/// proc::catalog::resolve_app: by UUID, then by ID, then by an unambiguous retained ID
+/// By UUID, then by ID, then by an unambiguous retained ID
 pub fn resolve<'a>(apps: &'a [App], id: &str, uuid: &str) -> Option<&'a App> {
     if !uuid.is_empty()
         && let Some(app) = apps.iter().find(|app| app.uuid == uuid)
@@ -437,14 +439,9 @@ pub fn appasset(
             remote_session::get_artwork(control).map(|file| format!("remote-session/{file}"))
         }
     };
-    let read = |path: &str| {
-        let mut image = Vec::new();
-        let read_image = apps::platform().read_image;
-        unsafe { read_image(path.into(), (&raw mut image).cast(), write_bytes) }.then_some(image)
-    };
     let image = image
-        .and_then(|path| read(&path))
-        .or_else(|| read("box.png"))
+        .and_then(|path| apps::read_image(&path))
+        .or_else(|| apps::read_image("box.png"))
         .unwrap_or_default();
     send(request, 200, &[("Content-Type", "image/png")], &image);
 }

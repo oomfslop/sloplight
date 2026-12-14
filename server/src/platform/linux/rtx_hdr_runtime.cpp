@@ -2,11 +2,11 @@
 
 #include "display_helper_process.h"
 #include "src/config.h"
-#include "src/process.h"
+#include "src/rust.h"
 
 #include <algorithm>
 #include <atomic>
-#include <boost/program_options/parsers.hpp>
+#include <nlohmann/json.hpp>
 #include <cstdlib>
 #include <gio/gio.h>
 
@@ -51,16 +51,16 @@ namespace platf::rtx_hdr {
 
   bool foreground_t::matches() const {
     const auto age = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::nanoseconds(observed_at.load());
-    return matched.load() && app_id.load() == proc::proc.current_app_id() && age < std::chrono::seconds(2);
+    return matched.load() && app_id.load() == rust_process_get_app_id() && age < std::chrono::seconds(2);
   }
 
   void foreground_t::poll(std::stop_token stop) {
     while (!stop.stop_requested()) {
-      const int id = proc::proc.current_app_id();
+      const int id = rust_process_get_app_id();
       bool match = false;
       try {
-        const auto app = proc::proc.active_app_snapshot();
-        if (!app) {
+        std::string focus;
+        if (!rust_process_get_focus_identity(&focus, rust_write_string)) {
           // A brief lifecycle/catalog lock is not a foreground change. Keep
           // the last observation until its normal two-second TTL, without
           // refreshing it or letting it survive an application transition.
@@ -73,20 +73,9 @@ namespace platf::rtx_hdr {
           });
           continue;
         }
-        std::string provider, identity;
-        if (app && !app->steam_id.empty()) {
-          provider = "steam";
-          identity = app->steam_id;
-        } else if (app && !app->lutris_id.empty()) {
-          provider = "lutris";
-          identity = app->lutris_id;
-        } else if (app && !app->cmd.empty()) {
-          const auto parts = boost::program_options::split_unix(app->cmd);
-          if (!parts.empty()) {
-            provider = "executable";
-            identity = parts.front();
-          }
-        }
+        const auto target = nlohmann::json::parse(focus);
+        const auto provider = target.at(0).get<std::string>();
+        const auto identity = target.at(1).get<std::string>();
         if (id > 0 && !identity.empty()) {
           const bool machine = std::getenv("VIBESHINE_MACHINE_HOST") != nullptr;
           GError *error = nullptr;
@@ -105,7 +94,7 @@ namespace platf::rtx_hdr {
       matched.store(false);
       app_id.store(id);
       observed_at.store(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
-      matched.store(match && id == proc::proc.current_app_id());
+      matched.store(match && id == rust_process_get_app_id());
       std::unique_lock lock(mutex);
       wake.wait_for(lock, stop, std::chrono::milliseconds(500), [] {
         return false;

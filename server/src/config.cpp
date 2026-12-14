@@ -40,13 +40,12 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "platform/common.h"
-#include "process.h"
-#include "process_catalog.h"
 #include "rtsp.h"
 #include "rust.h"
 #include "session_history.h"
 #include "state_storage.h"
 #include "stream.h"
+#include "utility.h"
 #include "version_compare.h"
 
 #ifdef __linux__
@@ -1156,11 +1155,22 @@ namespace config {
     return video.output_name;
   }
 
+  namespace {
+    thread_local unsigned int apply_depth = 0;
+  }
+
+  bool is_applying_on_this_thread() {
+    return apply_depth != 0;
+  }
+
   void apply_config_now(const display_transition::before_mutation_f &before_display_mutation) {
     // Ensure only one apply runs at a time and block session start/resume while applying.
     std::unique_lock<std::shared_mutex> write_gate(g_apply_gate);
     std::unique_lock<std::mutex> apply_once(g_apply_mutex);
-    proc::catalog::config_apply_scope apply_scope;
+    ++apply_depth;
+    auto apply_scope = util::fail_guard([] {
+      --apply_depth;
+    });
     try {
       // Capture previous DD configuration state to detect any changes
       const auto prev_dd_config_opt = video.dd.configuration_option;

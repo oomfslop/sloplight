@@ -17,7 +17,7 @@ extern "C" {
 #include "audio.h"
 #include "config.h"
 #include "platform/common.h"
-#include "process.h"
+#include "rust.h"
 
 namespace audio {
   namespace {
@@ -201,7 +201,7 @@ namespace audio {
         delete static_cast<microphone_t *>(microphone);
       },
       .app_active = [] {
-        return proc::proc.current_app_id() > 0;
+        return rust_process_get_app_id() > 0;
       },
       .raise_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);

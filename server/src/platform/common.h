@@ -981,7 +981,7 @@ namespace platf {
 
   namespace bp = boost_process_shim;
 
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group);
+  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec);
 
   enum class thread_priority_e : int {
     low,  ///< Low priority
@@ -1040,20 +1040,6 @@ namespace platf {
    * @param url The url to open.
    */
   void open_url(const std::string &url);
-
-  /**
-   * @brief Attempt to gracefully terminate a process group.
-   * @param native_handle The native handle of the process group.
-   * @return `true` if termination was successfully requested.
-   */
-  bool request_process_group_exit(std::uintptr_t native_handle);
-
-  /**
-   * @brief Check if a process group still has running children.
-   * @param native_handle The native handle of the process group.
-   * @return `true` if processes are still running.
-   */
-  bool process_group_running(std::uintptr_t native_handle);
 
   input_t input();
   /**

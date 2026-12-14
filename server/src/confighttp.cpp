@@ -28,7 +28,6 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
-#include "process.h"
 #include "remote_display_topology.h"
 #include "rtsp.h"
 #include "rust.h"
@@ -53,6 +52,7 @@
   #include <windows.h>
 #elif defined(__linux__)
   #include "platform/linux/capture_status.h"
+  #include "platform/linux/secure_open.h"
   #include "rust.h"
 #endif
 
@@ -117,7 +117,7 @@ namespace confighttp {
         {"reset_persistence", true},
       };
 #elif defined(_WIN32)
-      const auto driver_snapshot = proc::vDisplayDriverStatusSnapshot();
+      const auto driver_snapshot = VDISPLAY::vDisplayDriverStatusSnapshot();
       const auto driver_status = driver_snapshot.status;
       const auto driver_status_name = [](const VDISPLAY::DRIVER_STATUS status) {
         switch (status) {
@@ -206,11 +206,13 @@ namespace confighttp {
       // blocking every Web UI request while stream teardown waits after resume.
       // The RTSP and control loops own cleanup; report their current snapshots.
       const int active = rtsp_stream::session_count_no_cleanup();
-      const bool app_running = proc::proc.current_app_id() > 0;
+      const bool app_running = rust_process_get_app_id() > 0;
+      std::string app_name;
+      if (app_running) rust_process_get_app_name(&app_name, rust_write_string);
       return {
         {"activeSessions", active},
         {"appRunning", app_running},
-        {"appName", app_running ? proc::proc.get_last_run_app_name() : ""},
+        {"appName", app_name},
         {"paused", app_running && active == 0},
         {"lastEncoderProbeFailed", video::last_encoder_probe_failed()},
         {"status", true},
@@ -385,7 +387,7 @@ namespace confighttp {
     }
 
     nlohmann::json close_app(const std::string &) {
-      proc::proc.terminate();
+      rust_process_terminate_app(false);
       return {{"status", true}};
     }
 
@@ -502,7 +504,8 @@ namespace confighttp {
 #if defined(_WIN32) || defined(__linux__)
     nlohmann::json update_rtx_hdr_live(const std::string &input) {
       const auto tree = nlohmann::json::parse(input);
-      return proc::proc.update_active_app_live_rtx_hdr_overrides(tree.at("uuid").get<std::string>(), tree.at("overrides").get<std::unordered_map<std::string, std::string>>());
+      const auto overrides = nlohmann::json(tree.at("overrides").get<std::unordered_map<std::string, std::string>>()).dump();
+      return rust_process_update_live_overrides(tree.at("uuid").get<std::string>().c_str(), overrides.c_str());
     }
 
     nlohmann::json terminate_virtual_display(const std::string &) {
@@ -688,7 +691,7 @@ namespace confighttp {
       std::error_code ec;
       boost::filesystem::path working_dir = boost::filesystem::path(installer.string()).parent_path();
       platf::bp::environment env = platf::bp::this_process::env();
-      auto child = platf::run_command(true, false, std::format("{} /quiet", installer.string()), working_dir, env, nullptr, ec, nullptr);
+      auto child = platf::run_command(true, false, std::format("{} /quiet", installer.string()), working_dir, env, nullptr, ec);
       if (ec) {
         return {{"status", false}, {"error", "Failed to start installer: " + ec.message()}};
       }
@@ -740,31 +743,6 @@ namespace confighttp {
 
   void init() {
     static constexpr rust_apps_platform_t platform {
-      .validate_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
-        const auto validated = proc::validate_app_image_path({path.data, path.length});
-        if (validated == DEFAULT_APP_IMAGE_PATH) {
-          return false;
-        }
-        pass_string(context, write, validated);
-        return true;
-      },
-      .hash_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
-        const auto hash = proc::calculate_sha256({path.data, path.length});
-        if (hash) {
-          pass_string(context, write, *hash);
-        }
-        return hash.has_value();
-      },
-      .version_image = [](rust_str_t path, rust_str_t art_version, void *context, rust_write_bytes_t write) {
-        pass_string(context, write, proc::configured_app_image_version({path.data, path.length}, {art_version.data, art_version.length}));
-      },
-      .read_image = [](rust_str_t path, void *context, rust_write_bytes_t write) {
-        const auto image = proc::read_configured_app_image({path.data, path.length});
-        if (image) {
-          pass_string(context, write, *image);
-        }
-        return image.has_value();
-      },
       .lock_file = [](bool lock) {
         if (lock) {
           apps_file_mutex().lock();
@@ -772,16 +750,13 @@ namespace confighttp {
           apps_file_mutex().unlock();
         }
       },
-      .refresh = [] {
-        proc::refresh(config::stream.file_apps);
+#ifdef __linux__
+      .open_beneath = [](int root, rust_str_t relative, std::uint64_t device, std::uint32_t owner, bool private_root) {
+        return platf::linux_security::open_readonly_beneath(root, std::filesystem::path {std::string {relative.data, relative.length}}, device, owner, private_root);
       },
-      .apply_live_overrides = []([[maybe_unused]] rust_str_t uuid) {
-#if defined(_WIN32) || defined(__linux__)
-        (void) proc::proc.update_active_app_live_rtx_hdr_overrides({uuid.data, uuid.length});
 #endif
-      },
     };
-    rust_apps_init(&platform);
+    rust_apps_init(&platform, SUNSHINE_ASSETS_DIR);
 
     static const auto appdata = platf::appdata().string();
     static const rust_webui_platform_t webui_platform {
@@ -808,7 +783,7 @@ namespace confighttp {
       },
       .unpair_all_clients = [] {
         const bool persisted = nvhttp::erase_all_clients();
-        proc::proc.terminate();
+        rust_process_terminate_app(false);
         return persisted;
       },
       .disconnect_client = [](rust_str_t uuid) {

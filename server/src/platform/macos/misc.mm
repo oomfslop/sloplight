@@ -175,7 +175,7 @@ namespace platf {
     return "00:00:00:00:00:00"s;
   }
 
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec, bp::group *group) {
+  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec) {
     (void) elevated;
     (void) interactive;
     ec.clear();
@@ -221,16 +221,6 @@ namespace platf {
     boost::asio::system_executor exec;
 
     try {
-      if (group) {
-        if (!working_dir.empty()) {
-          auto start = v2::process_start_dir(v2::filesystem::path(working_dir.string()));
-          auto proc = v2::process(exec, exe_path, args, start, stdio, env_init, bp::detail::posix_group_initer {group});
-          return bp::child(std::move(proc));
-        }
-        auto proc = v2::process(exec, exe_path, args, stdio, env_init, bp::detail::posix_group_initer {group});
-        return bp::child(std::move(proc));
-      }
-
       if (!working_dir.empty()) {
         auto start = v2::process_start_dir(v2::filesystem::path(working_dir.string()));
         auto proc = v2::process(exec, exe_path, args, start, stdio, env_init);
@@ -257,7 +247,7 @@ namespace platf {
 
     bp::environment _env = bp::this_process::env();
     std::error_code ec;
-    auto child = run_command(false, false, cmd, working_dir, _env, nullptr, ec, nullptr);
+    auto child = run_command(false, false, cmd, working_dir, _env, nullptr, ec);
     if (ec) {
       BOOST_LOG(warning) << "Couldn't open url ["sv << url << "]: System: "sv << ec.message();
     } else {
@@ -340,20 +330,6 @@ namespace platf {
 
   int unset_env(const std::string &name) {
     return services::process_environment().unset(name);
-  }
-
-  bool request_process_group_exit(std::uintptr_t native_handle) {
-    if (killpg((pid_t) native_handle, SIGTERM) == 0 || errno == ESRCH) {
-      BOOST_LOG(debug) << "Successfully sent SIGTERM to process group: "sv << native_handle;
-      return true;
-    } else {
-      BOOST_LOG(warning) << "Unable to send SIGTERM to process group ["sv << native_handle << "]: "sv << errno;
-      return false;
-    }
-  }
-
-  bool process_group_running(std::uintptr_t native_handle) {
-    return waitpid(-((pid_t) native_handle), nullptr, WNOHANG) >= 0;
   }
 
   // We can't track QoS state separately for each destination on this OS,

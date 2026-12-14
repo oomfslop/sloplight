@@ -1,54 +1,278 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::ffi::c_void;
-use std::slice;
+#[cfg(target_os = "linux")]
+use std::ffi::c_int;
+use std::fs::File;
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::{Component, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 
 use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::WriteBytes;
+#[cfg(target_os = "linux")]
 use crate::http::RawStr;
 use crate::remote_session;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
 #[repr(C)]
 pub struct Platform {
-    /// Writes the path a configured image is served from, false for the default image
-    pub validate_image:
-        unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// Writes the SHA-256 of an image file in hex
-    hash_image: unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// Writes the key the web UI caches a configured image under
-    pub version_image: unsafe extern "C" fn(
-        path: RawStr,
-        art_version: RawStr,
-        context: *mut c_void,
-        write: WriteBytes,
-    ),
-    /// Writes a configured image, false if it isn't a readable PNG
-    pub read_image:
-        unsafe extern "C" fn(path: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
     /// Locks or unlocks the apps file for this thread, recursively
     pub lock_file: unsafe extern "C" fn(lock: bool),
-    /// Reloads the apps file, now or once the stream lifecycle allows it
-    pub refresh: unsafe extern "C" fn(),
-    /// Applies the saved app's live overrides to the session running it
-    pub apply_live_overrides: unsafe extern "C" fn(uuid: RawStr),
+    /// platf::linux_security::open_readonly_beneath, for kernels without openat2
+    #[cfg(target_os = "linux")]
+    open_beneath: unsafe extern "C" fn(
+        root: c_int,
+        relative: RawStr,
+        device: u64,
+        owner: u32,
+        private: bool,
+    ) -> c_int,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
+static ASSETS: OnceLock<String> = OnceLock::new();
 
-pub fn init(platform: Platform) {
+pub fn init(platform: Platform, assets: String) {
     let _ = PLATFORM.set(platform);
-}
-
-pub fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_apps_init wasn't called")
+    let _ = ASSETS.set(assets);
 }
 
 pub fn try_platform() -> Option<&'static Platform> {
     PLATFORM.get()
+}
+
+fn get_assets() -> &'static str {
+    ASSETS.get().map_or("", String::as_str)
+}
+
+const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const MAXIMUM_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The machine host serves only the immutable assets and its private covers
+fn is_machine_host() -> bool {
+    cfg!(target_os = "linux")
+        && std::env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1")
+}
+
+/// The relative path below root, none if it isn't strictly below it
+#[cfg(target_os = "linux")]
+fn get_confined_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    let normalize = |path: &Path| {
+        let mut normal = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir
+                    if matches!(normal.components().next_back(), Some(Component::Normal(_))) =>
+                {
+                    normal.pop();
+                }
+                component => normal.push(component),
+            }
+        }
+        normal
+    };
+    let (path, root) = (normalize(path), normalize(root));
+    if !path.is_absolute() || !root.is_absolute() {
+        return None;
+    }
+    let relative = path.strip_prefix(&root).ok()?;
+    (relative.components().next().is_some()
+        && relative
+            .components()
+            .all(|component| matches!(component, Component::Normal(_))))
+    .then(|| relative.to_path_buf())
+}
+
+#[cfg(target_os = "linux")]
+fn read_machine_image(path: &str, complete: bool) -> Option<Vec<u8>> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    let candidate = Path::new(path);
+    let assets = Path::new(get_assets());
+    let covers = Path::new(&crate::config::get_appdata()).join("covers");
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let (relative, root, immutable) = match get_confined_path(candidate, assets) {
+        Some(relative) => (relative, assets.to_path_buf(), true),
+        None => (get_confined_path(candidate, &covers)?, covers, false),
+    };
+    let (directory_mode, file_mode, owner) = if immutable {
+        (0o755, 0o644, 0)
+    } else {
+        (0o700, 0o600, unsafe { libc::geteuid() })
+    };
+    let open = |path: &Path, flags| {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let fd = unsafe { libc::open(path.as_ptr(), flags) };
+        (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
+    };
+    let stat = |fd: &OwnedFd| {
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        (unsafe { libc::fstat(fd.as_raw_fd(), &mut stat) } == 0).then_some(stat)
+    };
+    let root_fd = open(
+        &root,
+        libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+    )?;
+    let root_stat = stat(&root_fd)?;
+    if root_stat.st_mode & libc::S_IFMT != libc::S_IFDIR
+        || root_stat.st_mode & 0o7777 != directory_mode
+        || root_stat.st_uid != owner
+    {
+        return None;
+    }
+    let relative_c = std::ffi::CString::new(relative.as_os_str().as_bytes()).ok()?;
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64;
+    how.resolve = libc::RESOLVE_BENEATH
+        | libc::RESOLVE_NO_MAGICLINKS
+        | libc::RESOLVE_NO_SYMLINKS
+        | libc::RESOLVE_NO_XDEV;
+    let mut fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            root_fd.as_raw_fd(),
+            relative_c.as_ptr(),
+            &raw const how,
+            size_of_val(&how),
+        )
+    } as c_int;
+    if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
+        let relative = relative.to_string_lossy();
+        fd = unsafe {
+            (PLATFORM.get()?.open_beneath)(
+                root_fd.as_raw_fd(),
+                relative.as_ref().into(),
+                root_stat.st_dev,
+                owner,
+                !immutable,
+            )
+        };
+    }
+    drop(root_fd);
+    if fd < 0 {
+        return None;
+    }
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    let before = stat(&file)?;
+    if before.st_mode & libc::S_IFMT != libc::S_IFREG
+        || before.st_size < 8
+        || before.st_size as u64 > MAXIMUM_IMAGE_BYTES
+        || before.st_mode & 0o7777 != file_mode
+        || before.st_uid != owner
+    {
+        return None;
+    }
+    let mut bytes = vec![0; if complete { before.st_size as usize } else { 8 }];
+    std::io::Read::read_exact(&mut File::from(file.try_clone().ok()?), &mut bytes).ok()?;
+    let after = stat(&file)?;
+    let same = |a: &libc::stat, b: &libc::stat| {
+        (a.st_dev, a.st_ino, a.st_mode, a.st_uid, a.st_gid, a.st_size)
+            == (b.st_dev, b.st_ino, b.st_mode, b.st_uid, b.st_gid, b.st_size)
+            && (a.st_mtime, a.st_mtime_nsec, a.st_ctime, a.st_ctime_nsec)
+                == (b.st_mtime, b.st_mtime_nsec, b.st_ctime, b.st_ctime_nsec)
+    };
+    (same(&before, &after) && bytes.starts_with(&PNG_SIGNATURE)).then_some(bytes)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_machine_image(_: &str, _: bool) -> Option<Vec<u8>> {
+    None
+}
+
+fn read_image_header(path: &str) -> Option<Vec<u8>> {
+    if is_machine_host() {
+        return read_machine_image(path, false);
+    }
+    let mut header = vec![0; 8];
+    std::io::Read::read_exact(&mut File::open(path).ok()?, &mut header).ok()?;
+    Some(header)
+}
+
+/// The path a configured image is served from, none for the default image
+pub fn validate_image(path: &str) -> Option<String> {
+    let is_png =
+        |path: &str| read_image_header(path).is_some_and(|bytes| bytes.starts_with(&PNG_SIGNATURE));
+    if !Path::new(path)
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        return None;
+    }
+    let asset = Path::new(get_assets())
+        .join(path)
+        .to_string_lossy()
+        .into_owned();
+    if let Some(bytes) = read_image_header(&asset) {
+        return bytes.starts_with(&PNG_SIGNATURE).then_some(asset);
+    }
+    if path == "./assets/steam.png" {
+        return Some(
+            Path::new(get_assets())
+                .join("steam.png")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    is_png(path).then(|| path.to_owned())
+}
+
+/// The SHA-256 of an image file in hex
+fn hash_image(path: &str) -> Option<String> {
+    let bytes = if is_machine_host() {
+        read_machine_image(path, true)?
+    } else {
+        std::fs::read(path).unwrap_or_default()
+    };
+    Some(hex::encode(ring::digest::digest(
+        &ring::digest::SHA256,
+        &bytes,
+    )))
+}
+
+/// The key the web UI caches a configured image under
+pub fn get_image_version(path: &str, art_version: &str) -> String {
+    let validated = validate_image(path);
+    let identity = validated.as_deref().unwrap_or(path);
+    let mut crc = crc32fast::Hasher::new();
+    crc.update(art_version.as_bytes());
+    crc.update(&[0]);
+    crc.update(identity.as_bytes());
+    let stamp = validated
+        .and_then(|path| std::fs::metadata(path).ok())
+        .and_then(|metadata| {
+            let modified = metadata
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            Some(format!("{}-{}", modified.as_nanos(), metadata.len()))
+        });
+    format!(
+        "{}-{}",
+        crc.finalize(),
+        stamp.as_deref().unwrap_or("unavailable")
+    )
+}
+
+/// A configured image, none if it isn't a readable PNG
+pub fn read_image(path: &str) -> Option<Vec<u8>> {
+    let path = validate_image(path)?;
+    let bytes = if is_machine_host() {
+        read_machine_image(&path, true)?
+    } else {
+        let bytes = std::fs::read(&path).ok()?;
+        if bytes.len() < 8 || bytes.len() as u64 > MAXIMUM_IMAGE_BYTES {
+            return None;
+        }
+        bytes
+    };
+    bytes.starts_with(&PNG_SIGNATURE).then_some(bytes)
 }
 
 #[derive(Default)]
@@ -89,79 +313,69 @@ pub struct PrepCmd {
     pub elevated: bool,
 }
 
-#[derive(Serialize, Default)]
-struct LosslessOverrides {
-    performance_mode: Option<bool>,
-    flow_scale: Option<i32>,
-    resolution_scale: Option<i32>,
-    scaling_type: Option<String>,
-    sharpening: Option<i32>,
-    anime4k_size: Option<String>,
-    anime4k_vrs: Option<bool>,
+#[derive(Default, Clone)]
+pub struct LosslessOverrides {
+    pub performance_mode: Option<bool>,
+    pub flow_scale: Option<i32>,
+    pub resolution_scale: Option<i32>,
+    pub scaling_type: Option<String>,
+    pub sharpening: Option<i32>,
+    pub anime4k_size: Option<String>,
+    pub anime4k_vrs: Option<bool>,
 }
 
-/// Shaped like proc::ctx_t; enums are their C++ values
-#[derive(Serialize)]
+/// Enums are their C++ values
+#[derive(Clone, Default)]
 pub struct App {
     pub configured_index: usize,
     pub uuid: String,
     pub name: String,
     pub cmd: String,
-    working_dir: String,
-    output: String,
-    output_name_override: Option<String>,
+    pub working_dir: String,
+    pub output: String,
+    pub output_name_override: Option<String>,
     pub image_path: String,
     pub id: String,
     pub art_version: String,
     pub id_aliases: Vec<String>,
-    prep_cmds: Vec<PrepCmd>,
+    pub prep_cmds: Vec<PrepCmd>,
     pub detached: Vec<String>,
     pub steam_id: String,
-    steam_install_dir: String,
+    pub steam_install_dir: String,
     pub lutris_id: String,
-    lutris_directory: String,
+    pub lutris_directory: String,
     pub game_paths: Vec<String>,
-    unsupported_playnite_entry: bool,
-    frame_gen_limiter_fix: bool,
-    elevated: bool,
-    virtual_screen: bool,
+    pub unsupported_playnite_entry: bool,
+    pub elevated: bool,
+    pub virtual_screen: bool,
     pub remote_monitor_profile: bool,
-    #[serde(
-        rename = "remote-monitor-target",
-        skip_serializing_if = "Option::is_none"
-    )]
     pub monitor_target: Option<Value>,
-    prefer_10bit_sdr: Option<bool>,
-    virtual_display_mode_override: Option<u8>,
-    virtual_display_layout_override: Option<u8>,
-    dd_config_option_override: Option<u8>,
-    auto_detach: bool,
-    wait_all: bool,
-    exit_timeout: i32,
-    gen1_framegen_fix: bool,
-    gen2_framegen_fix: bool,
-    frame_generation_enabled: bool,
-    frame_generation_provider: String,
-    lossless_scaling_enabled: bool,
-    lossless_scaling_framegen: bool,
-    lossless_scaling_target_fps: Option<i32>,
-    lossless_scaling_rtss_limit: Option<i32>,
-    lossless_scaling_profile: String,
-    lossless_scaling_recommended: LosslessOverrides,
-    lossless_scaling_custom: LosslessOverrides,
-    lossless_scaling_launch_delay_seconds: i32,
-    lossless_scaling_legacy_auto_detect: bool,
+    pub prefer_10bit_sdr: Option<bool>,
+    pub virtual_display_mode_override: Option<u8>,
+    pub virtual_display_layout_override: Option<u8>,
+    pub dd_config_option_override: Option<u8>,
+    pub auto_detach: bool,
+    pub wait_all: bool,
+    pub exit_timeout: i32,
+    pub gen1_framegen_fix: bool,
+    pub gen2_framegen_fix: bool,
+    pub frame_generation_enabled: bool,
+    pub frame_generation_provider: String,
+    pub lossless_scaling_enabled: bool,
+    pub lossless_scaling_framegen: bool,
+    pub lossless_scaling_target_fps: Option<i32>,
+    pub lossless_scaling_rtss_limit: Option<i32>,
+    pub lossless_scaling_profile: String,
+    pub lossless_scaling_recommended: LosslessOverrides,
+    pub lossless_scaling_custom: LosslessOverrides,
+    pub lossless_scaling_launch_delay_seconds: i32,
+    pub lossless_scaling_legacy_auto_detect: bool,
     pub config_overrides: Map<String, Value>,
 }
 
-#[derive(Serialize)]
-struct Catalog<'a> {
-    env: &'a [(String, String)],
-    apps: &'a [App],
-}
-
 /// The environment apps start with, kept in the order of the process environment
-struct Env(Vec<(String, String)>);
+#[derive(Default, Clone)]
+pub struct Env(pub Vec<(String, String)>);
 
 impl Env {
     fn create(tree: &Value) -> Result<Env, String> {
@@ -201,7 +415,7 @@ impl Env {
     }
 
     /// Adds the variable, empty, if it's missing
-    fn get_mut(&mut self, name: &str) -> &mut String {
+    pub fn get_mut(&mut self, name: &str) -> &mut String {
         // Windows variable names are case insensitive, which matters for appending to PATH
         let index = match self.0.iter().position(|(existing, _)| {
             if cfg!(windows) {
@@ -614,7 +828,6 @@ fn parse_app(
         lutris_directory,
         game_paths,
         unsupported_playnite_entry,
-        frame_gen_limiter_fix: flag("frame-gen-limiter-fix").unwrap_or(false),
         elevated: flag("elevated").unwrap_or(false),
         virtual_screen: flag("virtual-screen").unwrap_or(false),
         remote_monitor_profile,
@@ -897,27 +1110,29 @@ fn save_aliases(paths: &Paths, mut tree: Value, persisted: &BTreeMap<String, Ali
     }
 }
 
-pub unsafe extern "C" fn write_string(context: *mut c_void, data: *const u8, length: usize) {
+#[cfg(windows)]
+pub unsafe extern "C" fn write_string(
+    context: *mut std::ffi::c_void,
+    data: *const u8,
+    length: usize,
+) {
     let bytes = if length == 0 {
         &[]
     } else {
-        unsafe { slice::from_raw_parts(data, length) }
+        unsafe { std::slice::from_raw_parts(data, length) }
     };
     *unsafe { &mut *context.cast::<String>() } = String::from_utf8_lossy(bytes).into_owned();
 }
 
-pub fn get_string(
-    call: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes) -> bool,
-    path: &str,
-) -> Option<String> {
-    let mut result = String::new();
-    unsafe { call(path.into(), (&raw mut result).cast(), write_string) }.then_some(result)
-}
-
-/// Publishes the apps and passes them, as JSON, to the C++ catalog. Callers hold
-/// statefile::state_mutex() after migrating the recent state keys.
-pub fn load(paths: &Paths, settings: &Settings) -> Result<Vec<u8>, String> {
-    let platform = platform();
+/// Publishes the apps, passing their environment. Callers hold statefile::state_mutex() after
+/// migrating the recent state keys.
+pub fn load(paths: &Paths) -> Result<Env, String> {
+    let settings = &serde_json::from_value::<Settings>(json!({
+        "path": crate::config::get_setting("stream", "file_apps"),
+        "prep_cmds": crate::config::get_setting("sunshine", "prep_cmds"),
+        "legacy_auto_detect": crate::config::get_setting("lossless_scaling", "legacy_auto_detect"),
+    }))
+    .map_err(|e| e.to_string())?;
     PUBLISHED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -962,10 +1177,8 @@ pub fn load(paths: &Paths, settings: &Settings) -> Result<Vec<u8>, String> {
             continue;
         }
         let mut app = parse_app(app, index, &mut env, settings)?;
-        let validated = get_string(platform.validate_image, &app.image_path);
-        let hash = validated
-            .as_deref()
-            .and_then(|path| get_string(platform.hash_image, path));
+        let validated = validate_image(&app.image_path);
+        let hash = validated.as_deref().and_then(hash_image);
         let mut identity = Identity {
             name: &app.name,
             uuid: &app.uuid,
@@ -998,16 +1211,11 @@ pub fn load(paths: &Paths, settings: &Settings) -> Result<Vec<u8>, String> {
     } else if ids.changed && !paths.vibeshine.is_empty() {
         warn!("Unable to update state file with app ID aliases.");
     }
-    let catalog = serde_json::to_vec(&Catalog {
-        env: &env.0,
-        apps: &parsed,
-    })
-    .unwrap();
     PUBLISHED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .apps = Arc::new(parsed);
-    Ok(catalog)
+    Ok(env)
 }
 
 #[cfg(test)]
