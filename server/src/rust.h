@@ -34,55 +34,21 @@ extern "C" {
     std::size_t length;
   };
 
-  struct rust_http_header_t {
-    rust_str_t name;
-    rust_str_t value;
-  };
-
-  struct rust_http_request_info_t {
-    rust_str_t method;
-    rust_str_t path;
-    rust_str_t query;
-    const rust_http_header_t *query_pairs;
-    std::size_t query_pair_count;
-    const rust_http_header_t *headers;
-    std::size_t header_count;
-    rust_str_t body;
-    rust_str_t remote_address;
-    std::uint16_t remote_port;
-    rust_str_t local_address;
-    std::uint16_t local_port;
-    rust_str_t peer_certificate;
-    std::uint64_t connection;
-    std::uint64_t grant;  ///< the pairing grant the connection was admitted under, 0 if none
-  };
-
-  struct rust_http_request_t;
-  using rust_http_done_t = void (*)(void *context, bool ok);
-  // Serves the GameStream routes Rust answers: returns null if the server can't start. Without a
-  // certificate it serves plain HTTP, with one it admits paired clients only. The other requests
-  // go to handle, which owns them until rust_http_free; info is valid during the call only.
-  void *rust_http_serve(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem, bool client_certificates, std::size_t max_body, void *context, void (*handle)(void *context, rust_http_request_t *request, const rust_http_request_info_t *info));
-  // The status, headers and close are used by the first call only. sent gets whether the data reached the connection.
-  void rust_http_write(rust_http_request_t *request, std::uint16_t status, const rust_http_header_t *headers, std::size_t header_count, bool close, const char *data, std::size_t length, bool last, void *context, rust_http_done_t sent);
-  bool rust_http_connected(const rust_http_request_t *request);
-  // ended gets true after the timeout, false once the client is gone
-  void rust_http_watch(const rust_http_request_t *request, std::uint64_t timeout_ms, void *context, rust_http_done_t ended);
-  // Answers 500 if nothing was written
-  void rust_http_free(rust_http_request_t *request);
-
   // Takes the query parameters of a GET as a JSON object, else the body (the nvhttp desk: {call, ...}),
   // and passes JSON. On failure it passes an error message and returns false.
   using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
 
   // Called on the route threads
   struct rust_nvhttp_platform_t {
-    // Runs the task on the worker of the stream mutations, false if another one holds it.
-    // canceled: the host end-stream shortcut dropped the task.
-    bool (*run_mutation)(rust_str_t operation, void *task, void (*run)(void *task, bool canceled));
-    // Runs run holding the stream lifecycle gate unless streams are active, returning whether it ran.
-    // A probe waits for the gate, a power action doesn't.
-    bool (*run_idle)(bool probe, void *context, void (*run)(void *context));
+    bool (*is_tearing_down)();  ///< RTSP teardown runs, which a start yields the lifecycle gate to
+    void (*terminate_sessions)(bool preserve_deferred_launch);
+    // Ends the client's RTSP sessions, gracefully for a paired-client request; writes the
+    // generations of the pending Remote Input launches it removed, 8 bytes each, unless write is null
+    bool (*disconnect_sessions)(rust_str_t client, bool graceful, void *context, rust_write_bytes_t write);
+    void (*notify_monitor_unpair)(rust_str_t client);
+    bool (*has_running_video)(rust_str_t client);
+    // Writes the hardware metrics sample as JSON, sampled at most every interval
+    bool (*sample_metrics)(int interval_ms, void *context, rust_write_bytes_t write);
     void (*require_pin)();  ///< null without a tray
     bool (*has_session)(rust_str_t client);  ///< an RTSP session
     // Returns how many of the client's sessions now stream at the bitrate
@@ -109,11 +75,14 @@ extern "C" {
 
   // Before the servers start; cert_pem and key_pem are the server's identity
   void rust_nvhttp_init(const rust_nvhttp_platform_t *platform, const char *cert_pem, const char *key_pem);
-
-  // These answer an nvhttp request, closing its connection.
-  // tree is a JSON object like {"root": {"<xmlattr>": {...}, ...}}, answered as GameStream XML.
-  // A nonzero resume_trace logs the write as that Resume trace.
-  void rust_nvhttp_reply(rust_http_request_t *request, const char *tree, std::uint64_t resume_trace);
+  // The GameStream HTTP and HTTPS servers, null if either can't start; stopped by rust_stop_service
+  void *rust_nvhttp_serve(const char *address, std::uint16_t http_port, std::uint16_t https_port);
+  // Refuses new stream mutations and ends a start waiting behind a cancel
+  void rust_nvhttp_stop_admission();
+  // After the servers stopped: waits for the running stream mutation and hardware metrics sample
+  void rust_nvhttp_join();
+  // Runs the host end-stream shortcut's terminal action, excluding /cancel
+  void rust_nvhttp_run_exclusive(void *context, void (*run)(void *context));
 
   // The launch session Rust built; strings borrow it for the call
   struct rust_launch_session_t {
@@ -229,8 +198,6 @@ extern "C" {
     void (*activate_monitor)(rust_str_t client, rust_str_t label, rust_str_t mode, bool hdr, std::uint64_t generation, rust_launch_monitor_state_t *state, void *context, rust_write_bytes_t write);
     bool (*release_monitor)(rust_str_t client, std::uint64_t generation, rust_str_t reason);
     void (*cleanup_idle_display)();
-    void *(*enter_activity)();  ///< null when host end-stream cleanup runs
-    void (*leave_activity)(void *activity);
     int (*get_encryption_mode)(rust_str_t address);
     // address:port of the RTSP setup on the local address
     void (*get_rtsp_address)(rust_str_t local, void *context, rust_write_bytes_t write);
@@ -242,8 +209,6 @@ extern "C" {
     void (*refresh_monitor_baseline)(bool extend_active_stream);
 #ifdef _WIN32
     struct {
-      void *(*reserve_cleanup)();
-      void (*release_cleanup)(void *reservation);
       void (*cancel_paused_display_cleanup)();
       bool (*get_active_display_name)(rust_str_t device_id, void *context, rust_write_bytes_t write);
       std::uint8_t (*get_output_state)(rust_str_t output);  ///< display_device::output_state_e
@@ -268,23 +233,11 @@ extern "C" {
   };
 
   void rust_launch_init(const rust_launch_platform_t *platform);
-  struct rust_stream_request_t {
-    rust_str_t query;
-    std::uint64_t grant;
-    rust_str_t local_address;
-    rust_str_t remote_address;
-  };
-  // /launch or /resume, answering the request
-  void rust_launch_start_stream(rust_http_request_t *request, const rust_stream_request_t *stream, bool resume, int current_appid, std::uint64_t trace_id);
   // The Remote Input transport of the generation is gone
   void rust_launch_notify_input_lost(const char *client, std::uint64_t generation);
 
-  void rust_remote_clear_confirmation(bool replacement, const char *client);
   bool rust_remote_has_owners();
-  bool rust_remote_get_owner_generation(const char *client, std::uint8_t role, std::uint64_t *generation);
   bool rust_remote_forget_owner(const char *client, std::uint8_t role, std::uint64_t generation);
-  // Also clears its app replacement confirmation
-  void rust_remote_forget_client(const char *client);
   // Forgets the monitor owners whose display isn't accepted
   void rust_remote_reconcile_monitor_owners(bool (*accepted)(rust_str_t client, std::uint64_t generation));
 
@@ -459,16 +412,9 @@ extern "C" {
   int rust_clients_load(bool credentials_created, void *unique_id, void *shared_guid, rust_write_bytes_t write);
   // Saves nothing under FRESH_STATE, as the rest of these.
   bool rust_clients_save_state();
-  // -1 if refused or unknown, else whether it was saved
-  int rust_clients_set_enabled(const char *uuid, bool enabled, bool *previous);
-  bool rust_clients_remove(const char *uuid);
-  // Passes the removed UUIDs
-  bool rust_clients_clear(void *context, rust_write_bytes_t write);
   void rust_clients_mark_seen(const char *uuid);
   // Passes the clients as the web UI lists them
   void rust_clients_list(void *context, rust_write_bytes_t write);
-  // grant identifies the authorization until the client is disabled or unpaired
-  bool rust_clients_resolve(std::uint64_t grant, void *context, rust_write_bytes_t write);
 
   // The session history database
   struct rust_history_store_t;
@@ -494,9 +440,6 @@ extern "C" {
     std::size_t file_count;
     bool (*remote_allowed)(rust_str_t address);
     void (*restart)();
-    bool (*unpair_client)(rust_str_t uuid);
-    bool (*unpair_all_clients)();
-    bool (*disconnect_client)(rust_str_t uuid);
     rust_str_t config_file;
     rust_str_t appdata;
     rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
@@ -504,7 +447,6 @@ extern "C" {
     // Returns whether they were applied now.
     bool (*apply_config)(bool hot);
     void (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
-    bool (*set_client_enabled)(rust_str_t uuid, bool enabled);  ///< whether it was saved
     rust_webui_query_t list_logs;  ///< {export}: {current, directory, recent}, flushed for an export
     rust_webui_query_t get_history;  ///< {path, status}: the database the history reads, empty if none
     int (*delete_history_session)(rust_str_t uuid);  ///< session_history::delete_result_e
@@ -777,8 +719,9 @@ extern "C" {
     bool (*shutdown_requested)();
     // Collects the C++ side's detached children that exited
     void (*reap_detached)();
-    // host_stream_control's admission of a new start, null when refused
-    void *(*enter_start)();
+    std::uint64_t (*get_start_ticket)();  ///< host_stream_control's epoch, taken when a start is requested
+    // host_stream_control's admission of a start requested at the ticket, null when refused
+    void *(*enter_start)(std::uint64_t ticket);
     void (*leave_start)(void *admission);
     void *(*enter_activity)();  ///< null while host end-stream cleanup runs
     void (*leave_activity)(void *activity);
@@ -819,7 +762,6 @@ extern "C" {
   int rust_process_poll_app();
   // Ends the running app and its session, keeping its processes if asked
   void rust_process_terminate_app(bool keep_app_running);
-  bool rust_process_is_launch_deferred();
   // An app-triggered display revert waiting for the final stream to end, once
   bool rust_process_consume_deferred_revert();
   // Whether an app runs; writes its client's UUID

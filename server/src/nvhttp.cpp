@@ -21,7 +21,6 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -33,9 +32,6 @@
 // lib includes
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
-#include <boost/property_tree/json_parser.hpp>
-#include <boost/property_tree/ptree.hpp>
-#include <boost/property_tree/xml_parser.hpp>
 
 // local includes
 #include "app_display_policy.h"
@@ -52,19 +48,16 @@
 #include "globals.h"
 #include "hardware_metrics.h"
 #include "httpcommon.h"
-#include "nvhttp_pending_peer.h"
 #include "virtual_display_scale.h"
 #include "hdr_request_policy.h"
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
-#include "nvhttp_dispatch.h"
 #include "power_action.h"
 #include "remote_monitor_profile_policy.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
 #include "session_display_policy.h"
-#include "single_flight.h"
 #include "managed_app_focus.h"
 #include "steam_process_tracker.h"
 #ifdef _WIN32
@@ -88,7 +81,6 @@
 #include "app_launcher.h"
 #include "keyboard_language.h"
 #include "host_windows.h"
-#include "rtsp_pending_policy.h"
 #include "stream.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -100,15 +92,6 @@ using namespace std::literals;
 namespace nvhttp {
 
   namespace {
-    std::optional<std::uint64_t> remote_owner_generation(const std::string &uuid, remote_session::role_e role) {
-      std::uint64_t generation {};
-      return rust_remote_get_owner_generation(uuid.c_str(), static_cast<std::uint8_t>(role), &generation) ? std::make_optional(generation) : std::nullopt;
-    }
-
-    bool forget_remote_owner(const std::string &uuid, remote_session::role_e role, std::uint64_t generation) {
-      return rust_remote_forget_owner(uuid.c_str(), static_cast<std::uint8_t>(role), generation);
-    }
-
     bool has_stream_session_activity(bool expire_pending = true) {
       // RTSP removes STOPPING sessions from session_count() before stream::session::join()
       // returns; pending launches/creations reserve the process-wide runtime layer
@@ -121,7 +104,7 @@ namespace nvhttp {
   }  // namespace
 
   void notify_remote_monitor_released(const std::string_view client_uuid, const std::uint64_t generation) {
-    forget_remote_owner(std::string {client_uuid}, remote_session::role_e::monitor, generation);
+    rust_remote_forget_owner(std::string {client_uuid}.c_str(), static_cast<std::uint8_t>(remote_session::role_e::monitor), generation);
   }
 
   bool has_remote_role_owner() {
@@ -133,9 +116,6 @@ namespace nvhttp {
       return remote_session::monitor_runtime_snapshot({client.data, client.length}, generation).accepted;
     });
   }
-
-  namespace fs = std::filesystem;
-  namespace pt = boost::property_tree;
 
 #if defined(_WIN32) || defined(__linux__)
   namespace {
@@ -764,122 +744,6 @@ namespace nvhttp {
   }  // namespace
 #endif
 
-  namespace {
-
-    class request_peer_t final: public pending_peer_t, public std::enable_shared_from_this<request_peer_t> {
-    public:
-      explicit request_peer_t(std::shared_ptr<http_server::request_t> request):
-          request(std::move(request)) {}
-
-      void start(std::chrono::steady_clock::time_point deadline, std::function<void(pending_peer_end_e)> on_end) override {
-        {
-          std::lock_guard lock(mutex);
-          this->deadline = deadline;
-          this->on_end = std::move(on_end);
-        }
-        request->watch(std::chrono::ceil<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()), [weak = weak_from_this()](bool expired) {
-          if (auto self = weak.lock()) {
-            self->end(expired ? pending_peer_end_e::expired : pending_peer_end_e::disconnected);
-          }
-        });
-      }
-
-      void prepare(std::function<void(bool)> on_ready) override {
-        std::function<void(pending_peer_end_e)> ended;
-        auto reason = pending_peer_end_e::disconnected;
-        bool ready = false;
-        {
-          std::lock_guard lock(mutex);
-          if (!stopped && !claimed) {
-            if (std::chrono::steady_clock::now() >= deadline) {
-              reason = pending_peer_end_e::expired;
-              ended = end_locked();
-            } else if (!request->connected()) {
-              ended = end_locked();
-            } else {
-              ready = true;
-            }
-          }
-        }
-        if (ended) ended(reason);
-        on_ready(ready);
-      }
-
-      bool connected() override {
-        std::lock_guard lock(mutex);
-        if (stopped || claimed || std::chrono::steady_clock::now() >= deadline || !request->connected()) return false;
-        claimed = true;
-        return true;
-      }
-
-      void stop() override {
-        std::lock_guard lock(mutex);
-        end_locked();
-      }
-
-    private:
-      void end(pending_peer_end_e reason) {
-        std::function<void(pending_peer_end_e)> ended;
-        {
-          std::lock_guard lock(mutex);
-          if (claimed) return;
-          ended = end_locked();
-        }
-        if (ended) ended(reason);
-      }
-
-      // Invoked after unlocking so the callback cannot invert the admission/transport lock order.
-      std::function<void(pending_peer_end_e)> end_locked() {
-        if (stopped) return {};
-        stopped = true;
-        return std::move(on_end);
-      }
-
-      std::shared_ptr<http_server::request_t> request;
-      std::function<void(pending_peer_end_e)> on_end;
-      std::chrono::steady_clock::time_point deadline;
-      std::mutex mutex;
-      bool stopped = false;
-      bool claimed = false;
-    };
-
-  }  // namespace
-
-  std::atomic<uint32_t> session_id_counter;
-
-  using args_t = http_server::headers_t;
-  using resp_https_t = std::shared_ptr<http_server::response_t>;
-  using req_https_t = std::shared_ptr<http_server::request_t>;
-
-  // A GameStream XML reply, built with boost::property_tree style puts
-  struct reply_t {
-    nlohmann::ordered_json tree = nlohmann::ordered_json::object();
-
-    void put(std::string_view path, nlohmann::ordered_json value) {
-      auto *node = &tree;
-      for (const auto part : std::views::split(path, '.')) {
-        node = &(*node)[std::string(part.begin(), part.end())];
-      }
-      *node = std::move(value);
-    }
-
-    void send(const req_https_t &request, std::uint64_t resume_trace = 0) const {
-      rust_nvhttp_reply(request->get_handle(), tree.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str(), resume_trace);
-    }
-  };
-
-  std::string get_arg(const args_t &args, const char *name, const char *default_value = nullptr) {
-    auto it = args.find(name);
-    if (it == std::end(args)) {
-      if (default_value != nullptr) {
-        return std::string(default_value);
-      }
-
-      throw std::out_of_range(name);
-    }
-    return it->second;
-  }
-
   bool load_state() {
     std::string shared_virtual_display_guid;
     if (!rust_clients_load(http::credentials_created_this_run, &http::unique_id, &shared_virtual_display_guid, rust_write_string)) {
@@ -891,87 +755,42 @@ namespace nvhttp {
     return true;
   }
 
-  // Empty unless the request comes from an enabled paired client
-  std::string get_client_uuid(const req_https_t &request) {
-    std::string json;
-    if (!request || !request->grant || !rust_clients_resolve(request->grant, &json, rust_write_string)) {
-      return {};
-    }
-    return nlohmann::json::parse(json).at("uuid").get<std::string>();
-  }
-
-#if defined(__linux__) && !defined(_WIN32)
-  pending_peer_factory_t pending_peer(const req_https_t &request) {
-    if (get_client_uuid(request).empty()) {
-      return {};
-    }
-    return [request]() -> std::shared_ptr<pending_peer_t> {
-      return std::make_shared<request_peer_t>(request);
-    };
-  }
-#endif
-
-  // Vibeshine grants stream viewing to every enabled paired client. Downstream
-  // permission models must additionally require their current view|launch mask.
-  hardware_metrics::access_t hardware_metrics_access(req_https_t request) {
-    const auto settings = config::get_hardware_metrics_settings();
-    return {settings.enabled, !get_client_uuid(request).empty(), settings.interval_ms};
-  }
-
-  void write_hardware_metrics(resp_https_t response, const hardware_metrics::response_t &result) {
-    http_server::headers_t headers;
-    headers.emplace("Content-Type", "application/json");
-    headers.emplace("Cache-Control", "no-store");
-    response->write(result.status, result.body.dump(), headers);
-  }
-
-  void hardware_metrics_query(hardware_metrics::service_t &service, resp_https_t response, req_https_t request) {
-    auto result = hardware_metrics::query(service, [&] {
-      return hardware_metrics_access(request);
-    },
-                                          [&] {
-                                            return rtsp_stream::has_running_video_for_client(get_client_uuid(request));
-                                          });
-    write_hardware_metrics(std::move(response), result);
-  }
-
-  std::mutex launch_request_mutex;
-  std::mutex stream_lifecycle_gate;
-
   std::mutex &stream_lifecycle_mutex() {
-    return stream_lifecycle_gate;
+    static std::mutex gate;
+    return gate;
   }
 
 #ifdef _WIN32
   void terminate_all_streams_from_host(const std::function<bool()> &authorized) {
     const bool drained = host_stream_control::terminate(authorized, [&] {
-      std::lock_guard cancel_lock {launch_request_mutex};
-      if (!authorized()) return;
-      stream::session::cleanup_reservation_t cleanup_reservation;
-      BOOST_LOG(info) << "Host end-stream shortcut: ending all streams and restoring the physical desktop.";
-      // Existing natural reapers/closes/expiry notifications have drained.
-      // Joins acquire lifecycle themselves; admission is closed without holding
-      // lifecycle, so terminal-owned nested cleanup cannot deadlock on it.
-      rtsp_stream::terminate_sessions(false);
-      rust_process_terminate_app(false);
-      remote_session::notify_monitor_shutdown();
-      {
-        // Old queued RTSP workers no longer own this epoch. Complete ordinary
-        // runtime cleanup/config restoration before the final physical restore.
-        std::unique_lock lifecycle_lock {stream_lifecycle_mutex()};
-        (void) stream::session::finalize_shared_runtime_if_idle("host_end_stream", {.force_display_revert_when_idle = true});
-        // A false finalizer result can mean either no armed work or retained
-        // ownership after topology failure. Only the former is safe to finish.
-        if (stream::session::has_shared_runtime_owner() ||
-            !rust_topology_is_shutdown_complete()) {
-          BOOST_LOG(error) << "Host end-stream shortcut: runtime/display ownership remains; physical recovery deferred. Retry after the teardown or topology failure is resolved.";
-          return;
+      rust_nvhttp_run_exclusive(const_cast<std::function<bool()> *>(&authorized), [](void *context) {
+        if (!(*static_cast<const std::function<bool()> *>(context))()) return;
+        stream::session::cleanup_reservation_t cleanup_reservation;
+        BOOST_LOG(info) << "Host end-stream shortcut: ending all streams and restoring the physical desktop.";
+        // Existing natural reapers/closes/expiry notifications have drained.
+        // Joins acquire lifecycle themselves; admission is closed without holding
+        // lifecycle, so terminal-owned nested cleanup cannot deadlock on it.
+        rtsp_stream::terminate_sessions(false);
+        rust_process_terminate_app(false);
+        remote_session::notify_monitor_shutdown();
+        {
+          // Old queued RTSP workers no longer own this epoch. Complete ordinary
+          // runtime cleanup/config restoration before the final physical restore.
+          std::unique_lock lifecycle_lock {stream_lifecycle_mutex()};
+          (void) stream::session::finalize_shared_runtime_if_idle("host_end_stream", {.force_display_revert_when_idle = true});
+          // A false finalizer result can mean either no armed work or retained
+          // ownership after topology failure. Only the former is safe to finish.
+          if (stream::session::has_shared_runtime_owner() ||
+              !rust_topology_is_shutdown_complete()) {
+            BOOST_LOG(error) << "Host end-stream shortcut: runtime/display ownership remains; physical recovery deferred. Retry after the teardown or topology failure is resolved.";
+            return;
+          }
         }
-      }
-      const auto cleanup = rust_display_terminate_all("end_stream_hotkey");
-      if (!cleanup.virtual_displays_removed || !cleanup.physical_display_recovered) {
-        BOOST_LOG(warning) << "Host end-stream shortcut: display recovery did not confirm an active physical monitor.";
-      }
+        const auto cleanup = rust_display_terminate_all("end_stream_hotkey");
+        if (!cleanup.virtual_displays_removed || !cleanup.physical_display_recovered) {
+          BOOST_LOG(warning) << "Host end-stream shortcut: display recovery did not confirm an active physical monitor.";
+        }
+      });
     });
     if (!drained) {
       BOOST_LOG(warning) << "Host end-stream shortcut: authorization changed or in-process activity did not drain within 30 seconds; physical recovery was not attempted.";
@@ -979,145 +798,11 @@ namespace nvhttp {
   }
 #endif
 
-  std::unique_lock<std::mutex> acquire_stream_start_lifecycle_lock() {
-    bool waited_for_teardown = false;
-    for (;;) {
-      std::unique_lock<std::mutex> lifecycle_lock {stream_lifecycle_gate};
-      if (stream::session::teardown_sessions.load(std::memory_order_acquire) == 0) {
-        if (waited_for_teardown) {
-          BOOST_LOG(debug) << "Stream start: prior RTSP teardown completed; lifecycle gate acquired.";
-        }
-        return lifecycle_lock;
-      }
-
-      if (!waited_for_teardown) {
-        waited_for_teardown = true;
-        BOOST_LOG(debug) << "Stream start: yielding lifecycle gate to prior RTSP teardown.";
-      }
-      lifecycle_lock.unlock();
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-  }
-
-  template<bool https>
-  void print_req(req_https_t request) {
-    BOOST_LOG(verbose) << "HTTP "sv << request->method << ' ' << request->path << " tunnel="sv << (https ? "HTTPS"sv : "NONE"sv);
-
-    if (!request->header.empty()) {
-      BOOST_LOG(verbose) << "Headers:"sv;
-      for (auto &[name, val] : request->header) {
-        BOOST_LOG(verbose) << name << " -- " << val;
-      }
-    }
-
-    auto query = request->parse_query_string();
-    if (!query.empty()) {
-      BOOST_LOG(verbose) << "Query Params:"sv;
-      for (auto &[name, val] : query) {
-        BOOST_LOG(verbose) << name << " -- " << val;
-      }
-    }
-  }
-
-  template<bool https>
-  void not_found(resp_https_t response, req_https_t request) {
-    print_req<https>(request);
-
-    pt::ptree tree;
-    tree.put("root.<xmlattr>.status_code", 404);
-
-    std::ostringstream data;
-
-    pt::write_xml(data, tree);
-    response->write(data.str());
-    response->close_connection_after_response = true;
-  }
-
-  void cancel(resp_https_t response, req_https_t request) {
-    print_req<true>(request);
-
-#ifdef _WIN32
-    // Reserve cleanup before sampling process/session state and retain it
-    // through session teardown, app termination, and final display cleanup.
-    stream::session::cleanup_reservation_t cleanup_reservation;
-#endif
-
-    reply_t tree;
-    auto g = util::fail_guard([&]() {
-      tree.send(request);
-    });
-
-    const auto client_uuid = get_client_uuid(request);
-    if (client_uuid.empty()) {
-      tree.put("root.cancel", 0);
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "A paired TLS client identity is required");
-      return;
-    }
-
-    host_stream_control::activity_guard_t activity;
-    if (!activity) {
-      tree.put("root.cancel", 0);
-      tree.put("root.<xmlattr>.status_code", 503);
-      tree.put("root.<xmlattr>.status_message", "Host end-stream cleanup is in progress. Retry after it completes.");
-      return;
-    }
-
-    const bool has_running_app = rust_process_poll_app() > 0;
-    if (!has_running_app) {
-      // Natural app exit clears its owner before the client sends the final
-      // cancel request. Acknowledge the completed operation without touching
-      // another client's transports or a concurrently admitted application.
-      tree.put("root.cancel", 1);
-      tree.put("root.<xmlattr>.status_code", 200);
-      return;
-    }
-    std::string active_client;
-    std::uint64_t active_vdd_token;
-    rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
-    if (rust_remote_has_owners() && client_uuid != active_client) {
-      tree.put("root.cancel", 0);
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Only the configured running-game owner may cancel this game while Remote Input or Remote Monitor is active");
-      return;
-    }
-    rust_remote_clear_confirmation(true, client_uuid.c_str());
-
-    tree.put("root.cancel", 1);
-    tree.put("root.<xmlattr>.status_code", 200);
-
-#ifdef _WIN32
-    const bool preserve_deferred_launch =
-      has_running_app &&
-      rust_process_is_launch_deferred() &&
-      rtsp_stream::session_count_no_cleanup() == 0;
-    if (preserve_deferred_launch) {
-      BOOST_LOG(info) << "Cancel requested while app launch is deferred; preserving deferred app and virtual display state.";
-    }
-#else
-    constexpr bool preserve_deferred_launch = false;
-#endif
-    rtsp_stream::terminate_sessions(preserve_deferred_launch);
-
-    if (has_running_app && !preserve_deferred_launch) {
-      rust_process_terminate_app(get_arg(request->parse_query_string(), "keep_app", "0") == "1"sv);
-    }
-    // The config needs to be reverted regardless of whether the app was terminated or not.
-
-#ifdef _WIN32
-    if (!preserve_deferred_launch) {
-      // RTSP session termination above is synchronous, so by the time we reach
-      // this point the old session threads have already completed their joins.
-      cleanup_virtual_display_if_idle();
-    }
-#endif
-  }
-
   namespace {
     constexpr std::size_t clipboard_formats_max_bytes = 32U * 1024U * 1024U;
 
     // Set while the servers run
-    std::function<bool(std::string_view operation, std::function<void(bool canceled)> task)> submit_mutation;
+    std::optional<hardware_metrics::service_t> metrics_service;
 
     std::string format_handle(std::uint64_t handle) {
       return std::format("0x{:x}", handle);
@@ -1532,13 +1217,6 @@ namespace nvhttp {
         cleanup_virtual_display_if_idle_locked();
 #endif
       },
-      .enter_activity = []() -> void * {
-        auto activity = std::make_unique<host_stream_control::activity_guard_t>();
-        return *activity ? activity.release() : nullptr;
-      },
-      .leave_activity = [](void *activity) {
-        delete static_cast<host_stream_control::activity_guard_t *>(activity);
-      },
       .get_encryption_mode = [](rust_str_t address) {
         return net::encryption_mode_for_address(boost::asio::ip::make_address(to_view(address)));
       },
@@ -1566,12 +1244,6 @@ namespace nvhttp {
       },
 #ifdef _WIN32
       .windows = {
-        .reserve_cleanup = []() -> void * {
-          return new stream::session::cleanup_reservation_t;
-        },
-        .release_cleanup = [](void *reservation) {
-          delete static_cast<stream::session::cleanup_reservation_t *>(reservation);
-        },
         .cancel_paused_display_cleanup = stream::cancel_paused_display_cleanup,
         .get_active_display_name = [](rust_str_t device_id, void *context, rust_write_bytes_t write) {
           const auto name = display_device::active_display_name_for_device_id(std::string {to_view(device_id)});
@@ -1644,38 +1316,29 @@ namespace nvhttp {
     };
 
     const rust_nvhttp_platform_t rust_platform {
-      .run_mutation = [](rust_str_t operation, void *task, void (*run)(void *task, bool canceled)) {
-        return submit_mutation && submit_mutation({operation.data, operation.length}, [task, run](bool canceled) {
-                 run(task, canceled);
-               });
+      .is_tearing_down = [] {
+        return stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
       },
-      .run_idle = [](bool probe, void *context, void (*run)(void *context)) {
-        if (probe) {
-          auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
-          if (has_stream_session_activity()) {
-            return false;
+      .terminate_sessions = rtsp_stream::terminate_sessions,
+      .disconnect_sessions = [](rust_str_t client, bool graceful, void *context, rust_write_bytes_t write) {
+        const auto disconnect = rtsp_stream::disconnect_client_sessions_with_result(std::string {to_view(client)}, graceful);
+        for (std::size_t i = 0; write && i < disconnect.pending_roles.size(); ++i) {
+          if (disconnect.pending_roles[i] == remote_session::role_e::input) {
+            write(context, reinterpret_cast<const std::uint8_t *>(&disconnect.pending_generations[i]), sizeof(std::uint64_t));
           }
-          run(context);
-          return true;
         }
-        std::unique_lock gate(stream_lifecycle_gate, std::try_to_lock);
-        if (!gate.owns_lock()) {
-          return false;
-        }
-        // An app retained for Resume counts; its liveness isn't polled while the gate is held
-        const bool activity[] {
-          rust_process_get_app_id() > 0,
-          rtsp_stream::has_pending_launch_or_startup(),
-          rtsp_stream::session_count_no_cleanup() > 0,
-          stream::session::running_sessions.load(std::memory_order_acquire) != 0,
-          stream::session::teardown_sessions.load(std::memory_order_acquire) != 0,
-          has_remote_role_owner(),
-        };
-        if (std::ranges::any_of(activity, std::identity {})) {
-          return false;
-        }
-        run(context);
-        return true;
+        return disconnect.disconnected;
+      },
+      .notify_monitor_unpair = [](rust_str_t client) {
+        remote_session::notify_monitor_unpair(to_view(client));
+      },
+      .has_running_video = [](rust_str_t client) {
+        return rtsp_stream::has_running_video_for_client(to_view(client));
+      },
+      .sample_metrics = [](int interval_ms, void *context, rust_write_bytes_t write) {
+        const auto sample = metrics_service->request(std::chrono::milliseconds(interval_ms));
+        if (sample) confighttp::pass_string(context, write, hardware_metrics::serialize(*sample, interval_ms).dump());
+        return sample.has_value();
       },
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       .require_pin = system_tray::update_tray_require_pin,
@@ -1861,8 +1524,9 @@ namespace nvhttp {
         boost_process_shim::child::reap_detached();
 #endif
       },
-      .enter_start = []() -> void * {
-        auto admission = std::make_unique<host_stream_control::start_guard_t>(host_stream_control::request_ticket());
+      .get_start_ticket = host_stream_control::request_ticket,
+      .enter_start = [](std::uint64_t ticket) -> void * {
+        auto admission = std::make_unique<host_stream_control::start_guard_t>(ticket);
         return *admission ? admission.release() : nullptr;
       },
       .leave_start = [](void *admission) {
@@ -2013,13 +1677,7 @@ namespace nvhttp {
 #endif
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
-    auto port_http = net::map_port(PORT_HTTP);
-    auto port_https = net::map_port(PORT_HTTPS);
-    auto address_family = net::af_from_enum_string(config::sunshine.address_family);
-
-    bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
-
-    if (!clean_slate) {
+    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
       // Do not expose a newly generated uniqueid when durable pairing state is
       // unavailable, but do not exit either: that put the host in a service
       // restart loop and took the Web UI down with it. Keep the rest of the
@@ -2035,202 +1693,18 @@ namespace nvhttp {
       }
     }
 
-    auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
-    auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
+    const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
+    const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
     rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
-
-    http_server::server_t https_server;
-    http_server::server_t http_server;
-    thread_pool_util::ThreadPool blocking_route_pool;
-    blocking_route_pool.start(1);
-    hardware_metrics::service_t metrics_service {[] {
+    metrics_service.emplace([] {
       return platf::create_host_stats_provider();
-    }};
-    thread_pool_util::ThreadPool metrics_route_pool;
-    metrics_route_pool.start(1);
-    auto metrics_busy = std::make_shared<std::atomic_bool>(false);
+    });
 
-    auto run_on_blocking_pool = [](thread_pool_util::ThreadPool &pool, auto task) {
-      pool.push([task = std::move(task)]() mutable {
-        try {
-          task();
-        } catch (const std::exception &e) {
-          BOOST_LOG(error) << "Blocking NVHTTP handler failed: " << e.what();
-        } catch (...) {
-          BOOST_LOG(error) << "Blocking NVHTTP handler failed with an unknown exception";
-        }
-      });
-    };
-
-    // Reserve before enqueueing, not on the FIFO worker: a GPU ioctl can
-    // remain stuck in the kernel even after SIGKILL. Later requests must get
-    // a response and must never execute stale mutations after a client timeout.
-    auto mutation_admission = std::make_shared<single_flight::admission_t>();
-#if defined(__linux__) && !defined(_WIN32)
-    auto linux_handoff = std::make_shared<handoff::admission_t>();
-#endif
-    auto run_blocking_nvhttp = [&blocking_route_pool, run_on_blocking_pool, mutation_admission
-#if defined(__linux__) && !defined(_WIN32)
-                                , linux_handoff
-#endif
-    ](auto response, const char *operation, auto task, std::function<void(const dispatch::trace_event_t &)> trace_observer = {}) {
-      auto submit = [&blocking_route_pool, run_on_blocking_pool](auto admitted) {
-        run_on_blocking_pool(blocking_route_pool, std::move(admitted));
-      };
-#if defined(__linux__) && !defined(_WIN32)
-      if (trace_observer) {
-        dispatch::run_handoff(*linux_handoff, submit, std::move(response), operation, std::move(task), {}, std::move(trace_observer));
-      } else {
-        dispatch::run_handoff(*linux_handoff, submit, std::move(response), operation, std::move(task));
-      }
-#else
-#ifdef _WIN32
-      const bool terminal_fenced = std::string_view(operation) == "launch" ||
-                                   std::string_view(operation) == "resume" ||
-                                   std::string_view(operation) == "cancel";
-      if (terminal_fenced) {
-        if (trace_observer) {
-          dispatch::run_start(*mutation_admission, submit, response, operation, std::move(task), std::move(trace_observer));
-        } else {
-          dispatch::run_start(*mutation_admission, submit, response, operation, std::move(task));
-        }
-        return;
-      }
-#endif
-      if (trace_observer) {
-        dispatch::run_blocking(*mutation_admission, submit, std::move(response), operation, std::move(task), std::move(trace_observer));
-      } else {
-        dispatch::run_blocking(*mutation_admission, submit, std::move(response), operation, std::move(task));
-      }
-#endif
-    };
-
-#if defined(__linux__) && !defined(_WIN32)
-    auto run_linux_start_nvhttp = [&blocking_route_pool, run_on_blocking_pool, linux_handoff](auto response, const char *operation, auto task,
-                                                                                           pending_peer_factory_t peer, std::function<void(const dispatch::trace_event_t &)> trace_observer) {
-      auto submit = [&blocking_route_pool, run_on_blocking_pool](auto admitted) {
-        run_on_blocking_pool(blocking_route_pool, std::move(admitted));
-      };
-      dispatch::run_handoff(*linux_handoff, submit, std::move(response), operation, std::move(task), std::move(peer), std::move(trace_observer));
-    };
-#endif
-
-    // The routes Rust answers share the worker and the admission of launch, resume and cancel
-    submit_mutation = [&blocking_route_pool, run_on_blocking_pool, mutation_admission
-#if defined(__linux__) && !defined(_WIN32)
-                       , linux_handoff
-#endif
-    ]([[maybe_unused]] std::string_view operation, std::function<void(bool canceled)> task) {
-      auto submit = [&blocking_route_pool, run_on_blocking_pool](auto admitted) {
-        run_on_blocking_pool(blocking_route_pool, std::move(admitted));
-      };
-#if defined(__linux__) && !defined(_WIN32)
-      return linux_handoff->submit(handoff::operation_e::other, submit, [task] {
-        task(false);
-      }) == handoff::result_e::admitted;
-#else
-  #ifdef _WIN32
-      if (operation == "SleepAccepted") {
-        bool admitted = false;
-        host_stream_control::submit_start([&](auto guarded) {
-          admitted = mutation_admission->try_submit(submit, std::move(guarded));
-        }, [task] { task(false); }, [task] { task(true); });
-        return admitted;
-      }
-  #endif
-      return mutation_admission->try_submit(submit, [task] {
-        task(false);
-      });
-#endif
-    };
-
-    https_server.default_resource["GET"] = not_found<true>;
-    https_server.default_resource["POST"] = not_found<true>;
-    https_server.resource["^/api/hardware-metrics$"]["GET"] =
-      [&metrics_service, &metrics_route_pool, metrics_busy, run_on_blocking_pool](auto resp, auto req) {
-        const auto access = hardware_metrics_access(req);
-        if (!access.enabled || !access.authenticated_viewer) {
-          write_hardware_metrics(std::move(resp), {403, {{"error", access.enabled ? "An authenticated viewer is required" : "Hardware metrics are disabled"}}});
-          return;
-        }
-        if (!rtsp_stream::has_running_video_for_client(get_client_uuid(req))) {
-          write_hardware_metrics(std::move(resp), {409, {{"error", "An active video stream is required"}}});
-          return;
-        }
-        if (metrics_busy->exchange(true)) {
-          write_hardware_metrics(std::move(resp), {503, {{"error", "Hardware metrics are busy"}}});
-          return;
-        }
-        run_on_blocking_pool(metrics_route_pool, [&metrics_service, metrics_busy, resp = std::move(resp), req = std::move(req)]() mutable {
-          auto release = util::fail_guard([metrics_busy] {
-            metrics_busy->store(false);
-          });
-          hardware_metrics_query(metrics_service, std::move(resp), std::move(req));
-        });
-      };
-    const auto route_stream_start = [run_blocking_nvhttp
-#if defined(__linux__) && !defined(_WIN32)
-                                     , run_linux_start_nvhttp
-#endif
-    ](const bool resume) {
-      return [=](auto resp, auto req) {
-        const auto operation = resume ? "resume" : "launch";
-        const auto label = resume ? "Resume" : "launch";
-        const auto trace_id = dispatch::next_trace_id();
-        BOOST_LOG(info) << "NVHTTP " << label << " trace #" << trace_id << " entered GET /" << operation << " route.";
-        const auto trace_observer = [label, trace_id](const dispatch::trace_event_t &event) {
-          const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(event.elapsed).count();
-          BOOST_LOG(info) << "NVHTTP " << label << " trace #" << trace_id << ' '
-                          << dispatch::trace_stage_name(event.stage)
-                          << " elapsed_ms=" << elapsed;
-        };
-#if defined(__linux__) && !defined(_WIN32)
-        auto peer = pending_peer(req);
-#endif
-        auto task = [resume, label, resp, req = std::move(req), trace_id]() mutable {
-          (void) rust_process_poll_app();
-          const auto lifecycle_wait_started = std::chrono::steady_clock::now();
-          auto lifecycle_lock = acquire_stream_start_lifecycle_lock();
-          const auto lifecycle_wait = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                        std::chrono::steady_clock::now() - lifecycle_wait_started
-          )
-                                        .count();
-          const int current_appid = rust_process_get_app_id();
-          BOOST_LOG(info) << "NVHTTP " << label << " trace #" << trace_id
-                          << " acquired stream lifecycle gate after " << lifecycle_wait
-                          << " ms.";
-          const auto local_address = req->local_endpoint().address().to_string();
-          const auto remote_address = req->remote_endpoint().address().to_string();
-          const rust_stream_request_t stream {
-            .query = {req->query_string.data(), req->query_string.size()},
-            .grant = req->grant,
-            .local_address = {local_address.data(), local_address.size()},
-            .remote_address = {remote_address.data(), remote_address.size()},
-          };
-          rust_launch_start_stream(req->get_handle(), &stream, resume, current_appid, trace_id);
-        };
-#if defined(__linux__) && !defined(_WIN32)
-        run_linux_start_nvhttp(resp, operation, std::move(task), std::move(peer), trace_observer);
-#else
-        run_blocking_nvhttp(resp, operation, std::move(task), trace_observer);
-#endif
-      };
-    };
-    https_server.resource["^/launch$"]["GET"] = route_stream_start(false);
-    https_server.resource["^/resume$"]["GET"] = route_stream_start(true);
-    https_server.resource["^/cancel$"]["GET"] = [run_blocking_nvhttp](auto resp, auto req) {
-      run_blocking_nvhttp(resp, "cancel", [resp, req = std::move(req)]() mutable {
-        std::lock_guard lock {launch_request_mutex};
-        cancel(std::move(resp), std::move(req));
-      });
-    };
-
-    http_server.default_resource["GET"] = not_found<false>;
-    http_server.default_resource["POST"] = not_found<false>;
-
-    const auto bind_address = net::get_bind_address(address_family);
-    if (!https_server.start(bind_address, port_https, clipboard_formats_max_bytes + 1024U * 1024U, cert.c_str(), pkey.c_str(), true) ||
-        !http_server.start(bind_address, port_http, 256U * 1024U)) {
+    const auto port_http = net::map_port(PORT_HTTP);
+    const auto port_https = net::map_port(PORT_HTTPS);
+    const auto bind_address = net::get_bind_address(net::af_from_enum_string(config::sunshine.address_family));
+    auto *servers = rust_nvhttp_serve(bind_address.c_str(), port_http, port_https);
+    if (!servers) {
       BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_http << ", "sv << port_https << ']';
       shutdown_event->raise(true);
     }
@@ -2242,10 +1716,8 @@ namespace nvhttp {
     // Wait for any event
     shutdown_event->view();
 
-#if defined(__linux__) && !defined(_WIN32)
-    linux_handoff->stop();
-#endif
 #ifdef __linux__
+    rust_nvhttp_stop_admission();
     if (const char *machine_host = std::getenv("VIBESHINE_MACHINE_HOST"); machine_host && machine_host[0] == '1' && machine_host[1] == '\0') {
       // Publish the handoff fence before any session destructor can recompose,
       // restore, or disconnect a compositor-owned output.
@@ -2257,13 +1729,11 @@ namespace nvhttp {
     platf::hotkey::stop_end_stream_hotkey();
     stop_hotkey.disable();
 #endif
-    https_server.stop();
-    http_server.stop();
-    submit_mutation = {};
-    blocking_route_pool.stop();
-    blocking_route_pool.join();
-    metrics_route_pool.stop();
-    metrics_route_pool.join();
+    if (servers) {
+      rust_stop_service(servers);
+    }
+    rust_nvhttp_join();
+    metrics_service.reset();
     {
       std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
       (void) stream::session::finalize_shared_runtime_if_idle("shutdown", {.force_display_revert_when_idle = true});
@@ -2274,129 +1744,5 @@ namespace nvhttp {
     cleanup_virtual_display_if_idle();
 #endif
     remote_session::register_monitor_runtime_hooks({});
-  }
-
-  bool erase_all_clients() {
-    host_stream_control::activity_guard_t activity;
-    if (!activity) return false;
-
-    std::vector<std::string> uuids;
-    {
-      std::string json;
-      if (!rust_clients_clear(&json, rust_write_string)) {
-        return false;
-      }
-      uuids = nlohmann::json::parse(json).get<std::vector<std::string>>();
-    }
-    // Every launch/resume handler holds this gate from before identity lookup
-    // through pending RTSP insertion. Clearing the authority first and then
-    // crossing the gate is a non-blocking admission barrier: earlier handlers
-    // finish, later handlers fail live revalidation, and teardown joins happen
-    // only after the gate is released.
-    {
-      auto admission_barrier = acquire_stream_start_lifecycle_lock();
-    }
-    for (const auto &uuid : uuids) {
-      (void) rtsp_stream::disconnect_client_sessions(uuid);
-      remote_session::notify_monitor_unpair(uuid);
-      rust_remote_forget_client(uuid.c_str());
-    }
-#if defined(_WIN32) || defined(__linux__)
-    cleanup_virtual_display_if_idle();
-#endif
-    return rust_clients_save_state();
-  }
-
-
-  void revoke_paired_client_access(const std::string_view uuid) {
-    host_stream_control::activity_guard_t activity;
-    if (!activity) return;
-    // The caller has already disabled or removed the live pairing record.
-    // Cross the launch/resume gate before scanning sessions so any handler
-    // that copied the old identity either fails its final live recheck or has
-    // published a pending session that the scan below will remove. Never hold
-    // this gate across the potentially blocking stream joins.
-    {
-      auto admission_barrier = acquire_stream_start_lifecycle_lock();
-    }
-    (void) rtsp_stream::disconnect_client_sessions(std::string {uuid});
-    remote_session::notify_monitor_unpair(uuid);
-    rust_remote_forget_client(std::string {uuid}.c_str());
-#if defined(_WIN32) || defined(__linux__)
-    cleanup_virtual_display_if_idle();
-#endif
-  }
-
-
-  bool set_client_enabled(std::string_view uuid, bool enabled) {
-    host_stream_control::activity_guard_t activity;
-    if (!activity) return false;
-    bool previously_enabled = false;
-    const auto result = rust_clients_set_enabled(std::string {uuid}.c_str(), enabled, &previously_enabled);
-    if (result < 0) {
-      return false;
-    }
-    const bool persisted = result == 1;
-    if (!enabled || (!persisted && !previously_enabled)) {
-      revoke_paired_client_access(uuid);
-    }
-    return persisted;
-  }
-
-
-  bool disconnect_client(const std::string &uuid) {
-    host_stream_control::activity_guard_t activity;
-    if (!activity) return false;
-    // Capture the generation before stopping transport. The join path may
-    // retain it for Resume, while a newer launch admitted after this point
-    // must never be released by this disconnect request.
-    const auto monitor_generation = config::video.remote_monitor_disconnect_on_client_disconnect ?
-                                      remote_owner_generation(uuid, remote_session::role_e::monitor) :
-                                      std::nullopt;
-    const auto disconnect = rtsp_stream::disconnect_client_sessions_with_result(uuid, true);
-    // The result is the pending-map removal linearization point. Never look
-    // up the current Input owner here: a newer generation may have been
-    // admitted after the RTSP critical section and must survive.
-    std::vector<rtsp_stream::pending_policy::pending_owner_t> removed;
-    for (std::size_t i = 0; i < disconnect.pending_roles.size(); ++i) {
-      removed.push_back({.role = disconnect.pending_roles[i], .client_uuid = uuid, .generation = disconnect.pending_generations[i]});
-    }
-    for (const auto &owner : rtsp_stream::pending_policy::disconnect_input_owners_to_forget(removed)) {
-      forget_remote_owner(owner.client_uuid, owner.role, owner.generation);
-    }
-
-    bool monitor_disconnected = false;
-    if (monitor_generation) {
-      std::unique_lock lifecycle_lock {stream_lifecycle_mutex()};
-      // An active session may already have released this generation while it
-      // joined above. Recheck under the lifecycle gate so this path handles
-      // only retained/pending ownership and never repeats or reaches into a
-      // newer Remote Monitor launch.
-      if (remote_owner_generation(uuid, remote_session::role_e::monitor) != monitor_generation) {
-        return disconnect.disconnected;
-      }
-      const bool released = remote_session::release_monitor(uuid, *monitor_generation, "Paired client disconnected");
-      if (released) {
-        forget_remote_owner(uuid, remote_session::role_e::monitor, *monitor_generation);
-      }
-#if defined(_WIN32) || defined(__linux__)
-      cleanup_virtual_display_if_idle_locked();
-#endif
-      monitor_disconnected = released;
-    }
-    return disconnect.disconnected || monitor_disconnected;
-  }
-
-  // (Windows-only) display_helper_integration is included above
-
-  bool unpair_client(const std::string_view uuid) {
-    host_stream_control::activity_guard_t activity;
-    if (!activity) return false;
-
-    if (!rust_clients_remove(std::string {uuid}.c_str())) {
-      return false;
-    }
-    revoke_paired_client_access(uuid);
-    return rust_clients_save_state();
   }
 }  // namespace nvhttp

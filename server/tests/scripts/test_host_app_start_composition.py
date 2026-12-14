@@ -63,7 +63,7 @@ namespace http {const std::string unique_id="host";}
 namespace rtsp_stream {struct launch_session_t{};void terminate_sessions(bool){}}
 namespace remote_session {void notify_monitor_shutdown(){}}
 namespace stream::session {struct cleanup_reservation_t{~cleanup_reservation_t(){}};struct shared_runtime_finalize_context_t{bool force_display_revert_when_idle=false;};bool finalize_shared_runtime_if_idle(const char*,const shared_runtime_finalize_context_t&){return true;}bool has_shared_runtime_owner(){return false;}}
-namespace remote_display_topology {struct Topology{bool shutdown_complete(){return true;}};Topology&instance(){static Topology t;return t;}}
+bool rust_topology_is_shutdown_complete(){return true;}
 std::mutex lifecycle;
 std::atomic<int> physical_calls{0},launch_sessions{0};
 namespace proc {
@@ -86,8 +86,10 @@ entry_tail=r'''
 }
  struct rust_display_cleanup_t{bool virtual_displays_removed=true,physical_display_recovered=true;};
  rust_display_cleanup_t rust_display_terminate_all(const char*){++physical_calls;if(physical_endpoint)physical_endpoint();return {};}
+ void rust_process_terminate_app(bool){proc::proc.terminate();}
+ std::mutex exclusive;
+ void rust_nvhttp_run_exclusive(void *context,void(*run)(void*)){std::lock_guard lock{exclusive};run(context);}
 namespace nvhttp {
- std::mutex launch_request_mutex;
  std::mutex &stream_lifecycle_mutex(){if(lifecycle_request)lifecycle_request();return lifecycle;}
  [[maybe_unused]] std::shared_ptr<rtsp_stream::launch_session_t> make_launch_session(bool,bool,const std::map<std::string,std::string>&,const crypto::named_cert_t*){++launch_sessions;return std::make_shared<rtsp_stream::launch_session_t>();}
 '''

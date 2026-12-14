@@ -960,7 +960,7 @@ fn require_bool(value: &Value) -> Result<bool, String> {
 
 fn set_client_flag(uuid: &str, field: &str, value: bool) -> bool {
     if field == "enabled" {
-        return unsafe { (platform().set_client_enabled)(uuid.into(), value) };
+        return crate::streams::set_client_enabled(uuid, value);
     }
     clients::set(uuid, field, value).is_some_and(|(_, saved)| saved)
 }

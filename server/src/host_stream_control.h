@@ -120,19 +120,6 @@ namespace host_stream_control {
     return true;
   }
 
-  // Rejection must write the protocol response without entering startup code.
-  template<class Submit, class Task, class Reject>
-  void submit_start(Submit &&submit, Task &&task, Reject &&reject) {
-    std::forward<Submit>(submit)([ticket = request_ticket(), task = std::forward<Task>(task), reject = std::forward<Reject>(reject)]() mutable {
-      start_guard_t admission {ticket};
-      if (!admission) {
-        reject();
-        return;
-      }
-      task();
-    });
-  }
-
   // Only queued RTSP workers from the current open epoch own capture runtime.
   // Terminal exclusivity has drained executing workers before it invalidates
   // the older queued owners.

@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 
 use crate::http::{Callback, HttpRequest, RawHeader, RawRequest};
 use crate::nvhttp::{get_identity, platform, render_xml};
-use crate::probe::run_idle;
+use crate::streams::run_idle;
 
 const TOKEN_LIFETIME: Duration = Duration::from_secs(30);
 

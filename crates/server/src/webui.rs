@@ -20,7 +20,7 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, api, clients, history, logs, lutris, steam, topology};
+use crate::{WriteBytes, api, clients, history, logs, lutris, steam, streams, topology};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
@@ -518,9 +518,6 @@ pub struct Platform {
     /// Whether the web UI may be used from the address
     remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
     restart: unsafe extern "C" fn(),
-    pub unpair_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
-    unpair_all_clients: unsafe extern "C" fn() -> bool,
-    disconnect_client: unsafe extern "C" fn(uuid: RawStr) -> bool,
     pub config_file: RawStr,
     pub appdata: RawStr,
     /// Version, commit, prerelease, branch and release date
@@ -529,8 +526,6 @@ pub struct Platform {
     /// Returns whether they were applied now.
     pub apply_config: unsafe extern "C" fn(hot: bool) -> bool,
     pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool)>,
-    /// Enables or disables a paired client, returning whether it was saved
-    pub set_client_enabled: unsafe extern "C" fn(uuid: RawStr, enabled: bool) -> bool,
     /// Takes {export}: {current, directory, recent}, flushed for an export
     pub list_logs: Query,
     /// {path, status}: the database the history reads, empty if none
@@ -1082,24 +1077,10 @@ impl Drop for Service {
 /// Loads the tokens, expires sessions hourly and serves the web UI
 pub fn start(address: &str, port: u16, tls: TlsAcceptor) -> std::io::Result<Service> {
     auth::load_tokens();
-    unsafe extern "C" fn drop_request(
-        _: *mut c_void,
-        request: *mut HttpRequest,
-        _: *const RawRequest,
-    ) {
-        drop(unsafe { Box::from_raw(request) });
-    }
     // Configuration payloads may carry base64 artwork
-    let server = http::serve(
-        address,
-        port,
-        Some(tls),
-        16 << 20,
-        std::ptr::null_mut(),
-        Some(|info, request| route(info, request)),
-        drop_request,
-        None,
-    )?;
+    let server = http::serve(address, port, Some(tls), 16 << 20, |info, request| {
+        route(info, request);
+    })?;
     let (stop, stopped) = mpsc::channel::<()>();
     let cleanup = thread::Builder::new()
         .name("webui-cleanup".into())
@@ -1535,15 +1516,11 @@ fn list_clients(info: &RawRequest, _: &str) -> Option<Reply> {
 }
 
 fn unpair_client(info: &RawRequest, _: &str) -> Option<Reply> {
-    reply_client_action(info, "uuid", |uuid| unsafe {
-        (platform().unpair_client)(uuid.into())
-    })
+    reply_client_action(info, "uuid", streams::unpair_client)
 }
 
 fn disconnect_client(info: &RawRequest, _: &str) -> Option<Reply> {
-    reply_client_action(info, "uuid", |uuid| unsafe {
-        (platform().disconnect_client)(uuid.into())
-    })
+    reply_client_action(info, "uuid", streams::disconnect_client)
 }
 
 fn unpair_all_clients(info: &RawRequest, _: &str) -> Option<Reply> {
@@ -1552,5 +1529,7 @@ fn unpair_all_clients(info: &RawRequest, _: &str) -> Option<Reply> {
     {
         return Some(reply);
     }
-    reply_json(json!({ "status": unsafe { (platform().unpair_all_clients)() } }))
+    let persisted = streams::unpair_all_clients();
+    crate::process::terminate(false, false, false, false);
+    reply_json(json!({ "status": persisted }))
 }

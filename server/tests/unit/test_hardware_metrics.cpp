@@ -66,55 +66,23 @@ namespace {
     };
   }
 
-  auto allowed = [] {
-    return hardware_metrics::access_t {true, true, 500};
-  };
-  auto video = [] {
-    return true;
-  };
 }  // namespace
-
-TEST(HardwareMetrics, DenialsAndDiscoveryDoNotStartCollector) {
-  state_t state;
-  hardware_metrics::service_t service(factory(state));
-  EXPECT_FALSE(hardware_metrics::advertised({false, true}));
-  EXPECT_FALSE(hardware_metrics::advertised({true, false}));
-  EXPECT_TRUE(hardware_metrics::advertised({true, true}));
-  EXPECT_EQ(hardware_metrics::query(service, [] {
-              return hardware_metrics::access_t {false, true};
-            },
-                                    video)
-              .status,
-            403);
-  EXPECT_EQ(hardware_metrics::query(service, [] {
-              return hardware_metrics::access_t {true, false};
-            },
-                                    video)
-              .status,
-            403);
-  EXPECT_EQ(hardware_metrics::query(service, allowed, [] {
-              return false;
-            })
-              .status,
-            409);
-  EXPECT_EQ(state.factories, 0);
-  EXPECT_EQ(state.calls, 0);
-}
 
 TEST(HardwareMetrics, RequestsShareCompletedTimestampAndNeverPollInBackground) {
   state_t state;
   hardware_metrics::service_t service(factory(state));
-  const auto first = hardware_metrics::query(service, allowed, video);
-  ASSERT_EQ(first.status, 200);
-  EXPECT_GT(first.body["sampled_at_unix_ms"].get<std::uint64_t>(), 0u);
-  const auto second = hardware_metrics::query(service, allowed, video);
-  EXPECT_EQ(first.body, second.body);
+  const auto first = service.request(500ms);
+  ASSERT_TRUE(first);
+  EXPECT_GT(first->sampled_at_unix_ms, 0u);
+  const auto second = service.request(500ms);
+  ASSERT_TRUE(second);
+  EXPECT_EQ(first->sampled_at_unix_ms, second->sampled_at_unix_ms);
   EXPECT_EQ(state.calls, 1);
   std::this_thread::sleep_for(550ms);
   EXPECT_EQ(state.calls, 1);
-  const auto third = hardware_metrics::query(service, allowed, video);
-  EXPECT_EQ(third.status, 200);
-  EXPECT_GT(third.body["sampled_at_unix_ms"], first.body["sampled_at_unix_ms"]);
+  const auto third = service.request(500ms);
+  ASSERT_TRUE(third);
+  EXPECT_GT(third->sampled_at_unix_ms, first->sampled_at_unix_ms);
   EXPECT_EQ(state.calls, 2);
 }
 
@@ -164,14 +132,14 @@ TEST(HardwareMetrics, MissingOrFailedProviderDoesNotReturnStaleSample) {
   hardware_metrics::service_t missing([] {
     return std::unique_ptr<platf::host_stats_provider_t> {};
   });
-  EXPECT_EQ(hardware_metrics::query(missing, allowed, video).status, 503);
+  EXPECT_FALSE(missing.request(500ms));
   state_t state;
   hardware_metrics::service_t service(factory(state));
-  EXPECT_EQ(hardware_metrics::query(service, allowed, video).status, 200);
+  EXPECT_TRUE(service.request(500ms));
   std::this_thread::sleep_for(510ms);
   state.fail = true;
-  EXPECT_EQ(hardware_metrics::query(service, allowed, video).status, 503);
-  EXPECT_EQ(hardware_metrics::query(service, allowed, video).status, 503);
+  EXPECT_FALSE(service.request(500ms));
+  EXPECT_FALSE(service.request(500ms));
   EXPECT_EQ(state.calls, 2);
 }
 
@@ -210,33 +178,6 @@ TEST(HardwareMetrics, ConcurrentConsumersCoalesceAndTimestampAfterSampleCompleti
   EXPECT_EQ(state.calls, 1);
 }
 
-TEST(HardwareMetrics, RevocationDisableAndDisconnectDuringCollectionAreRechecked) {
-  for (int scenario = 0; scenario < 3; ++scenario) {
-    state_t state;
-    hardware_metrics::access_t access {true, true};
-    bool stream_running = true;
-    state.on_sample = [&] {
-      if (scenario == 0) {
-        access.authenticated_viewer = false;
-      }
-      if (scenario == 1) {
-        access.enabled = false;
-      }
-      if (scenario == 2) {
-        stream_running = false;
-      }
-    };
-    hardware_metrics::service_t service(factory(state));
-    const auto result = hardware_metrics::query(service, [&] {
-      return access;
-    },
-                                                [&] {
-                                                  return stream_running;
-                                                });
-    EXPECT_EQ(result.status, scenario == 2 ? 409 : 403);
-  }
-}
-
 TEST(HardwareMetrics, SlowProviderTimesOutWithoutSpawningAnotherCollector) {
   state_t state;
   state.block = true;
@@ -255,49 +196,6 @@ TEST(HardwareMetrics, SlowProviderTimesOutWithoutSpawningAnotherCollector) {
   EXPECT_GE(std::chrono::steady_clock::now() - begin, 1900ms);
   EXPECT_LT(std::chrono::steady_clock::now() - begin, 5s);
   EXPECT_EQ(state.calls, 1);
-}
-
-TEST(HardwareMetrics, CompletedSettingsAreRecheckedAfterProviderWait) {
-  for (int scenario = 0; scenario != 3; ++scenario) {
-    config::hardware_metrics_config_t settings;
-    settings.publish({true, 10000});
-    state_t state;
-    state.block = true;
-    hardware_metrics::service_t service(factory(state));
-    auto request = std::async(std::launch::async, [&] {
-      return hardware_metrics::query(service, [&] {
-        const auto current = settings.snapshot();
-        return hardware_metrics::access_t {current.enabled, true, current.interval_ms};
-      },
-                                     video);
-    });
-    {
-      std::unique_lock lock(state.mutex);
-      if (!state.cv.wait_for(lock, 1s, [&] {
-            return state.entered;
-          })) {
-        state.release = true;
-        state.cv.notify_all();
-        FAIL() << "provider did not start";
-      }
-    }
-    if (scenario != 2) {
-      // A successful apply publishes disable/interval together. A failed apply
-      // (scenario 2) publishes nothing and retains the completed generation.
-      settings.publish({scenario == 1, 500});
-    }
-    {
-      const std::lock_guard lock(state.mutex);
-      state.release = true;
-      state.cv.notify_all();
-    }
-    const auto result = request.get();
-    EXPECT_EQ(result.status, scenario == 0 ? 403 : 200);
-    if (result.status == 200) {
-      EXPECT_EQ(result.body["interval_ms"], scenario == 1 ? 500 : 10000);
-    }
-    EXPECT_EQ(state.calls, 1);
-  }
 }
 
 TEST(HardwareMetrics, SessionObservationUsesExactPairedOwnerRunningVideoAndNeverCleans) {

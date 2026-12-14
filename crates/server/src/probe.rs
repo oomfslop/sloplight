@@ -1,6 +1,5 @@
 //! The PyroWave UDP probe: a paced burst of datagrams the client counts
 
-use std::ffi::c_void;
 use std::io;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::thread;
@@ -11,7 +10,7 @@ use serde_json::{Map, Value};
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::http::{Callback, HttpRequest, RawHeader, RawRequest};
-use crate::nvhttp::{self, get_identity, platform, put_status};
+use crate::nvhttp::{self, get_identity, put_status};
 
 const DURATION_MS: u32 = 2000;
 
@@ -226,24 +225,13 @@ fn format_g(value: f64, precision: usize) -> String {
     }
 }
 
-/// Runs `run` holding the stream lifecycle gate unless streams are active, returning whether it ran
-pub fn run_idle<F: FnOnce()>(probe: bool, run: F) -> bool {
-    unsafe extern "C" fn call<F: FnOnce()>(context: *mut c_void) {
-        if let Some(run) = unsafe { &mut *context.cast::<Option<F>>() }.take() {
-            run();
-        }
-    }
-    let mut run = Some(run);
-    unsafe { (platform().run_idle)(probe, (&raw mut run).cast(), call::<F>) }
-}
-
 /// Answers the probe's figures, or with `handshake=1` its headers first: their port is the one
 /// the client sends its token to
 pub fn send_udp_probe(info: &RawRequest, mut request: Box<HttpRequest>) {
     if get_identity(info).is_none() {
         return request.respond(403, &[], b"Paired client required");
     }
-    let ran = run_idle(true, || probe(info, &mut request));
+    let ran = crate::streams::run_idle(true, || probe(info, &mut request));
     if !ran {
         request.respond(400, &[], b"Stop streaming before testing bandwidth");
     }

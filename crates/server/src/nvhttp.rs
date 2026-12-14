@@ -14,7 +14,7 @@ use crate::http::{Callback, HttpRequest, RawHeader, RawRequest, RawStr};
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
-use crate::{WriteBytes, config, pairing, webui};
+use crate::{WriteBytes, config, pairing, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -493,20 +493,23 @@ fn appasset(info: &RawRequest, mut request: Box<HttpRequest>) {
 /// Called on the route threads
 #[repr(C)]
 pub struct Platform {
-    /// Runs the task on the worker of the stream mutations, false if another one holds it.
-    /// `canceled`: the host end-stream shortcut dropped the task.
-    run_mutation: unsafe extern "C" fn(
-        operation: RawStr,
-        task: *mut c_void,
-        run: unsafe extern "C" fn(task: *mut c_void, canceled: bool),
-    ) -> bool,
-    /// Runs `run` holding the stream lifecycle gate unless streams are active, returning whether
-    /// it ran. A probe waits for the gate, a power action doesn't.
-    pub run_idle: unsafe extern "C" fn(
-        probe: bool,
+    /// RTSP teardown runs, which a start yields the stream lifecycle gate to
+    pub is_tearing_down: extern "C" fn() -> bool,
+    /// Ends the RTSP sessions, keeping a deferred launch's
+    pub terminate_sessions: extern "C" fn(preserve_deferred_launch: bool),
+    /// Ends the client's RTSP sessions, gracefully for a paired-client request; writes the
+    /// generations of the pending Remote Input launches it removed, 8 bytes each
+    pub disconnect_sessions: unsafe extern "C" fn(
+        client: RawStr,
+        graceful: bool,
         context: *mut c_void,
-        run: unsafe extern "C" fn(context: *mut c_void),
+        write: Option<WriteBytes>,
     ) -> bool,
+    pub notify_monitor_unpair: unsafe extern "C" fn(client: RawStr),
+    pub has_running_video: unsafe extern "C" fn(client: RawStr) -> bool,
+    /// Writes the hardware metrics sample as JSON, sampled at most every interval
+    pub sample_metrics:
+        unsafe extern "C" fn(interval_ms: c_int, context: *mut c_void, write: WriteBytes) -> bool,
     /// Tells the tray a PIN is awaited, null without one
     pub require_pin: Option<unsafe extern "C" fn()>,
     /// Whether the client has an RTSP session
@@ -635,6 +638,8 @@ enum Lane {
     Thread,
     /// On the worker of the stream mutations, answering this element when busy
     Mutation(&'static str),
+    /// A launch, or a resume
+    Start(bool),
 }
 
 fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> {
@@ -652,6 +657,10 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
         _ if !https => return None,
         ("GET", "/applist") => (Lane::Discovery, applist),
         ("GET", "/appasset") => (Lane::Inline, appasset),
+        ("GET", "/launch") => (Lane::Start(false), |_, _| {}),
+        ("GET", "/resume") => (Lane::Start(true), |_, _| {}),
+        ("GET", "/cancel") => (Lane::Mutation("cancel"), streams::cancel),
+        ("GET", "/api/hardware-metrics") => (Lane::Inline, streams::get_hardware_metrics),
         ("GET", "/bitrate") => (Lane::Mutation("bitrate"), set_bitrate),
         ("GET", "/api/abr/capabilities") => (Lane::Inline, get_abr_capabilities),
         ("GET", "/actions/clipboard") => (Lane::Mutation("clipboard"), get_clipboard),
@@ -679,7 +688,7 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
 }
 
 /// The 503 of a route whose worker is taken
-fn reply_unavailable(request: &mut HttpRequest, element: &str, message: &str) {
+pub fn reply_unavailable(request: &mut HttpRequest, element: &str, message: &str) {
     let mut root = Map::new();
     root.insert(element.into(), 0.into());
     put_status(&mut root, 503, Some(message));
@@ -690,6 +699,15 @@ fn run(info: &RawRequest, request: Box<HttpRequest>, lane: Lane, handler: Handle
     let operation = match lane {
         Lane::Inline => return handler(info, request),
         Lane::Mutation(operation) => operation,
+        Lane::Start(resume) => {
+            let operation = if resume { "resume" } else { "launch" };
+            return streams::submit(
+                operation,
+                info.copy(),
+                request,
+                streams::start_stream(resume),
+            );
+        }
         Lane::Discovery => {
             let info = info.copy();
             thread::spawn(move || {
@@ -706,47 +724,31 @@ fn run(info: &RawRequest, request: Box<HttpRequest>, lane: Lane, handler: Handle
             return;
         }
     };
-    // Some(canceled) runs it, None answers that the worker is busy
-    type Task = Box<dyn FnOnce(Option<bool>) + Send>;
-    unsafe extern "C" fn run_task(task: *mut c_void, canceled: bool) {
-        let task = unsafe { Box::from_raw(task.cast::<Task>()) };
-        task(Some(canceled));
-    }
-    let info = info.copy();
-    let task: Task = Box::new(move |canceled| {
-        let mut request = request;
-        let message = match canceled {
-            Some(false) => return handler(&info, request),
-            Some(true) => {
-                "Stream request canceled by the host end-stream shortcut. Submit a new request."
-            }
-            None => {
-                "Another stream operation is still running. Retry after it completes; if this persists, check the host GPU and system-sleep logs."
-            }
-        };
-        reply_unavailable(&mut request, operation, message);
-    });
-    let task = Box::into_raw(Box::new(task));
-    if !unsafe { (platform().run_mutation)(operation.into(), task.cast(), run_task) } {
-        let task = unsafe { Box::from_raw(task) };
-        task(None);
-    }
+    let handler: streams::Handler = Box::new(move |info, request, _| handler(info, request));
+    streams::submit(operation, info.copy(), request, handler);
 }
 
-fn route(info: &RawRequest, request: *mut HttpRequest, https: bool) -> bool {
+fn route(info: &RawRequest, request: *mut HttpRequest, https: bool) {
+    let request = unsafe { Box::from_raw(request) };
     let Some((lane, handler)) = find_route(info.method(), info.path(), https) else {
-        return false;
+        if !matches!(info.method(), "GET" | "POST") {
+            return;
+        }
+        log_request(info);
+        let mut request = request;
+        let mut root = Map::new();
+        put_status(&mut root, 404, None);
+        return send_xml(&mut request, root, true);
     };
-    run(info, unsafe { Box::from_raw(request) }, lane, handler);
-    true
+    run(info, request, lane, handler);
 }
 
-pub fn route_http(info: &mut RawRequest, request: *mut HttpRequest) -> bool {
+pub fn route_http(info: &mut RawRequest, request: *mut HttpRequest) {
     route(info, request, false)
 }
 
 /// Admits paired clients only, then answers the routes here
-pub fn route_https(info: &mut RawRequest, request: *mut HttpRequest) -> bool {
+pub fn route_https(info: &mut RawRequest, request: *mut HttpRequest) {
     if info.grant == 0 {
         match clients::authenticate(info.peer_certificate()) {
             Ok(grant) => {
@@ -766,7 +768,7 @@ pub fn route_https(info: &mut RawRequest, request: *mut HttpRequest) -> bool {
                 );
                 send_xml(unsafe { &mut *request }, root, true);
                 drop(unsafe { Box::from_raw(request) });
-                return true;
+                return;
             }
         }
     }

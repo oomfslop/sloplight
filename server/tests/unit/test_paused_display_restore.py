@@ -1,8 +1,7 @@
 """Execute the production Windows finalizer with recording platform collaborators.
 
 The actual capture-owner predicate and finalizer are compiled. Windows IPC,
-app/config state, and topology ownership are controlled boundaries. Coordinator
-role/refcount behavior is separately exercised by test_remote_display_topology.
+app/config state, and topology ownership are controlled boundaries.
 --stream-source permits a before-fix negative control without changing files.
 """
 import argparse
@@ -91,14 +90,14 @@ namespace remote_display_topology {
   struct Topology {
     unsigned identities = 1;
     bool restore_allowed = true;
-    void release_drained_normal_game_identities() {}
-    unsigned managed_client_identity_count() const { return identities; }
-    bool physical_display_restore_allowed() const { return restore_allowed; }
-    bool generic_virtual_display_cleanup_allowed() const { return identities == 0; }
-    std::vector<std::string> idle_normal_game_recovery_client_ids(bool) { return {}; }
   } topology;
-  Topology &instance() { return topology; }
 }
+void rust_topology_release_drained() {}
+bool rust_topology_has_owner() { return remote_display_topology::topology.identities != 0; }
+bool rust_topology_is_restore_allowed() { return remote_display_topology::topology.restore_allowed; }
+bool rust_topology_is_cleanup_allowed() { return remote_display_topology::topology.identities == 0; }
+void rust_topology_get_recovery_clients(bool, void *, void (*)(void *, const std::uint8_t *, std::size_t)) {}
+void rust_write_strings(void *, const std::uint8_t *, std::size_t) {}
 namespace VDISPLAY {
   Uuid virtualDisplayUuidFromStableId(const std::string &) { return {}; }
   void cancel_virtual_display_recovery_monitor(GUID) {}

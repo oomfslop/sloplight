@@ -527,18 +527,6 @@ for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "greeter_client_allowed", "a
     forbid(nvhttp, forbidden, "TLS paired-client authorization")
 forbid(nvhttp, "tl_peer_certificate", "request-bound TLS identity")
 forbid(nvhttp, "tls_client_identity_by_endpoint", "connection-owned TLS identity")
-unpair_body = nvhttp.split("bool unpair_client", 1)[1].split("}  // namespace nvhttp", 1)[0]
-require(unpair_body, "revoke_paired_client_access(uuid)", "paired-client removal revocation")
-forbid(unpair_body, "load_state()", "paired-client removal durability")
-erase_all_body = nvhttp.split("bool erase_all_clients()", 1)[1].split("void revoke_paired_client_access", 1)[0]
-require(erase_all_body, "acquire_stream_start_lifecycle_lock()", "bulk paired-client admission barrier")
-require(erase_all_body, "return rust_clients_save_state()", "bulk paired-client revocation durability")
-
-revoke_body = nvhttp.split("void revoke_paired_client_access", 1)[1].split("bool set_client_enabled", 1)[0]
-barrier_position = revoke_body.index("acquire_stream_start_lifecycle_lock()")
-disconnect_position = revoke_body.index("disconnect_client_sessions")
-if barrier_position >= disconnect_position:
-    raise AssertionError("paired-client revocation must cross admission before disconnecting sessions")
 
 require(host, "configure) [[ $# == 2 ]]", "desktop-user-only machine policy")
 require(host, "capability_clean_exec /usr/bin/env -i", "private host capability-clean exec")

@@ -43,8 +43,10 @@ pub struct Platform {
     shutdown_requested: extern "C" fn() -> bool,
     /// Collects the C++ side's detached children that exited
     reap_detached: extern "C" fn(),
+    /// host_stream_control's epoch a start is admitted for, taken when it's requested
+    get_start_ticket: extern "C" fn() -> u64,
     /// host_stream_control's admission of a new start, null when refused
-    enter_start: extern "C" fn() -> *mut c_void,
+    enter_start: extern "C" fn(ticket: u64) -> *mut c_void,
     leave_start: unsafe extern "C" fn(admission: *mut c_void),
     /// null while host end-stream cleanup runs
     enter_activity: extern "C" fn() -> *mut c_void,
@@ -101,16 +103,45 @@ pub fn init(platform: Platform) {
 }
 
 /// A C++ guard held until dropped
-struct Guard(*mut c_void, unsafe extern "C" fn(*mut c_void));
+pub struct Guard(*mut c_void, unsafe extern "C" fn(*mut c_void));
+
+unsafe impl Send for Guard {}
 
 impl Guard {
+    fn new(guard: *mut c_void, leave: unsafe extern "C" fn(*mut c_void)) -> Option<Guard> {
+        (!guard.is_null()).then_some(Guard(guard, leave))
+    }
+
     fn enter(
         enter: extern "C" fn() -> *mut c_void,
         leave: unsafe extern "C" fn(*mut c_void),
     ) -> Option<Guard> {
-        let guard = enter();
-        (!guard.is_null()).then_some(Guard(guard, leave))
+        Self::new(enter(), leave)
     }
+}
+
+pub fn get_start_ticket() -> u64 {
+    (platform().get_start_ticket)()
+}
+
+/// host_stream_control's admission of a start requested at the ticket, none once the host
+/// end-stream shortcut dropped it
+pub fn enter_start(ticket: u64) -> Option<Guard> {
+    Guard::new((platform().enter_start)(ticket), platform().leave_start)
+}
+
+/// None while host end-stream cleanup runs
+pub fn enter_activity() -> Option<Guard> {
+    Guard::enter(platform().enter_activity, platform().leave_activity)
+}
+
+#[cfg(windows)]
+pub fn reserve_cleanup() -> Guard {
+    Guard((platform().reserve_cleanup)(), platform().release_cleanup)
+}
+
+pub fn get_session_count() -> c_int {
+    (platform().get_session_count)()
 }
 
 impl Drop for Guard {
@@ -119,15 +150,16 @@ impl Drop for Guard {
     }
 }
 
-struct Lifecycle;
+/// The stream lifecycle gate
+pub struct Lifecycle;
 
 impl Lifecycle {
-    fn lock() -> Lifecycle {
+    pub fn lock() -> Lifecycle {
         (platform().lock_lifecycle)();
         Lifecycle
     }
 
-    fn try_lock() -> Option<Lifecycle> {
+    pub fn try_lock() -> Option<Lifecycle> {
         (platform().try_lock_lifecycle)().then_some(Lifecycle)
     }
 }
@@ -1008,7 +1040,7 @@ fn to_env_value(value: Option<&Value>) -> String {
 /// 0 or an HTTP status. Called with the stream lifecycle gate and the
 /// config read gate held.
 pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
-    let Some(_admission) = Guard::enter(platform().enter_start, platform().leave_start) else {
+    let Some(_admission) = enter_start(get_start_ticket()) else {
         return 503;
     };
     if let Some(app) = resolve_app_id(app_id) {

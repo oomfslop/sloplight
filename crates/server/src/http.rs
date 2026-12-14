@@ -217,24 +217,10 @@ impl std::ops::Deref for OwnedRequest {
     }
 }
 
-/// Answers the request and returns true if it's one of its routes, taking the request. It may
-/// admit the connection by setting the grant.
-pub type Route = fn(info: &mut RawRequest, request: *mut HttpRequest) -> bool;
+/// Answers the request, taking it. It may admit the connection by setting the grant.
+pub type Route = fn(info: &mut RawRequest, request: *mut HttpRequest);
 
-pub type HandleRequest =
-    unsafe extern "C" fn(context: *mut c_void, request: *mut HttpRequest, info: *const RawRequest);
-pub type CloseConnection = unsafe extern "C" fn(context: *mut c_void, connection: u64);
 pub type Done = unsafe extern "C" fn(context: *mut c_void, ok: bool);
-
-struct Callbacks {
-    context: *mut c_void,
-    route: Option<Route>,
-    handle: HandleRequest,
-    closed: Option<CloseConnection>,
-}
-
-unsafe impl Send for Callbacks {}
-unsafe impl Sync for Callbacks {}
 
 pub struct Callback {
     context: *mut c_void,
@@ -539,16 +525,6 @@ struct Connection {
     grant: AtomicU64,
 }
 
-struct CloseGuard(Arc<Callbacks>, u64);
-
-impl Drop for CloseGuard {
-    fn drop(&mut self) {
-        if let Some(closed) = self.0.closed {
-            unsafe { closed(self.0.context, self.1) };
-        }
-    }
-}
-
 pub fn listen(
     address: &str,
     port: u16,
@@ -598,17 +574,8 @@ pub fn serve(
     port: u16,
     tls: Option<TlsAcceptor>,
     max_body: usize,
-    context: *mut c_void,
-    route: Option<Route>,
-    handle: HandleRequest,
-    closed: Option<CloseConnection>,
+    route: Route,
 ) -> io::Result<Server> {
-    let callbacks = Arc::new(Callbacks {
-        context,
-        route,
-        handle,
-        closed,
-    });
     let mut next_id = 0;
     listen(
         address,
@@ -622,7 +589,7 @@ pub fn serve(
                 next_id,
                 tls.clone(),
                 max_body,
-                callbacks.clone(),
+                route,
             ));
         },
     )
@@ -634,9 +601,8 @@ async fn serve_connection(
     id: u64,
     tls: Option<TlsAcceptor>,
     max_body: usize,
-    callbacks: Arc<Callbacks>,
+    route: Route,
 ) {
-    let _closed = CloseGuard(callbacks.clone(), id);
     let _ = stream.set_nodelay(true);
     let Ok(local) = stream.local_addr() else {
         return;
@@ -649,7 +615,7 @@ async fn serve_connection(
             peer_certificate: Vec::new(),
             grant: AtomicU64::new(0),
         };
-        serve_http(stream, connection, max_body, callbacks).await;
+        serve_http(stream, connection, max_body, route).await;
         return;
     };
     let stream = match tokio::time::timeout(Duration::from_secs(10), tls.accept(stream)).await {
@@ -676,19 +642,18 @@ async fn serve_connection(
         peer_certificate: peer_certificate.unwrap_or_default(),
         grant: AtomicU64::new(0),
     };
-    serve_http(stream, connection, max_body, callbacks).await
+    serve_http(stream, connection, max_body, route).await
 }
 
 async fn serve_http(
     io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     connection: Connection,
     max_body: usize,
-    callbacks: Arc<Callbacks>,
+    route: Route,
 ) {
     let connection = Arc::new(connection);
-    let service = service_fn(|request| {
-        handle_request(request, connection.clone(), max_body, callbacks.clone())
-    });
+    let service =
+        service_fn(|request| handle_request(request, connection.clone(), max_body, route));
     if let Err(e) = http1::Builder::new()
         .timer(TokioTimer::new())
         .title_case_headers(true)
@@ -703,7 +668,7 @@ async fn handle_request(
     request: Request<Incoming>,
     connection: Arc<Connection>,
     max_body: usize,
-    callbacks: Arc<Callbacks>,
+    route: Route,
 ) -> Result<Response<ResponseBody>, Infallible> {
     let (head, body) = request.into_parts();
     let Ok(body) = Limited::new(body, max_body).collect().await else {
@@ -718,7 +683,7 @@ async fn handle_request(
         alive,
         runtime: Handle::current(),
     }));
-    call_handler(&callbacks, request, &head, &body, &connection);
+    call_handler(route, request, &head, &body, &connection);
     Ok(response
         .await
         .unwrap_or_else(|_| create_status_response(StatusCode::INTERNAL_SERVER_ERROR)))
@@ -737,7 +702,7 @@ pub fn parse_query(query: &str) -> Vec<(&str, Vec<u8>)> {
 }
 
 fn call_handler(
-    callbacks: &Callbacks,
+    route: Route,
     request: *mut HttpRequest,
     head: &hyper::http::request::Parts,
     body: &[u8],
@@ -777,12 +742,6 @@ fn call_handler(
         connection: connection.id,
         grant: connection.grant.load(Ordering::Relaxed),
     };
-    if let Some(route) = callbacks.route {
-        let handled = route(&mut info, request);
-        connection.grant.store(info.grant, Ordering::Relaxed);
-        if handled {
-            return;
-        }
-    }
-    unsafe { (callbacks.handle)(callbacks.context, request, &info) };
+    route(&mut info, request);
+    connection.grant.store(info.grant, Ordering::Relaxed);
 }

@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::http::{HttpRequest, RawRequest};
 use crate::nvhttp::put_status;
-use crate::{clients, config, nvhttp, webui};
+use crate::{clients, config, nvhttp};
 
 type Error = &'static CStr;
 
@@ -407,9 +407,8 @@ pub fn pair(info: &RawRequest, mut request: Box<HttpRequest>) {
 pub fn unpair(info: &RawRequest, mut request: Box<HttpRequest>) {
     nvhttp::log_request(info);
     let _guard = lock();
-    let unpair_client = webui::platform().unpair_client;
     let removed = nvhttp::get_identity(info)
-        .is_some_and(|client| unsafe { unpair_client(client.uuid.as_str().into()) });
+        .is_some_and(|client| crate::streams::unpair_client(&client.uuid));
     let mut root = Map::new();
     root.insert("unpaired".into(), (removed as i32).into());
     put_status(&mut root, 200, None);

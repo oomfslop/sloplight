@@ -33,19 +33,5 @@ namespace hardware_metrics {
     std::unique_ptr<impl_t> impl;
   };
 
-  struct access_t {
-    bool enabled = false;
-    bool authenticated_viewer = false;
-    int interval_ms = 1000;
-  };
-
-  struct response_t {
-    int status;
-    nlohmann::json body;
-  };
-
-  bool advertised(access_t access);
   nlohmann::json serialize(const sample_t &sample, int interval_ms);
-  // Recheck live certificate/config/session authority after any sampling wait.
-  response_t query(service_t &service, const std::function<access_t()> &access, const std::function<bool()> &own_running_video);
 }  // namespace hardware_metrics

@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::apps::App;
 use crate::apps_api::write_bytes;
-use crate::http::{HttpRequest, RawStr};
+use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
 use crate::{WriteBytes, audio, clients, nvhttp, topology};
@@ -99,9 +99,6 @@ pub struct Platform {
     release_monitor: unsafe extern "C" fn(client: RawStr, generation: u64, reason: RawStr) -> bool,
     /// cleanup_virtual_display_if_idle_locked
     cleanup_idle_display: extern "C" fn(),
-    /// host_stream_control::activity_guard_t, null when host end-stream cleanup runs
-    enter_activity: extern "C" fn() -> *mut c_void,
-    leave_activity: unsafe extern "C" fn(activity: *mut c_void),
     get_encryption_mode: unsafe extern "C" fn(address: RawStr) -> i32,
     /// The RTSP address of the local address, `address:port`
     get_rtsp_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
@@ -119,8 +116,6 @@ pub struct Platform {
 #[repr(C)]
 #[cfg(windows)]
 struct WindowsPlatform {
-    reserve_cleanup: extern "C" fn() -> *mut c_void,
-    release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
     cancel_paused_display_cleanup: extern "C" fn(),
     get_active_display_name:
         unsafe extern "C" fn(device_id: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
@@ -203,20 +198,8 @@ impl Drop for Guard {
     }
 }
 
-fn enter_activity() -> Option<Guard> {
-    let platform = platform();
-    let activity = (platform.enter_activity)();
-    (!activity.is_null()).then(|| Guard(activity, platform.leave_activity))
-}
-
 fn enter_apply_gate() -> Guard {
     Guard((platform().enter_apply_gate)(), platform().leave_apply_gate)
-}
-
-#[cfg(windows)]
-fn reserve_cleanup() -> Guard {
-    let windows = &platform().windows;
-    Guard((windows.reserve_cleanup)(), windows.release_cleanup)
 }
 
 #[derive(Deserialize, Default)]
@@ -256,7 +239,11 @@ fn get_active_game() -> ActiveGame {
     process::get_active_game()
 }
 
-fn has_stream_activity() -> bool {
+pub fn cleanup_idle_display() {
+    (platform().cleanup_idle_display)();
+}
+
+pub fn has_stream_activity() -> bool {
     (platform().has_stream_activity)(true)
 }
 
@@ -332,7 +319,7 @@ fn disconnect_role(client: &str, role: Role, generation: u64) -> bool {
     unsafe { (platform().disconnect_role)(client.into(), role as u8, generation) }
 }
 
-fn release_monitor(client: &str, generation: u64, reason: &str) -> bool {
+pub fn release_monitor(client: &str, generation: u64, reason: &str) -> bool {
     unsafe { (platform().release_monitor)(client.into(), generation, reason.into()) }
 }
 
@@ -795,14 +782,6 @@ impl LaunchSession {
 }
 
 /// What the C++ route passes of its request
-#[repr(C)]
-pub struct RawStreamRequest {
-    query: RawStr,
-    grant: u64,
-    local_address: RawStr,
-    remote_address: RawStr,
-}
-
 struct Request<'a> {
     args: HashMap<String, String>,
     identity: Option<clients::Client>,
@@ -1286,7 +1265,7 @@ static INPUT_CLEANUP: Mutex<()> = Mutex::new(());
 
 /// The Input transport of the generation is gone
 pub fn notify_input_lost(client: &str, generation: u64) {
-    let Some(_activity) = enter_activity() else {
+    let Some(_activity) = process::enter_activity() else {
         return;
     };
     {
@@ -1415,29 +1394,25 @@ fn add_hdr_peak(overrides: &mut Map<String, Value>, client: Option<&clients::Cli
     let _ = (overrides, client);
 }
 
-/// Entry from the C++ route, holding the stream lifecycle gate
+/// /launch or /resume, holding the stream lifecycle gate
 pub fn start_stream(
     http: &mut HttpRequest,
-    raw: &RawStreamRequest,
+    info: &RawRequest,
     resume: bool,
     current_appid: i32,
     trace_id: u64,
 ) {
-    let query = String::from_utf8_lossy(unsafe { raw.query.as_bytes() });
+    let query = String::from_utf8_lossy(info.query());
     let mut args = HashMap::new();
     for (name, value) in crate::http::parse_query(&query) {
         args.entry(name.to_ascii_lowercase())
             .or_insert_with(|| String::from_utf8_lossy(&value).into_owned());
     }
-    let local_address = String::from_utf8_lossy(unsafe { raw.local_address.as_bytes() });
-    let remote_address = String::from_utf8_lossy(unsafe { raw.remote_address.as_bytes() });
     let mut request = Request {
         args,
-        identity: (raw.grant != 0)
-            .then(|| clients::resolve(raw.grant))
-            .flatten(),
-        local_address: &local_address,
-        remote_address: &remote_address,
+        identity: nvhttp::get_identity(info),
+        local_address: info.get_local_address(),
+        remote_address: info.get_peer_address(),
     };
     if resume {
         run_resume(http, &request, current_appid, false, trace_id);
@@ -1520,7 +1495,7 @@ fn raise(s: &LaunchSession) -> bool {
 
 fn launch(http: &mut HttpRequest, request: &mut Request, current_appid: i32, trace_id: u64) {
     #[cfg(windows)]
-    let _cleanup = reserve_cleanup();
+    let _cleanup = process::reserve_cleanup();
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     let mut audio = AudioHold::default();
@@ -2101,7 +2076,7 @@ fn rollback_identity(s: &LaunchSession) {
 fn teardown_display(s: &LaunchSession, action: &str) {
     #[cfg(windows)]
     {
-        let _cleanup = reserve_cleanup();
+        let _cleanup = process::reserve_cleanup();
         if has_stream_activity()
             || !s.virtual_display_catalog_error.is_empty()
             || !s.virtual_display
@@ -2575,7 +2550,7 @@ fn run_resume(
 ) {
     // The reply can restore through the helper after the virtual-display teardown has completed
     #[cfg(windows)]
-    let _cleanup = reserve_cleanup();
+    let _cleanup = process::reserve_cleanup();
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     let mut audio = AudioHold::default();

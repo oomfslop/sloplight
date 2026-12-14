@@ -43,7 +43,6 @@ def program(root, revision=None):
     header = read("src/stream.h")
     rtsp = read("src/rtsp.cpp")
     rtsp_header = read("src/rtsp.h")
-    nvhttp = read("src/nvhttp.cpp")
     route = block(rtsp, "client_disconnect_result_t disconnect_client(")
     termination_setup = stream[stream.index("    std::uint32_t termination_reason ="):
                                stream.index("    auto send_termination =")]
@@ -76,7 +75,6 @@ def program(root, revision=None):
         "SEND_TERMINATION": termination_setup + block(stream, "auto send_termination =") + ";",
         "STOPPING": block(stream, "if (session->state.load(std::memory_order_acquire) == session::state_e::STOPPING)"),
         "DISCONNECT": block(route, "for (auto &slot : to_cleanup)"),
-        "NVHTTP_DISCONNECT": block(nvhttp, "bool disconnect_client(const std::string &uuid)"),
         "RTSP_DECLARATION": next(line.strip() for line in rtsp_header.splitlines()
                                  if "client_disconnect_result_t disconnect_client_sessions_with_result(" in line),
         "RTSP_WITH_RESULT": block(rtsp, "client_disconnect_result_t disconnect_client_sessions_with_result("),

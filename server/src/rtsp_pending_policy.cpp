@@ -22,10 +22,4 @@ namespace rtsp_stream::pending_policy {
     for (const auto &owner : expired) if (owner.role == remote_session::role_e::input) result.push_back(owner);
     return result;
   }
-
-  std::vector<pending_owner_t> disconnect_input_owners_to_forget(const std::vector<pending_owner_t> &removed) {
-    std::vector<pending_owner_t> result;
-    for (const auto &owner : removed) if (owner.role == remote_session::role_e::input) result.push_back(owner);
-    return result;
-  }
 }  // namespace rtsp_stream::pending_policy

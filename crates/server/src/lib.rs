@@ -62,6 +62,7 @@ mod spawn;
 mod state;
 mod steam;
 mod stream;
+mod streams;
 #[cfg(windows)]
 mod sudovda;
 #[cfg(windows)]
@@ -205,50 +206,61 @@ unsafe extern "C" fn rust_create_credentials(
     }
 }
 
+/// The GameStream HTTP and HTTPS servers, null if either can't start
 #[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn rust_http_serve(
+unsafe extern "C" fn rust_nvhttp_serve(
     address: *const c_char,
-    port: u16,
-    cert_pem: *const c_char,
-    key_pem: *const c_char,
-    client_certificates: bool,
-    max_body: usize,
-    context: *mut c_void,
-    handle: http::HandleRequest,
+    http_port: u16,
+    https_port: u16,
 ) -> *mut Service {
-    let tls = if cert_pem.is_null() {
-        None
-    } else {
-        match http::create_tls_acceptor(&to_str(cert_pem), &to_str(key_pem), client_certificates) {
-            Ok(tls) => Some(tls),
-            Err(e) => {
-                error!("Couldn't set up TLS for port {port}: {e}");
-                return ptr::null_mut();
-            }
+    let address = to_str(address);
+    let tls = match http::create_tls_acceptor(nvhttp::get_cert_pem(), nvhttp::get_key_pem(), true) {
+        Ok(tls) => tls,
+        Err(e) => {
+            error!("Couldn't set up TLS for port {https_port}: {e}");
+            return ptr::null_mut();
         }
     };
-    let route = if tls.is_some() {
-        nvhttp::route_https
-    } else {
-        nvhttp::route_http
-    };
-    match http::serve(
-        &to_str(address),
-        port,
-        tls,
-        max_body,
-        context,
-        Some(route),
-        handle,
-        None,
-    ) {
-        Ok(server) => into_handle(server),
+    // The HTTPS body limit fits the clipboard formats
+    let servers = http::serve(
+        &address,
+        https_port,
+        Some(tls),
+        (33 << 20) as usize,
+        nvhttp::route_https,
+    )
+    .and_then(|https| {
+        let http = http::serve(&address, http_port, None, 256 << 10, nvhttp::route_http)?;
+        Ok((https, http))
+    });
+    match servers {
+        Ok(servers) => into_handle(servers),
         Err(e) => {
-            error!("Couldn't listen on port {port}: {e}");
+            error!("Couldn't listen: {e}");
             ptr::null_mut()
         }
     }
+}
+
+/// Refuses new stream mutations and ends a start waiting behind a cancel
+#[unsafe(no_mangle)]
+extern "C" fn rust_nvhttp_stop_admission() {
+    streams::stop_admission();
+}
+
+/// After the servers stopped: waits for the running stream mutation and hardware metrics sample
+#[unsafe(no_mangle)]
+extern "C" fn rust_nvhttp_join() {
+    streams::join();
+}
+
+/// Runs the host end-stream shortcut's terminal action, excluding /cancel
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_nvhttp_run_exclusive(
+    context: *mut c_void,
+    run: unsafe extern "C" fn(context: *mut c_void),
+) {
+    streams::run_exclusive(|| unsafe { run(context) });
 }
 
 #[unsafe(no_mangle)]
@@ -292,63 +304,6 @@ unsafe extern "C" fn rust_rtsp_reply_free(reply: *mut rtsp::Reply) {
 }
 
 #[unsafe(no_mangle)]
-#[allow(clippy::too_many_arguments)]
-unsafe extern "C" fn rust_http_write(
-    request: *mut http::HttpRequest,
-    status: u16,
-    headers: *const http::RawHeader,
-    header_count: usize,
-    close: bool,
-    data: *const u8,
-    length: usize,
-    last: bool,
-    context: *mut c_void,
-    sent: Option<http::Done>,
-) {
-    let request = unsafe { &mut *request };
-    let headers = if header_count == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(headers, header_count) }
-    };
-    let data = if length == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(data, length) }
-    };
-    request.write(
-        status,
-        headers,
-        close,
-        data,
-        last,
-        http::Callback::new(context, sent),
-    );
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_http_connected(request: *const http::HttpRequest) -> bool {
-    unsafe { &*request }.connected()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_http_watch(
-    request: *const http::HttpRequest,
-    timeout_ms: u64,
-    context: *mut c_void,
-    ended: http::Done,
-) {
-    unsafe { &*request }.watch(
-        Duration::from_millis(timeout_ms),
-        http::Callback::new(context, Some(ended)),
-    );
-}
-
-fn parse_json_object(text: *const c_char) -> serde_json::Map<String, serde_json::Value> {
-    serde_json::from_slice(unsafe { CStr::from_ptr(text) }.to_bytes()).unwrap_or_default()
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_nvhttp_init(
     platform: *const nvhttp::Platform,
     cert_pem: *const c_char,
@@ -362,39 +317,8 @@ unsafe extern "C" fn rust_nvhttp_init(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_reply(
-    request: *mut http::HttpRequest,
-    tree: *const c_char,
-    resume_trace: u64,
-) {
-    nvhttp::reply(
-        unsafe { &mut *request },
-        &parse_json_object(tree),
-        resume_trace,
-    );
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_launch_init(platform: *const launch::Platform) {
     launch::init(unsafe { ptr::read(platform) });
-}
-
-/// /launch or /resume, with the stream lifecycle gate held
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_launch_start_stream(
-    request: *mut http::HttpRequest,
-    raw: *const launch::RawStreamRequest,
-    resume: bool,
-    current_appid: i32,
-    trace_id: u64,
-) {
-    launch::start_stream(
-        unsafe { &mut *request },
-        unsafe { &*raw },
-        resume,
-        current_appid,
-        trace_id,
-    );
 }
 
 #[unsafe(no_mangle)]
@@ -408,29 +332,8 @@ unsafe extern "C" fn rust_launch_notify_input_lost(client: *const c_char, genera
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_clear_confirmation(replacement: bool, client: *const c_char) {
-    let confirmations = if replacement {
-        &remote_session::APP_REPLACEMENTS
-    } else {
-        &remote_session::TERMINATIONS
-    };
-    remote_session::clear(confirmations, &to_str(client));
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_remote_has_owners() -> bool {
     remote_session::has_owners()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_get_owner_generation(
-    client: *const c_char,
-    role: u8,
-    generation: *mut u64,
-) -> bool {
-    remote_session::get_owner_generation(&to_str(client), role.into())
-        .map(|value| unsafe { *generation = value })
-        .is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -443,11 +346,6 @@ unsafe extern "C" fn rust_remote_forget_owner(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_forget_client(client: *const c_char) {
-    remote_session::forget_client(&to_str(client));
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_remote_reconcile_monitor_owners(
     accepted: unsafe extern "C" fn(client: http::RawStr, generation: u64) -> bool,
 ) {
@@ -456,11 +354,6 @@ unsafe extern "C" fn rust_remote_reconcile_monitor_owners(
             remote_session::forget_owner(&client, remote_session::Role::Monitor, generation);
         }
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_http_free(request: *mut http::HttpRequest) {
-    drop(unsafe { Box::from_raw(request) });
 }
 
 fn write_json(value: &impl Serialize, context: *mut c_void, write: WriteBytes) {
@@ -563,21 +456,6 @@ unsafe extern "C" fn rust_clients_load(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_set_enabled(
-    uuid: *const c_char,
-    enabled: bool,
-    previous: *mut bool,
-) -> c_int {
-    match clients::set(&to_str(uuid), "enabled", enabled) {
-        Some((was, saved)) => {
-            unsafe { *previous = was };
-            saved.into()
-        }
-        None => -1,
-    }
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_clients_save_state() -> bool {
     clients::save_state()
 }
@@ -588,31 +466,8 @@ unsafe extern "C" fn rust_clients_mark_seen(uuid: *const c_char) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_remove(uuid: *const c_char) -> bool {
-    topology::remove_client(&to_str(uuid))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_clear(context: *mut c_void, write: WriteBytes) -> bool {
-    topology::clear_clients()
-        .map(|uuids| write_json(&uuids, context, write))
-        .is_some()
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) {
     write_json(&clients::describe_all(), context, write);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_resolve(
-    grant: u64,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    clients::resolve(grant)
-        .map(|client| write_json(&client, context, write))
-        .is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -875,11 +730,6 @@ extern "C" fn rust_process_poll_app() -> c_int {
 #[unsafe(no_mangle)]
 extern "C" fn rust_process_terminate_app(keep_app_running: bool) {
     process::terminate(false, false, false, keep_app_running);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_is_launch_deferred() -> bool {
-    process::is_launch_deferred()
 }
 
 #[unsafe(no_mangle)]

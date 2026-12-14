@@ -1,5 +1,4 @@
 #include "src/display_target_lease.h"
-#include "src/remote_display_topology.h"
 #include "src/remote_monitor_profile_policy.h"
 #include <atomic>
 #include <cassert>
@@ -157,36 +156,6 @@ int main() {
     r.revoke("A");a.hold.reset();assert(!r.begin_mutation());pending.reset();assert(r.begin_mutation());
     auto b=r.acquire("B",1,physical,mode,ready);auto capture=b.hold;r.shutdown();b.hold.reset();assert(!r.begin_mutation());capture.reset();assert(r.begin_mutation());
     passed("revoke and shutdown retain pending and capture references until drain");
-  }
-  {
-    // Actual coordinator: owner exit must preserve the creator identity and
-    // native callbacks while a cross-client borrower is pending/tearing down.
-    remote_display_topology::coordinator_t coordinator;
-    int creates=0,applies=0,removes=0;
-    coordinator.set_runtime_callbacks({.create_or_reclaim=[&](auto &,auto &,auto &){++creates;return true;},
-      .apply_composed_topology=[&](auto &){++applies;return true;},
-      .exact_target_has_current_mode_and_dxgi=[](auto &,auto &)->std::optional<std::string>{return "Virtual-1";},
-      .remove_owned_display=[&](auto &){++removes;return true;},
-      .terminate_owned_display=[&](auto &){++removes;return true;}});
-    auto normal=coordinator.reserve_normal_game_identity("creator","Game",{});assert(normal.accepted);
-    auto normal_capture=coordinator.retain_normal_game_capture("creator",normal.token);assert(normal_capture);
-    auto borrowed=display_target::leases().acquire("borrower",100,shared,mode,ready);assert(borrowed);
-    auto pending=borrowed.hold;
-    coordinator.release_normal_game_identity("creator",normal.token);
-    normal_capture.reset();coordinator.release_drained_normal_game_identities();
-    assert(coordinator.managed_client_identity_count()==1 && removes==0 && applies==0 && creates==0);
-    assert(!coordinator.generic_virtual_display_cleanup_allowed() && !coordinator.physical_display_restore_allowed());
-    display_target::leases().release("borrower",100);borrowed.hold.reset();coordinator.release_drained_normal_game_identities();assert(removes==0);
-    pending.reset();coordinator.release_drained_normal_game_identities();assert(removes==1 && applies==1);
-    const auto legacy=coordinator.activate_or_resume("builtin","Builtin",{},200);assert(legacy.ready && creates==1);
-    auto physical_borrow=display_target::leases().acquire("physical-borrower",201,physical,mode,ready);assert(physical_borrow);
-    auto teardown_hold=physical_borrow.hold;
-    assert(!coordinator.explicit_release("builtin",200,"end") && removes==1);
-    assert(coordinator.snapshot("builtin",200).accepted);
-    display_target::leases().release("physical-borrower",201);physical_borrow.hold.reset();
-    coordinator.release_drained_normal_game_identities();assert(removes==1);
-    teardown_hold.reset();coordinator.release_drained_normal_game_identities();assert(removes==2);
-    passed("actual normal owner cleanup waits for borrower pending/teardown; builtin create/remove retained");
   }
   {
     // Actual public monitor entrypoints, not a parallel selector model.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Portable exact-target registry/real coordinator and monitor-entrypoint proof.
+"""Portable exact-target registry and monitor-entrypoint proof.
 
 No display, broker, service, or device APIs are invoked. Serialize this runner
 with any other local C++ validation using the established compiler lock.
@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='exact-target-leases-') as temporary:
             command += ['-I' + str(args.json_include)]
         if enabled:
             command += ['-DSUNSHINE_EXPERIMENTAL_TARGET_LEASES']
-        command += [str(root / 'src/remote_session.cpp'), str(root / 'src/remote_display_topology.cpp'),
+        command += [str(root / 'src/remote_session.cpp'),
                     str(root / 'tests/input/test_exact_target_leases.cpp'), '-lboost_process', '-o', str(executable)]
         subprocess.run(command, check=True)
         subprocess.run([str(executable)], check=True)

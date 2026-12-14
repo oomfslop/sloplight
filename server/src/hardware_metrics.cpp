@@ -101,10 +101,6 @@ namespace hardware_metrics {
     return impl->cached;
   }
 
-  bool advertised(access_t access) {
-    return access.enabled && access.authenticated_viewer;
-  }
-
   nlohmann::json serialize(const sample_t &sample, int interval_ms) {
     using nlohmann::json;
     auto cpu = json::object();
@@ -131,34 +127,5 @@ namespace hardware_metrics {
       }
     }
     return {{"version", 1}, {"sampled_at_unix_ms", sample.sampled_at_unix_ms}, {"interval_ms", interval_ms}, {"cpu", std::move(cpu)}, {"gpus", std::move(gpus)}};
-  }
-
-  response_t query(service_t &service, const std::function<access_t()> &access, const std::function<bool()> &own_running_video) {
-    auto check = [&](access_t current) -> std::optional<response_t> {
-      if (!current.enabled) {
-        return response_t {403, {{"error", "Hardware metrics are disabled"}}};
-      }
-      if (!current.authenticated_viewer) {
-        return response_t {403, {{"error", "An authenticated viewer is required"}}};
-      }
-      if (!own_running_video()) {
-        return response_t {409, {{"error", "An active video stream is required"}}};
-      }
-      return {};
-    };
-    const auto initial = access();
-    if (auto rejected = check(initial)) {
-      return *rejected;
-    }
-    auto sample = service.request(std::chrono::milliseconds(initial.interval_ms));
-    // No config gate or client/session lock is held across the provider wait.
-    const auto completed = access();
-    if (auto rejected = check(completed)) {
-      return *rejected;
-    }
-    if (!sample) {
-      return {503, {{"error", "Hardware metrics are unavailable"}}};
-    }
-    return {200, serialize(*sample, std::clamp(completed.interval_ms, 500, 10000))};
   }
 }  // namespace hardware_metrics

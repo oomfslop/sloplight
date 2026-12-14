@@ -372,17 +372,6 @@ if(SUNSHINE_TEST_ENABLE_COMPONENT)
         LINK_LIBRARIES GTest::gtest Threads::Threads
     )
     set_tests_properties(test_component_broadcast_runtime PROPERTIES TIMEOUT 30)
-    sunshine_add_test_target(
-        NAME test_component_nvhttp_dispatch
-        CATEGORY component
-        TEST_SOURCES
-            "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvhttp_dispatch.cpp"
-        PRODUCT_SOURCES
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/stream_broadcast_runtime.cpp"
-        LINK_LIBRARIES GTest::gtest Threads::Threads Boost::property_tree
-    )
-    set_tests_properties(test_component_nvhttp_dispatch PROPERTIES TIMEOUT 30)
 endif()
 
 sunshine_add_test_target(
@@ -429,15 +418,6 @@ sunshine_add_test_target(
         "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
         "${CMAKE_CURRENT_LIST_DIR}/unit/test_host_stream_control.cpp"
     LINK_LIBRARIES GTest::gtest Threads::Threads
-)
-
-sunshine_add_test_target(
-    NAME test_component_stream_start_dispatch
-    CATEGORY component
-    TEST_SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_stream_start_dispatch.cpp"
-    LINK_LIBRARIES GTest::gtest Threads::Threads Boost::property_tree
 )
 
 sunshine_add_test_target(
@@ -506,7 +486,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LINK_LIBRARIES Boost::asio)
 endif()
 sunshine_register_component(NAME test_component_hdr_request_policy TEST_SOURCE unit/test_hdr_request_policy.cpp)
-sunshine_register_component(NAME test_component_single_flight TEST_SOURCE unit/test_single_flight.cpp)
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp"
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/steam_process_tracker.cpp")
@@ -637,24 +616,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                     "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
             set_tests_properties(test_component_linux_kmsgrab_hdr_event PROPERTIES LABELS "component" TIMEOUT 45)
         endif()
-        add_test(NAME test_component_host_stream_route_composition
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/scripts/test_host_stream_route_composition.py"
-                --source "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-                --build-dir "${CMAKE_CURRENT_BINARY_DIR}/host-stream-route-composition"
-                --compiler "${CMAKE_CXX_COMPILER}"
-                --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>"
-                --boost-include "$<TARGET_PROPERTY:Boost::property_tree,INTERFACE_INCLUDE_DIRECTORIES>")
-        set_tests_properties(test_component_host_stream_route_composition PROPERTIES LABELS "component" TIMEOUT 60)
-        add_test(NAME test_component_linux_nvhttp_handoff_route_composition
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/scripts/test_linux_nvhttp_handoff_route_composition.py"
-                --source "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-                --build-dir "${CMAKE_CURRENT_BINARY_DIR}/linux-nvhttp-handoff-route-composition"
-                --compiler "${CMAKE_CXX_COMPILER}"
-                --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>"
-                --boost-include "$<TARGET_PROPERTY:Boost::property_tree,INTERFACE_INCLUDE_DIRECTORIES>")
-        set_tests_properties(test_component_linux_nvhttp_handoff_route_composition PROPERTIES LABELS "component" TIMEOUT 60)
         add_test(NAME test_component_host_app_start_composition
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/scripts/test_host_app_start_composition.py"

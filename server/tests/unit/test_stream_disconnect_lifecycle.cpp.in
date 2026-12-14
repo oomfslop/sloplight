@@ -284,29 +284,8 @@ namespace rtsp_stream {
   /* PRODUCTION_RTSP_DECLARATION */
   /* PRODUCTION_RTSP_WITH_RESULT */
   /* PRODUCTION_RTSP_WITHOUT_RESULT */
-  namespace pending_policy {
-    struct pending_owner_t {
-      remote_session::role_e role;
-      std::string client_uuid;
-      std::uint64_t generation;
-    };
-    std::vector<pending_owner_t> disconnect_input_owners_to_forget(const std::vector<pending_owner_t> &) { return {}; }
-  }
 }
 namespace config { struct { bool remote_monitor_disconnect_on_client_disconnect = false; } video; }
-namespace host_stream_control {
-  struct activity_guard_t {
-    explicit operator bool() const { return true; }
-  };
-}
-namespace nvhttp {
-  std::mutex lifecycle_mutex;
-  std::mutex &stream_lifecycle_mutex() { return lifecycle_mutex; }
-  std::optional<std::uint64_t> remote_owner_generation(const std::string &, remote_session::role_e) { return std::nullopt; }
-  void forget_remote_owner(const std::string &, remote_session::role_e, std::uint64_t) {}
-  void cleanup_virtual_display_if_idle_locked() {}
-  /* PRODUCTION_NVHTTP_DISCONNECT */
-}
 
 struct fixture_t {
   stream::session_t session;
@@ -383,7 +362,7 @@ int main(int argc, char **argv) {
     auto &session = f.session;
     rtsp_stream::route_session = &session;
     if (name == "devices_disconnect") {
-      require(nvhttp::disconnect_client("target"), "Devices route did not report disconnect");
+      require(rtsp_stream::disconnect_client_sessions_with_result("target", false).disconnected, "Devices route did not report disconnect");
       require(session.client_disconnected && session.joined, "Devices disconnect must retain bookkeeping and join");
       f.completed(true);
     } else if (name == "request_ownership") {

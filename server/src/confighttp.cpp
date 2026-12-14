@@ -711,17 +711,6 @@ namespace confighttp {
       .restart = [] {
         platf::restart();
       },
-      .unpair_client = [](rust_str_t uuid) {
-        return nvhttp::unpair_client({uuid.data, uuid.length});
-      },
-      .unpair_all_clients = [] {
-        const bool persisted = nvhttp::erase_all_clients();
-        rust_process_terminate_app(false);
-        return persisted;
-      },
-      .disconnect_client = [](rust_str_t uuid) {
-        return nvhttp::disconnect_client({uuid.data, uuid.length});
-      },
       .config_file = {config::sunshine.config_file.data(), config::sunshine.config_file.size()},
       .appdata = {appdata.data(), appdata.size()},
       .build = {
@@ -754,9 +743,6 @@ namespace confighttp {
 #else
       .set_vulkan_hdr_layer = nullptr,
 #endif
-      .set_client_enabled = [](rust_str_t uuid, bool enabled) {
-        return nvhttp::set_client_enabled({uuid.data, uuid.length}, enabled);
-      },
       .list_logs = run<list_logs>,
       .get_history = run<get_history>,
       .delete_history_session = [](rust_str_t uuid) {
