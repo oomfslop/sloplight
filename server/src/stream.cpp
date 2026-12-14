@@ -56,7 +56,6 @@ extern "C" {
 #include "host_stream_control.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
-#include "remote_display_topology.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
 #include "rust.h"
@@ -1468,9 +1467,9 @@ namespace stream {
     bool has_shared_runtime_owner(const shared_runtime_finalize_context_t &context) {
       return display_target::leases().protected_output() || has_capture_runtime_owner(context) ||
 #ifdef __linux__
-             remote_display_topology::instance().has_live_managed_client_identity();
+             rust_topology_has_live_owner();
 #else
-             remote_display_topology::instance().managed_client_identity_count() != 0;
+             rust_topology_has_owner();
 #endif
     }
 
@@ -1493,10 +1492,9 @@ namespace stream {
 
     void release_terminated_game_displays() {
       cleanup_reservation_t cleanup_reservation;
-      auto &topology = remote_display_topology::instance();
       // Resume may reserve a normal identity that proc_t never received. End
       // every game role, including paused owners, while retaining monitor roles.
-      topology.release_all_normal_game_identities();
+      rust_topology_release_games();
 #ifdef _WIN32
       // Keep it for final idle cleanup until every capture owner has drained.
       if (has_capture_runtime_owner()) {
@@ -1509,7 +1507,8 @@ namespace stream {
       if (shared_runtime_virtual_display_guid_bytes) {
         GUID guid {};
         std::memcpy(&guid, shared_runtime_virtual_display_guid_bytes->data(), sizeof(guid));
-        const auto monitors = topology.protected_remote_monitor_client_ids();
+        std::vector<std::string> monitors;
+        rust_topology_get_clients(false, &monitors, rust_write_strings);
         const bool monitor_owned = std::any_of(monitors.begin(), monitors.end(), [&](const auto &uuid) {
           const auto monitor_uuid = VDISPLAY::virtualDisplayUuidFromStableId(uuid);
           return std::memcmp(&guid, monitor_uuid.b8, sizeof(guid)) == 0;
@@ -1543,14 +1542,10 @@ namespace stream {
       const std::string_view reason,
       const shared_runtime_finalize_context_t &context
     ) {
-      auto &topology = remote_display_topology::instance();
 #ifdef __linux__
-      topology.release_idle_normal_game_identities(
-        rust_process_get_app_id() > 0,
-        has_capture_runtime_owner(context)
-      );
+      rust_topology_release_idle(rust_process_get_app_id() > 0, has_capture_runtime_owner(context));
 #else
-      topology.release_drained_normal_game_identities();
+      rust_topology_release_drained();
 #endif
       nvhttp::reconcile_remote_monitor_owners();
       if (!shared_runtime_cleanup_armed) {
@@ -1569,8 +1564,8 @@ namespace stream {
       // drained normal-only worker at the final capture boundary. A Remote
       // Monitor sharing that stable identity retains its worker, and any live
       // or starting peer defers this boundary for every display.
-      const auto retiring_recovery_clients =
-        topology.idle_normal_game_recovery_client_ids(capture_runtime_owned);
+      std::vector<std::string> retiring_recovery_clients;
+      rust_topology_get_recovery_clients(capture_runtime_owned, &retiring_recovery_clients, rust_write_strings);
       for (const auto &client_uuid : retiring_recovery_clients) {
         const auto recovery_uuid = VDISPLAY::virtualDisplayUuidFromStableId(client_uuid);
         GUID recovery_guid {};
@@ -1585,7 +1580,7 @@ namespace stream {
       }
 #endif
 
-      if (display_target::leases().protected_output() || capture_runtime_owned || topology.managed_client_identity_count() != 0) {
+      if (display_target::leases().protected_output() || capture_runtime_owned || rust_topology_has_owner()) {
 #ifdef _WIN32
         // A normal game's reservation survives pause for Resume. Restoring the
         // physical desktop must not release that reservation or finalize its
@@ -1593,7 +1588,7 @@ namespace stream {
         // every live/startup/teardown capture owner remain protected.
         if (!capture_runtime_owned && !shared_runtime_paused_restore_dispatched &&
             rust_process_get_app_id() > 0 && config::video.dd.config_revert_on_disconnect &&
-            topology.physical_display_restore_allowed()) {
+            rust_topology_is_restore_allowed()) {
           shared_runtime_paused_restore_dispatched = display_helper_integration::revert(
             true, false, false, nullptr,
             display_helper_integration::RevertOwnershipPolicy::RetainPausedNormalGame
@@ -1841,7 +1836,7 @@ namespace stream {
       // this capture has joined and released every encoder/conversion import.
       session.normal_display_capture.reset();
       session.config.monitor.capture_target_valid = {};
-      remote_display_topology::instance().release_drained_normal_game_identities();
+      rust_topology_release_drained();
       nvhttp::reconcile_remote_monitor_owners();
 
       if (session.remote_role == remote_session::role_e::monitor && !session.device_uuid.empty()) {
@@ -2234,11 +2229,14 @@ namespace stream {
                              (launch_session.normal_vdd_owner_uuid.empty() ? session->device_uuid : launch_session.normal_vdd_owner_uuid) :
                              app_client;
         if (token != 0) {
-          session->normal_display_capture = remote_display_topology::instance().retain_normal_game_capture(owner, token);
-          if (!session->normal_display_capture) {
+          if (auto *reference = rust_topology_retain_capture(owner.c_str(), token)) {
+            session->normal_display_capture = std::shared_ptr<void>(reference, [](void *reference) {
+              rust_topology_release_capture(static_cast<rust_topology_capture_t *>(reference));
+            });
+          } else {
             throw std::runtime_error("The app's display ownership ended before capture could start");
           }
-        } else if (remote_display_topology::instance().normal_game_capture_draining()) {
+        } else if (rust_topology_is_capture_draining()) {
           throw std::runtime_error("The previous app's display is still being released");
         }
       }

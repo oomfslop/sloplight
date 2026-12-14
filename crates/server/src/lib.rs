@@ -66,6 +66,7 @@ mod stream;
 mod sudovda;
 #[cfg(windows)]
 mod sunshine_vd;
+mod topology;
 #[cfg(windows)]
 mod vdbackend;
 #[cfg(windows)]
@@ -533,16 +534,17 @@ unsafe extern "C" fn rust_history_restrict_permissions(path: *const c_char) {
 unsafe extern "C" fn rust_clients_load(
     credentials_created: bool,
     unique_id: *mut c_void,
-    layout: *mut c_void,
     shared_guid: *mut c_void,
     write: WriteBytes,
 ) -> c_int {
     state::migrate_recent_keys_once();
     let paths = state::get_paths();
+    let _layout = topology::lock_layout();
     let _lock = state::lock();
-    let Some((id, current_layout, created)) = clients::load(&paths, credentials_created) else {
+    let Some((id, layout, created)) = clients::load(&paths, credentials_created) else {
         return 0;
     };
+    topology::set_layout(&serde_json::from_str(&layout).unwrap_or_default());
     let guid = if created || !cfg!(windows) {
         String::new()
     } else if let (state::Load::Loaded, tree) = state::load(&paths, &paths.vibeshine, false) {
@@ -554,11 +556,7 @@ unsafe extern "C" fn rust_clients_load(
         log::warn!("Couldn't read {}: state is unavailable", paths.vibeshine);
         String::new()
     };
-    for (context, text) in [
-        (unique_id, &id),
-        (layout, &current_layout),
-        (shared_guid, &guid),
-    ] {
+    for (context, text) in [(unique_id, &id), (shared_guid, &guid)] {
         unsafe { write(context, text.as_ptr(), text.len()) };
     }
     if created { 2 } else { 1 }
@@ -591,12 +589,12 @@ unsafe extern "C" fn rust_clients_mark_seen(uuid: *const c_char) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_remove(uuid: *const c_char) -> bool {
-    clients::remove(&to_str(uuid))
+    topology::remove_client(&to_str(uuid))
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_clear(context: *mut c_void, write: WriteBytes) -> bool {
-    clients::clear()
+    topology::clear_clients()
         .map(|uuids| write_json(&uuids, context, write))
         .is_some()
 }
@@ -604,17 +602,6 @@ unsafe extern "C" fn rust_clients_clear(context: *mut c_void, write: WriteBytes)
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) {
     write_json(&clients::describe_all(), context, write);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_get_layout(context: *mut c_void, write: WriteBytes) {
-    let layout = clients::get_layout();
-    unsafe { write(context, layout.as_ptr(), layout.len()) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_set_layout(layout: *const c_char) {
-    clients::set_layout(to_str(layout).into_owned());
 }
 
 #[unsafe(no_mangle)]
@@ -2422,4 +2409,194 @@ unsafe extern "C" fn rust_display_observe_target(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_display_borrow_release(hold: *const c_void) {
     drop(unsafe { Arc::from_raw(hold.cast::<borrow::Hold>()) });
+}
+
+fn pass_monitor_state(
+    monitor: topology::MonitorState,
+    state: *mut launch::RawMonitorState,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    unsafe {
+        *state = launch::RawMonitorState {
+            accepted: monitor.accepted,
+            ready: monitor.ready,
+            retryable: monitor.retryable,
+            hdr_enabled: monitor.hdr_enabled,
+        };
+        write(context, monitor.output.as_ptr(), monitor.output.len());
+        write(context, monitor.error.as_ptr(), monitor.error.len());
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_init(platform: *const topology::Platform) {
+    topology::init(unsafe { ptr::read(platform) });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_init_leases(leases: topology::Leases) {
+    topology::init_leases(leases);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_set_baseline(nodes: *const c_char, idle: bool) {
+    let nodes = serde_json::from_str(&to_str(nodes)).unwrap_or_default();
+    if idle {
+        topology::refresh_idle_physical_baseline(nodes);
+    } else {
+        topology::set_physical_baseline(nodes);
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_get_clients(
+    managed: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let clients = if managed {
+        topology::get_managed_client_ids()
+    } else {
+        topology::get_protected_monitor_ids()
+    };
+    for client in clients {
+        unsafe { write(context, client.as_ptr(), client.len()) };
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_has_owner() -> bool {
+    !topology::get_managed_client_ids().is_empty()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_has_monitor_owner() -> bool {
+    !topology::get_protected_monitor_ids().is_empty()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_has_live_owner() -> bool {
+    topology::has_live_managed_client()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_is_capture_draining() -> bool {
+    topology::is_normal_capture_draining()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_is_cleanup_allowed() -> bool {
+    topology::is_generic_cleanup_allowed()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_is_restore_allowed() -> bool {
+    topology::is_physical_restore_allowed()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_get_recovery_clients(
+    capture_runtime_owned: bool,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    for client in topology::get_idle_recovery_client_ids(capture_runtime_owned) {
+        unsafe { write(context, client.as_ptr(), client.len()) };
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_retain_capture(
+    client: *const c_char,
+    token: u64,
+) -> *mut topology::CaptureReference {
+    topology::retain_normal_game_capture(&to_str(client), token)
+        .map_or(ptr::null_mut(), |reference| {
+            Box::into_raw(Box::new(reference))
+        })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_release_capture(reference: *mut topology::CaptureReference) {
+    drop(unsafe { Box::from_raw(reference) });
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_release_drained() {
+    topology::release_drained_normal_game_identities();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_release_games() {
+    topology::release_all_normal_game_identities();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_release_idle(app_running: bool, capture_runtime_owned: bool) {
+    topology::release_idle_normal_game_identities(app_running, capture_runtime_owned);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_complete_restored_cleanup() {
+    topology::complete_restored_normal_game_cleanup();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_shutdown(preserve_owned_displays: bool) {
+    topology::shutdown(preserve_owned_displays);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_topology_is_shutdown_complete() -> bool {
+    topology::is_shutdown_complete()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_activate(
+    client: *const c_char,
+    label: *const c_char,
+    mode: topology::Mode,
+    generation: u64,
+    state: *mut launch::RawMonitorState,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    let monitor = topology::activate_or_resume(&to_str(client), &to_str(label), mode, generation);
+    pass_monitor_state(monitor, state, context, write);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_snapshot(
+    client: *const c_char,
+    generation: u64,
+    state: *mut launch::RawMonitorState,
+    context: *mut c_void,
+    write: WriteBytes,
+) {
+    pass_monitor_state(
+        topology::snapshot_monitor(&to_str(client), generation),
+        state,
+        context,
+        write,
+    );
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_release_monitor(
+    client: *const c_char,
+    generation: u64,
+    reason: *const c_char,
+) -> bool {
+    topology::release_monitor(&to_str(client), generation, &to_str(reason))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_notify_transport_lost(client: *const c_char, generation: u64) {
+    topology::notify_transport_lost(&to_str(client), generation);
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_topology_unpair(client: *const c_char) {
+    topology::unpair_client(&to_str(client));
 }

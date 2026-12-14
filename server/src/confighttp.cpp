@@ -28,7 +28,6 @@
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
-#include "remote_display_topology.h"
 #include "rtsp.h"
 #include "rust.h"
 #include "session_history.h"
@@ -385,17 +384,17 @@ namespace confighttp {
       return {{"status", display_helper_integration::reset_persistence()}};
     }
 
-    void refresh_remote_display_physical_baseline() {
+    void refresh_display_baseline() {
       try {
 #ifdef _WIN32
         // An inventory read must not replace a live stream's captured baseline.
-        if (remote_display_topology::instance().managed_client_identity_count() != 0) {
+        if (rust_topology_has_owner()) {
           return;
         }
 #endif
         const auto devices = nlohmann::json::parse(display_helper_integration::enumerate_devices_json(display_device::DeviceEnumerationDetail::Full));
         if (!devices.is_array()) return;
-        std::vector<remote_display_topology::node_t> nodes;
+        auto nodes = nlohmann::json::array();
         for (const auto &device : devices) {
           const auto id = device.value("device_id", "");
           const auto label = device.value("friendly_name", device.value("display_name", id));
@@ -405,67 +404,44 @@ namespace confighttp {
 #else
           if (boost::algorithm::icontains(label, "virtual display")) continue;
 #endif
-          remote_display_topology::node_t node;
-          node.id = id;
-          node.label = label;
-          node.physical = true;
           const auto info = device.value("info", nlohmann::json::object());
 #ifdef _WIN32
           if (!info.is_object() || !info.value("active", true)) {
             continue;
           }
 #endif
-          node.active = info.value("active", true);
-          node.primary = info.value("primary", false);
+          nlohmann::json node {
+            {"id", id},
+            {"label", label},
+            {"physical", true},
+            {"active", info.value("active", true)},
+            {"primary", info.value("primary", false)},
+          };
 #ifdef _WIN32
           // The coordinator may later apply this baseline. A missing origin
           // must never silently become (0,0) for a second physical monitor.
           if (!info.contains("origin_point") || !info["origin_point"].is_object() || !info["origin_point"].contains("x") || !info["origin_point"].contains("y") || !info["origin_point"]["x"].is_number_integer() || !info["origin_point"]["y"].is_number_integer()) {
             continue;
           }
-          node.device_id = id;
-          node.preexisting = true;
-          node.x = info["origin_point"]["x"].get<int>();
-          node.y = info["origin_point"]["y"].get<int>();
+          node["device_id"] = id;
+          node["preexisting"] = true;
+          node["x"] = info["origin_point"]["x"].get<int>();
+          node["y"] = info["origin_point"]["y"].get<int>();
           if (info.contains("resolution") && info["resolution"].is_object()) {
-            node.configured_mode.width = info["resolution"].value("width", node.configured_mode.width);
-            node.configured_mode.height = info["resolution"].value("height", node.configured_mode.height);
+            node["configured_mode"] = {
+              {"width", info["resolution"].value("width", 1920)},
+              {"height", info["resolution"].value("height", 1080)},
+            };
           }
 #endif
           nodes.push_back(std::move(node));
         }
-        // Recheck ownership under the coordinator lock: a stream may have started
+        // Rechecks ownership under the coordinator lock: a stream may have started
         // while the Devices page was enumerating displays.
-        remote_display_topology::instance().refresh_idle_physical_baseline(std::move(nodes));
+        rust_topology_set_baseline(nodes.dump().c_str(), true);
       } catch (const std::exception &e) {
         BOOST_LOG(warning) << "Remote display layout could not refresh physical monitor baseline: " << e.what();
       }
-    }
-
-    nlohmann::json snapshot_display_layout() {
-      std::string clients;
-      rust_clients_list(&clients, rust_write_string);
-      std::vector<nlohmann::json> client_nodes;
-      for (const auto &client : nlohmann::json::parse(clients)) client_nodes.push_back(client);
-      auto output = remote_display_topology::instance().snapshot(client_nodes);
-      output["layout"] = nvhttp::get_remote_display_layout();
-      return output;
-    }
-
-    nlohmann::json get_display_layout(const std::string &) {
-      refresh_remote_display_physical_baseline();
-      return snapshot_display_layout();
-    }
-
-    nlohmann::json set_display_layout(const std::string &input) {
-      refresh_remote_display_physical_baseline();
-      std::string error;
-      if (!nvhttp::set_remote_display_layout(nlohmann::json::parse(input), error)) {
-        throw std::runtime_error(error);
-      }
-      auto output = snapshot_display_layout();
-      output["applies_on_next_activation"] = true;
-      return output;
     }
 
 #if defined(_WIN32) || defined(__linux__)
@@ -795,8 +771,7 @@ namespace confighttp {
       .close_app = run<close_app>,
       .list_display_devices = run<list_display_devices>,
       .reset_display_persistence = run<reset_display_persistence>,
-      .get_display_layout = run<get_display_layout>,
-      .set_display_layout = run<set_display_layout>,
+      .refresh_display_baseline = refresh_display_baseline,
 #if defined(_WIN32) || defined(__linux__)
       .update_rtx_hdr_live = run<update_rtx_hdr_live>,
       .terminate_virtual_display = run<terminate_virtual_display>,

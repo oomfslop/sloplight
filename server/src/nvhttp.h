@@ -86,9 +86,6 @@ namespace nvhttp {
    */
   bool set_client_enabled(std::string_view uuid, bool enabled);
 
-  nlohmann::json get_remote_display_layout();
-  bool set_remote_display_layout(const nlohmann::json &layout, std::string &error);
-
   /**
    * @brief Disconnect any active sessions for a paired client.
    * @return True if one or more sessions were stopped.

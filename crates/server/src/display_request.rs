@@ -291,7 +291,7 @@ mod request {
         parse_configuration, parse_resolution_option, remap,
     };
     use crate::vdbackend::{self, Driver};
-    use crate::{WriteBytes, config, dhhost, displays};
+    use crate::{WriteBytes, config, dhhost, displays, topology};
 
     const ENSURE_ACTIVE: u8 = 2;
     const EXCLUSIVE: u8 = 0;
@@ -310,18 +310,8 @@ mod request {
             context: *mut c_void,
             write: WriteBytes,
         ) -> bool,
-        /// remote_display_topology::coordinator_t::managed_client_identity_ids, one write each
-        get_managed_clients: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
         /// V-Sync is disabled without NVIDIA Control Panel frame limiting
         is_best_effort_refresh: extern "C" fn() -> bool,
-        /// coordinator_t::saved_stream_placement of a node and the live nodes, as JSON; writes
-        /// `{"position": {"x", "y"} or null, "primary": bool}`
-        get_saved_placement: unsafe extern "C" fn(
-            target: *const c_char,
-            nodes: *const c_char,
-            context: *mut c_void,
-            write: WriteBytes,
-        ),
     }
 
     /// Whether a manual refresh rate or a remapping rule sets the display's refresh rate
@@ -806,23 +796,6 @@ mod request {
         true
     }
 
-    fn get_saved_placement(target: &Value, nodes: &[Value]) -> Value {
-        let mut placement = Vec::<String>::new();
-        let (target, nodes) = (
-            to_cstring(&target.to_string()),
-            to_cstring(&Value::from(nodes.to_vec()).to_string()),
-        );
-        unsafe {
-            (host().get_saved_placement)(
-                target.as_ptr(),
-                nodes.as_ptr(),
-                (&raw mut placement).cast(),
-                push_string,
-            )
-        };
-        serde_json::from_str(&placement.concat()).unwrap_or(Value::Null)
-    }
-
     fn add_monitor_positions(session: &Session, request: &mut Request) {
         let default_id = if session.virtual_display_device_id.is_empty() {
             session.output_name.clone()
@@ -884,8 +857,7 @@ mod request {
             .filter(|device| !device.device_id.is_empty())
             .filter_map(|device| Some((device.device_id, device.info?)))
             .collect();
-        let mut managed = Vec::<String>::new();
-        unsafe { (host().get_managed_clients)((&raw mut managed).cast(), push_string) };
+        let managed = topology::get_managed_client_ids();
         let mut nodes = Vec::new();
         let mut target = None;
         for (id, info) in &devices {
@@ -907,11 +879,21 @@ mod request {
             {
                 node_id = uuid.clone();
             }
-            let node = json!({
-                "id": node_id, "device_id": id, "physical": physical, "active": true,
-                "primary": info.primary, "x": info.origin_point.x, "y": info.origin_point.y,
-                "configured_mode": {"width": width as i32, "height": height as i32},
-            });
+            let node = topology::Node {
+                id: node_id,
+                device_id: id.clone(),
+                physical,
+                active: true,
+                primary: info.primary,
+                x: info.origin_point.x,
+                y: info.origin_point.y,
+                configured_mode: topology::Mode {
+                    width: width as i32,
+                    height: height as i32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
             if same_device(id, &target_id) {
                 target = Some(node.clone());
             }
@@ -920,26 +902,24 @@ mod request {
         let isolated = matches!(layout, 3 | 4);
         let mut placed = false;
         if let Some(target) = &target {
-            let device_id = target["device_id"].as_str().unwrap_or_default().to_owned();
-            let saved = if session.virtual_display_mode == SHARED {
-                Value::Null
+            let device_id = target.device_id.clone();
+            let (position, primary) = if session.virtual_display_mode == SHARED {
+                (None, false)
             } else {
-                get_saved_placement(target, &nodes)
+                topology::get_saved_placement(target, &nodes)
             };
-            let position = &saved["position"];
-            placed = position.is_object();
-            if placed {
-                let coordinate = |name: &str| position[name].as_i64().unwrap_or(0) as i32;
+            placed = position.is_some();
+            if let Some(position) = position {
                 request.positions.insert(
                     device_id.clone(),
                     Point {
-                        x: coordinate("x"),
-                        y: coordinate("y"),
+                        x: position.x,
+                        y: position.y,
                     },
                 );
             }
             // A detached rule asks for primary without overriding an isolated layout
-            if saved["primary"].as_bool() == Some(true)
+            if primary
                 && (placed || !isolated)
                 && let Some(config) = &mut request.config
             {

@@ -15,7 +15,7 @@ use crate::apps_api::write_bytes;
 use crate::http::{HttpRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
-use crate::{WriteBytes, audio, clients, nvhttp};
+use crate::{WriteBytes, audio, clients, nvhttp, topology};
 
 const DISABLED: u8 = 0;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -28,19 +28,11 @@ const ENCRYPTION_MODE_MANDATORY: i32 = 2;
 
 #[repr(C)]
 #[derive(Default)]
-struct RawMonitorState {
-    accepted: bool,
-    ready: bool,
-    retryable: bool,
-    hdr_enabled: bool,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct RawReservation {
-    accepted: bool,
-    newly_reserved: bool,
-    token: u64,
+pub struct RawMonitorState {
+    pub accepted: bool,
+    pub ready: bool,
+    pub retryable: bool,
+    pub hdr_enabled: bool,
 }
 
 /// The C++ launch and resume use; called on the route worker with the stream lifecycle gate held
@@ -119,21 +111,6 @@ pub struct Platform {
     probe_encoders: extern "C" fn() -> bool,
     has_successful_encoder_probe: extern "C" fn() -> bool,
     is_virtual_display_ready: extern "C" fn() -> bool,
-    reserve_identity: unsafe extern "C" fn(
-        client: RawStr,
-        name: RawStr,
-        width: i32,
-        height: i32,
-        fps: i32,
-        hdr: bool,
-        reservation: *mut RawReservation,
-    ),
-    rollback_identity: unsafe extern "C" fn(client: RawStr, token: u64) -> bool,
-    /// remote_display_topology protected Remote Monitor clients (false) or managed clients (true), one write each
-    get_topology_clients:
-        unsafe extern "C" fn(managed: bool, context: *mut c_void, write: WriteBytes),
-    reapply_topology: extern "C" fn() -> bool,
-    is_generic_cleanup_allowed: extern "C" fn() -> bool,
     refresh_monitor_baseline: extern "C" fn(extend_active_stream: bool),
     #[cfg(windows)]
     windows: WindowsPlatform,
@@ -349,12 +326,6 @@ fn get_active_output() -> String {
         true
     })
     .unwrap_or_default()
-}
-
-fn get_topology_clients(managed: bool) -> Vec<String> {
-    read_list(|context, write| unsafe {
-        (platform().get_topology_clients)(managed, context, write)
-    })
 }
 
 fn disconnect_role(client: &str, role: Role, generation: u64) -> bool {
@@ -1330,7 +1301,7 @@ pub fn notify_input_lost(client: &str, generation: u64) {
         // their callbacks reenter here. A paused game still owns its overrides.
         if (platform().has_stream_activity)(false)
             || process::get_app_id() > 0
-            || !get_topology_clients(true).is_empty()
+            || !topology::get_managed_client_ids().is_empty()
         {
             return;
         }
@@ -2119,12 +2090,7 @@ impl Rollback {
 fn rollback_identity(s: &LaunchSession) {
     #[cfg(windows)]
     if s.normal_vdd_identity_newly_reserved {
-        unsafe {
-            (platform().rollback_identity)(
-                s.client_uuid.as_str().into(),
-                s.normal_vdd_identity_token,
-            )
-        };
+        topology::rollback_normal_game_identity(&s.client_uuid, s.normal_vdd_identity_token);
     }
     #[cfg(target_os = "linux")]
     linux::rollback_identity(s);
@@ -2154,7 +2120,7 @@ fn teardown_display(s: &LaunchSession, action: &str) {
     }
     #[cfg(target_os = "linux")]
     if !has_stream_activity() && s.virtual_display {
-        if (platform().is_generic_cleanup_allowed)() {
+        if topology::is_generic_cleanup_allowed() {
             info!("{action} aborted before session start; restoring Linux private display state.");
             crate::linux_display::revert();
         } else {
@@ -3165,12 +3131,12 @@ mod linux {
     }
 
     fn retire(owner: &str, token: u64, check_protected: bool) {
-        let can_retire = unsafe { (platform().rollback_identity)(owner.into(), token) };
+        let can_retire = topology::rollback_normal_game_identity(owner, token);
         let protected = check_protected
-            && get_topology_clients(false)
+            && topology::get_protected_monitor_ids()
                 .iter()
                 .any(|client| client == owner);
-        if can_retire && (platform().reapply_topology)() && !protected {
+        if can_retire && topology::reapply_composed_topology() && !protected {
             linux_display::remove_remote(owner);
         }
     }
@@ -3184,19 +3150,17 @@ mod linux {
             return Identity::Ready;
         }
         let owner = get_owner(s).to_owned();
-        let mut reservation = RawReservation::default();
-        unsafe {
-            (platform().reserve_identity)(
-                owner.as_str().into(),
-                s.client_name.as_str().into(),
-                s.width,
-                s.height,
-                s.fps,
-                s.is_hdr_requested(),
-                &mut reservation,
-            )
-        };
-        if !reservation.accepted {
+        let (accepted, newly_reserved, token) = topology::reserve_normal_game_identity(
+            &owner,
+            &s.client_name,
+            topology::Mode {
+                width: s.width,
+                height: s.height,
+                refresh_hz: s.fps,
+                hdr: s.is_hdr_requested(),
+            },
+        );
+        if !accepted {
             // The prepared connector is already leased. No coordinator token
             // exists for the usual rollback to retire this rejected owner.
             if !linux_display::remove_remote(&owner) {
@@ -3208,17 +3172,17 @@ mod linux {
             s.virtual_display_failed = true;
             return Identity::CapacityRejected;
         }
-        s.normal_vdd_identity_token = reservation.token;
-        s.normal_vdd_identity_newly_reserved = reservation.newly_reserved;
+        s.normal_vdd_identity_token = token;
+        s.normal_vdd_identity_newly_reserved = newly_reserved;
         // Only a new normal-game identity or output is recomposed: replaying a retained topology can
         // transiently modeset a fullscreen game to the raw client mode before its remapped mode applies
-        let reapply = reservation.newly_reserved || s.virtual_display_needs_resume_apply;
+        let reapply = newly_reserved || s.virtual_display_needs_resume_apply;
         if reapply {
             let stream_active = has_stream_activity();
             (platform().refresh_monitor_baseline)(stream_active);
             if !stream_active
-                && get_topology_clients(true) == [owner.clone()]
-                && get_topology_clients(false).is_empty()
+                && topology::get_managed_client_ids() == [owner.clone()]
+                && topology::get_protected_monitor_ids().is_empty()
             {
                 // Launch/resume applies and verifies the parsed session configuration
                 // before admitting the stream. Composing its raw client mode first
@@ -3235,7 +3199,7 @@ mod linux {
             );
         }
         // Some(whether a protected Remote Monitor keeps its output)
-        let failed = if reapply && !(platform().reapply_topology)() {
+        let failed = if reapply && !topology::reapply_composed_topology() {
             Some(true)
         } else if !with_session(s, config, |raw| {
             (linux_display::publish_session_state(raw), String::new())
@@ -3248,8 +3212,8 @@ mod linux {
             None
         };
         if let Some(check_protected) = failed {
-            if reservation.newly_reserved {
-                retire(&owner, reservation.token, check_protected);
+            if newly_reserved {
+                retire(&owner, token, check_protected);
             }
             s.normal_vdd_identity_token = 0;
             s.normal_vdd_identity_newly_reserved = false;
@@ -3873,19 +3837,17 @@ mod win {
         if shared || s.role != Role::Game || s.normal_vdd_identity_token != 0 {
             return true;
         }
-        let mut reservation = RawReservation::default();
-        unsafe {
-            (platform().reserve_identity)(
-                s.client_uuid.as_str().into(),
-                s.client_name.as_str().into(),
-                s.width,
-                s.height,
-                s.fps,
-                s.is_hdr_requested(),
-                &mut reservation,
-            )
-        };
-        if !reservation.accepted {
+        let (accepted, newly_reserved, token) = topology::reserve_normal_game_identity(
+            &s.client_uuid,
+            &s.client_name,
+            topology::Mode {
+                width: s.width,
+                height: s.height,
+                refresh_hz: s.fps,
+                hdr: s.is_hdr_requested(),
+            },
+        );
+        if !accepted {
             s.normal_vdd_capacity_rejected = true;
             s.virtual_display_failed = true;
             warn!(
@@ -3893,8 +3855,8 @@ mod win {
             );
             return false;
         }
-        s.normal_vdd_identity_token = reservation.token;
-        s.normal_vdd_identity_newly_reserved = reservation.newly_reserved;
+        s.normal_vdd_identity_token = token;
+        s.normal_vdd_identity_newly_reserved = newly_reserved;
         true
     }
 
@@ -4303,7 +4265,8 @@ mod win {
             info!("Virtual display scale: matching the primary display at {scale_percent}%.");
         }
         (windows().set_client_scale_percent)(scale_percent);
-        let preserve_peers = preserve_owned_peers || !get_topology_clients(false).is_empty();
+        let preserve_peers =
+            preserve_owned_peers || !topology::get_protected_monitor_ids().is_empty();
         let Some(created) = create_virtual_display(&params, !shared, preserve_peers, config) else {
             clear_virtual_display(s);
             s.virtual_display_failed = true;

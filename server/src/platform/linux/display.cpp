@@ -54,15 +54,15 @@ namespace platf::linux_display {
           return stream::session::has_capture_runtime_owner();
         },
         .has_remote_monitor = [] {
-          return !remote_display_topology::instance().protected_remote_monitor_client_ids().empty();
+          return rust_topology_has_monitor_owner();
         },
         // The stream query covers pending launches, startup, active capture and teardown. A
         // paused app can keep its managed identity after capture ends.
         .has_recovery_owner = [] {
           return stream::session::has_capture_runtime_owner() ||
                  rust_process_get_app_id() > 0 ||
-                 remote_display_topology::instance().has_live_managed_client_identity() ||
-                 !remote_display_topology::instance().protected_remote_monitor_client_ids().empty() ||
+                 rust_topology_has_live_owner() ||
+                 rust_topology_has_monitor_owner() ||
                  nvhttp::has_remote_role_owner();
         },
         .try_lock_lifecycle = [] {
@@ -78,10 +78,10 @@ namespace platf::linux_display {
           delete static_cast<stream::session::cleanup_reservation_t *>(reservation);
         },
         .complete_restored_cleanup = [] {
-          remote_display_topology::instance().complete_restored_normal_game_cleanup();
+          rust_topology_complete_restored_cleanup();
         },
         .shutdown_topology = [] {
-          remote_display_topology::instance().shutdown(true);
+          rust_topology_shutdown(true);
         },
         .is_gamescope_selected = [] {
 #ifdef SUNSHINE_BUILD_GAMESCOPE
@@ -122,38 +122,6 @@ namespace platf::linux_display {
   std::optional<std::string> output_for_client(const std::string &client_uuid) {
     return read_string([&](void *context, rust_write_bytes_t write) {
       return rust_linux_display_get_client_output(client_uuid.c_str(), context, write);
-    });
-  }
-
-  void remote_resolve_mode(const std::string &client_uuid, remote_display_topology::mode_t &mode) {
-    // The HDR choice of the session display mode parsing, on the coordinator's effective copy
-    const std::uint8_t policy = rtsp_stream::rtx_hdr_enabled(config::video) ? 0 :
-                                config::video.dd.wa.dummy_plug_hdr10     ? 1 :
-                                config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::disabled ? 2 :
-                                                                                                                 3;
-    mode.hdr = rust_linux_display_remote_resolve_hdr(client_uuid.c_str(), mode.hdr, policy);
-  }
-
-  bool remote_apply_composed_topology(const std::vector<remote_display_topology::node_t> &nodes) {
-    auto json = nlohmann::json::array();
-    for (const auto &node : nodes) {
-      json.push_back({
-        {"id", node.id},
-        {"device_id", node.device_id},
-        {"preexisting", node.preexisting},
-        {"physical", node.physical},
-        {"primary", node.primary},
-        {"x", node.x},
-        {"y", node.y},
-        {"configured_mode", {{"width", node.configured_mode.width}, {"height", node.configured_mode.height}, {"refresh_hz", node.configured_mode.refresh_hz}, {"hdr", node.configured_mode.hdr}}},
-      });
-    }
-    return rust_linux_display_remote_apply(json.dump().c_str());
-  }
-
-  std::optional<std::string> remote_exact_capture_output(const std::string &client_uuid, const remote_display_topology::mode_t &mode) {
-    return read_string([&](void *context, rust_write_bytes_t write) {
-      return rust_linux_display_remote_get_capture_output(client_uuid.c_str(), mode.width, mode.height, mode.refresh_hz, mode.hdr, context, write);
     });
   }
 

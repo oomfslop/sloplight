@@ -55,9 +55,6 @@ pub struct Host {
     is_streaming: extern "C" fn() -> bool,
     /// RTSP sessions, without reaping the stopping ones
     has_sessions: extern "C" fn() -> bool,
-    /// remote_display_topology: generic virtual display cleanup allowed
-    is_cleanup_allowed: extern "C" fn() -> bool,
-    is_physical_restore_allowed: extern "C" fn() -> bool,
     is_lock_screen_active: extern "C" fn() -> bool,
 }
 
@@ -2176,8 +2173,8 @@ pub fn revert(
     let Some(_scope) = vdisplay::enter_mutation() else {
         return false;
     };
-    let cleanup_allowed = (host().is_cleanup_allowed)();
-    let retained_allowed = retain_paused_game && (host().is_physical_restore_allowed)();
+    let cleanup_allowed = crate::topology::is_generic_cleanup_allowed();
+    let retained_allowed = retain_paused_game && crate::topology::is_physical_restore_allowed();
     if !cleanup_allowed && !override_owners && !retained_allowed {
         process::defer_display_revert();
         info!(
@@ -2711,7 +2708,7 @@ pub fn run_cleanup(
             "Virtual display cleanup: recovery monitors disengaged before terminal cleanup admission (reason={reason})."
         );
     }
-    let cleanup_allowed = (host().is_cleanup_allowed)();
+    let cleanup_allowed = crate::topology::is_generic_cleanup_allowed();
     if !cleanup_allowed && !override_owners {
         if enforce_restore {
             process::defer_display_revert();

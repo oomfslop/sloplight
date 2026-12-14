@@ -50,7 +50,6 @@
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
-  #include "src/remote_display_topology.h"
   #include "src/stream.h"
 
   #include <boost/algorithm/string/predicate.hpp>
@@ -446,7 +445,7 @@ int main(int argc, char *argv[]) {
              !stream::session::has_capture_runtime_owner() &&
              rust_process_get_app_id() <= 0 &&
              !nvhttp::has_remote_role_owner() &&
-             !remote_display_topology::instance().has_live_managed_client_identity();
+             !rust_topology_has_live_owner();
     },
     .try_lock_lifecycle = [] {
       return nvhttp::stream_lifecycle_mutex().try_lock();
@@ -460,12 +459,6 @@ int main(int argc, char *argv[]) {
     .has_sessions = [] {
       return rtsp_stream::session_count_no_cleanup() != 0;
     },
-    .is_cleanup_allowed = [] {
-      return remote_display_topology::instance().generic_virtual_display_cleanup_allowed();
-    },
-    .is_physical_restore_allowed = [] {
-      return remote_display_topology::instance().physical_display_restore_allowed();
-    },
     .is_lock_screen_active = platf::is_lock_screen_active,
   });
   rust_display_request_init({
@@ -474,37 +467,8 @@ int main(int argc, char *argv[]) {
       if (id) write(context, reinterpret_cast<const std::uint8_t *>(id->data()), id->size());
       return id.has_value();
     },
-    .get_managed_clients = [](void *context, rust_write_bytes_t write) {
-      for (const auto &id : remote_display_topology::instance().managed_client_identity_ids()) {
-        write(context, reinterpret_cast<const std::uint8_t *>(id.data()), id.size());
-      }
-    },
     .is_best_effort_refresh = [] {
       return config::frame_limiter.disable_vsync && (!platf::has_nvidia_gpu() || !platf::frame_limiter_nvcp::is_available());
-    },
-    .get_saved_placement = [](const char *target, const char *nodes, void *context, rust_write_bytes_t write) {
-      const auto to_node = [](const nlohmann::json &json) {
-        return remote_display_topology::node_t {
-          .id = json.at("id").get<std::string>(),
-          .device_id = json.at("device_id").get<std::string>(),
-          .physical = json.at("physical").get<bool>(),
-          .active = json.at("active").get<bool>(),
-          .primary = json.at("primary").get<bool>(),
-          .x = json.at("x").get<int>(),
-          .y = json.at("y").get<int>(),
-          .configured_mode = {.width = json.at("configured_mode").at("width").get<int>(), .height = json.at("configured_mode").at("height").get<int>()},
-        };
-      };
-      std::vector<remote_display_topology::node_t> live_nodes;
-      for (const auto &node : nlohmann::json::parse(nodes)) {
-        live_nodes.push_back(to_node(node));
-      }
-      const auto saved = remote_display_topology::instance().saved_stream_placement(to_node(nlohmann::json::parse(target)), live_nodes);
-      const auto placement = nlohmann::json {
-        {"position", saved.position ? nlohmann::json {{"x", saved.position->x}, {"y", saved.position->y}} : nlohmann::json(nullptr)},
-        {"primary", saved.primary_requested},
-      }.dump();
-      write(context, reinterpret_cast<const std::uint8_t *>(placement.data()), placement.size());
     },
   });
   rust_sudovda_init({

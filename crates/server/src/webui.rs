@@ -20,7 +20,7 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, api, clients, history, logs, lutris, steam};
+use crate::{WriteBytes, api, clients, history, logs, lutris, steam, topology};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
@@ -280,12 +280,10 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         true,
         Lane::Display,
         |info, _| {
-            api::forward(
-                info,
-                Some(platform().get_display_layout),
-                "",
-                Some("no-store"),
-            )
+            api::answer(info, "", Some("no-store"), |_| {
+                (platform().refresh_display_baseline)();
+                Some(Ok(serde_json::to_vec(&topology::describe()).unwrap()))
+            })
         },
     ),
     (
@@ -294,12 +292,18 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         true,
         Lane::Display,
         |info, _| {
-            api::forward(
-                info,
-                Some(platform().set_display_layout),
-                JSON,
-                Some("no-store"),
-            )
+            api::answer(info, JSON, Some("no-store"), |input| {
+                (platform().refresh_display_baseline)();
+                let layout = serde_json::from_slice(input).map_err(|e| e.to_string());
+                Some(layout.and_then(|layout| {
+                    topology::save_layout(&layout)?;
+                    let mut output = topology::describe();
+                    let output_object = output.as_object_mut().unwrap();
+                    output_object.insert("applies_on_next_activation".into(), true.into());
+                    output_object.sort_keys();
+                    Ok(serde_json::to_vec(&output).unwrap())
+                }))
+            })
         },
     ),
     (
@@ -542,8 +546,8 @@ pub struct Platform {
     pub close_app: Query,
     pub list_display_devices: Query,
     pub reset_display_persistence: Query,
-    pub get_display_layout: Query,
-    pub set_display_layout: Query,
+    /// Reads the physical monitors into the display layout unless managed displays own it
+    pub refresh_display_baseline: extern "C" fn(),
     /// Takes {uuid, overrides}
     pub update_rtx_hdr_live: Option<Query>,
     pub terminate_virtual_display: Option<Query>,

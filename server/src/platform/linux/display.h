@@ -6,7 +6,6 @@
 
 #include "src/display_target_lease.h"
 #include "src/display_types.h"
-#include "src/remote_display_topology.h"
 #include "src/rust.h"
 
 #include <memory>
@@ -20,8 +19,5 @@ namespace platf::linux_display {
   std::string capture_target(const std::string &requested_output);
   std::optional<std::string> output_for_client(const std::string &client_uuid);
 
-  void remote_resolve_mode(const std::string &client_uuid, remote_display_topology::mode_t &mode);
-  bool remote_apply_composed_topology(const std::vector<remote_display_topology::node_t> &nodes);
-  std::optional<std::string> remote_exact_capture_output(const std::string &client_uuid, const remote_display_topology::mode_t &mode);
   std::optional<display_target::observation_t> observe_exact_target(const display_target::descriptor_t &target);
 }  // namespace platf::linux_display

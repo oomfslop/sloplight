@@ -60,7 +60,6 @@ pub struct Platform {
     has_shared_owner: extern "C" fn() -> bool,
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
-    release_game_identity: unsafe extern "C" fn(client: RawStr, token: u64),
     show_stopped: unsafe extern "C" fn(name: RawStr),
     /// Clears the runtime config overrides, then applies the config now or once idle
     restore_config: extern "C" fn(apply_now: bool),
@@ -1339,7 +1338,7 @@ pub fn terminate(
     };
     // The coordinator keeps the display while capture references drain or a Remote Monitor owns the identity
     if !client_uuid.is_empty() && vdd_token != 0 {
-        unsafe { (platform.release_game_identity)(client_uuid.as_str().into(), vdd_token) };
+        crate::topology::release_normal_game_identity(&client_uuid, vdd_token);
     }
     // A draining capture or retained Remote Monitor keeps the revert pending until it's released
     let other_streaming_session_active = (platform.has_shared_owner)();
