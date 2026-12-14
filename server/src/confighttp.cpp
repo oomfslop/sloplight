@@ -32,7 +32,6 @@
 #include "rtsp.h"
 #include "rust.h"
 #include "session_history.h"
-#include "state_storage.h"
 #include "stream.h"
 #include "utility.h"
 #include "video.h"
@@ -730,13 +729,6 @@ namespace confighttp {
     static const rust_webui_platform_t webui_platform {
       .files = web_ui::files.data(),
       .file_count = web_ui::files.size(),
-      .lock_state = [](bool lock) {
-        if (lock) {
-          statefile::state_mutex().lock();
-        } else {
-          statefile::state_mutex().unlock();
-        }
-      },
       .remote_allowed = [](rust_str_t address) {
         return net::from_address({address.data, address.length}) <= http::origin_web_ui_allowed;
       },

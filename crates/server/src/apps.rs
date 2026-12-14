@@ -1110,20 +1110,6 @@ fn save_aliases(paths: &Paths, mut tree: Value, persisted: &BTreeMap<String, Ali
     }
 }
 
-#[cfg(windows)]
-pub unsafe extern "C" fn write_string(
-    context: *mut std::ffi::c_void,
-    data: *const u8,
-    length: usize,
-) {
-    let bytes = if length == 0 {
-        &[]
-    } else {
-        unsafe { std::slice::from_raw_parts(data, length) }
-    };
-    *unsafe { &mut *context.cast::<String>() } = String::from_utf8_lossy(bytes).into_owned();
-}
-
 /// Publishes the apps, passing their environment. Callers hold statefile::state_mutex() after
 /// migrating the recent state keys.
 pub fn load(paths: &Paths) -> Result<Env, String> {

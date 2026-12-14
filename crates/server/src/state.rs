@@ -5,9 +5,10 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use log::{error, warn};
+use log::{error, info, warn};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
@@ -849,15 +850,13 @@ pub fn to_property_tree(value: Value) -> Value {
     }
 }
 
-#[cfg(windows)]
-/// Changes `root` of the auxiliary state as a property tree, false if it couldn't be read or
-/// written. The caller holds the state lock.
-pub fn update_aux(paths: &Paths, change: impl FnOnce(&mut Map<String, Value>)) -> bool {
+/// Changes `root` of the auxiliary state as a property tree unless `change` returns false, false
+/// if it wasn't written. The caller holds the state lock.
+pub fn update_aux(paths: &Paths, change: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
     let (status, mut tree) = load(paths, &paths.vibeshine, true);
-    if status == Load::Failed {
+    if status == Load::Failed || !change(get_root(&mut tree)) {
         return false;
     }
-    change(get_root(&mut tree));
     write(paths, &paths.vibeshine, &to_property_tree(tree))
         .inspect_err(|e| {
             error!(
@@ -869,10 +868,283 @@ pub fn update_aux(paths: &Paths, change: impl FnOnce(&mut Map<String, Value>)) -
         .is_ok()
 }
 
+/// Serializes every read, change and write of the state files
+pub fn lock() -> MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Call before locking the state
 pub fn migrate_recent_keys_once() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let _lock = crate::webui::lock_state();
+        let _lock = lock();
         migrate_recent_keys(&get_paths());
     });
+}
+
+fn change_aux(change: impl FnOnce(&mut Map<String, Value>) -> bool) -> bool {
+    migrate_recent_keys_once();
+    let paths = get_paths();
+    if paths.vibeshine.is_empty() {
+        return false;
+    }
+    let _lock = lock();
+    update_aux(&paths, change)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+/// The auxiliary state's `root`, none unless it loaded
+fn read_aux() -> Option<Value> {
+    migrate_recent_keys_once();
+    let paths = get_paths();
+    if paths.vibeshine.is_empty() {
+        return None;
+    }
+    let _lock = lock();
+    match load(&paths, &paths.vibeshine, false) {
+        (Load::Loaded, mut tree) => tree.get_mut("root").map(Value::take),
+        _ => None,
+    }
+}
+
+fn get_texts(value: Option<&Value>) -> Vec<String> {
+    get_children(value)
+        .into_iter()
+        .map(|(_, item)| text(item))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+/// Persists the configured snapshot exclusions and restore preference, which the display helper
+/// reads from here at logon without a running host
+pub fn save_display_settings() {
+    let dd = crate::config::get_setting("video", "dd");
+    let devices = get_texts(dd.get("snapshot_exclude_devices"));
+    let count = dd["snapshot_exclude_devices"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let saved = change_aux(|root| {
+        root.insert("snapshot_exclude_devices".into(), devices.into());
+        true
+    });
+    if saved {
+        info!("statefile: persisted {count} snapshot exclusion device(s) to vibeshine state");
+    }
+    let golden = dd["always_restore_from_golden"] == true;
+    change_aux(|root| {
+        let previous = root.get("display_restore_prefer_golden").map(text);
+        root.insert("display_restore_prefer_golden".into(), golden.into());
+        previous != Some(golden.to_string())
+    });
+}
+
+#[cfg(windows)]
+/// Remembers a virtual display we manage, the last 16
+pub fn remember_virtual_display(device_id: &str) {
+    if device_id.is_empty() {
+        return;
+    }
+    let mut count = 0;
+    let saved = change_aux(|root| {
+        let mut devices = get_texts(root.get("virtual_display_devices"));
+        if devices.iter().any(|id| id.eq_ignore_ascii_case(device_id)) {
+            return false;
+        }
+        devices.push(device_id.into());
+        devices.drain(..devices.len().saturating_sub(16));
+        count = devices.len();
+        root.insert("virtual_display_devices".into(), devices.into());
+        true
+    });
+    if saved {
+        info!(
+            "statefile: remembered virtual display device {device_id} ({count} total) in vibeshine state"
+        );
+    }
+}
+
+#[cfg(windows)]
+pub fn get_virtual_displays() -> Vec<String> {
+    read_aux().map_or_else(Vec::new, |root| {
+        get_texts(root.get("virtual_display_devices"))
+    })
+}
+
+#[cfg(windows)]
+/// Of the last created SudoVDA display
+pub fn save_virtual_display_guid(guid: &str) {
+    change_aux(|root| {
+        root.insert("virtual_display_guid".into(), guid.into());
+        true
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn is_valid_scale(scale: f64) -> bool {
+    scale.is_finite() && (0.25..=5.0).contains(&scale)
+}
+
+#[cfg(target_os = "linux")]
+fn parse_scale(item: &Value) -> Option<(String, f64)> {
+    let identity = text(item.get("identity")?);
+    let scale = text(item.get("scale")?).parse().ok()?;
+    Some((identity, scale))
+}
+
+/// The compositor scale chosen for a virtual display owner, the last 32
+#[cfg(target_os = "linux")]
+pub fn save_virtual_display_scale(identity: &str, scale: f64) {
+    if identity.is_empty() || !is_valid_scale(scale) {
+        return;
+    }
+    change_aux(|root| {
+        let mut scales: Vec<Value> = get_children(root.get("virtual_display_scales"))
+            .into_iter()
+            .filter_map(|(_, item)| parse_scale(item))
+            .filter(|(saved, scale)| {
+                !saved.is_empty() && is_valid_scale(*scale) && saved != identity
+            })
+            .chain([(identity.to_owned(), scale)])
+            .map(|(identity, scale)| serde_json::json!({ "identity": identity, "scale": scale }))
+            .collect();
+        scales.drain(..scales.len().saturating_sub(32));
+        root.insert("virtual_display_scales".into(), scales.into());
+        true
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub fn load_virtual_display_scale(identity: &str) -> Option<f64> {
+    if identity.is_empty() {
+        return None;
+    }
+    let root = read_aux()?;
+    let scales = get_children(root.get("virtual_display_scales"));
+    let (_, scale) = scales.into_iter().rev().find(|(_, item)| {
+        item.get("identity")
+            .is_some_and(|saved| text(saved) == identity)
+    })?;
+    parse_scale(scale)
+        .map(|(_, scale)| scale)
+        .filter(|scale| is_valid_scale(*scale))
+}
+
+#[cfg(target_os = "linux")]
+pub fn clear_virtual_display_scales() {
+    change_aux(|root| {
+        root.shift_remove("virtual_display_scales");
+        true
+    });
+}
+
+/// The Linux desktop baseline, removed with `None`. Its consumer validates it.
+#[cfg(target_os = "linux")]
+pub fn save_linux_display_snapshot(snapshot: Option<&str>) -> bool {
+    if snapshot.is_some_and(|snapshot| snapshot.is_empty() || snapshot.len() > 1024 * 1024) {
+        return false;
+    }
+    change_aux(|root| {
+        match snapshot {
+            Some(snapshot) => root.insert("linux_display_topology".into(), snapshot.into()),
+            None => root.shift_remove("linux_display_topology"),
+        };
+        true
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn load_linux_display_snapshot() -> Option<String> {
+    let snapshot = text(read_aux()?.get("linux_display_topology")?);
+    (!snapshot.is_empty() && snapshot.len() <= 1024 * 1024).then_some(snapshot)
+}
+
+/// Hardens a directory holding private key material, true without doing anything off Windows
+pub fn secure_private_directory(path: &Path) -> bool {
+    #[cfg(windows)]
+    return crate::win::secure_private_directory(path);
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+/// Restores ACL inheritance on the config directories and their known files, which a previous
+/// session history build could protect, then re-hardens their credential directories
+#[cfg(windows)]
+pub fn repair_permissions(config_file: &str) {
+    let setting = |section, name| text(&crate::config::get_setting(section, name));
+    let (sunshine, vibeshine) = (
+        setting("nvhttp", "file_state"),
+        setting("nvhttp", "vibeshine_file_state"),
+    );
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    let roots: BTreeSet<PathBuf> = [&sunshine, &vibeshine]
+        .into_iter()
+        .filter_map(|file| Path::new(file).parent())
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .collect();
+    let vibeshine_backup = if vibeshine.is_empty() {
+        String::new()
+    } else {
+        backup(&vibeshine)
+    };
+    let mut targets: BTreeSet<PathBuf> = [
+        config_file.to_owned(),
+        setting("stream", "file_apps"),
+        sunshine,
+        vibeshine,
+        vibeshine_backup,
+        setting("sunshine", "credentials_file"),
+    ]
+    .into_iter()
+    .filter(|file| !file.is_empty())
+    .map(PathBuf::from)
+    .filter(|file| roots.iter().any(|root| is_within(file, root)))
+    .collect();
+    for root in &roots {
+        crate::win::enable_inheritance(root);
+        for name in [
+            "sunshine_state.json",
+            "sunshine_state.json.bak",
+            "vibeshine_state.json",
+            "vibeshine_state.json.bak",
+            "sunshine.conf",
+            "apps.json",
+        ] {
+            targets.insert(root.join(name));
+        }
+    }
+    for target in &targets {
+        crate::win::enable_inheritance(target);
+    }
+    // Re-harden the private credentials directory (host TLS key) so that re-enabling
+    // inheritance above cannot cascade a Users:(RX) ACE into it, and so an upgrade
+    // that skipped the installer's icacls hardening is still secured at startup.
+    for root in &roots {
+        secure_private_directory(&root.join("credentials"));
+    }
+}
+
+#[cfg(windows)]
+fn is_within(path: &Path, root: &Path) -> bool {
+    let normalize = |path: &Path| {
+        std::path::absolute(path)
+            .map(|path| path.to_string_lossy().replace('/', "\\").to_lowercase())
+    };
+    let (Ok(path), Ok(root)) = (normalize(path), normalize(root)) else {
+        return false;
+    };
+    let root = if root.len() > 3 {
+        root.trim_end_matches('\\')
+    } else {
+        &root
+    };
+    path == root
+        || path
+            .strip_prefix(root)
+            .is_some_and(|rest| rest.starts_with('\\'))
 }

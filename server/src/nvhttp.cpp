@@ -64,7 +64,6 @@
 #include "remote_display_topology.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
-#include "state_storage.h"
 #include "session_display_policy.h"
 #include "single_flight.h"
 #include "managed_app_focus.h"
@@ -956,25 +955,13 @@ namespace nvhttp {
   }
 
   bool load_state() {
-    statefile::migrate_recent_state_keys();
     std::lock_guard layout_lock(display_layout_mutex);
-    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
-    const auto paths = statefile::paths();
     std::string layout;
-    const auto loaded = rust_clients_load(&paths, http::credentials_created_this_run, &http::unique_id, &layout, rust_write_string);
-    if (!loaded) {
+    std::string shared_virtual_display_guid;
+    if (!rust_clients_load(http::credentials_created_this_run, &http::unique_id, &layout, &shared_virtual_display_guid, rust_write_string)) {
       return false;
     }
 #ifdef _WIN32
-    std::string shared_virtual_display_guid;
-    pt::ptree vibeshine_tree;
-    if (loaded == 1) {
-      if (statefile::load_json(statefile::vibeshine_state_path(), vibeshine_tree) == statefile::json_load_result_e::loaded) {
-        shared_virtual_display_guid = vibeshine_tree.get("root.shared_virtual_display_guid", "");
-      } else {
-        BOOST_LOG(warning) << "Couldn't read "sv << statefile::vibeshine_state_path() << ": state is unavailable"sv;
-      }
-    }
     http::set_shared_virtual_display_guid(shared_virtual_display_guid);
 #endif
     try {
@@ -2028,12 +2015,6 @@ namespace nvhttp {
       },
       .leave_refresh = [](void *gates) {
         delete static_cast<refresh_gates_t *>(gates);
-      },
-      .load_apps = [] {
-        statefile::migrate_recent_state_keys();
-        std::lock_guard lock {statefile::state_mutex()};
-        const auto paths = statefile::paths();
-        return rust_apps_load(&paths);
       },
       .has_capture_owner = [] {
         return stream::session::has_capture_runtime_owner();

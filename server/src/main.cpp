@@ -39,7 +39,6 @@
 #include "version_compare.h"
 #include "video.h"
 #include "session_history.h"
-#include "state_storage.h"
 #include "shutdown_phase.h"
 #include "rust.h"
 #ifdef _WIN32
@@ -424,7 +423,7 @@ int main(int argc, char *argv[]) {
   rust_config_log_settings();
 
 #ifdef _WIN32
-  statefile::repair_config_permissions();
+  rust_state_repair_permissions(config::sunshine.config_file.c_str());
 #endif
 
 #ifdef _WIN32
@@ -468,14 +467,6 @@ int main(int argc, char *argv[]) {
       return remote_display_topology::instance().physical_display_restore_allowed();
     },
     .is_lock_screen_active = platf::is_lock_screen_active,
-    .remember_virtual_display = [](const char *device_id) {
-      statefile::remember_virtual_display_device(device_id);
-    },
-    .get_virtual_displays = [](void *context, rust_write_bytes_t write) {
-      for (const auto &id : statefile::load_virtual_display_devices()) {
-        write(context, reinterpret_cast<const std::uint8_t *>(id.data()), id.size());
-      }
-    },
   });
   rust_display_request_init({
     .resolve_stable_device_id = [](const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write) {
@@ -529,9 +520,6 @@ int main(int argc, char *argv[]) {
     .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
       return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
     },
-    .save_guid = [](const char *guid) {
-      statefile::save_virtual_display_guid(guid);
-    },
   });
   const auto probe_guid = VDISPLAY::sharedVirtualDisplayGuid();
   rust_sunshine_init({
@@ -551,27 +539,6 @@ int main(int argc, char *argv[]) {
     },
     .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
       return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
-    },
-    .get_private_directory = [](void *context, rust_write_bytes_t write) {
-      const std::filesystem::path state_path = statefile::vibeshine_state_path();
-      if (state_path.empty() || state_path.parent_path().empty()) {
-        BOOST_LOG(error) << "Virtual display recovery state has no private config directory.";
-        return false;
-      }
-      const auto directory = state_path.parent_path() / "credentials";
-      std::error_code ec;
-      std::filesystem::create_directories(directory, ec);
-      if (ec || !std::filesystem::is_directory(directory, ec) || ec) {
-        BOOST_LOG(error) << "Unable to create private virtual display recovery directory '" << directory.string() << "': " << ec.message();
-        return false;
-      }
-      if (!statefile::secure_private_directory(directory.string())) {
-        BOOST_LOG(error) << "Private virtual display recovery ACL verification failed for '" << directory.string() << "'.";
-        return false;
-      }
-      const auto utf8 = directory.u8string();
-      write(context, reinterpret_cast<const std::uint8_t *>(utf8.data()), utf8.size());
-      return true;
     },
     .get_refresh_rates = [](const char *device_id, void *context, void (*write)(void *, std::uint32_t, std::uint32_t)) {
       const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Full);

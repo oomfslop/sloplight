@@ -10,7 +10,6 @@
 #include "src/nvhttp.h"
 #include "src/rtsp.h"
 #include "src/session_display_policy.h"
-#include "src/state_storage.h"
 #include "src/stream.h"
 
 #ifdef SUNSHINE_BUILD_GAMESCOPE
@@ -51,23 +50,6 @@ namespace platf::linux_display {
         .get_display_names = [](void *context, rust_write_bytes_t write) {
           write_strings(platf::display_names(), context, write);
         },
-        .load_snapshot = [](void *context, rust_write_bytes_t write) {
-          const auto snapshot = statefile::load_linux_display_snapshot();
-          if (snapshot) write_strings({*snapshot}, context, write);
-          return snapshot.has_value();
-        },
-        .save_snapshot = [](const char *snapshot) {
-          return statefile::save_linux_display_snapshot(snapshot ? std::optional<std::string> {snapshot} : std::nullopt);
-        },
-        .load_scale = [](const char *identity, double *scale) {
-          const auto saved = statefile::load_virtual_display_scale(identity);
-          if (saved) *scale = *saved;
-          return saved.has_value();
-        },
-        .save_scale = [](const char *identity, double scale) {
-          statefile::save_virtual_display_scale(identity, scale);
-        },
-        .clear_scales = statefile::clear_virtual_display_scales,
         .has_capture_owner = [] {
           return stream::session::has_capture_runtime_owner();
         },

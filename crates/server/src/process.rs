@@ -15,7 +15,7 @@ use crate::apps::{self, App, Env};
 use crate::http::RawStr;
 use crate::launch::{self, LaunchSession};
 use crate::spawn::{self, Child, Group};
-use crate::{audio, config, nvhttp};
+use crate::{audio, config, nvhttp, state};
 #[cfg(windows)]
 use crate::{dhhost, lossless, rtss, win};
 
@@ -56,8 +56,6 @@ pub struct Platform {
     /// configuration applies on this thread
     enter_refresh: extern "C" fn() -> *mut c_void,
     leave_refresh: unsafe extern "C" fn(gates: *mut c_void),
-    /// rust_apps_load with the state file locked
-    load_apps: extern "C" fn() -> bool,
     has_capture_owner: extern "C" fn() -> bool,
     has_shared_owner: extern "C" fn() -> bool,
     reserve_cleanup: extern "C" fn() -> *mut c_void,
@@ -1509,11 +1507,20 @@ pub fn publish(env: Env) {
     }
 }
 
+fn load_apps() {
+    state::migrate_recent_keys_once();
+    let _lock = state::lock();
+    match apps::load(&state::get_paths()) {
+        Ok(env) => publish(env),
+        Err(e) => error!("Couldn't load the apps: {e}"),
+    }
+}
+
 /// Reloads the apps file, now or once the stream lifecycle allows it
 pub fn refresh() {
     let platform = platform();
     if let Some(_gates) = Guard::enter(platform.enter_refresh, platform.leave_refresh) {
-        (platform.load_apps)();
+        load_apps();
         return;
     }
     // Every gate is released before the retry

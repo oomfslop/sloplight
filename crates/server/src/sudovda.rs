@@ -71,7 +71,6 @@ pub struct Host {
     get_driver_status: extern "C" fn() -> i32,
     apply_render_adapter: extern "C" fn(context: *const c_char) -> bool,
     get_scale_percent: extern "C" fn(width: u32, height: u32) -> u32,
-    save_guid: extern "C" fn(guid: *const c_char),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -1473,7 +1472,7 @@ impl Request {
                     remove_unless_reused(&created);
                     return None;
                 }
-                (host().save_guid)(to_c_string(&format_guid(&self.guid)).as_ptr());
+                crate::state::save_virtual_display_guid(&format_guid(&self.guid));
                 if !track_created(self.guid, &created) {
                     error!(
                         "SudoVDA virtual display survived creation but its render-adapter request provenance could not be validated."

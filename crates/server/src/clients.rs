@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::state::{self, Error, Load, MAX_CLIENTS, MAX_NAME_LENGTH, Paths, get_children, text};
-use crate::{launch, nvhttp, webui};
+use crate::{launch, nvhttp};
 
 const DEFAULT_LAYOUT: &str = r#"{"version":1,"placements":{}}"#;
 
@@ -315,7 +315,7 @@ pub fn add(name: &str, cert: &str) -> bool {
     };
     let paths = state::get_persisted_paths();
     let paths = paths.as_ref();
-    let _lock = webui::lock_state();
+    let _lock = state::lock();
     let mut clients = lock();
     if clients.refuse_unready(paths, "pair a client") {
         return false;
@@ -363,7 +363,7 @@ pub fn set(uuid: &str, field: &str, value: bool) -> Option<(bool, bool)> {
     }
     let paths = state::get_persisted_paths();
     let paths = paths.as_ref();
-    let _lock = webui::lock_state();
+    let _lock = state::lock();
     let mut clients = lock();
     if clients.refuse_unready(paths, "change pairing authorization") {
         return None;
@@ -467,7 +467,7 @@ pub fn save_state() -> bool {
     // Keep every persisted snapshot ordered with load_state(): state first,
     // then client. A metadata save that began before a disable/unpair must not
     // write an older authorization snapshot after that revocation is saved.
-    let _lock = webui::lock_state();
+    let _lock = state::lock();
     let saved = save(&paths);
     #[cfg(windows)]
     if saved {
@@ -475,6 +475,7 @@ pub fn save_state() -> bool {
         if !guid.is_empty() {
             state::update_aux(&paths, |root| {
                 root.insert("shared_virtual_display_guid".into(), guid.into());
+                true
             });
         }
     }

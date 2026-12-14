@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::fs;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::WriteBytes;
-use crate::config;
+use crate::{config, state};
 use crate::display_request::{Mode, Parsed, parse_configuration};
 use crate::display_power::{self, Dpms, Hold, Observation};
 
@@ -50,11 +50,6 @@ pub struct Host {
         write: WriteBytes,
     ),
     get_display_names: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    load_snapshot: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> bool,
-    save_snapshot: unsafe extern "C" fn(snapshot: *const c_char) -> bool,
-    load_scale: unsafe extern "C" fn(identity: *const c_char, scale: *mut f64) -> bool,
-    save_scale: unsafe extern "C" fn(identity: *const c_char, scale: f64),
-    clear_scales: extern "C" fn(),
     has_capture_owner: extern "C" fn() -> bool,
     has_remote_monitor: extern "C" fn() -> bool,
     /// Capture, a running app, a managed client identity, a Remote Monitor or a remote role
@@ -82,10 +77,6 @@ unsafe extern "C" fn push_string(context: *mut c_void, data: *const u8, length: 
     let strings = unsafe { &mut *context.cast::<Vec<String>>() };
     let bytes = if length == 0 { &[][..] } else { unsafe { slice::from_raw_parts(data, length) } };
     strings.push(String::from_utf8_lossy(bytes).into_owned());
-}
-
-fn to_cstring(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap()
 }
 
 pub struct Mutation(*mut c_void);
@@ -1508,11 +1499,7 @@ fn get_retained_scale(state: &mut State, identity: &str) -> Option<f64> {
     if let Some(&scale) = state.retained_scales.get(identity) {
         return Some(scale);
     }
-    let mut scale = 0.0;
-    let identity_text = to_cstring(identity);
-    if !unsafe { (host().load_scale)(identity_text.as_ptr(), &mut scale) } {
-        return None;
-    }
+    let scale = state::load_virtual_display_scale(identity)?;
     state.retained_scales.insert(identity.to_owned(), scale);
     Some(scale)
 }
@@ -1526,8 +1513,7 @@ fn remember_scale(state: &mut State, identity: &str, output: Option<&Value>) {
         return;
     }
     state.retained_scales.insert(identity.to_owned(), scale);
-    let identity = to_cstring(identity);
-    unsafe { (host().save_scale)(identity.as_ptr(), scale) };
+    state::save_virtual_display_scale(identity, scale);
 }
 
 fn remember_reserved_scales(state: &mut State, configuration: &Value) {
@@ -1612,18 +1598,7 @@ fn persist_snapshot(
     if greeter_handoff {
         record["greeter_handoff"] = json!(true);
     }
-    save_snapshot_record(Some(&record.to_string()))
-}
-
-fn save_snapshot_record(record: Option<&str>) -> bool {
-    let record = record.map(to_cstring);
-    unsafe { (host().save_snapshot)(record.as_ref().map_or(ptr::null(), |record| record.as_ptr())) }
-}
-
-fn load_snapshot_record() -> Option<String> {
-    let mut strings = Vec::<String>::new();
-    unsafe { (host().load_snapshot)((&raw mut strings).cast(), push_string) }
-        .then(|| strings.concat())
+    state::save_linux_display_snapshot(Some(&record.to_string()))
 }
 
 fn get_handoff_identities(record: &Value) -> Option<BTreeMap<String, String>> {
@@ -1749,7 +1724,7 @@ fn load_snapshot_if_needed(state: &mut State) -> bool {
         return true;
     }
     state.snapshot_loaded = true;
-    let Some(saved) = load_snapshot_record() else {
+    let Some(saved) = state::load_linux_display_snapshot() else {
         return true;
     };
     let owner = get_snapshot_owner();
@@ -1793,7 +1768,7 @@ fn load_snapshot_if_needed(state: &mut State) -> bool {
         let refreshed = query_configuration().and_then(|current| {
             refresh_greeter_generation(&saved, &owner, &context, &current, &get_physical_identities(&current))
         });
-        if refreshed.is_some_and(|record| !save_snapshot_record(Some(&record.to_string()))) {
+        if refreshed.is_some_and(|record| !state::save_linux_display_snapshot(Some(&record.to_string()))) {
             state.snapshot_loaded = false;
             error!("Linux private display: cannot persist the rebound greeter generation; refusing display acquisition.");
             return false;
@@ -3903,7 +3878,7 @@ fn revert_locked(state: &mut State, recovery: Option<&Recovery>, outcome: &mut R
         );
         return false;
     }
-    if !is_restore_allowed() || !save_snapshot_record(None) {
+    if !is_restore_allowed() || !state::save_linux_display_snapshot(None) {
         return false;
     }
     state.forget_snapshot();
@@ -4072,11 +4047,11 @@ fn apply_pending_reset(state: &mut State, claimed: u64) -> bool {
     if reset == 0 || reset > claimed || !is_restore_allowed() {
         return true;
     }
-    if !save_snapshot_record(None) {
+    if !state::save_linux_display_snapshot(None) {
         return false;
     }
     state.retained_scales.clear();
-    (host().clear_scales)();
+    state::clear_virtual_display_scales();
     let _ = DISPLAY
         .reset_generation
         .compare_exchange(reset, 0, Ordering::AcqRel, Ordering::Acquire);
@@ -4265,7 +4240,7 @@ fn retire_failed_connectors(
     }) {
         return false;
     }
-    if !wait_for_capture(&guard) || !is_restore_allowed() || (host().has_recovery_owner)() || !save_snapshot_record(None) {
+    if !wait_for_capture(&guard) || !is_restore_allowed() || (host().has_recovery_owner)() || !state::save_linux_display_snapshot(None) {
         return false;
     }
     state.forget_snapshot();

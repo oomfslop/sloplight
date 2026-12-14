@@ -1,20 +1,41 @@
 use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use log::{debug, error, warn};
-use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, GetLastError, HANDLE};
+use log::{debug, error, info, warn};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_INVALID_ACL, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES,
+    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
+};
+use windows::Win32::Security::Authorization::{
+    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
+    SetNamedSecurityInfoW, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_IS_USER,
+    TRUSTEE_TYPE, TRUSTEE_W,
+};
 use windows::Win32::Security::{
-    CheckTokenMembership, CreateWellKnownSid, GetTokenInformation, ImpersonateLoggedOnUser, PSID,
-    RevertToSelf, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TokenElevationType,
-    TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken,
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, AdjustTokenPrivileges,
+    CONTAINER_INHERIT_ACE, CheckTokenMembership, CreateWellKnownSid, DACL_SECURITY_INFORMATION,
+    EqualSid, GetAce, GetAclInformation, GetSecurityDescriptorControl, GetTokenInformation,
+    ImpersonateLoggedOnUser, IsValidSid, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, RevertToSelf, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED,
+    SECURITY_MAX_SID_SIZE, SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER,
+    TokenElevationType, TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken,
+    TokenUser, UNPROTECTED_DACL_SECURITY_INFORMATION, WELL_KNOWN_SID_TYPE,
     WinBuiltinAdministratorsSid, WinLocalSystemSid,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ALL_ACCESS, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES, SetFileAttributesW,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::{PCWSTR, PWSTR, w};
 
 pub fn own(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle.0) }
@@ -196,4 +217,364 @@ pub fn find_process_ids(names: &[&str]) -> (Vec<u32>, bool) {
         next = unsafe { Process32NextW(borrow(&snapshot), &mut entry) };
     }
     (ids, unsafe { GetLastError() } == ERROR_NO_MORE_FILES)
+}
+
+fn to_wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn get_attributes(path: &[u16]) -> Option<u32> {
+    let attributes = unsafe { GetFileAttributesW(PCWSTR(path.as_ptr())) };
+    (attributes != INVALID_FILE_ATTRIBUTES).then_some(attributes)
+}
+
+/// A read-only attribute blocks atomic replaces whatever the DACL is
+fn clear_readonly(path: &Path) {
+    let wide = to_wide(path);
+    let Some(attributes) = get_attributes(&wide).filter(|a| a & FILE_ATTRIBUTE_READONLY.0 != 0)
+    else {
+        return;
+    };
+    let cleared = FILE_FLAGS_AND_ATTRIBUTES(attributes & !FILE_ATTRIBUTE_READONLY.0);
+    match unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), cleared) } {
+        Ok(()) => debug!(
+            "statefile: cleared read-only attribute on {}",
+            path.display()
+        ),
+        Err(e) => warn!(
+            "statefile: failed to clear read-only attribute on {} (error={})",
+            path.display(),
+            e.code().0 & 0xFFFF
+        ),
+    }
+}
+
+fn set_privilege(name: PCWSTR, enable: bool) -> bool {
+    let mut token = HANDLE::default();
+    if unsafe {
+        OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let token = own(token);
+    let mut privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    if unsafe { LookupPrivilegeValueW(None, name, &mut privileges.Privileges[0].Luid) }.is_err() {
+        return false;
+    }
+    if enable {
+        privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    }
+    unsafe { AdjustTokenPrivileges(borrow(&token), false, Some(&privileges), 0, None, None) }
+        .is_ok()
+        && unsafe { GetLastError() } == ERROR_SUCCESS
+}
+
+fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<[u8; SECURITY_MAX_SID_SIZE as usize]> {
+    let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
+    let mut size = sid.len() as u32;
+    unsafe { CreateWellKnownSid(kind, None, Some(PSID(sid.as_mut_ptr().cast())), &mut size) }
+        .ok()
+        .map(|()| sid)
+}
+
+fn set_security(
+    path: &Path,
+    info: OBJECT_SECURITY_INFORMATION,
+    owner: Option<PSID>,
+    dacl: Option<*const ACL>,
+) -> u32 {
+    let wide = to_wide(path);
+    unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            info,
+            owner,
+            None,
+            dacl,
+            None,
+        )
+    }
+    .0
+}
+
+// Last-resort recovery: a botched upgrade can leave a config/state file owned by
+// a foreign account with a DACL the service cannot rewrite. The streaming host
+// runs as LocalSystem, so granting it ownership lets the inheritance reset retry
+// succeed. Best-effort and scoped to our own config paths. The required privileges
+// are enabled only for the duration of the ownership change, not process-wide.
+fn take_ownership(path: &Path) -> bool {
+    let privileges = [w!("SeRestorePrivilege"), w!("SeTakeOwnershipPrivilege")];
+    let enabled = privileges.map(|name| set_privilege(name, true));
+    let taken = enabled.contains(&true)
+        && create_sid(WinLocalSystemSid).is_some_and(|mut system| {
+            let status = set_security(
+                path,
+                OWNER_SECURITY_INFORMATION,
+                Some(PSID(system.as_mut_ptr().cast())),
+                None,
+            );
+            if status != 0 {
+                warn!(
+                    "statefile: failed to take ownership of {} (error={status})",
+                    path.display()
+                );
+                return false;
+            }
+            info!(
+                "statefile: took ownership of {} to repair permissions",
+                path.display()
+            );
+            true
+        });
+    for (name, enabled) in privileges.into_iter().zip(enabled) {
+        if enabled {
+            set_privilege(name, false);
+        }
+    }
+    taken
+}
+
+fn enable_inheritance_once(path: &Path) -> bool {
+    let wide = to_wide(path);
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut status = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut descriptor,
+        )
+    }
+    .0;
+    if status == 0 && !dacl.is_null() {
+        status = set_security(
+            path,
+            DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            Some(dacl),
+        );
+    }
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    if status == 0 && !dacl.is_null() {
+        debug!("statefile: restored inherited ACLs for {}", path.display());
+        return true;
+    }
+    if !dacl.is_null() {
+        warn!(
+            "statefile: failed to restore inherited ACLs for {} (error={status})",
+            path.display()
+        );
+        return false;
+    }
+    if status == 0 {
+        status = ERROR_INVALID_ACL.0;
+    }
+    // If the current DACL cannot be read, do not pass a null DACL together
+    // with DACL_SECURITY_INFORMATION. Only try to clear the protected-DACL
+    // bit; this avoids accidentally granting Everyone full access.
+    let unprotect_status = set_security(path, UNPROTECTED_DACL_SECURITY_INFORMATION, None, None);
+    if unprotect_status == 0 {
+        debug!("statefile: restored inherited ACLs for {}", path.display());
+        return true;
+    }
+    warn!(
+        "statefile: failed to inspect/restore inherited ACLs for {} (get_error={status}, set_error={unprotect_status})",
+        path.display()
+    );
+    false
+}
+
+pub fn enable_inheritance(path: &Path) {
+    let wide = to_wide(path);
+    // Access-denied and sharing failures are exactly the cases this repair path is meant to
+    // address. Try the ACL API anyway.
+    if get_attributes(&wide).is_none()
+        && matches!(
+            unsafe { GetLastError() },
+            ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_NAME
+        )
+    {
+        return;
+    }
+    clear_readonly(path);
+    if !enable_inheritance_once(path) && take_ownership(path) && enable_inheritance_once(path) {
+        info!(
+            "statefile: repaired ACLs for {} after taking ownership",
+            path.display()
+        );
+    }
+}
+
+/// Gives full control of a directory holding private key material to LocalSystem, Administrators
+/// and this process's user only, inheritance disabled, so no %ProgramFiles% "Users:(RX)" ACE can
+/// cascade in and expose the TLS private key. Returns whether it was applied and verified.
+pub fn secure_private_directory(path: &Path) -> bool {
+    let wide = to_wide(path);
+    let Some(attributes) = get_attributes(&wide).filter(|_| path.is_dir()) else {
+        return false;
+    };
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+        return false;
+    }
+    clear_readonly(path);
+    let (Some(mut system), Some(mut administrators)) = (
+        create_sid(WinLocalSystemSid),
+        create_sid(WinBuiltinAdministratorsSid),
+    ) else {
+        return false;
+    };
+    let system = PSID(system.as_mut_ptr().cast());
+    let administrators = PSID(administrators.as_mut_ptr().cast());
+    // The running host never loses access to its own credentials, as when run directly as a
+    // non-admin user; as the LocalSystem service no other principal is added
+    let mut token = HANDLE::default();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    let token = own(token);
+    let mut user = [0u64; (SECURITY_MAX_SID_SIZE as usize + size_of::<TOKEN_USER>()) / 8 + 2];
+    let mut length = 0;
+    if unsafe {
+        GetTokenInformation(
+            borrow(&token),
+            TokenUser,
+            Some(user.as_mut_ptr().cast()),
+            size_of_val(&user) as u32,
+            &mut length,
+        )
+    }
+    .is_err()
+    {
+        return false;
+    }
+    let user = unsafe { &*user.as_ptr().cast::<TOKEN_USER>() }.User.Sid;
+    if user.is_invalid() || !unsafe { IsValidSid(user) }.as_bool() {
+        return false;
+    }
+    let mut sids = vec![
+        (system, TRUSTEE_IS_USER),
+        (administrators, TRUSTEE_IS_GROUP),
+    ];
+    if unsafe { EqualSid(user, system) }.is_err() {
+        sids.push((user, TRUSTEE_IS_UNKNOWN));
+    }
+    let entries: Vec<EXPLICIT_ACCESS_W> = sids
+        .iter()
+        .map(|&(sid, kind)| EXPLICIT_ACCESS_W {
+            grfAccessPermissions: FILE_ALL_ACCESS.0,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: kind,
+                ptstrName: PWSTR(sid.0.cast()),
+                ..Default::default()
+            },
+        })
+        .collect();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    if unsafe { SetEntriesInAclW(Some(&entries), None, &mut dacl) }.0 != 0 || dacl.is_null() {
+        return false;
+    }
+    let info = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    let mut status = set_security(path, info, None, Some(dacl));
+    if status != 0 && take_ownership(path) {
+        status = set_security(path, info, None, Some(dacl));
+    }
+    unsafe { LocalFree(Some(HLOCAL(dacl.cast()))) };
+    if status != 0 {
+        warn!(
+            "statefile: failed to harden private directory {} (error={status})",
+            path.display()
+        );
+        return false;
+    }
+    let (status, verified) = is_dacl_exact(&wide, &sids);
+    if !verified {
+        warn!(
+            "statefile: private directory ACL verification failed for {} (error={status})",
+            path.display()
+        );
+        return false;
+    }
+    debug!("statefile: hardened private directory {}", path.display());
+    true
+}
+
+/// Whether the DACL is protected and has exactly one inheritable full-control allow-ACE per SID
+fn is_dacl_exact(path: &[u16], sids: &[(PSID, TRUSTEE_TYPE)]) -> (u32, bool) {
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(path.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut descriptor,
+        )
+    }
+    .0;
+    let verified = status == 0 && !descriptor.is_invalid() && !dacl.is_null() && {
+        let (mut control, mut revision) = (0, 0);
+        let mut info = ACL_SIZE_INFORMATION::default();
+        unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }.is_ok()
+            && control & SE_DACL_PROTECTED.0 != 0
+            && unsafe {
+                GetAclInformation(
+                    dacl,
+                    (&raw mut info).cast(),
+                    size_of::<ACL_SIZE_INFORMATION>() as u32,
+                    AclSizeInformation,
+                )
+            }
+            .is_ok()
+            && info.AceCount as usize == sids.len()
+            && {
+                let mut matched = vec![false; sids.len()];
+                let flags = (CONTAINER_INHERIT_ACE.0 | OBJECT_INHERIT_ACE.0) as u8;
+                (0..info.AceCount).all(|index| {
+                    let mut ace = std::ptr::null_mut();
+                    if unsafe { GetAce(dacl, index, &mut ace) }.is_err() || ace.is_null() {
+                        return false;
+                    }
+                    let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+                    let header = unsafe { (*ace).Header };
+                    let sid = PSID(unsafe { &raw mut (*ace).SidStart }.cast());
+                    // ACCESS_ALLOWED_ACE_TYPE
+                    header.AceType == 0
+                        && header.AceFlags == flags
+                        && unsafe { (*ace).Mask } == FILE_ALL_ACCESS.0
+                        && unsafe { IsValidSid(sid) }.as_bool()
+                        && sids
+                            .iter()
+                            .zip(&mut matched)
+                            .find(|((expected, _), matched)| {
+                                !**matched && unsafe { EqualSid(sid, *expected) }.is_ok()
+                            })
+                            .map(|(_, matched)| *matched = true)
+                            .is_some()
+                })
+            }
+    };
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    (status, verified)
 }

@@ -462,63 +462,31 @@ unsafe extern "C" fn rust_http_free(request: *mut http::HttpRequest) {
     drop(unsafe { Box::from_raw(request) });
 }
 
-#[repr(C)]
-pub struct RawPaths {
-    sunshine: *const c_char,
-    vibeshine: *const c_char,
-    credentials: *const c_char,
-}
-
-fn to_paths(paths: *const RawPaths) -> Option<state::Paths> {
-    let paths = unsafe { paths.as_ref() }?;
-    Some(state::Paths {
-        sunshine: to_str(paths.sunshine).into_owned(),
-        vibeshine: to_str(paths.vibeshine).into_owned(),
-        credentials: to_str(paths.credentials).into_owned(),
-    })
-}
-
 fn write_json(value: &impl Serialize, context: *mut c_void, write: WriteBytes) {
     let json = serde_json::to_vec(value).unwrap();
     unsafe { write(context, json.as_ptr(), json.len()) };
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_load(
-    paths: *const RawPaths,
-    path: *const c_char,
-    for_update: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> c_int {
-    let (status, tree) = state::load(&to_paths(paths).unwrap(), &to_str(path), for_update);
-    write_json(&tree, context, write);
-    status as c_int
+extern "C" fn rust_state_recover_credentials() -> bool {
+    let _lock = state::lock();
+    state::recover_credentials(&state::get_paths())
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_write(
-    paths: *const RawPaths,
-    path: *const c_char,
-    json: *const c_char,
-) -> *const c_char {
-    let Some(tree) = state::parse_tree(unsafe { CStr::from_ptr(json) }.to_bytes()) else {
-        return c"refusing to write malformed JSON".as_ptr();
-    };
-    match state::write(&to_paths(paths).unwrap(), &to_str(path), &tree) {
-        Ok(()) => ptr::null(),
-        Err(error) => error.as_ptr(),
-    }
+extern "C" fn rust_state_save_display_settings() {
+    state::save_display_settings();
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_recover_credentials(paths: *const RawPaths) -> bool {
-    state::recover_credentials(&to_paths(paths).unwrap())
+unsafe extern "C" fn rust_state_secure_private_directory(path: *const c_char) -> bool {
+    state::secure_private_directory(std::path::Path::new(&*to_str(path)))
 }
 
+#[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_migrate_recent_keys(paths: *const RawPaths) {
-    state::migrate_recent_keys(&to_paths(paths).unwrap());
+unsafe extern "C" fn rust_state_repair_permissions(config_file: *const c_char) {
+    state::repair_permissions(&to_str(config_file));
 }
 
 #[unsafe(no_mangle)]
@@ -529,20 +497,35 @@ unsafe extern "C" fn rust_state_check_primary(json: *const c_char) -> bool {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_clients_load(
-    paths: *const RawPaths,
     credentials_created: bool,
     unique_id: *mut c_void,
     layout: *mut c_void,
+    shared_guid: *mut c_void,
     write: WriteBytes,
 ) -> c_int {
-    let Some((id, current_layout, created)) =
-        clients::load(&to_paths(paths).unwrap(), credentials_created)
-    else {
+    state::migrate_recent_keys_once();
+    let paths = state::get_paths();
+    let _lock = state::lock();
+    let Some((id, current_layout, created)) = clients::load(&paths, credentials_created) else {
         return 0;
     };
-    unsafe {
-        write(unique_id, id.as_ptr(), id.len());
-        write(layout, current_layout.as_ptr(), current_layout.len());
+    let guid = if created || !cfg!(windows) {
+        String::new()
+    } else if let (state::Load::Loaded, tree) = state::load(&paths, &paths.vibeshine, false) {
+        let saved = tree
+            .get("root")
+            .and_then(|root| root.get("shared_virtual_display_guid"));
+        saved.map(state::text).unwrap_or_default()
+    } else {
+        log::warn!("Couldn't read {}: state is unavailable", paths.vibeshine);
+        String::new()
+    };
+    for (context, text) in [
+        (unique_id, &id),
+        (layout, &current_layout),
+        (shared_guid, &guid),
+    ] {
+        unsafe { write(context, text.as_ptr(), text.len()) };
     }
     if created { 2 } else { 1 }
 }
@@ -673,20 +656,6 @@ unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_apps_init(platform: *const apps::Platform, assets: *const c_char) {
     apps::init(unsafe { ptr::read(platform) }, to_str(assets).into_owned());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_load(paths: *const RawPaths) -> bool {
-    match apps::load(&to_paths(paths).unwrap()) {
-        Ok(env) => {
-            process::publish(env);
-            true
-        }
-        Err(e) => {
-            error!("Couldn't load the apps: {e}");
-            false
-        }
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -2098,6 +2067,7 @@ unsafe extern "C" fn rust_webui_start(
 
 #[unsafe(no_mangle)]
 extern "C" fn rust_webui_load_credentials() -> bool {
+    let _lock = state::lock();
     auth::load_credentials()
 }
 
@@ -2106,6 +2076,7 @@ unsafe extern "C" fn rust_webui_save_credentials(
     username: *const c_char,
     password: *const c_char,
 ) -> bool {
+    let _lock = state::lock();
     auth::save_credentials(&to_str(username), &to_str(password))
 }
 

@@ -380,23 +380,22 @@ extern "C" {
 #endif
   };
 
-  struct rust_state_paths_t {
-    const char *sunshine;
-    const char *vibeshine;
-    const char *credentials;
-  };
-
-  // Callers hold statefile::state_mutex() around rust_state_* calls and rust_clients_load.
-  // Returns statefile::json_load_result_e and passes the JSON, an empty object unless loaded.
-  int rust_state_load(const rust_state_paths_t *paths, const char *path, bool for_update, void *context, rust_write_bytes_t write);
-  const char *rust_state_write(const rust_state_paths_t *paths, const char *path, const char *json);
-  bool rust_state_recover_credentials(const rust_state_paths_t *paths);
-  void rust_state_migrate_recent_keys(const rust_state_paths_t *paths);
+  // Restores the credential file from its backup before startup inspects it
+  bool rust_state_recover_credentials();
   bool rust_state_check_primary(const char *json);
+  // Persists the configured snapshot exclusions and restore preference for the display helper
+  void rust_state_save_display_settings();
+  // Hardens a directory holding private key material, true without doing anything off Windows
+  bool rust_state_secure_private_directory(const char *path);
+#ifdef _WIN32
+  // Restores ACL inheritance on the config files, then re-hardens their credential directories
+  void rust_state_repair_permissions(const char *config_file);
+#endif
 
-  // 0 if the state is unavailable, 1 if loaded, 2 if a new profile got a new host identity
-  int rust_clients_load(const rust_state_paths_t *paths, bool credentials_created, void *unique_id, void *layout, rust_write_bytes_t write);
-  // Without the state lock. Saves nothing under FRESH_STATE, as the rest of these.
+  // 0 if the state is unavailable, 1 if loaded, 2 if a new profile got a new host identity.
+  // shared_guid is the shared virtual display's on Windows, else empty.
+  int rust_clients_load(bool credentials_created, void *unique_id, void *layout, void *shared_guid, rust_write_bytes_t write);
+  // Saves nothing under FRESH_STATE, as the rest of these.
   bool rust_clients_save_state();
   // -1 if refused or unknown, else whether it was saved
   int rust_clients_set_enabled(const char *uuid, bool enabled, bool *previous);
@@ -413,9 +412,6 @@ extern "C" {
 
   // assets is SUNSHINE_ASSETS_DIR
   void rust_apps_init(const rust_apps_platform_t *platform, const char *assets);
-  // Callers hold statefile::state_mutex() after statefile::migrate_recent_state_keys(). Publishes the
-  // apps of the configured file.
-  bool rust_apps_load(const rust_state_paths_t *paths);
 
   struct rust_web_file_t {
     rust_str_t path;
@@ -425,7 +421,6 @@ extern "C" {
   struct rust_webui_platform_t {
     const rust_web_file_t *files;  ///< the built web UI, sorted by path
     std::size_t file_count;
-    void (*lock_state)(bool lock);  ///< statefile::state_mutex()
     bool (*remote_allowed)(rust_str_t address);
     void (*restart)();
     bool (*unpair_client)(rust_str_t uuid);
@@ -503,7 +498,6 @@ extern "C" {
   int rust_provider_scan(int argc, const char *const *argv);
   // Loads the web UI tokens and serves the web UI until stopped, null if it can't
   void *rust_webui_start(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem);
-  // Callers hold statefile::state_mutex() around rust_webui_load_credentials and _save_credentials.
   // False if the credentials file can't be used.
   bool rust_webui_load_credentials();
   bool rust_webui_save_credentials(const char *username, const char *password);
@@ -724,8 +718,6 @@ extern "C" {
     // configuration applies on this thread
     void *(*enter_refresh)();
     void (*leave_refresh)(void *gates);
-    // rust_apps_load with the state file locked
-    bool (*load_apps)();
     bool (*has_capture_owner)();
     bool (*has_shared_owner)();
     void *(*reserve_cleanup)();
@@ -826,9 +818,6 @@ extern "C" {
     bool (*is_cleanup_allowed)();
     bool (*is_physical_restore_allowed)();
     bool (*is_lock_screen_active)();
-    void (*remember_virtual_display)(const char *device_id);
-    // The remembered virtual display device IDs, one write each
-    void (*get_virtual_displays)(void *context, rust_write_bytes_t write);
   };
 
   void rust_display_host_init(rust_display_host_t host);
@@ -954,8 +943,6 @@ extern "C" {
     // VDISPLAY::applyConfiguredRenderAdapterPreference
     bool (*apply_render_adapter)(const char *context);
     std::uint32_t (*get_scale_percent)(std::uint32_t width, std::uint32_t height);
-    // The vibeshine state's virtual_display_guid
-    void (*save_guid)(const char *guid);
   };
 
   // A std::function<void()>, released by Rust
@@ -1034,8 +1021,6 @@ extern "C" {
     bool (*apply_render_adapter)(const char *context);
     rust_sunshine_config_t (*get_config)();
     std::uint32_t (*get_scale_percent)(std::uint32_t width, std::uint32_t height);
-    // The secured private state directory, false when unavailable
-    bool (*get_private_directory)(void *context, rust_write_bytes_t write);
     // The refresh rates Windows lists for the device; false when it isn't enumerated
     bool (*get_refresh_rates)(const char *device_id, void *context, void (*write)(void *context, std::uint32_t numerator, std::uint32_t denominator));
     // A capture observation of the device's next fresh frame
@@ -1115,11 +1100,6 @@ extern "C" {
     // Writes each output platf::display_names_for_restore finds within the timeout
     void (*get_capture_outputs)(std::uint64_t timeout_ms, bool (*allowed)(), void *context, rust_write_bytes_t write);
     void (*get_display_names)(void *context, rust_write_bytes_t write);
-    bool (*load_snapshot)(void *context, rust_write_bytes_t write);
-    bool (*save_snapshot)(const char *snapshot);  ///< null clears it
-    bool (*load_scale)(const char *identity, double *scale);
-    void (*save_scale)(const char *identity, double scale);
-    void (*clear_scales)();
     bool (*has_capture_owner)();
     bool (*has_remote_monitor)();
     // Capture, a running app, a managed client identity, a Remote Monitor or a remote role

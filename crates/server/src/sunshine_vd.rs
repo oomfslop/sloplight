@@ -133,9 +133,6 @@ pub struct Host {
     apply_render_adapter: extern "C" fn(context: *const c_char) -> bool,
     get_config: extern "C" fn() -> Config,
     get_scale_percent: extern "C" fn(width: u32, height: u32) -> u32,
-    /// The secured private state directory, false when unavailable
-    get_private_directory:
-        unsafe extern "C" fn(context: *mut c_void, write: crate::WriteBytes) -> bool,
     /// The refresh rates Windows lists for the device; false when it isn't enumerated
     get_refresh_rates: unsafe extern "C" fn(
         device_id: *const c_char,
@@ -2273,12 +2270,32 @@ enum Journal {
     Failed,
 }
 
+/// The secured private state directory
 fn get_private_directory() -> Option<PathBuf> {
-    let mut directory = String::new();
-    unsafe {
-        (host().get_private_directory)((&raw mut directory).cast(), crate::apps::write_string)
+    let state_path = PathBuf::from(crate::state::get_paths().vibeshine);
+    let Some(parent) = state_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    else {
+        error!("Virtual display recovery state has no private config directory.");
+        return None;
+    };
+    let directory = parent.join("credentials");
+    if let Err(e) = std::fs::create_dir_all(&directory) {
+        error!(
+            "Unable to create private virtual display recovery directory '{}': {e}",
+            directory.display()
+        );
+        return None;
     }
-    .then(|| PathBuf::from(directory))
+    if !crate::state::secure_private_directory(&directory) {
+        error!(
+            "Private virtual display recovery ACL verification failed for '{}'.",
+            directory.display()
+        );
+        return None;
+    }
+    Some(directory)
 }
 
 fn get_journal_path() -> Option<PathBuf> {

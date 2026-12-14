@@ -2,7 +2,7 @@
 //! REVERT with the failed-restore observer, DISARM, the helper watchdog and virtual display cleanup
 
 use std::collections::{BTreeSet, HashSet};
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -41,7 +41,7 @@ use windows::core::{GUID, PCWSTR, PWSTR, w};
 use crate::dhclient::{self, Deadline};
 use crate::vdbackend::{self, Driver};
 use crate::win::{self, borrow, own};
-use crate::{WriteBytes, config, displays, process, sudovda, sunshine_vd, vdisplay};
+use crate::{config, displays, process, state, sudovda, sunshine_vd, vdisplay};
 
 #[repr(C)]
 pub struct Host {
@@ -59,9 +59,6 @@ pub struct Host {
     is_cleanup_allowed: extern "C" fn() -> bool,
     is_physical_restore_allowed: extern "C" fn() -> bool,
     is_lock_screen_active: extern "C" fn() -> bool,
-    remember_virtual_display: unsafe extern "C" fn(device_id: *const c_char),
-    /// The remembered virtual display device IDs, one write each
-    get_virtual_displays: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -199,30 +196,19 @@ fn is_user_session_ready() -> bool {
     win::get_user_token(false).is_some()
 }
 
-fn remember_virtual_display(device_id: &str) {
-    if device_id.is_empty() {
-        return;
-    }
-    let id = vdbackend::to_c_string(device_id);
-    unsafe { (host().remember_virtual_display)(id.as_ptr()) };
-}
-
 /// The configured exclusions and every virtual display we've managed: a baseline taken with
 /// one active "restores" the physical monitors away (vibeshine#223)
 fn get_snapshot_exclusions() -> Vec<String> {
-    unsafe extern "C" fn write(context: *mut c_void, data: *const u8, length: usize) {
-        let ids = unsafe { &mut *context.cast::<Vec<String>>() };
-        let id = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(data, length) });
+    let mut ids: Vec<String> =
+        serde_json::from_value(get_dd()["snapshot_exclude_devices"].clone()).unwrap_or_default();
+    for id in state::get_virtual_displays() {
         if !ids
             .iter()
             .any(|existing| existing.eq_ignore_ascii_case(&id))
         {
-            ids.push(id.into_owned());
+            ids.push(id);
         }
     }
-    let mut ids: Vec<String> =
-        serde_json::from_value(get_dd()["snapshot_exclude_devices"].clone()).unwrap_or_default();
-    unsafe { (host().get_virtual_displays)((&raw mut ids).cast(), write) };
     ids
 }
 
@@ -1201,7 +1187,7 @@ fn set_active_session(session: &RequestSession) {
     });
     // The helper, the boot-time restore task included, excludes it from baselines even when its
     // EDID isn't classifiable
-    remember_virtual_display(&session.active_device_id);
+    state::remember_virtual_display(&session.active_device_id);
 }
 
 fn get_active_generation() -> Option<u64> {
@@ -1657,7 +1643,7 @@ pub fn apply(
     *PENDING.lock().unwrap() = None;
     // The helper excludes it from the pre-apply baseline it may capture
     if let Some(session) = &request.session {
-        remember_virtual_display(&session.active_device_id);
+        state::remember_virtual_display(&session.active_device_id);
     }
     let mut ticket = None;
     let mut capture = Ticket {

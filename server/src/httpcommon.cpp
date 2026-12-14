@@ -32,7 +32,6 @@
 #include "platform/common.h"
 #include "rtsp.h"
 #include "rust.h"
-#include "state_storage.h"
 #include "utility.h"
 #include "uuid.h"
 
@@ -238,11 +237,10 @@ namespace http {
     }
     // Credential inspection precedes nvhttp pairing-state startup. Restore its
     // snapshot here, before malformed state could abort startup or enable setup.
-    if (!clean_slate && !statefile::recover_credentials()) {
+    if (!clean_slate && !rust_state_recover_credentials()) {
       BOOST_LOG(error) << "Credential state and its recovery copy are unavailable; refusing credential setup.";
       return -1;
     }
-    std::lock_guard<std::mutex> state_lock(statefile::state_mutex());
     return rust_webui_load_credentials() ? 0 : -1;
   }
 
@@ -282,9 +280,9 @@ namespace http {
     // writing the private key, so the key is created under a restrictive ACL even if
     // the installer's hardening step was skipped/failed. fs::permissions below only
     // toggles the read-only attribute on Windows and does not set an ACL.
-    (void) statefile::secure_private_directory(pkey_dir.string());
+    (void) rust_state_secure_private_directory(pkey_dir.string().c_str());
     if (cert_dir != pkey_dir) {
-      (void) statefile::secure_private_directory(cert_dir.string());
+      (void) rust_state_secure_private_directory(cert_dir.string().c_str());
     }
 
     if (file_handler::write_file(pkey.c_str(), private_key)) {

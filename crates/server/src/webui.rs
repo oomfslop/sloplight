@@ -511,8 +511,6 @@ pub struct Platform {
     /// The built web UI, sorted by path
     files: *const WebFile,
     file_count: usize,
-    /// Locks or unlocks the state files
-    lock_state: unsafe extern "C" fn(lock: bool),
     /// Whether the web UI may be used from the address
     remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
     restart: unsafe extern "C" fn(),
@@ -592,25 +590,6 @@ pub fn init(platform: Platform) {
 
 pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_webui_init wasn't called")
-}
-
-pub struct StateLock(bool);
-
-impl Drop for StateLock {
-    fn drop(&mut self) {
-        if self.0 {
-            unsafe { (platform().lock_state)(false) };
-        }
-    }
-}
-
-/// Holds the C++ server's state file lock, if it's running
-pub fn lock_state() -> StateLock {
-    let platform = PLATFORM.get();
-    if let Some(platform) = platform {
-        unsafe { (platform.lock_state)(true) };
-    }
-    StateLock(platform.is_some())
 }
 
 pub struct Reply {
@@ -1459,7 +1438,7 @@ fn save_password(info: &RawRequest, _: &str) -> Option<Reply> {
     } else if new_password.is_empty() || new_password != confirm {
         "Password Mismatch"
     } else {
-        let _lock = lock_state();
+        let _lock = crate::state::lock();
         if !auth::save_credentials(new_username, &new_password) {
             return Some(reply_error(503, "Unable to write credentials file"));
         }

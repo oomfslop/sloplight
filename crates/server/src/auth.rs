@@ -14,7 +14,6 @@ use serde_json::{Map, Value, json};
 
 use crate::config::get_setting;
 use crate::state::{self, Load, get_children, get_flag, get_integer, text};
-use crate::webui::lock_state;
 
 const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!%&()=-";
 const REFRESH_TTL: Duration = Duration::from_secs(24 * 3600);
@@ -118,7 +117,7 @@ pub fn load_auth_state() -> Option<Value> {
     if !exists(path) && !exists(&state::backup(path)) {
         return Some(json!({}));
     }
-    let _lock = lock_state();
+    let _lock = state::lock();
     match state::load(&paths, path, false) {
         (Load::Loaded, tree) => Some(tree),
         _ => None,
@@ -128,7 +127,7 @@ pub fn load_auth_state() -> Option<Value> {
 pub fn save_auth_state(key: &str, value: Value) -> bool {
     let paths = state::get_paths();
     let path = &paths.vibeshine;
-    let _lock = lock_state();
+    let _lock = state::lock();
     let mut tree = if exists(path) || exists(&state::backup(path)) {
         match state::load(&paths, path, false) {
             (Load::Loaded, tree) => tree,
