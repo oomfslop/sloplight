@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -583,7 +584,10 @@ impl Settings {
                     s
                 }
                 Err(e) => {
-                    log::error!("settings.json unreadable, using defaults: {e}");
+                    log::error!("settings.json unreadable, moving it aside and using defaults: {e}");
+                    if let Err(e) = fs::rename(Self::path(dir), dir.join("settings.json.unreadable")) {
+                        log::error!("Failed to move settings.json aside: {e}");
+                    }
                     Settings::default()
                 }
             },
@@ -592,18 +596,18 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) {
-        if let Err(e) = fs::create_dir_all(dir) {
-            log::error!("create config dir: {e}");
-            return;
-        }
-        match serde_json::to_vec_pretty(self) {
-            Ok(bytes) => {
-                let tmp = dir.join("settings.json.tmp");
-                if let Err(e) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, Self::path(dir))) {
-                    log::error!("Failed to save settings: {e}");
-                }
-            }
-            Err(e) => log::error!("Failed to serialize settings: {e}"),
+        let bytes = match serde_json::to_vec_pretty(self) {
+            Ok(bytes) => bytes,
+            Err(e) => return log::error!("Failed to serialize settings: {e}"),
+        };
+        let saved = fs::create_dir_all(dir).and_then(|_| {
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.persist(Self::path(dir))?;
+            Ok(())
+        });
+        if let Err(e) = saved {
+            log::error!("Failed to save settings: {e}");
         }
     }
 

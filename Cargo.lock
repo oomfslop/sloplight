@@ -5864,6 +5864,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "tempfile",
  "unicode-segmentation",
  "uuid 1.29.0",
  "windows 0.62.2",

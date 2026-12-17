@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
@@ -84,6 +85,7 @@ pub struct HostManager {
     events: UnboundedSender<ManagerEvent>,
     data_dir: PathBuf,
     cache_dir: PathBuf,
+    save_lock: Mutex<()>,
     enable_mdns: AtomicBool,
     self_ref: Mutex<Option<std::sync::Weak<HostManager>>>,
 }
@@ -108,7 +110,12 @@ impl HostManager {
                         hosts.insert(h.uuid.clone(), Arc::new(RwLock::new(h)));
                     }
                 }
-                Err(e) => log::error!("hosts.json is unreadable: {e}"),
+                Err(e) => {
+                    log::error!("hosts.json is unreadable, moving it aside: {e}");
+                    if let Err(e) = fs::rename(&path, data_dir.join("hosts.json.unreadable")) {
+                        log::error!("Failed to move hosts.json aside: {e}");
+                    }
+                }
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => log::error!("Failed to read hosts.json: {e}"),
@@ -120,6 +127,7 @@ impl HostManager {
             events,
             data_dir,
             cache_dir,
+            save_lock: Mutex::new(()),
             enable_mdns: AtomicBool::new(enable_mdns),
             self_ref: Mutex::new(None),
         });
@@ -187,23 +195,23 @@ impl HostManager {
     // ------------------------------------------------------------- persistence
 
     fn save_hosts(&self) {
+        let _saving = self.save_lock.lock().unwrap();
         let list: Vec<Host> = {
             let inner = self.inner.lock().unwrap();
             inner.hosts.values().map(|h| h.read().unwrap().clone()).collect()
         };
-        if let Err(e) = fs::create_dir_all(&self.data_dir) {
-            log::error!("create data dir: {e}");
-            return;
-        }
-        let path = self.data_dir.join("hosts.json");
-        let tmp = self.data_dir.join("hosts.json.tmp");
-        match serde_json::to_vec_pretty(&list) {
-            Ok(bytes) => {
-                if let Err(e) = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, &path)) {
-                    log::error!("Failed to save hosts: {e}");
-                }
-            }
-            Err(e) => log::error!("Failed to serialize hosts: {e}"),
+        let bytes = match serde_json::to_vec_pretty(&list) {
+            Ok(bytes) => bytes,
+            Err(e) => return log::error!("Failed to serialize hosts: {e}"),
+        };
+        let saved = fs::create_dir_all(&self.data_dir).and_then(|_| {
+            let mut tmp = tempfile::NamedTempFile::new_in(&self.data_dir)?;
+            tmp.write_all(&bytes)?;
+            tmp.persist(self.data_dir.join("hosts.json"))?;
+            Ok(())
+        });
+        if let Err(e) = saved {
+            log::error!("Failed to save hosts: {e}");
         }
     }
 
