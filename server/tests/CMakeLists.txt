@@ -294,28 +294,15 @@ sunshine_add_test_target(
 )
 
 sunshine_add_test_target(
-    NAME test_fast_nvenc_api
+    NAME test_fast_nvenc_config
     CATEGORY fast
     TEST_SOURCES
         "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvenc_api.cpp"
+        "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvenc_config.cpp"
     PRODUCT_SOURCES
     DEFINITIONS
-    INCLUDE_DIRECTORIES
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/nv-codec-headers/include"
-    LINK_LIBRARIES GTest::gmock GTest::gtest
+    LINK_LIBRARIES GTest::gtest
     DEPENDENCIES
-)
-
-sunshine_add_test_target(
-    NAME test_component_nvenc_event_wait
-    CATEGORY component
-    TEST_SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvenc_event_wait.cpp"
-    PRODUCT_SOURCES
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/nvenc/nvenc_event_wait.cpp"
-    LINK_LIBRARIES GTest::gmock GTest::gtest
 )
 
 sunshine_add_test_target(

@@ -109,11 +109,14 @@ pub struct Sw {
 #[repr(C)]
 #[derive(Clone, Copy, Deserialize)]
 pub struct Nv {
+    /// 1 to 7, higher is slower
     pub quality_preset: i32,
+    /// 0: single pass, 1: a preliminary pass in quarter resolution, 2: in full
     pub two_pass: i32,
     pub vbv_percentage_increase: i32,
     pub adaptive_quantization: bool,
     pub h264_cavlc: bool,
+    /// 0: up to the driver, 1: forced, 2: disabled
     pub split_encode_mode: i32,
 }
 

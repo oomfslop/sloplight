@@ -540,6 +540,11 @@ fn create_displays(
     Some(Some(atlas_mode))
 }
 
+/// The options the client's desk was opened with
+pub fn get_options(client: &str) -> Option<Options> {
+    DESKS.lock().get(client).map(|desk| desk.options.clone())
+}
+
 /// The client's desk while it is open
 pub fn get(client: &str) -> Option<DeskInfo> {
     let mut desks = DESKS.lock();

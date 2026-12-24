@@ -26,8 +26,7 @@ extern "C" {
 #include "cuda_render_device.h"
 #include "graphics.h"
 #include "src/logging.h"
-#include "src/nvenc/nvenc_cuda.h"
-#include "src/nvenc/nvenc_utils.h"
+#include "src/nvenc/nvenc_encoder.h"
 #include "src/utility.h"
 #include "src/video.h"
 #include "wayland.h"
@@ -662,12 +661,12 @@ namespace cuda {
     }
 
     int init(int in_width, int in_height, int in_offset_x, int in_offset_y, platf::pix_fmt_e pix_fmt) {
-      buffer_format = nvenc::nvenc_format_from_sunshine_format(pix_fmt);
-      switch (buffer_format) {
-        case NV_ENC_BUFFER_FORMAT_NV12:
+      buffer_format = pix_fmt;
+      switch (pix_fmt) {
+        case platf::pix_fmt_e::nv12:
           sw_format = AV_PIX_FMT_NV12;
           break;
-        case NV_ENC_BUFFER_FORMAT_YUV420_10BIT:
+        case platf::pix_fmt_e::p010:
           sw_format = AV_PIX_FMT_P010;
           break;
         default:
@@ -729,16 +728,14 @@ namespace cuda {
         return false;
       }
 
-      native_encoder = std::make_unique<nvenc::nvenc_cuda>(cuda_context, cdf.get(), stream);
+      native_encoder = std::make_unique<nvenc::nvenc_encoder>(rust_nvenc_new(cuda_context, stream));
       nvenc = native_encoder.get();
       output_width = client_config.width;
       output_height = client_config.height;
 
-      const auto nvenc_colorspace = nvenc::nvenc_colorspace_from_sunshine_colorspace(colorspace);
       if (!native_encoder->create_encoder(
-            config::video.nv,
             client_config,
-            nvenc_colorspace,
+            colorspace,
             buffer_format,
             hdr_metadata_valid ? &hdr_metadata : nullptr
           )) {
@@ -749,7 +746,6 @@ namespace cuda {
         // platform device tear down CUDA/GL state still referenced by NVENC.
         return false;
       }
-      native_encoder->enable_io_streams();
 
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
       if (rtx_hdr_active) {
@@ -804,7 +800,7 @@ namespace cuda {
     }
 
     bool prepare_to_destroy() override {
-      return !native_encoder || native_encoder->prepare_to_destroy();
+      return !native_encoder || rust_nvenc_close(native_encoder->get());
     }
 
     int convert(platf::img_t &img) override {
@@ -851,8 +847,8 @@ namespace cuda {
       CU_CHECK(mapping.map(), "Couldn't map native NVENC GL textures in CUDA");
 
       const auto *format = av_pix_fmt_desc_get(sw_format);
-      const auto input_buffer = native_encoder->input_buffer();
-      const auto input_pitch = native_encoder->input_pitch();
+      std::size_t input_pitch;
+      const auto input_buffer = rust_nvenc_get_input_buffer(native_encoder->get(), &input_pitch);
 
       for (int plane = 0; plane < 2; ++plane) {
         CUDA_MEMCPY2D copy {};
@@ -907,7 +903,7 @@ namespace cuda {
     std::uint64_t sequence {};
 
     AVPixelFormat sw_format {AV_PIX_FMT_NONE};
-    NV_ENC_BUFFER_FORMAT buffer_format {NV_ENC_BUFFER_FORMAT_UNDEFINED};
+    platf::pix_fmt_e buffer_format {platf::pix_fmt_e::unknown};
     egl::sws_t sws;
     egl::nv12_t nv12;
     egl::rgb_import_t rgb_import;
@@ -915,7 +911,7 @@ namespace cuda {
     registered_resource_t y_res;
     registered_resource_t uv_res;
 
-    std::unique_ptr<nvenc::nvenc_cuda> native_encoder;
+    std::unique_ptr<nvenc::nvenc_encoder> native_encoder;
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
     std::unique_ptr<platf::linux_truehdr::gl_converter_t> truehdr;
     std::unique_ptr<platf::rtx_hdr::foreground_t> foreground;

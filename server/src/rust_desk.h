@@ -28,8 +28,6 @@ extern "C" {
   void rust_desk_init(const rust_desk_platform_t *platform);
 
   struct rust_desk_options_t {
-    int background_qp;  ///< added to background windows' quantizer (0-20)
-    bool efficient;  ///< a quality ceiling: fewer bits for the same picture
     bool quiet_idle;  ///< while nothing changes, a frame a second
     bool direct;  ///< the session streams the desk itself, not an atlas of its windows
   };
@@ -55,7 +53,4 @@ extern "C" {
   // texture is the frame just captured of the display at (x, y) w x h (virtual-desktop pixels).
   // The COM pointers are borrowed for the call.
   void rust_desk_hold_frame(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11Texture2D *texture, int x, int y, int w, int h, int fps);
-  // For the encoder: passes the background windows' cells as int[5] (x, y, w, h, qp delta) and
-  // returns a number that changes when they do
-  std::uint64_t rust_desk_get_background_cells(void *context, rust_write_bytes_t write);
 }

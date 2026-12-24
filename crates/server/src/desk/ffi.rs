@@ -45,8 +45,6 @@ pub struct Platform {
 
 #[repr(C)]
 struct RawOptions {
-    background_qp: c_int,
-    efficient: bool,
     quiet_idle: bool,
     direct: bool,
 }
@@ -68,16 +66,13 @@ unsafe extern "C" fn rust_desk_init(platform: *const Platform) {
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_desk_get_options(client: RawStr, options: *mut RawOptions) -> bool {
-    let desks = state::DESKS.lock();
-    let Some(desk) = desks.get(&to_client(&client)) else {
+    let Some(found) = state::get_options(&to_client(&client)) else {
         return false;
     };
     unsafe {
         *options = RawOptions {
-            background_qp: desk.options.background_qp,
-            efficient: desk.options.efficient,
-            quiet_idle: desk.options.quiet_idle,
-            direct: desk.options.direct,
+            quiet_idle: found.quiet_idle,
+            direct: found.direct,
         }
     };
     true

@@ -16,7 +16,6 @@
 #include <string_view>
 #include <vector>
 
-#include "nvenc/nvenc_config.h"
 
 extern "C" {
   struct rust_port_mapping_t {
@@ -1343,22 +1342,11 @@ namespace config {
 
     struct {
       int quality_preset;
-      nvenc::nvenc_two_pass two_pass;
+      int two_pass;
       int vbv_percentage_increase;
       bool adaptive_quantization;
       bool h264_cavlc;
-      nvenc::split_encode_mode split_encode_mode;
-
-      operator nvenc::nvenc_config() const {
-        return {
-          .quality_preset = quality_preset,
-          .two_pass = two_pass,
-          .vbv_percentage_increase = vbv_percentage_increase,
-          .adaptive_quantization = adaptive_quantization,
-          .h264_cavlc = h264_cavlc,
-          .split_encode_mode = split_encode_mode,
-        };
-      }
+      int split_encode_mode;
     } nv;
 
     bool nv_realtime_hags;

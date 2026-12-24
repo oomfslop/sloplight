@@ -138,6 +138,9 @@ libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
 zbus = "5.19"
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+libloading = "0.8"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 nvml-wrapper = "0.13"
 which = "8"

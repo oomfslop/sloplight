@@ -36,7 +36,6 @@ use windows::core::Interface;
 
 use super::atlas::request_frame;
 use super::window::{Window, get_height, get_width, to_bounds};
-use crate::WriteBytes;
 
 /// The layout number in the atlas's bottom rows: 16 blocks, white for a set bit, 12 bits of
 /// number and a 4-bit check (the inverted bit count: an all-black row never checks)
@@ -197,14 +196,9 @@ pub fn get_stats() -> Stats {
     STATE.lock().stats.clone()
 }
 
-/// Passes the newest layout's background cells (x, y, w, h, qp delta as 32-bit integers) for the
-/// encoder; returns a number that changes when they do
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_desk_get_background_cells(
-    context: *mut c_void,
-    write: WriteBytes,
-) -> u64 {
-    let mut cells: Vec<i32> = Vec::new();
+/// Adds the newest layout's background cells (x, y, w, h, qp delta) for the encoder; returns a
+/// number that changes when they do, 0 without any
+pub fn get_background_cells(cells: &mut Vec<[i32; 5]>) -> u64 {
     let mut hash = 1469598103934665603u64;
     let mut mix = |value: i32| hash = (hash ^ value as u64).wrapping_mul(1099511628211);
     {
@@ -236,10 +230,9 @@ unsafe extern "C" fn rust_desk_get_background_cells(
             let [x, y, w, h] = to_bounds(&region.rect);
             let cell = [x, y, w, h, *background_qp];
             cell.into_iter().for_each(&mut mix);
-            cells.extend(cell);
+            cells.push(cell);
         }
     }
-    unsafe { write(context, cells.as_ptr().cast(), size_of_val(&cells[..])) };
     hash
 }
 

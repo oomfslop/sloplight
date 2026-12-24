@@ -46,6 +46,7 @@ extern "C" {
 #include "input_geometry_policy.h"
 #include "logging.h"
 #include "nvenc/nvenc_base.h"
+#include "nvenc/nvenc_config.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
 #include "rust_desk.h"
@@ -54,6 +55,8 @@ extern "C" {
 #include "video_framerate_policy.h"
 #include "video_encoder_probe_policy.h"
 #include "video_policy.h"
+
+#include <ffnvcodec/nvEncodeAPI.h>
 
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
   #include "platform/linux/cuda.h"

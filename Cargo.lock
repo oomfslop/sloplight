@@ -5817,6 +5817,7 @@ dependencies = [
  "igd-next",
  "image",
  "libc",
+ "libloading",
  "libpulse-binding",
  "libpulse-simple-binding",
  "log",

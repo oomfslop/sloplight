@@ -64,6 +64,8 @@ mod mangohud;
 mod nvapi;
 #[cfg(windows)]
 mod nvcp;
+#[cfg(any(windows, target_os = "linux"))]
+mod nvenc;
 mod nvhttp;
 #[cfg(windows)]
 mod nvprefs;
@@ -93,6 +95,7 @@ mod sudovda;
 mod sunshine_vd;
 mod topology;
 mod tracker;
+mod value_tracker;
 #[cfg(windows)]
 mod vdbackend;
 #[cfg(windows)]

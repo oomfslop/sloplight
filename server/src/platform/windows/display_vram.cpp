@@ -34,10 +34,7 @@ extern "C" {
 #include "src/amf/amf_d3d11.h"
 #include "src/rust.h"
 #include "src/logging.h"
-#include "src/nvenc/nvenc_config.h"
-#include "src/nvenc/nvenc_d3d11_native.h"
-#include "src/nvenc/nvenc_d3d11_on_cuda.h"
-#include "src/nvenc/nvenc_utils.h"
+#include "src/nvenc/nvenc_encoder.h"
 #include "src/rust_desk.h"
 #include "src/video.h"
 #include "utf_utils.h"
@@ -59,56 +56,6 @@ static void free_frame(AVFrame *frame) {
 using frame_t = util::safe_ptr<AVFrame, free_frame>;
 
 namespace platf::dxgi {
-
-  namespace {
-    /** The encoder settings for a session: an app-window desk's own options
-     *  over the host's (the Sloplight client's Efficient preset: fewer bits for the same
-     *  picture, and background windows at lower quality). Regular streams can ask
-     *  for the quality ceiling alone at launch. */
-    nvenc::nvenc_config desk_encoder_config(const ::video::config_t &client_config) {
-      nvenc::nvenc_config nv = config::video.nv;
-      // A quality ceiling stops still areas from being refined further than the
-      // eye can tell (bits a slow link lacks). Without it NVENC keeps spending
-      // most of the bitrate on a picture that barely changes; with it, a mostly
-      // still desktop at 1080p120 took 1.3 instead of 9.2 Mbps at the same
-      // encode time. (A slower preset with a quarter-resolution pre-pass, tried
-      // on top, added 3.7 ms per frame at 1080p and 12.5 ms at 4K, overshot a
-      // 3 or 6 Mbps cap about 2x on moving content for the same QP, and made a
-      // 4K desk at 120 fps ~18 ms slower from input to photon, so it is not
-      // used.)
-      const auto quality_ceiling = [&nv] {
-        nv.enable_min_qp = true;
-        nv.min_qp_h264 = std::max(nv.min_qp_h264, 24u);
-        nv.min_qp_hevc = std::max(nv.min_qp_hevc, 26u);
-        nv.min_qp_av1 = std::max(nv.min_qp_av1, 26u);
-      };
-      const auto &client = client_config.desk_client;
-      rust_desk_options_t options;
-      if (client.empty() || !rust_desk_get_options({client.data(), client.size()}, &options)) {
-        if (client_config.efficient) {
-          quality_ceiling();
-          BOOST_LOG(info) << "Encoder: quality ceiling";
-        }
-        return nv;
-      }
-      if (options.efficient) {
-        quality_ceiling();
-      }
-      if (options.background_qp > 0) {
-        nv.region_qp = [](std::vector<std::array<int, 5>> &rects) {
-          rects.clear();
-          return rust_desk_get_background_cells(&rects, [](void *context, const std::uint8_t *data, std::size_t length) {
-            auto &rects = *static_cast<std::vector<std::array<int, 5>> *>(context);
-            rects.resize(length / sizeof(rects[0]));
-            std::memcpy(rects.data(), data, length);
-          });
-        };
-      }
-      BOOST_LOG(info) << "Desk encoder: preset " << nv.quality_preset << (options.efficient ? ", quality ceiling" : "")
-                      << (options.background_qp > 0 ? ", background windows +" + std::to_string(options.background_qp) + " QP" : "");
-      return nv;
-    }
-  }  // namespace
 
   template<class T>
   buf_t make_buffer(device_t::pointer device, const T &t) {
@@ -2176,8 +2123,8 @@ namespace platf::dxgi {
   class d3d_nvenc_encode_device_t: public nvenc_encode_device_t {
   public:
     bool init_device(std::shared_ptr<platf::display_t> display, adapter_t::pointer adapter_p, pix_fmt_e pix_fmt) {
-      buffer_format = nvenc::nvenc_format_from_sunshine_format(pix_fmt);
-      if (buffer_format == NV_ENC_BUFFER_FORMAT_UNDEFINED) {
+      buffer_format = pix_fmt;
+      if (pix_fmt != pix_fmt_e::nv12 && pix_fmt != pix_fmt_e::p010 && pix_fmt != pix_fmt_e::ayuv && pix_fmt != pix_fmt_e::yuv444p16) {
         BOOST_LOG(error) << "Unexpected pixel format for NvENC ["sv << from_pix_fmt(pix_fmt) << ']';
         return false;
       }
@@ -2196,11 +2143,7 @@ namespace platf::dxgi {
         BOOST_LOG(warning) << "Failed to query ID3D11Multithread interface from device [0x"sv << util::hex(status).to_string_view() << ']';
       }
 
-      if (pix_fmt == pix_fmt_e::yuv444p16) {
-        nvenc_d3d = std::make_unique<nvenc::nvenc_d3d11_on_cuda>(base.device.get());
-      } else {
-        nvenc_d3d = std::make_unique<nvenc::nvenc_d3d11_native>(base.device.get());
-      }
+      nvenc_d3d = std::make_unique<nvenc::nvenc_encoder>(rust_nvenc_new(base.device.get()));
       nvenc = nvenc_d3d.get();
 
       return true;
@@ -2211,11 +2154,9 @@ namespace platf::dxgi {
         return false;
       }
 
-      auto nvenc_colorspace = nvenc::nvenc_colorspace_from_sunshine_colorspace(colorspace);
       if (!nvenc_d3d->create_encoder(
-            desk_encoder_config(client_config),
             client_config,
-            nvenc_colorspace,
+            colorspace,
             buffer_format,
             hdr_metadata_valid ? &hdr_metadata : nullptr
           )) {
@@ -2223,7 +2164,7 @@ namespace platf::dxgi {
       }
 
       base.apply_colorspace(colorspace, client_config.rtx_hdr_active);
-      return base.init_output(nvenc_d3d->get_input_texture(), client_config.width, client_config.height, colorspace) == 0;
+      return base.init_output(rust_nvenc_get_input_texture(nvenc_d3d->get()), client_config.width, client_config.height, colorspace) == 0;
     }
 
     int convert(platf::img_t &img_base) override {
@@ -2232,8 +2173,8 @@ namespace platf::dxgi {
 
   private:
     d3d_base_encode_device base;
-    std::unique_ptr<nvenc::nvenc_d3d11> nvenc_d3d;
-    NV_ENC_BUFFER_FORMAT buffer_format = NV_ENC_BUFFER_FORMAT_UNDEFINED;
+    std::unique_ptr<nvenc::nvenc_encoder> nvenc_d3d;
+    pix_fmt_e buffer_format = pix_fmt_e::unknown;
   };
 
   // Native AMD AMF encode device. Like the NVENC device, it shares the

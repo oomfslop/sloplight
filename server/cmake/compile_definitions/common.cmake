@@ -60,6 +60,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/discovery.h"
         "${CMAKE_SOURCE_DIR}/src/rust.h"
         "${CMAKE_SOURCE_DIR}/src/rust_desk.h"
+        "${CMAKE_SOURCE_DIR}/src/rust_nvenc.h"
         "${CMAKE_SOURCE_DIR}/src/cbs.cpp"
         "${CMAKE_SOURCE_DIR}/src/utility.h"
         "${CMAKE_SOURCE_DIR}/src/uuid.h"

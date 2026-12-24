@@ -39,9 +39,13 @@ use crate::nvhttp::{self, get_identity, log_request, send_json, send_status};
 #[cfg(windows)]
 pub use ffi::platform;
 #[cfg(windows)]
+pub use hold::get_background_cells;
+#[cfg(windows)]
 pub use routes::{
     act_on_window, get_desk_layout, get_window_icon, hit_test_window, list_windows, update_desk,
 };
+#[cfg(windows)]
+pub use state::get_options;
 
 /// The display of the client's open desk and the one its sessions capture
 pub fn get_displays(client: &str) -> Option<(String, String)> {
