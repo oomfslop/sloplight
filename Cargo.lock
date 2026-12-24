@@ -4019,6 +4019,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-audio-types",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -5281,6 +5282,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
+
+[[package]]
 name = "rusqlite"
 version = "0.39.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5679,6 +5686,7 @@ dependencies = [
  "cc",
  "chrono",
  "crc32fast",
+ "dispatch2",
  "display",
  "enet",
  "gamestream",
@@ -5691,6 +5699,18 @@ dependencies = [
  "image",
  "libc",
  "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-av-foundation",
+ "objc2-avf-audio",
+ "objc2-core-audio",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
  "opusic-sys",
  "parking_lot",
  "percent-encoding",
@@ -5699,6 +5719,7 @@ dependencies = [
  "regex",
  "ring",
  "rsa",
+ "rtrb",
  "rusqlite",
  "rustls",
  "rustls-webpki",

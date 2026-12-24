@@ -1119,16 +1119,6 @@ endif()
 # The repair waits for a frame from a newly initialized capture instance.
 sunshine_register_component(NAME test_component_capture_recovery TEST_SOURCE unit/test_capture_recovery.cpp)
 
-if(APPLE)
-    # This file intentionally contains only portable C++ policy tests. Compile
-    # it as C++ so this target does not enable or link Objective-C frameworks.
-    set_source_files_properties(
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_av_audio.mm"
-        PROPERTIES LANGUAGE CXX)
-    sunshine_register_component(NAME test_component_av_audio_policy TEST_SOURCE unit/platform/macos/test_av_audio.mm
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/macos/av_audio_policy.cpp")
-endif()
-
 # Compile production connector classes and Windows lifecycle policies on the host.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND AND WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -1144,16 +1134,6 @@ if(Python3_Interpreter_FOUND AND UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
             "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_link_dependencies.py"
             --cmake "${CMAKE_COMMAND}")
     set_tests_properties(regression_macos_link_dependencies PROPERTIES LABELS "component" TIMEOUT 60)
-    add_library(sunshine_test_macos_build_api_dependencies INTERFACE)
-    target_link_libraries(sunshine_test_macos_build_api_dependencies INTERFACE
-        Boost::process Boost::program_options Boost::filesystem Boost::algorithm)
-    add_test(NAME regression_macos_build_api_compatibility
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_build_api_compatibility.py"
-            --compiler "${CMAKE_CXX_COMPILER}"
-            --process-library "$<TARGET_FILE:Boost::process>"
-            --include-dir "$<TARGET_PROPERTY:sunshine_test_macos_build_api_dependencies,INTERFACE_INCLUDE_DIRECTORIES>")
-    set_tests_properties(regression_macos_build_api_compatibility PROPERTIES LABELS "component" TIMEOUT 60)
 endif()
 if(Python3_Interpreter_FOUND)
     add_test(NAME regression_boost_locale_source_group

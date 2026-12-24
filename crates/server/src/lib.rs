@@ -45,6 +45,8 @@ mod logs;
 #[cfg(windows)]
 mod lossless;
 mod lutris;
+#[cfg(target_os = "macos")]
+mod macos;
 mod nvhttp;
 mod pairing;
 mod port_mapping;
