@@ -6,6 +6,10 @@ use std::ptr;
 use std::time::Instant;
 
 use log::{debug, error, info, warn};
+#[cfg(windows)]
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
+#[cfg(windows)]
+use windows::core::Interface as _;
 
 mod config;
 #[cfg_attr(windows, path = "nvenc/d3d11.rs")]
@@ -15,6 +19,8 @@ mod sdk;
 
 use crate::settings::{self, Nv};
 use crate::value_tracker::Tracker;
+#[cfg(windows)]
+use crate::video::backend::EncodeParams;
 use crate::video::backend::HdrMetadata;
 use config::{Built, Codec, Plan, Quality, Stream};
 use input::Input;
@@ -149,6 +155,9 @@ pub struct Encoder {
     active: Option<Active>,
 }
 
+// The driver takes calls from any thread, one at a time
+unsafe impl Send for Encoder {}
+
 struct Selected {
     preset: Option<Config>,
     params: InitializeParams,
@@ -166,6 +175,24 @@ impl Encoder {
             registered: ptr::null_mut(),
             active: None,
         }
+    }
+
+    #[cfg(windows)]
+    pub fn open(device: &ID3D11Device) -> Self {
+        Self::new(Input::new(device.clone()))
+    }
+
+    /// Creates the session
+    #[cfg(windows)]
+    pub fn start(&mut self, params: &EncodeParams) -> bool {
+        let settings = settings::get().video.nv;
+        self.initialize(&Stream::new(params), &settings, params.hdr_metadata)
+    }
+
+    /// What a started encoder reads frames from
+    #[cfg(windows)]
+    pub fn get_texture(&self) -> Option<&ID3D11Texture2D> {
+        self.input.get_texture()
     }
 
     fn initialize(&mut self, stream: &Stream, settings: &Nv, hdr: Option<HdrMetadata>) -> bool {
@@ -734,7 +761,8 @@ type WriteFrame = unsafe extern "C" fn(
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_nvenc_new(device: *mut c_void) -> *mut Encoder {
-    Box::into_raw(Box::new(Encoder::new(unsafe { Input::new(device) })))
+    let device = unsafe { ID3D11Device::from_raw_borrowed(&device) }.expect("null device");
+    Box::into_raw(Box::new(Encoder::open(device)))
 }
 
 /// The context and the stream must outlive the encoder
@@ -790,7 +818,9 @@ unsafe extern "C" fn rust_nvenc_set_hdr_metadata(encoder: *mut Encoder, hdr: *co
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_nvenc_get_input_texture(encoder: *mut Encoder) -> *mut c_void {
-    unsafe { &*encoder }.input.get_texture()
+    unsafe { &*encoder }
+        .get_texture()
+        .map_or(ptr::null_mut(), |texture| texture.as_raw())
 }
 
 #[cfg(not(windows))]

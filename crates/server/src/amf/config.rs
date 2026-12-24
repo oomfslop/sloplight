@@ -9,6 +9,8 @@ use windows::core::{PCWSTR, w};
 use super::Failure;
 use super::sdk::{self, Component, Interface, Property, Rate};
 use crate::settings::OptionalInt;
+use crate::video::backend::{EncodeParams, PixelFormat, Rational};
+use crate::win_capture::get_exact_frame_rate;
 
 const MAX_LTR_SLOTS: usize = 4;
 pub const MAX_INPUT_QUEUE_SIZE: usize = 32;
@@ -100,6 +102,35 @@ pub struct Stream {
 }
 
 impl Stream {
+    pub fn new(params: &EncodeParams) -> Self {
+        let config = params.config;
+        let framerate = get_exact_frame_rate(config).unwrap_or(Rational {
+            numerator: if config.framerate > 0 {
+                config.framerate
+            } else {
+                60
+            },
+            denominator: 1,
+        });
+        Self {
+            width: config.width,
+            height: config.height,
+            framerate: config.framerate,
+            framerate_num: framerate.numerator,
+            framerate_den: framerate.denominator,
+            bitrate_kbps: config.bitrate_kbps,
+            slices_per_frame: config.slices_per_frame,
+            reference_frames: config.reference_frames,
+            video_format: config.format as c_int,
+            colorspace: params.color.colorspace as c_int,
+            full_range: params.color.is_full_range,
+            ten_bit: params.color.bit_depth == 10,
+            p010: params.pixels == PixelFormat::P010,
+            intra_refresh: config.has_intra_refresh,
+            vrr_low_latency: config.is_vrr_low_latency,
+        }
+    }
+
     /// About a frame of bits, as FFmpeg's amfenc. AMF's default of about a second lets an IDR or a
     /// scene change outgrow the stream's FEC blocks; losing it asks for another IDR as large.
     fn get_vbv_buffer_size(&self, bitrate: i64) -> i64 {

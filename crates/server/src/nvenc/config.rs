@@ -62,6 +62,35 @@ pub struct Stream {
 }
 
 impl Stream {
+    #[cfg(windows)]
+    pub fn new(params: &crate::video::backend::EncodeParams) -> Self {
+        use crate::video::backend::{PixelFormat, Rational};
+
+        let config = params.config;
+        let framerate = crate::win_capture::get_exact_frame_rate(config).unwrap_or(Rational {
+            numerator: config.framerate,
+            denominator: 1,
+        });
+        Self {
+            width: config.width,
+            height: config.height,
+            framerate: config.framerate,
+            framerate_num: framerate.numerator,
+            framerate_den: framerate.denominator,
+            bitrate_kbps: config.bitrate_kbps,
+            slices_per_frame: config.slices_per_frame,
+            reference_frames: config.reference_frames,
+            video_format: config.format as c_int,
+            colorspace: params.color.colorspace as c_int,
+            full_range: params.color.is_full_range,
+            ten_bit: matches!(params.pixels, PixelFormat::P010 | PixelFormat::Yuv444p16),
+            yuv444: matches!(params.pixels, PixelFormat::Ayuv | PixelFormat::Yuv444p16),
+            intra_refresh: config.has_intra_refresh,
+            efficient: config.is_efficient,
+            desk_client: config.desk_client.as_str().into(),
+        }
+    }
+
     pub fn get_codec(&self) -> Option<Codec> {
         match self.video_format {
             0 => Some(Codec::H264),

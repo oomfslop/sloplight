@@ -1,8 +1,10 @@
 //! Capturing the screen on Windows and converting it for the encoders
 
+mod convert;
 mod cursor;
 mod d3d;
 mod duplication;
+mod encode;
 mod ffi;
 pub mod image;
 mod monitor;
@@ -45,12 +47,14 @@ use windows::core::{Interface as _, PCSTR, PCWSTR, s, w};
 
 use crate::desk::{self, EnteredDesktop, enter_input_desktop};
 use crate::video::backend::{
-    AdapterId, AvcodecInput, CaptureEnd, Display, EncodeParams, Frame, FrameSink, Geometry,
-    HdrMetadata, Image, InputGeometry, Memory, Rational, StreamConfig,
+    AdapterId, AmfInput, AvcodecInput, CaptureEnd, Display, EncodeParams, Frame, FrameSink,
+    Geometry, HdrMetadata, Image, InputGeometry, Memory, NvencInput, Rational, StreamConfig,
 };
+use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
 use output::to_string;
+pub use pacing::get_exact_frame_rate;
 use priority::Boost;
 
 /// Puts this thread on the desktop that gets the input until the next call, as only its picture
@@ -315,7 +319,7 @@ impl Base {
             color,
             desktop,
             frame_rate: config.framerate,
-            exact_frame_rate: pacing::get_exact_frame_rate(config),
+            exact_frame_rate: get_exact_frame_rate(config),
             refresh_rate: Rational {
                 numerator: 0,
                 denominator: 1,
@@ -554,11 +558,31 @@ impl Display for WinDisplay {
         }
     }
 
-    fn create_avcodec_input(&self, _params: &EncodeParams) -> Option<AvcodecInput> {
+    fn is_codec_supported(&self, codec: &str, config: &StreamConfig) -> bool {
+        self.base.memory == Memory::System
+            || encode::is_codec_supported(&self.base.source, codec, config)
+    }
+
+    fn create_avcodec_input(&self, params: &EncodeParams) -> Option<AvcodecInput> {
         if self.base.memory == Memory::System {
             return Some(AvcodecInput::Memory);
         }
-        None
+        let input = FfmpegInput::new(&self.base.source, params);
+        Some(AvcodecInput::Gpu(Box::new(input)))
+    }
+
+    fn create_nvenc_input(&self, params: &EncodeParams) -> Option<Box<dyn NvencInput>> {
+        if self.base.memory == Memory::System {
+            return None;
+        }
+        Some(Box::new(NvidiaInput::open(&self.base.source, params)?))
+    }
+
+    fn create_amf_input(&self, params: &EncodeParams) -> Option<Box<dyn AmfInput>> {
+        if self.base.memory == Memory::System {
+            return None;
+        }
+        Some(Box::new(AmdInput::new(&self.base.source, params)))
     }
 }
 

@@ -27,12 +27,9 @@ pub struct Input {
 }
 
 impl Input {
-    /// # Safety
-    /// `device` is a D3D11 device
-    pub unsafe fn new(device: *mut c_void) -> Self {
-        let device = unsafe { ID3D11Device::from_raw_borrowed(&device) }.expect("null device");
+    pub fn new(device: ID3D11Device) -> Self {
         Self {
-            device: device.clone(),
+            device,
             event: unsafe { CreateEventW(None, false, false, None).map(|event| Owned::new(event)) }
                 .inspect_err(|e| error!("NvEnc: couldn't create the completion event: {e}"))
                 .ok(),
@@ -126,10 +123,8 @@ impl Input {
     }
 
     /// Null without an encoder
-    pub fn get_texture(&self) -> *mut c_void {
-        self.texture
-            .as_ref()
-            .map_or(ptr::null_mut(), |texture| texture.as_raw())
+    pub fn get_texture(&self) -> Option<&ID3D11Texture2D> {
+        self.texture.as_ref()
     }
 }
 

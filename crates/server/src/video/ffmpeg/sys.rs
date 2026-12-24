@@ -287,6 +287,8 @@ pub const AV_HWDEVICE_TYPE_VIDEOTOOLBOX: AVHWDeviceType = 6;
 pub const AV_HWDEVICE_TYPE_D3D11VA: AVHWDeviceType = 7;
 pub const AV_HWDEVICE_TYPE_VULKAN: AVHWDeviceType = 11;
 pub const AV_HWDEVICE_TYPE_AMF: AVHWDeviceType = 13;
+pub const AV_HWFRAME_MAP_WRITE: i32 = 2;
+pub const AV_HWFRAME_MAP_OVERWRITE: i32 = 4;
 pub type AVHWDeviceType = ::core::ffi::c_uint;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]

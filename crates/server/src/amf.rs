@@ -27,6 +27,7 @@ use windows::core::{GUID, HRESULT, Interface as _, PCWSTR, w};
 mod config;
 mod sdk;
 
+use crate::video::backend::EncodeParams;
 use config::{Applied, Format, MAX_INPUT_QUEUE_SIZE, Plan, Settings, Stream};
 use sdk::{Component, Context, Data, Runtime, Surface, SurfaceObserverVtable};
 pub use sdk::{describe_version, get_runtime_version};
@@ -619,6 +620,28 @@ struct References {
     pending: Option<usize>,
 }
 
+/// Counts an encoder, for how the settings are resolved for the next ones
+struct Active;
+
+impl Active {
+    fn count(planned: i32) -> Self {
+        let registered = ACTIVE_ENCODERS.fetch_add(1, Ordering::AcqRel) + 1;
+        if registered != planned {
+            debug!(
+                "AMF: active session count changed during initialization (planned={planned}, registered={registered})"
+            );
+        }
+        Self
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        let active = ACTIVE_ENCODERS.fetch_sub(1, Ordering::AcqRel) - 1;
+        info!("AMF: native encoder session closed (active={active})");
+    }
+}
+
 pub struct Encoder {
     pump: Option<JoinHandle<()>>,
     // Dropped in this order: the component and the context terminate, which releases their surfaces
@@ -644,9 +667,30 @@ pub struct Encoder {
     catchup_misses: u32,
     catchup_batches: u32,
     dropped_inputs: u32,
+
+    active: Option<Active>,
 }
 
+// The runtime takes calls from any thread, one at a time
+unsafe impl Send for Encoder {}
+
 impl Encoder {
+    pub fn open(device: &ID3D11Device, params: &EncodeParams) -> Result<Self, Failure> {
+        Self::create(device, Stream::new(params))
+    }
+
+    fn create(device: &ID3D11Device, stream: Stream) -> Result<Self, Failure> {
+        let settings = &Settings::get(stream.video_format);
+        let planned = ACTIVE_ENCODERS.load(Ordering::Acquire) + 1;
+        info!(
+            "AMF: creating native encoder session {}x{}@{} codec={} bitrate={}kbps (active={planned})",
+            stream.width, stream.height, stream.framerate, stream.video_format, stream.bitrate_kbps
+        );
+        let mut encoder = Self::new(device.clone(), Plan::resolve(stream, settings, planned))?;
+        encoder.active = Some(Active::count(planned));
+        Ok(encoder)
+    }
+
     fn new(device: ID3D11Device, plan: Plan) -> Result<Self, Failure> {
         let codec = &plan.codec;
         let stream = &plan.stream;
@@ -741,6 +785,7 @@ impl Encoder {
             catchup_misses: 0,
             catchup_batches: 0,
             dropped_inputs: 0,
+            active: None,
         };
         let pump = thread::Builder::new()
             .name("amf-output".into())
@@ -1417,7 +1462,8 @@ impl Encoder {
         true
     }
 
-    fn acquire_input(&mut self) -> Option<&ID3D11Texture2D> {
+    /// The texture to draw the next frame into
+    pub fn acquire_input(&mut self) -> Option<&ID3D11Texture2D> {
         if self.prepared.is_none() {
             let deadline = self.get_driver_deadline();
             let mut state = self.shared.state.lock();
@@ -1435,7 +1481,7 @@ impl Encoder {
         self.prepared.map(|slot| &self.pool.textures[slot])
     }
 
-    fn cancel_input(&mut self) {
+    pub fn cancel_input(&mut self) {
         if let Some(slot) = self.prepared.take() {
             let mut state = self.shared.state.lock();
             if state.slots[slot].state == SlotState::Reserved {
@@ -1524,44 +1570,18 @@ unsafe extern "C" fn rust_amf_create(
     stream: *const Stream,
     failure: *mut Failure,
 ) -> *mut Encoder {
-    let stream = unsafe { *stream };
-    let settings = &Settings::get(stream.video_format);
-    let planned = ACTIVE_ENCODERS.load(Ordering::Acquire) + 1;
-    info!(
-        "AMF: creating native encoder session {}x{}@{} codec={} bitrate={}kbps (active={planned})",
-        stream.width, stream.height, stream.framerate, stream.video_format, stream.bitrate_kbps
-    );
-    let Some(device) = (unsafe { ID3D11Device::from_raw_borrowed(&device) }) else {
-        unsafe { failure.write(Failure::DeviceOrCapture) };
-        return ptr::null_mut();
-    };
-    let plan = Plan::resolve(stream, settings, planned);
-    match Encoder::new(device.clone(), plan) {
-        Ok(encoder) => {
-            let registered = ACTIVE_ENCODERS.fetch_add(1, Ordering::AcqRel) + 1;
-            if registered != planned {
-                debug!(
-                    "AMF: active session count changed during initialization (planned={planned}, registered={registered})"
-                );
-            }
-            unsafe { failure.write(Failure::None) };
-            Box::into_raw(Box::new(encoder))
-        }
-        Err(e) => {
-            unsafe { failure.write(e) };
-            ptr::null_mut()
-        }
-    }
+    let created = unsafe { ID3D11Device::from_raw_borrowed(&device) }
+        .ok_or(Failure::DeviceOrCapture)
+        .and_then(|device| Encoder::create(device, unsafe { *stream }));
+    unsafe { failure.write(*created.as_ref().err().unwrap_or(&Failure::None)) };
+    created.map_or(ptr::null_mut(), |encoder| Box::into_raw(Box::new(encoder)))
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_amf_destroy(encoder: *mut Encoder) {
-    if encoder.is_null() {
-        return;
+    if !encoder.is_null() {
+        drop(unsafe { Box::from_raw(encoder) });
     }
-    drop(unsafe { Box::from_raw(encoder) });
-    let active = ACTIVE_ENCODERS.fetch_sub(1, Ordering::AcqRel) - 1;
-    info!("AMF: native encoder session closed (active={active})");
 }
 
 #[unsafe(no_mangle)]
