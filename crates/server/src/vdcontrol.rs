@@ -1,9 +1,10 @@
 //! Our virtual display driver's control device: libvirtualdisplay's control protocol
 //! (control_protocol.h, control_client.cpp, windows_control_client.cpp)
 
-use std::mem::{self, MaybeUninit};
+use std::mem::{self, ManuallyDrop, MaybeUninit};
 use std::os::windows::io::OwnedHandle;
 use std::ptr;
+use std::sync::Arc;
 
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -12,7 +13,7 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
 };
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_DATA, ERROR_IO_PENDING, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
-    ERROR_TIMEOUT, GENERIC_READ, GENERIC_WRITE, GetLastError, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_TIMEOUT, GENERIC_READ, GENERIC_WRITE, LUID, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
@@ -411,11 +412,158 @@ pub fn as_bytes<T: Copy>(value: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(ptr::from_ref(value).cast(), size_of::<T>()) }
 }
 
+/// A request to the driver, which may write to the buffers until it completes
+pub struct Request {
+    overlapped: OVERLAPPED,
+    event: OwnedHandle,
+    input: Vec<u8>,
+    output: Vec<u8>,
+    device: Arc<OwnedHandle>,
+}
+
+// The raw handles and pointers in OVERLAPPED belong to the request
+unsafe impl Send for Request {}
+
+impl Request {
+    /// The result must not be dropped before `is_done` or `finish`
+    pub fn start(
+        device: &Arc<OwnedHandle>,
+        code: u32,
+        input: &[u8],
+        output_size: usize,
+    ) -> Result<ManuallyDrop<Box<Self>>, u32> {
+        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .map_err(|_| get_last_error())?;
+        let mut request = ManuallyDrop::new(Box::new(Self {
+            overlapped: OVERLAPPED {
+                hEvent: event,
+                ..Default::default()
+            },
+            event: own(event),
+            input: input.to_vec(),
+            output: vec![0; output_size],
+            device: device.clone(),
+        }));
+        let started = unsafe {
+            DeviceIoControl(
+                borrow(device),
+                code,
+                (!input.is_empty()).then_some(request.input.as_ptr().cast()),
+                input.len() as u32,
+                (output_size != 0).then_some(request.output.as_mut_ptr().cast()),
+                output_size as u32,
+                None,
+                Some(&mut request.overlapped),
+            )
+        };
+        if started.is_err() {
+            let error = get_last_error();
+            if error != ERROR_IO_PENDING.0 {
+                drop(ManuallyDrop::into_inner(request));
+                return Err(error);
+            }
+        }
+        Ok(request)
+    }
+
+    pub fn cancel(&self) {
+        let _ = unsafe { CancelIoEx(borrow(&self.device), Some(&self.overlapped)) };
+    }
+
+    pub fn is_done(&self, timeout_ms: u32) -> bool {
+        (unsafe { WaitForSingleObject(borrow(&self.event), timeout_ms) }) == WAIT_OBJECT_0
+    }
+
+    /// Blocks until the driver is done with it. The bytes returned, else the Win32 error.
+    pub fn finish(mut self: Box<Self>) -> Result<Vec<u8>, u32> {
+        let mut size = 0;
+        unsafe { GetOverlappedResult(borrow(&self.device), &self.overlapped, &mut size, true) }
+            .map_err(|_| get_last_error())?;
+        if size as usize > self.output.len() {
+            return Err(ERROR_INVALID_DATA.0);
+        }
+        self.output.truncate(size as usize);
+        Ok(self.output)
+    }
+}
+
+fn decode<O: Message>(result: Result<Vec<u8>, u32>) -> Reply<O> {
+    let reply = |status, value| Reply {
+        status,
+        value,
+        native_error: 0,
+    };
+    match result {
+        Err(error) => Reply {
+            native_error: error,
+            ..reply(Status::TransportFailed, O::new())
+        },
+        Ok(bytes) if bytes.len() != size_of::<O>() => reply(Status::InvalidOutput, O::new()),
+        Ok(bytes) => {
+            let output = unsafe { bytes.as_ptr().cast::<O>().read_unaligned() };
+            if output.has_valid_namespace() {
+                reply(Status::Success, output)
+            } else {
+                reply(Status::ProtocolIncompatible, output)
+            }
+        }
+    }
+}
+
+fn check_protocol_version(mut reply: Reply<ProtocolVersion>) -> Reply<ProtocolVersion> {
+    if reply.is_ok()
+        && (reply.value.major != PROTOCOL_MAJOR || reply.value.minor < MINIMUM_COMPATIBLE_MINOR)
+    {
+        reply.status = Status::ProtocolIncompatible;
+    }
+    reply
+}
+
+/// `exchange` sends a request without input and gets that many bytes
+pub fn query_frame_transport_capabilities(
+    exchange: impl Fn(u32, usize) -> Result<Vec<u8>, u32>,
+) -> Reply<FrameTransportCapabilities> {
+    let version = check_protocol_version(decode(exchange(
+        IOCTL_GET_PROTOCOL_VERSION,
+        size_of::<ProtocolVersion>(),
+    )));
+    if !version.is_ok() {
+        return Reply {
+            status: version.status,
+            value: FrameTransportCapabilities::new(),
+            native_error: version.native_error,
+        };
+    }
+    if version.value.minor < CATALOG_MINOR {
+        // Older signed drivers keep their normal display/capture path
+        return Reply {
+            status: Status::Success,
+            value: unsafe { mem::zeroed() },
+            native_error: 0,
+        };
+    }
+    let mut reply: Reply<FrameTransportCapabilities> = decode(exchange(
+        IOCTL_QUERY_FRAME_TRANSPORT_CAPABILITIES,
+        size_of::<FrameTransportCapabilities>(),
+    ));
+    let value = &reply.value;
+    if reply.is_ok()
+        && (value.version != FRAME_WIRE_VERSION
+            || value.size != size_of::<FrameTransportCapabilities>() as u32
+            || value.reserved != 0
+            || (value.capabilities & FRAME_TRANSPORT_KEYED_MUTEX_RING != 0
+                && value.max_ring_slots != FRAME_RING_SLOTS))
+    {
+        reply.status = Status::InvalidOutput;
+    }
+    reply
+}
+
 /// An open control device
-pub struct Transport(OwnedHandle);
+pub struct Transport(Arc<OwnedHandle>);
 
 impl Transport {
-    pub fn into_handle(self) -> OwnedHandle {
+    pub fn into_handle(self) -> Arc<OwnedHandle> {
         self.0
     }
 
@@ -424,106 +572,40 @@ impl Transport {
     }
 
     /// The bytes returned, else the Win32 error
-    fn ioctl(&self, code: u32, input: &[u8], output: &mut [u8]) -> Result<usize, u32> {
-        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
-            .map_err(|_| get_last_error())?;
-        let event = own(event);
-        let mut overlapped = OVERLAPPED {
-            hEvent: borrow(&event),
-            ..Default::default()
-        };
-        let handle = borrow(&self.0);
-        let mut returned = 0;
-        let started = unsafe {
-            DeviceIoControl(
-                handle,
-                code,
-                (!input.is_empty()).then(|| input.as_ptr().cast()),
-                input.len() as u32,
-                (!output.is_empty()).then(|| output.as_mut_ptr().cast()),
-                output.len() as u32,
-                Some(&mut returned),
-                Some(&mut overlapped),
-            )
-        };
-        if started.is_err() {
-            let error = unsafe { GetLastError() };
-            if error != ERROR_IO_PENDING {
-                return Err(error.0);
+    fn ioctl(&self, code: u32, input: &[u8], output_size: usize) -> Result<Vec<u8>, u32> {
+        let request = Request::start(&self.0, code, input, output_size)?;
+        if !request.is_done(IO_TIMEOUT_MS) {
+            request.cancel();
+            if !request.is_done(IO_CANCEL_WAIT_MS) {
+                // Leaked if the thread doesn't start: the driver may still write to it
+                let _ = std::thread::Builder::new()
+                    .spawn(move || ManuallyDrop::into_inner(request).finish());
+                return Err(ERROR_TIMEOUT.0);
             }
-            match unsafe { WaitForSingleObject(borrow(&event), IO_TIMEOUT_MS) } {
-                WAIT_OBJECT_0 => {}
-                WAIT_TIMEOUT => {
-                    let _ = unsafe { CancelIoEx(handle, Some(&overlapped)) };
-                    unsafe { WaitForSingleObject(borrow(&event), IO_CANCEL_WAIT_MS) };
-                    return Err(ERROR_TIMEOUT.0);
-                }
-                _ => {
-                    let error = get_last_error();
-                    let _ = unsafe { CancelIoEx(handle, Some(&overlapped)) };
-                    return Err(error);
-                }
-            }
+            let _ = ManuallyDrop::into_inner(request).finish();
+            return Err(ERROR_TIMEOUT.0);
         }
-        if unsafe { GetOverlappedResult(handle, &overlapped, &mut returned, false) }.is_err() {
-            return Err(get_last_error());
-        }
-        Ok(returned as usize)
+        ManuallyDrop::into_inner(request).finish()
     }
 
     fn call<O: Message>(&self, code: u32, input: &[u8]) -> Reply<O> {
-        let mut output = O::new();
-        unsafe {
-            ptr::from_mut(&mut output)
-                .cast::<GUID>()
-                .write(GUID::zeroed())
-        };
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(ptr::from_mut(&mut output).cast(), size_of::<O>())
-        };
-        let reply = |status, value| Reply {
-            status,
-            value,
-            native_error: 0,
-        };
-        match self.ioctl(code, input, bytes) {
-            Err(error) => Reply {
-                native_error: error,
-                ..reply(Status::TransportFailed, O::new())
-            },
-            Ok(returned) if returned != size_of::<O>() => reply(Status::InvalidOutput, O::new()),
-            Ok(_) if !output.has_valid_namespace() => reply(Status::ProtocolIncompatible, output),
-            Ok(_) => reply(Status::Success, output),
-        }
+        decode(self.ioctl(code, input, size_of::<O>()))
     }
 
     fn call_no_output(&self, code: u32, input: &[u8]) -> Reply<()> {
-        let status = match self.ioctl(code, input, &mut []) {
-            Err(error) => {
-                return Reply {
-                    status: Status::TransportFailed,
-                    value: (),
-                    native_error: error,
-                };
-            }
-            Ok(0) => Status::Success,
-            Ok(_) => Status::InvalidOutput,
+        let (status, native_error) = match self.ioctl(code, input, 0) {
+            Err(error) => (Status::TransportFailed, error),
+            Ok(_) => (Status::Success, 0),
         };
         Reply {
             status,
             value: (),
-            native_error: 0,
+            native_error,
         }
     }
 
     pub fn query_protocol_version(&self) -> Reply<ProtocolVersion> {
-        let mut reply: Reply<ProtocolVersion> = self.call(IOCTL_GET_PROTOCOL_VERSION, &[]);
-        if reply.is_ok()
-            && (reply.value.major != PROTOCOL_MAJOR || reply.value.minor < MINIMUM_COMPATIBLE_MINOR)
-        {
-            reply.status = Status::ProtocolIncompatible;
-        }
-        reply
+        check_protocol_version(self.call(IOCTL_GET_PROTOCOL_VERSION, &[]))
     }
 
     /// Whether the producer takes requested-resolution catalogs (control 3.8)
@@ -533,35 +615,7 @@ impl Transport {
     }
 
     pub fn query_frame_transport_capabilities(&self) -> Reply<FrameTransportCapabilities> {
-        let version = self.query_protocol_version();
-        if !version.is_ok() {
-            return Reply {
-                status: version.status,
-                value: FrameTransportCapabilities::new(),
-                native_error: version.native_error,
-            };
-        }
-        if version.value.minor < CATALOG_MINOR {
-            // Older signed drivers keep their normal display/capture path
-            return Reply {
-                status: Status::Success,
-                value: unsafe { mem::zeroed() },
-                native_error: 0,
-            };
-        }
-        let mut reply: Reply<FrameTransportCapabilities> =
-            self.call(IOCTL_QUERY_FRAME_TRANSPORT_CAPABILITIES, &[]);
-        let value = &reply.value;
-        if reply.is_ok()
-            && (value.version != FRAME_WIRE_VERSION
-                || value.size != size_of::<FrameTransportCapabilities>() as u32
-                || value.reserved != 0
-                || (value.capabilities & FRAME_TRANSPORT_KEYED_MUTEX_RING != 0
-                    && value.max_ring_slots != FRAME_RING_SLOTS))
-        {
-            reply.status = Status::InvalidOutput;
-        }
-        reply
+        query_frame_transport_capabilities(|code, size| self.ioctl(code, &[], size))
     }
 
     pub fn query_frame_transport_target(
@@ -777,7 +831,8 @@ fn open_path(path: &[u16], flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<OwnedHand
 
 /// The device at the NUL-terminated path
 pub fn open(path: &[u16]) -> Option<Transport> {
-    open_path(path, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED).map(Transport)
+    open_path(path, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED)
+        .map(|device| Transport(Arc::new(device)))
 }
 
 /// The first device that opens with its NUL-terminated path, else the Win32 error

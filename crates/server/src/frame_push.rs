@@ -2,6 +2,7 @@
 //! requests that register and clear it (frame_transport_protocol.h)
 
 use std::ffi::{c_int, c_void};
+use std::mem::ManuallyDrop;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::Arc;
@@ -12,8 +13,8 @@ use std::time::{Duration, Instant};
 use helper_ipc::wgc::acquire_mutex;
 use log::{debug, info};
 use windows::Win32::Foundation::{
-    ERROR_BUSY, ERROR_INVALID_DATA, ERROR_IO_PENDING, ERROR_TIMEOUT, INVALID_HANDLE_VALUE, LUID,
-    S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_BUSY, ERROR_INVALID_DATA, ERROR_TIMEOUT, INVALID_HANDLE_VALUE, LUID, S_OK, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
@@ -25,7 +26,6 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SHARED_RESOURCE_READ, DXGI_SHARED_RESOURCE_WRITE, IDXGIDevice, IDXGIKeyedMutex,
     IDXGIResource1,
 };
-use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     PAGE_READWRITE, UnmapViewOfFile,
@@ -36,9 +36,8 @@ use windows::core::{GUID, HRESULT, Interface, PCWSTR};
 use crate::FramePushTarget;
 use crate::vdcontrol::{
     self, FRAME_RING_SLOTS, FRAME_TRANSPORT_KEYED_MUTEX_RING, FRAME_WIRE_VERSION, Message,
-    OwnerCapability, as_bytes, ioctl_code,
+    OwnerCapability, Request, as_bytes, ioctl_code,
 };
-use crate::vdriver::get_last_error;
 use crate::win::{borrow, own};
 
 const SLOTS: usize = FRAME_RING_SLOTS as usize;
@@ -239,75 +238,6 @@ impl Resources {
     }
 }
 
-/// A request to the driver, which owns the buffers until it completes
-struct Request {
-    overlapped: OVERLAPPED,
-    event: OwnedHandle,
-    input: Vec<u8>,
-    output: Vec<u8>,
-    device: Arc<OwnedHandle>,
-    _resources: Arc<Resources>,
-}
-
-impl Request {
-    fn start(
-        device: &Arc<OwnedHandle>,
-        code: u32,
-        input: Vec<u8>,
-        output_size: usize,
-        resources: &Arc<Resources>,
-    ) -> Result<Box<Self>, u32> {
-        let event = unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
-            .map_err(|_| get_last_error())?;
-        let mut request = Box::new(Self {
-            overlapped: OVERLAPPED {
-                hEvent: event,
-                ..Default::default()
-            },
-            event: own(event),
-            input,
-            output: vec![0; output_size],
-            device: device.clone(),
-            _resources: resources.clone(),
-        });
-        let started = unsafe {
-            DeviceIoControl(
-                borrow(device),
-                code,
-                Some(request.input.as_ptr().cast()),
-                request.input.len() as u32,
-                (output_size != 0).then_some(request.output.as_mut_ptr().cast()),
-                output_size as u32,
-                None,
-                Some(&mut request.overlapped),
-            )
-        };
-        match started {
-            Err(_) if get_last_error() != ERROR_IO_PENDING.0 => Err(get_last_error()),
-            _ => Ok(request),
-        }
-    }
-
-    fn cancel(&self) {
-        let _ = unsafe { CancelIoEx(borrow(&self.device), Some(&self.overlapped)) };
-    }
-
-    fn is_done(&self, timeout_ms: u32) -> bool {
-        (unsafe { WaitForSingleObject(borrow(&self.event), timeout_ms) }) == WAIT_OBJECT_0
-    }
-
-    /// Blocks until the driver is done with it
-    fn finish(self: Box<Self>) -> Result<Vec<u8>, u32> {
-        let mut size = 0;
-        unsafe { GetOverlappedResult(borrow(&self.device), &self.overlapped, &mut size, true) }
-            .map_err(|_| get_last_error())?;
-        if size as usize != self.output.len() {
-            return Err(ERROR_INVALID_DATA.0);
-        }
-        Ok(self.output)
-    }
-}
-
 /// Requests the driver hasn't finished in time, over all sessions
 static STUCK_REQUESTS: AtomicUsize = AtomicUsize::new(0);
 
@@ -330,34 +260,28 @@ impl Endpoint {
         if self.is_stuck.load(Ordering::Acquire) || STUCK_REQUESTS.load(Ordering::Relaxed) >= 8 {
             return Err(ERROR_BUSY.0);
         }
-        let request = Request::start(&self.device, code, input.to_vec(), output_size, resources)?;
+        let request = Request::start(&self.device, code, input, output_size)?;
         if request.is_done(REQUEST_TIMEOUT_MS) {
-            return request.finish();
+            return ManuallyDrop::into_inner(request).finish();
         }
         request.cancel();
         STUCK_REQUESTS.fetch_add(1, Ordering::Relaxed);
         self.is_stuck.store(true, Ordering::Release);
         let is_stuck = self.is_stuck.clone();
         let device = self.device.clone();
-        let resources = resources.clone();
-        // Leaked if the thread doesn't start: the driver may still write to it
-        let request = Box::into_raw(request) as usize;
+        // Like the request, leaked if the thread doesn't start: the driver may still use them
+        let resources = ManuallyDrop::new(resources.clone());
         let _ = std::thread::Builder::new().spawn(move || {
-            let _ = unsafe { Box::from_raw(request as *mut Request) }.finish();
+            let _ = ManuallyDrop::into_inner(request).finish();
             if let Some(clear) = clear
-                && let Ok(request) = Request::start(
-                    &device,
-                    IOCTL_CLEAR,
-                    as_bytes(&clear).to_vec(),
-                    0,
-                    &resources,
-                )
+                && let Ok(request) = Request::start(&device, IOCTL_CLEAR, as_bytes(&clear), 0)
             {
                 if !request.is_done(REQUEST_TIMEOUT_MS) {
                     request.cancel();
                 }
-                let _ = request.finish();
+                let _ = ManuallyDrop::into_inner(request).finish();
             }
+            drop(ManuallyDrop::into_inner(resources));
             STUCK_REQUESTS.fetch_sub(1, Ordering::Relaxed);
             is_stuck.store(false, Ordering::Release);
         });
@@ -415,7 +339,13 @@ impl Session {
         let resources = Arc::new(resources);
         let transport =
             vdcontrol::open(path).ok_or("unable to open the selected driver control endpoint")?;
-        let capabilities = transport.query_frame_transport_capabilities();
+        let endpoint = Endpoint {
+            device: transport.into_handle(),
+            is_stuck: Arc::default(),
+        };
+        let capabilities = vdcontrol::query_frame_transport_capabilities(|code, size| {
+            endpoint.exchange(code, &[], size, &resources, None)
+        });
         if !capabilities.is_ok()
             || capabilities.value.capabilities & FRAME_TRANSPORT_KEYED_MUTEX_RING == 0
             || capabilities.value.max_ring_slots != FRAME_RING_SLOTS
@@ -458,10 +388,6 @@ impl Session {
             flags: 1,
             ..ClearRequest::new()
         };
-        let endpoint = Endpoint {
-            device: Arc::new(transport.into_handle()),
-            is_stuck: Arc::default(),
-        };
         let reply = endpoint.exchange(
             IOCTL_REGISTER,
             as_bytes(&request),
@@ -470,7 +396,7 @@ impl Session {
             Some(cancel),
         );
         let ring = match &reply {
-            Ok(bytes) => {
+            Ok(bytes) if bytes.len() == size_of::<Ring>() => {
                 let ring = unsafe { bytes.as_ptr().cast::<Ring>().read_unaligned() };
                 let named = Ring {
                     ring_generation: ring.ring_generation,
@@ -480,6 +406,7 @@ impl Session {
                     .then_some(ring)
                     .ok_or(ERROR_INVALID_DATA.0)
             }
+            Ok(_) => Err(ERROR_INVALID_DATA.0),
             Err(error) => Err(*error),
         };
         let ring = match ring {
