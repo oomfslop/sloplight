@@ -104,16 +104,14 @@ else()
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.1-lifecycle.sh"
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.2-fuse-scan.sh"
                 DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/vibeshine/installer-migrations")
-        add_executable(vibeshine_session_exec
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-session-exec.c")
-        set_target_properties(vibeshine_session_exec PROPERTIES OUTPUT_NAME "vibeshine-session-exec")
-        target_include_directories(vibeshine_session_exec PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibeshine_session_exec PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibeshine_session_broker
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-session-broker.c")
-        set_target_properties(vibeshine_session_broker PROPERTIES OUTPUT_NAME "vibeshine-session-broker")
-        target_include_directories(vibeshine_session_broker PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibeshine_session_broker PRIVATE "${LIBCAP_LIBRARIES}")
+        # Written in Rust (crates/linux-helpers)
+        set(_vibeshine_helper_directory "${CMAKE_BINARY_DIR}/cargo/linux-helpers")
+        add_custom_target(vibeshine_linux_helpers ALL
+                COMMAND "${CARGO_EXECUTABLE}" build -p linux-helpers --profile linux-helpers
+                        --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
+                WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
+                USES_TERMINAL
+                VERBATIM)
         add_executable(vibeshine_touch_map
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-touch-map.c")
         set_target_properties(vibeshine_touch_map PROPERTIES OUTPUT_NAME "vibeshine-touch-map")
@@ -135,7 +133,6 @@ else()
             target_include_directories(vibeshine_display_observer PRIVATE
                     "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
             target_link_libraries(vibeshine_display_observer PRIVATE ${WAYLAND_LIBRARIES})
-            target_compile_definitions(vibeshine_session_broker PRIVATE VIBESHINE_HAVE_WAYLAND_OBSERVER=1)
         endif()
         add_executable(vibeshine_app_supervisor
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-supervisor.c")
@@ -217,7 +214,9 @@ else()
                         DESTINATION "/usr/lib/systemd/user/${_kwin_unit}.service.d")
             endforeach()
         endif()
-        install(TARGETS vibeshine_session_exec vibeshine_app_supervisor
+        install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-exec"
+                DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
+        install(TARGETS vibeshine_app_supervisor
                 vibeshine_profile_import vibeshine_kwin_session_environment
                 vibeshine_provider_scan vibeshine_steam_launch vibeshine_display_power vibeshine_app_focus vibeshine_touch_map
                 RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
@@ -225,8 +224,8 @@ else()
             install(TARGETS vibeshine_display_observer
                     RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
         endif()
-        install(TARGETS vibeshine_session_broker
-                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
+        install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-broker"
+                DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
                 PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
         # This must be a distinct inode from the public capability-free binary.
         # Native package hooks make it root:vibeshine 0750 and attach only

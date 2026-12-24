@@ -1,0 +1,22 @@
+//! None of these programs may start a thread: they fork, and change only their own thread's
+//! credentials and capabilities
+#![cfg(target_os = "linux")]
+
+pub mod capabilities;
+pub mod display_fence;
+pub mod process;
+pub mod protocol;
+pub mod session_broker;
+pub mod session_exec;
+pub mod touch_policy;
+
+/// Skips the runtime of std, which ignores SIGPIPE and installs signal handlers before `main`
+#[macro_export]
+macro_rules! define_main {
+    ($run:path) => {
+        #[unsafe(no_mangle)]
+        extern "C" fn main() -> std::ffi::c_int {
+            $run()
+        }
+    };
+}

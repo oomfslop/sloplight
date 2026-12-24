@@ -299,14 +299,7 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 
-    add_executable(test_linux_session_exec_policy
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_session_exec_policy.c")
     pkg_check_modules(TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
-    target_include_directories(test_linux_session_exec_policy PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-    target_link_libraries(test_linux_session_exec_policy PRIVATE "${LIBCAP_LIBRARIES}")
-    add_test(NAME test_component_linux_session_exec_policy COMMAND test_linux_session_exec_policy)
-    set_tests_properties(test_component_linux_session_exec_policy PROPERTIES LABELS "component")
-
     add_executable(test_linux_display_borrow_fence
         "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_borrow_fence.c")
     target_include_directories(test_linux_display_borrow_fence PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
@@ -351,21 +344,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
         set_tests_properties(test_component_linux_app_supervisor PROPERTIES LABELS "component")
     endif()
 
-    add_executable(test_linux_session_exec_client
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_session_exec_client.c")
-    target_include_directories(test_linux_session_exec_client PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-    target_link_libraries(test_linux_session_exec_client PRIVATE "${LIBCAP_LIBRARIES}")
-    add_test(NAME test_component_linux_session_exec_client COMMAND test_linux_session_exec_client)
-    set_tests_properties(test_component_linux_session_exec_client PROPERTIES LABELS "component")
-
-    add_executable(test_linux_hyprland_broker
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_hyprland_broker.c")
-    target_include_directories(test_linux_hyprland_broker PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-    # The fixture asserts the production dispatch boundary; keep it in release builds.
-    target_compile_options(test_linux_hyprland_broker PRIVATE -UNDEBUG)
-    target_link_libraries(test_linux_hyprland_broker PRIVATE "${LIBCAP_LIBRARIES}")
-    add_test(NAME test_component_linux_hyprland_broker COMMAND test_linux_hyprland_broker)
-    set_tests_properties(test_component_linux_hyprland_broker PROPERTIES LABELS "component")
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_socket_peer
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_hyprland_socket_peer.py"
@@ -570,7 +548,7 @@ if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(SUNSHINE_TEST_FOCUS_NODE)
         add_test(NAME regression_managed_app_focus_adapters
             COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_managed_app_focus_adapters.py"
-                --compiler "${CMAKE_CXX_COMPILER}" --node "${SUNSHINE_TEST_FOCUS_NODE}")
+                --node "${SUNSHINE_TEST_FOCUS_NODE}")
         set_tests_properties(regression_managed_app_focus_adapters PROPERTIES LABELS "component" TIMEOUT 60)
     endif()
 endif()

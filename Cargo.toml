@@ -8,5 +8,13 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 2
 
+# A panic must not leave a privileged program running half set up
+[profile.linux-helpers]
+inherits = "release"
+panic = "abort"
+lto = true
+codegen-units = 1
+strip = true
+
 [profile.release.package.deskwm]
 debug = 1

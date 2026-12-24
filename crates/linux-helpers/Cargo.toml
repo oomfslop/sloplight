@@ -1,0 +1,26 @@
+[package]
+name = "linux-helpers"
+version = "0.1.0"
+edition = "2024"
+description = "The Linux server's helper programs that hold privileges or drop them"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "vibeshine-session-broker"
+path = "src/bin/session_broker.rs"
+test = false
+
+[[bin]]
+name = "vibeshine-session-exec"
+path = "src/bin/session_exec.rs"
+test = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.191"
+nix = { version = "0.32", default-features = false, features = ["signal", "socket", "user"] }
+regex-lite = "0.1"
+rustix = { version = "1.1.5", features = ["event", "fs", "net", "pipe", "process", "stdio", "thread"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3.27.0"

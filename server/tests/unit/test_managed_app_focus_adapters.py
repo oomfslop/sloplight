@@ -1,73 +1,17 @@
-"""Execute production focus helpers and KWin script with deterministic OS ports.
-
-The platform effects are stubbed; the helper bodies and KWin selection code are read verbatim from production. This is not a Windows/macOS runtime test.
-"""
+"""Execute the production KWin script of managed focus against a mock workspace."""
 import argparse
 import json
 from pathlib import Path
 import re
 import subprocess
-import tempfile
-
-
-def block(source, marker):
-    begin = source.index(marker)
-    brace = source.index('{', begin)
-    depth = 1
-    end = brace + 1
-    while depth:
-        depth += (source[end] == '{') - (source[end] == '}')
-        end += 1
-    return source[begin:end]
-
-
-def linux_rtx_hdr_foreground(root, compiler):
-    source = (root / 'packaging/linux/vibeshine-session-broker.c').read_text()
-    route = block(source, 'case RTX_HDR_FOREGROUND:')
-    harness = r"""
-#include <cassert>
-#include <cstring>
-#include <cstddef>
-struct session_identity {};
-static int user_calls=0, direct_calls=0;
-int execv(const char *, char *const[]) { ++direct_calls; return -1; }
-int exec_user_service(const session_identity *identity, const char *directory,
-                      char *const args[], bool recover, bool hdr) {
-  assert(identity && !directory && !recover && !hdr);
-  assert(!std::strcmp(args[0],"/usr/libexec/vibeshine/vibeshine-app-focus"));
-  assert(!std::strcmp(args[1],"--foreground"));
-  assert(!std::strcmp(args[2],"steam") && !std::strcmp(args[3],"2679460"));
-  assert(!args[4]); ++user_calls; return 37;
-}
-int route(const session_identity *identity, char **argv) {
-  constexpr int RTX_HDR_FOREGROUND=1;
-  switch (RTX_HDR_FOREGROUND) { PRODUCTION }
-  return 126;
-}
-int main() {
-  session_identity identity;
-  char a0[]="broker", a1[]="rtx-hdr-foreground", a2[]="steam", a3[]="2679460";
-  char *args[]={a0,a1,a2,a3,nullptr};
-  assert(route(&identity,args)==37);
-  assert(user_calls==1 && direct_calls==0);
-}
-""".replace('PRODUCTION', route)
-    with tempfile.TemporaryDirectory(prefix='rtx-hdr-foreground-route-') as directory:
-        directory = Path(directory)
-        cpp = directory / 'route.cpp'
-        cpp.write_text(harness)
-        subprocess.run([compiler, '-std=c++23', str(cpp), '-o', str(directory / 'route')], check=True)
-        subprocess.run([str(directory / 'route')], check=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--compiler', default='g++')
     parser.add_argument('--node', default='node')
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     root = args.repo.resolve()
-    linux_rtx_hdr_foreground(root, args.compiler)
     header = (root / 'packaging/linux/managed_app_focus_kwin.h').read_text()
     script = re.search(r'R"JS\((.*?)\)JS"', header, re.S).group(1)
     script = script[:script.index('callDBus(')]
