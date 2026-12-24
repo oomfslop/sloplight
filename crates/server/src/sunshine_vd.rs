@@ -78,6 +78,7 @@ use crate::vdisplay::{
     normalize_display_name, to_utf8, try_mutation, wait_mutation,
 };
 use crate::vdriver::{self, DevInfo, Stop, get_last_error};
+use crate::video::{self, recovery, recovery::Observation};
 use crate::win::{borrow, get_user_token, impersonate, own};
 
 const WATCHDOG_GRACE: Duration = Duration::from_secs(30);
@@ -139,12 +140,6 @@ pub struct Host {
         context: *mut c_void,
         write: unsafe extern "C" fn(context: *mut c_void, numerator: u32, denominator: u32),
     ) -> bool,
-    /// A capture observation of the device's next fresh frame
-    watch_capture: unsafe extern "C" fn(device_id: *const c_char) -> *mut c_void,
-    is_capture_observed: unsafe extern "C" fn(observation: *mut c_void) -> bool,
-    release_capture: unsafe extern "C" fn(observation: *mut c_void),
-    /// Raises mail::switch_display
-    switch_display: extern "C" fn(),
 }
 
 /// With the encoder-probe display's GUID
@@ -4521,15 +4516,9 @@ enum TargetPresence {
 /// A capture observation of a fresh frame after an in-place reactivation; retries capture
 /// initialization a bounded number of times
 struct Confirmation {
-    observation: *mut c_void,
+    observation: Arc<Observation>,
     retry_after: Instant,
     attempts: u32,
-}
-
-impl Drop for Confirmation {
-    fn drop(&mut self) {
-        unsafe { (host().release_capture)(self.observation) };
-    }
 }
 
 enum CaptureProgress {
@@ -4837,8 +4826,7 @@ impl Monitor {
         if !repaired || self.should_abort(stop) || self.get_presence() != TargetPresence::Active {
             return false;
         }
-        let id = vdbackend::to_c_string(&device_id);
-        let observation = unsafe { (host().watch_capture)(id.as_ptr()) };
+        let observation = recovery::watch(&device_id);
         self.watched = Some(Watched {
             confirmation: Confirmation {
                 observation,
@@ -4849,7 +4837,7 @@ impl Monitor {
             display_id: lease.display_id,
             device_id,
         });
-        (host().switch_display)();
+        video::switch_display(-1);
         // Capture reinitializes outside the operation lock; the observation stays until a frame
         // of the new capture instance arrives
         drop(operation);
@@ -4861,7 +4849,7 @@ impl Monitor {
             return CaptureProgress::Waiting;
         };
         let confirmation = &mut watched.confirmation;
-        if unsafe { (host().is_capture_observed)(confirmation.observation) } {
+        if confirmation.observation.is_confirmed() {
             self.watched = None;
             return CaptureProgress::Confirmed;
         }
@@ -4906,7 +4894,7 @@ impl Monitor {
                 "Reactivated owned virtual display in place and observed a fresh frame for {}",
                 self.describe()
             ),
-            CaptureProgress::Retry => (host().switch_display)(),
+            CaptureProgress::Retry => video::switch_display(-1),
             CaptureProgress::Stalled => error!(
                 "Owned monitor is active, but capture has not resumed after three initialization attempts for {}",
                 self.describe()

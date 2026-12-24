@@ -21,10 +21,14 @@ use crate::settings;
 /// display again
 static SWITCH: Mutex<(u64, i32)> = Mutex::new((0, 0));
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_switch_display(index: i32) {
+pub fn switch_display(index: i32) {
     let mut switch = SWITCH.lock();
     *switch = (switch.0 + 1, index);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_video_switch_display(index: i32) {
+    switch_display(index);
 }
 
 #[derive(Clone)]

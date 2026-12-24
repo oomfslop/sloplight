@@ -14,11 +14,6 @@
 extern thread_pool_util::ThreadPool task_pool;
 
 /**
- * @brief A boolean flag to indicate whether the cursor should be displayed.
- */
-extern bool display_cursor;
-
-/**
  * @brief Handles process-wide communication.
  */
 namespace mail {
@@ -36,7 +31,6 @@ namespace mail {
   MAIL(shutdown);
   MAIL(broadcast_shutdown);
   MAIL(video_packets);
-  MAIL(switch_display);
 
   // Local mail
   MAIL(touch_port);

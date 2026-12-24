@@ -11,6 +11,7 @@
 // local includes
 #include "globals.h"
 #include "input.h"
+#include "rust_video.h"
 #include "video.h"
 #ifdef _WIN32
   #include "platform/windows/misc.h"
@@ -37,15 +38,6 @@ namespace input {
       }
     }
 
-    void switch_display(int index) {
-      mail::man->event<int>(mail::switch_display)->raise(index);
-    }
-
-    void toggle_cursor() {
-      display_cursor = !display_cursor;
-      video::add_cursor_hide_request(0);
-    }
-
     const rust_input_geometry_t *view_geometry(void *context, std::uint64_t *generation) {
       auto &c = *static_cast<context_t *>(context);
       const auto latest = c.touch_port_event->view_if_newer(*generation);
@@ -67,8 +59,8 @@ namespace input {
 
     const rust_input_host_t host {
       .run = run,
-      .switch_display = switch_display,
-      .toggle_cursor = toggle_cursor,
+      .switch_display = rust_video_switch_display,
+      .toggle_cursor = rust_video_toggle_cursor,
       .view_geometry = view_geometry,
       .free_context = free_context,
       .sync_thread_desktop = platf::syncThreadDesktop,
@@ -157,8 +149,8 @@ namespace input {
         std::string utf8(reinterpret_cast<const char *>(text), length);
         platf::unicode(platf_input, utf8.data(), static_cast<int>(utf8.size()));
       },
-      .switch_display = switch_display,
-      .toggle_cursor = toggle_cursor,
+      .switch_display = rust_video_switch_display,
+      .toggle_cursor = rust_video_toggle_cursor,
       .create_gamepad = [](void *context, int id, std::uint8_t controller, std::uint8_t type, std::uint16_t capabilities, std::uint32_t supported_buttons, bool persist, std::uint64_t speaker_owner) {
         return !platf::alloc_gamepad(platf_input, {id, controller}, {type, capabilities, supported_buttons, persist, speaker_owner}, static_cast<context_t *>(context)->feedback_queue);
       },

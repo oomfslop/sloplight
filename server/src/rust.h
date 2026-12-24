@@ -737,12 +737,6 @@ extern "C" {
     std::uint32_t (*get_scale_percent)(std::uint32_t width, std::uint32_t height);
     // The refresh rates Windows lists for the device; false when it isn't enumerated
     bool (*get_refresh_rates)(const char *device_id, void *context, void (*write)(void *context, std::uint32_t numerator, std::uint32_t denominator));
-    // A capture observation of the device's next fresh frame
-    void *(*watch_capture)(const char *device_id);
-    bool (*is_capture_observed)(void *observation);
-    void (*release_capture)(void *observation);
-    // Raises mail::switch_display
-    void (*switch_display)();
   };
 
   struct rust_sunshine_request_t {

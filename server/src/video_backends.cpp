@@ -519,6 +519,12 @@ namespace video {
         return 0;
 #endif
       },
+  #ifdef SUNSHINE_BUILD_CUDA
+      .has_cuda = true,
+  #endif
+  #ifdef SUNSHINE_BUILD_VULKAN
+      .has_vulkan = true,
+  #endif
 #endif
 #ifdef _WIN32
       .has_active_physical_display = VDISPLAY::has_active_physical_display,

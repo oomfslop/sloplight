@@ -4,11 +4,15 @@ use std::ffi::{c_int, c_void};
 use std::sync::Arc;
 use std::time::Instant;
 
+use log::error;
 use parking_lot::Mutex;
 
 use super::backend::{HdrMetadata, StreamConfig};
+use super::cpp::RawConfig;
 use super::ffmpeg;
+use super::request::{Request, Source};
 use super::source::OpenDisplay;
+use super::stream;
 use crate::http::RawStr;
 
 pub enum PacketData {
@@ -110,6 +114,7 @@ pub struct Callbacks {
     set_hdr_mode: unsafe extern "C" fn(*mut c_void, *const HdrMetadata),
     publish_touch_port: unsafe extern "C" fn(*mut c_void, *const RawTouchPort),
     send: unsafe extern "C" fn(*mut c_void, *const RawPacket, bool),
+    free: unsafe extern "C" fn(*mut c_void),
 }
 
 /// The session a capture streams to
@@ -125,7 +130,7 @@ unsafe impl Sync for Client {}
 
 impl Client {
     /// # Safety
-    /// The context has to outlive all references to the client.
+    /// The context is valid until `free`.
     pub unsafe fn new(context: *mut c_void, callbacks: Callbacks) -> Arc<Self> {
         Arc::new(Self {
             context,
@@ -283,6 +288,67 @@ impl Client {
         }
         unsafe { (self.callbacks.publish_touch_port)(self.context, &port) };
     }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        unsafe { (self.callbacks.free)(self.context) };
+    }
+}
+
+#[repr(C)]
+struct RawRequest {
+    stream: RawConfig,
+    /// capture_source_e
+    source: c_int,
+    has_output: bool,
+    output: RawStr,
+    csc_mode: c_int,
+    encoding_framerate: c_int,
+    client_bitrate_kbps: c_int,
+    rtx_hdr_peak_nits: c_int,
+    hides_cursor: bool,
+    is_quiet_idle: bool,
+    packet_size: c_int,
+    is_length_prefixed: bool,
+    min_parity_shards: usize,
+}
+
+/// Streams until the session shuts down. Doesn't send after it returned, but the capture other
+/// sessions use can still ask for the target until it frees the context.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_video_run(
+    context: *mut c_void,
+    callbacks: *const Callbacks,
+    request: *const RawRequest,
+) {
+    let client = unsafe { Client::new(context, *callbacks) };
+    let raw = unsafe { &*request };
+    let Some(stream) = (unsafe { raw.stream.to_config() }) else {
+        error!("Unknown video format");
+        return;
+    };
+    let request =
+        Request {
+            stream,
+            source: match raw.source {
+                0 => Source::ActiveOutput,
+                1 => Source::ExactOutput(raw.has_output.then(|| {
+                    String::from_utf8_lossy(unsafe { raw.output.as_bytes() }).into_owned()
+                })),
+                _ => Source::Black,
+            },
+            csc_mode: raw.csc_mode,
+            encoding_framerate: raw.encoding_framerate,
+            client_bitrate_kbps: raw.client_bitrate_kbps,
+            rtx_hdr_peak_nits: raw.rtx_hdr_peak_nits,
+            hides_cursor: raw.hides_cursor,
+            is_quiet_idle: raw.is_quiet_idle,
+            packet_size: raw.packet_size,
+            is_length_prefixed: raw.is_length_prefixed,
+            min_parity_shards: raw.min_parity_shards,
+        };
+    stream::run(client, request);
 }
 
 #[unsafe(no_mangle)]

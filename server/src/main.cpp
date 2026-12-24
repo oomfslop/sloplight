@@ -21,7 +21,6 @@
 
 // local includes
 #include "audio.h"
-#include "capture_recovery.h"
 #include "confighttp.h"
 #include "entry_handler.h"
 #include "globals.h"
@@ -646,18 +645,6 @@ int main(int argc, char *argv[]) {
         return true;
       }
       return false;
-    },
-    .watch_capture = [](const char *device_id) -> void * {
-      return new std::shared_ptr(video::capture_recovery::observations().watch(std::vector<std::string> {device_id}));
-    },
-    .is_capture_observed = [](void *observation) {
-      return (*static_cast<std::shared_ptr<video::capture_recovery::observation_t> *>(observation))->frame_observed.load(std::memory_order_acquire);
-    },
-    .release_capture = [](void *observation) {
-      delete static_cast<std::shared_ptr<video::capture_recovery::observation_t> *>(observation);
-    },
-    .switch_display = [] {
-      mail::man->event<int>(mail::switch_display)->raise(-1);
     },
   }, &probe_guid);
   rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {

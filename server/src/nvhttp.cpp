@@ -50,6 +50,7 @@
 
 #include "rtsp.h"
 #include "rust_desk.h"
+#include "rust_video.h"
 #include "rust_web.h"
 #include "stream.h"
 #include "utility.h"
@@ -398,7 +399,7 @@ namespace nvhttp {
         .should_auto_enable_virtual_display = VDISPLAY::should_auto_enable_virtual_display,
         .set_client_scale_percent = VDISPLAY::set_client_scale_percent,
         .request_capture_reinit = [] {
-          if (mail::man) mail::man->event<int>(mail::switch_display)->raise(-1);
+          rust_video_switch_display(-1);
         },
         .get_capture_output_hdr_state = [](rust_str_t output) {
           const auto hdr = platf::dxgi::capture_output_hdr_state(std::string {to_view(output)});

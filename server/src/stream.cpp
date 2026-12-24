@@ -59,6 +59,7 @@ extern "C" {
 #include "rust_desk.h"
 #include "send_result_observation.h"
 #include "rust_stats.h"
+#include "rust_video.h"
 #include "steam_controller_protocol.h"
 #include "stream.h"
 #include "stream_broadcast_runtime.h"
@@ -1775,7 +1776,7 @@ namespace stream {
 #endif
       if (session.hide_cursor) {
         session.hide_cursor = false;
-        video::add_cursor_hide_request(-1);
+        rust_video_add_cursor_hide_request(-1);
       }
       if (!session.desk_client.empty()) {
 #ifdef _WIN32
@@ -2169,7 +2170,7 @@ namespace stream {
       session->hide_cursor = launch_session.hide_cursor && launch_session.desk_display.empty();
       session->config.monitor.efficient = launch_session.efficient_encoding;
       session->config.monitor.quiet_idle = launch_session.quiet_idle;
-      if (session->hide_cursor) video::add_cursor_hide_request(1);
+      if (session->hide_cursor) rust_video_add_cursor_hide_request(1);
       session->remote_role_generation = launch_session.role_generation;
       session->monitor_profile_uuid = launch_session.monitor_profile_uuid;
 #if defined(_WIN32) || defined(__linux__)

@@ -29,6 +29,7 @@ mod sdk;
 
 use config::{Applied, Format, MAX_INPUT_QUEUE_SIZE, Plan, Settings, Stream};
 use sdk::{Component, Context, Data, Runtime, Surface, SurfaceObserverVtable};
+pub use sdk::{describe_version, get_runtime_version};
 
 /// The runtime can hold a surface or two beyond its input queue
 const MAX_SURFACES: usize = MAX_INPUT_QUEUE_SIZE + 2;
@@ -48,6 +49,19 @@ pub enum Failure {
     Conversion = 5,
 }
 
+impl Failure {
+    pub fn get_name(self) -> &'static str {
+        match self {
+            Failure::None => "none",
+            Failure::EncoderCreate => "encoder creation",
+            Failure::EncoderInit => "encoder initialization",
+            Failure::UnsupportedFormat => "unsupported format or settings",
+            Failure::DeviceOrCapture => "device or capture setup",
+            Failure::Conversion => "conversion setup",
+        }
+    }
+}
+
 fn get_removed_reason(device: &ID3D11Device) -> Option<HRESULT> {
     unsafe { device.GetDeviceRemovedReason() }
         .err()
@@ -62,18 +76,18 @@ fn get_frame_period_ms(framerate: c_int) -> u64 {
     }
 }
 
-struct Frame {
-    data: Vec<u8>,
-    index: u64,
-    idr: bool,
-    after_rfi: bool,
+pub struct Frame {
+    pub data: Vec<u8>,
+    pub index: u64,
+    pub idr: bool,
+    pub after_rfi: bool,
 }
 
 #[derive(Default)]
-struct Output {
-    frames: Vec<Frame>,
-    accepted_at: Option<Instant>,
-    fatal: bool,
+pub struct Output {
+    pub frames: Vec<Frame>,
+    pub accepted_at: Option<Instant>,
+    pub fatal: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -778,7 +792,34 @@ impl Encoder {
         Instant::now() + Duration::from_millis((period - 1).clamp(1, 20))
     }
 
-    fn encode(&mut self, frame: u64, force_idr: bool) -> Output {
+    pub fn has_output_due(&self) -> bool {
+        let state = self.shared.state.lock();
+        !state.completed.is_empty()
+            || state.completed_count < state.accepted_count.saturating_sub(self.reader.lookahead)
+    }
+
+    pub fn has_completed_output(&self) -> bool {
+        !self.shared.state.lock().completed.is_empty()
+    }
+
+    /// Whether the preanalysis holds frames back until others come
+    pub fn has_retained_tail(&self) -> bool {
+        let state = self.shared.state.lock();
+        let outstanding = state.accepted_count.saturating_sub(state.completed_count);
+        (1..=self.reader.lookahead).contains(&outstanding)
+    }
+
+    pub fn set_bitrate(&self, bitrate_kbps: c_int) -> bool {
+        bitrate_kbps > 0
+            && config::set_bitrate(
+                &self.reader.component,
+                &self.plan,
+                &self.applied,
+                bitrate_kbps,
+            )
+    }
+
+    pub fn encode(&mut self, frame: u64, force_idr: bool) -> Output {
         // Two frames cover the encoder's usual spikes. A frame that is late anyway is dropped
         // rather than queued.
         let budget = get_frame_period_ms(self.plan.stream.framerate) * 2 - 1;
@@ -1239,7 +1280,7 @@ impl Encoder {
         }
     }
 
-    fn drain_output(&self, timeout: Duration) -> Output {
+    pub fn drain_output(&self, timeout: Duration) -> Output {
         let mut output = Output::default();
         let mut state = self.shared.state.lock();
         if !state.fatal
@@ -1298,7 +1339,7 @@ impl Encoder {
         false
     }
 
-    fn invalidate(&mut self, first: u64, last: u64) -> bool {
+    pub fn invalidate(&mut self, first: u64, last: u64) -> bool {
         let slots = &mut self.references.slots;
         if slots.is_empty() {
             return false;
@@ -1326,7 +1367,7 @@ impl Encoder {
         true
     }
 
-    fn set_hdr_metadata(&self, metadata: Option<&HdrMetadata>) -> bool {
+    pub fn set_hdr_metadata(&self, metadata: Option<&HdrMetadata>) -> bool {
         let component = &self.reader.component;
         let property = self.plan.codec.hdr_metadata;
         let Some(metadata) = metadata else {
@@ -1416,12 +1457,25 @@ impl Drop for Encoder {
 }
 
 #[repr(C)]
-struct HdrMetadata {
+pub struct HdrMetadata {
     chromaticities: [[u16; 2]; 4],
     max_display_luminance: u16,
     min_display_luminance: u16,
     max_content_light_level: u16,
     max_frame_average_light_level: u16,
+}
+
+impl From<&crate::video::backend::HdrMetadata> for HdrMetadata {
+    fn from(metadata: &crate::video::backend::HdrMetadata) -> Self {
+        let [red, green, blue] = metadata.primaries;
+        Self {
+            chromaticities: [red, green, blue, metadata.white],
+            max_display_luminance: metadata.max_display_luminance,
+            min_display_luminance: metadata.min_display_luminance,
+            max_content_light_level: metadata.max_content_light_level,
+            max_frame_average_light_level: metadata.max_frame_average_light_level,
+        }
+    }
 }
 
 type WriteFrame = unsafe extern "C" fn(
@@ -1537,31 +1591,17 @@ unsafe extern "C" fn rust_amf_drain_output(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_amf_has_output_due(encoder: *mut Encoder) -> bool {
-    let encoder = unsafe { &*encoder };
-    let state = encoder.shared.state.lock();
-    !state.completed.is_empty()
-        || state.completed_count
-            < state
-                .accepted_count
-                .saturating_sub(encoder.reader.lookahead)
+    unsafe { &*encoder }.has_output_due()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_amf_has_completed_output(encoder: *mut Encoder) -> bool {
-    !unsafe { &*encoder }
-        .shared
-        .state
-        .lock()
-        .completed
-        .is_empty()
+    unsafe { &*encoder }.has_completed_output()
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_amf_has_retained_tail(encoder: *mut Encoder) -> bool {
-    let encoder = unsafe { &*encoder };
-    let state = encoder.shared.state.lock();
-    let outstanding = state.accepted_count.saturating_sub(state.completed_count);
-    (1..=encoder.reader.lookahead).contains(&outstanding)
+    unsafe { &*encoder }.has_retained_tail()
 }
 
 #[unsafe(no_mangle)]
@@ -1576,14 +1616,7 @@ unsafe extern "C" fn rust_amf_invalidate(encoder: *mut Encoder, first: u64, last
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_amf_set_bitrate(encoder: *mut Encoder, bitrate_kbps: c_int) -> bool {
-    let encoder = unsafe { &*encoder };
-    bitrate_kbps > 0
-        && config::set_bitrate(
-            &encoder.reader.component,
-            &encoder.plan,
-            &encoder.applied,
-            bitrate_kbps,
-        )
+    unsafe { &*encoder }.set_bitrate(bitrate_kbps)
 }
 
 #[unsafe(no_mangle)]

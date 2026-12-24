@@ -14,7 +14,7 @@ use super::backend::NvencInput;
 use super::backend::{
     AdapterId, AvcodecConverter, AvcodecInput, CaptureEnd, Color, Converted, Converter, Display,
     EncodeParams, Frame, FrameSink, Geometry, HdrMetadata, Image, InputGeometry, Memory, Pixels,
-    PyrowaveEncoder, PyrowaveFrame, PyrowaveParams, Rational, StreamConfig,
+    PyrowaveEncoder, PyrowaveFrame, PyrowaveParams, Rational, StreamConfig, VideoFormat,
 };
 use super::ffmpeg::{self, sys};
 use crate::WriteBytes;
@@ -25,7 +25,7 @@ use crate::http::RawStr;
 use crate::nvenc;
 
 #[repr(C)]
-struct RawConfig {
+pub struct RawConfig {
     width: c_int,
     height: c_int,
     framerate: c_int,
@@ -68,6 +68,40 @@ impl From<&StreamConfig> for RawConfig {
             needs_stable_images: config.needs_stable_images,
             desk_client: config.desk_client.as_str().into(),
         }
+    }
+}
+
+impl RawConfig {
+    /// # Safety
+    /// The strings are valid.
+    pub unsafe fn to_config(&self) -> Option<StreamConfig> {
+        Some(StreamConfig {
+            width: self.width,
+            height: self.height,
+            framerate: self.framerate,
+            framerate_x100: self.framerate_x100,
+            bitrate_kbps: self.bitrate_kbps,
+            slices_per_frame: self.slices_per_frame,
+            reference_frames: self.reference_frames,
+            format: match self.video_format {
+                0 => VideoFormat::H264,
+                1 => VideoFormat::Hevc,
+                2 => VideoFormat::Av1,
+                3 => VideoFormat::Pyrowave,
+                _ => return None,
+            },
+            is_ten_bit: self.is_ten_bit,
+            is_yuv444: self.is_yuv444,
+            forces_sdr: self.forces_sdr,
+            prefers_ten_bit_sdr: self.prefers_ten_bit_sdr,
+            has_rtx_hdr: self.has_rtx_hdr,
+            has_intra_refresh: self.has_intra_refresh,
+            is_vrr_low_latency: self.is_vrr_low_latency,
+            is_efficient: self.is_efficient,
+            needs_stable_images: self.needs_stable_images,
+            desk_client: String::from_utf8_lossy(unsafe { self.desk_client.as_bytes() })
+                .into_owned(),
+        })
     }
 }
 
@@ -221,6 +255,10 @@ pub struct Backends {
     enable_mouse_keys: unsafe extern "C" fn(),
     #[cfg(target_os = "linux")]
     get_rtx_hdr_peak: unsafe extern "C" fn(generation: *mut u32) -> c_int,
+    #[cfg(target_os = "linux")]
+    has_cuda: bool,
+    #[cfg(target_os = "linux")]
+    has_vulkan: bool,
     #[cfg(windows)]
     has_active_physical_display: unsafe extern "C" fn() -> bool,
 }
@@ -736,6 +774,16 @@ pub fn get_rtx_hdr_peak() -> (u32, i32) {
     let mut generation = 0;
     let peak = unsafe { (backends().get_rtx_hdr_peak)(&mut generation) };
     (generation, peak)
+}
+
+#[cfg(target_os = "linux")]
+pub fn has_cuda() -> bool {
+    backends().has_cuda
+}
+
+#[cfg(target_os = "linux")]
+pub fn has_vulkan() -> bool {
+    backends().has_vulkan
 }
 
 #[cfg(windows)]

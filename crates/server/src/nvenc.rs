@@ -15,26 +15,12 @@ mod sdk;
 
 use crate::settings::{self, Nv};
 use crate::value_tracker::Tracker;
+use crate::video::backend::HdrMetadata;
 use config::{Built, Codec, Plan, Quality, Stream};
 use input::Input;
 use sdk::{
     APIS, Config, ContentLightLevel, InitializeParams, MasteringDisplay, Nvenc, Session, Status,
 };
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct HdrMetadata {
-    /// RGB, in 1/50000
-    primaries: [[u16; 2]; 3],
-    white: [u16; 2],
-    /// nits
-    max_display_luminance: u16,
-    /// 1/10000 nit
-    min_display_luminance: u16,
-    max_content_light_level: u16,
-    max_frame_average_light_level: u16,
-    max_full_frame_luminance: u16,
-}
 
 impl HdrMetadata {
     fn has_light_level(&self) -> bool {
@@ -379,7 +365,12 @@ impl Encoder {
         std::mem::forget(self.nvenc.take());
     }
 
-    fn encode(&mut self, frame: u64, force_idr: bool, write: impl FnOnce(&[u8], u64, bool, bool)) {
+    pub fn encode(
+        &mut self,
+        frame: u64,
+        force_idr: bool,
+        write: impl FnOnce(&[u8], u64, bool, bool),
+    ) {
         let started = Instant::now();
         self.encode_picture(frame, force_idr, write);
         if let Some(active) = &mut self.active {
@@ -498,7 +489,7 @@ impl Encoder {
     }
 
     /// If false, the next frame must be an IDR
-    fn invalidate(&mut self, first: u64, last: u64) -> bool {
+    pub fn invalidate(&mut self, first: u64, last: u64) -> bool {
         let Some(_context) = self.input.enter() else {
             return false;
         };
@@ -538,7 +529,14 @@ impl Encoder {
     }
 
     /// If false, the encoder has to be made anew
-    fn set_bitrate(&mut self, bitrate_kbps: c_int) -> bool {
+    pub fn set_hdr_metadata(&mut self, hdr: HdrMetadata) {
+        log_hdr_metadata(&hdr);
+        if let Some(active) = &mut self.active {
+            active.hdr = Some(hdr);
+        }
+    }
+
+    pub fn set_bitrate(&mut self, bitrate_kbps: c_int) -> bool {
         let Some(_context) = self.input.enter() else {
             return false;
         };
@@ -786,11 +784,7 @@ unsafe extern "C" fn rust_nvenc_set_bitrate(encoder: *mut Encoder, bitrate_kbps:
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_nvenc_set_hdr_metadata(encoder: *mut Encoder, hdr: *const HdrMetadata) {
-    let hdr = unsafe { *hdr };
-    log_hdr_metadata(&hdr);
-    if let Some(active) = &mut unsafe { &mut *encoder }.active {
-        active.hdr = Some(hdr);
-    }
+    unsafe { (*encoder).set_hdr_metadata(*hdr) };
 }
 
 #[cfg(windows)]

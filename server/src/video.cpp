@@ -36,21 +36,18 @@ extern "C" {
 
 // local includes
 #include "cbs.h"
-#include "capture_recovery.h"
 #include "rust.h"
 #include "display_device.h"
 #include "amf/amf_encoder.h"
 #include "amf/amf_lifecycle.h"
 #include "globals.h"
 #include "input.h"
-#include "input_geometry_policy.h"
 #include "logging.h"
 #include "nvenc/nvenc_base.h"
 #include "nvenc/nvenc_config.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
-#include "rust_desk.h"
-#include "sync.h"
+#include "rust_video.h"
 #include "video.h"
 #include "video_framerate_policy.h"
 #include "video_encoder_probe_policy.h"
@@ -102,41 +99,7 @@ namespace proc {
 using namespace std::literals;
 
 namespace video {
-  bool effective_display_cursor = true;
-  static std::atomic<int> cursor_hide_requests {0};
-  void add_cursor_hide_request(int delta) {
-    const int n = cursor_hide_requests.fetch_add(delta, std::memory_order_acq_rel) + delta;
-    effective_display_cursor = display_cursor && n <= 0;
-  }
-
-
   namespace {
-#ifdef _WIN32
-    void observe_recovery_capture_frame(const std::string &output, std::uint64_t instance) {
-      // A capture name is mutable: resolve it against the current Windows
-      // device list and let the observer accept only the exact leased ID.
-      capture_recovery::observe_frame_from_current_device_list(
-        capture_recovery::observations(),
-        output,
-        instance,
-        [] {
-          return display_helper_integration::enumerate_devices(
-            display_device::DeviceEnumerationDetail::Minimal
-          );
-        },
-        [](const auto &device) -> const std::string & { return device.m_display_name; },
-        [](const auto &device) -> const std::string & { return device.m_device_id; }
-      );
-    }
-#endif
-
-    void wait_before_display_retry(std::size_t &consecutive_failures) {
-      std::this_thread::sleep_for(policy::display_retry_delay(consecutive_failures));
-      if (consecutive_failures < std::numeric_limits<std::size_t>::max()) {
-        ++consecutive_failures;
-      }
-    }
-
     /**
      * @brief Check if we can allow probing for the encoders.
      * @return True if there should be no issues with the probing, false if we should prevent it.
@@ -165,247 +128,6 @@ namespace video {
     // session capacity. FFmpeg NVENC remains a separate explicit choice.
     std::atomic_bool native_nvenc_runtime_quarantined {false};
 #endif
-
-#ifdef _WIN32
-    bool should_prefer_virtual_display() {
-      if (platf::is_lock_screen_active() && VDISPLAY::has_active_physical_display()) {
-        return false;
-      }
-
-      if (const char *runtime_output_name = rust_config_get_output_override()) {
-        return *runtime_output_name && VDISPLAY::is_virtual_display_output(runtime_output_name);
-      }
-
-      if (!VDISPLAY::isVirtualDisplayDriverInstalled()) {
-        return false;
-      }
-
-      auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-      if (virtual_displays.empty()) {
-        return false;
-      }
-
-      const auto active_output_name = config::get_active_output_name();
-      const bool runtime_targets_virtual =
-        !active_output_name.empty() &&
-        VDISPLAY::is_virtual_display_output(active_output_name);
-      if (runtime_targets_virtual) {
-        return true;
-      }
-
-      const bool explicit_virtual = (config::video.virtual_display_mode == config::video_t::virtual_display_mode_e::per_client || config::video.virtual_display_mode == config::video_t::virtual_display_mode_e::shared);
-      const bool auto_activate = config::video.dd.activate_virtual_display;
-      if (explicit_virtual || auto_activate) {
-        return true;
-      }
-
-      const bool any_active = std::any_of(
-        virtual_displays.begin(),
-        virtual_displays.end(),
-        [](const VDISPLAY::VirtualDisplayInfo &info) {
-          return info.is_active;
-        }
-      );
-
-      if (!any_active) {
-        return false;
-      }
-
-      if (!VDISPLAY::has_active_physical_display()) {
-        return true;
-      }
-
-      return false;
-    }
-
-#ifdef _WIN32
-    bool is_d3d_capture_image(const std::shared_ptr<platf::img_t> &img) {
-      return dynamic_cast<platf::dxgi::img_d3d_t *>(img.get()) != nullptr;
-    }
-#endif
-
-#ifdef _WIN32
-    void release_d3d_capture_images_async(std::vector<std::shared_ptr<platf::img_t>> images) {
-      if (images.empty()) {
-        return;
-      }
-
-      try {
-        std::thread {[images = std::move(images)]() mutable {
-          platf::set_thread_name("video::d3dRelease");
-          std::lock_guard lg {encode_session_teardown_mutex};
-          images.clear();
-        }}.detach();
-      } catch (const std::system_error &err) {
-        BOOST_LOG(warning) << "Failed to start async D3D image release thread: " << err.what();
-      }
-    }
-#endif
-
-    std::optional<std::string> active_virtual_display_dxgi_name() {
-      auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-      auto is_dxgi_display_name = [](const std::string &name) {
-        static const std::string prefix = "\\\\.\\DISPLAY";
-        if (name.size() < prefix.size()) {
-          return false;
-        }
-
-        for (size_t i = 0; i < prefix.size(); ++i) {
-          if (std::tolower(static_cast<unsigned char>(name[i])) != std::tolower(static_cast<unsigned char>(prefix[i]))) {
-            return false;
-          }
-        }
-        return true;
-      };
-      auto map_to_dxgi_name = [](const std::wstring &name) -> std::optional<std::string> {
-        if (name.empty()) {
-          return std::nullopt;
-        }
-
-        const auto mapped = display_device::map_output_name(platf::to_utf8(name));
-        if (mapped.empty()) {
-          return std::nullopt;
-        }
-        return mapped;
-      };
-
-      std::vector<std::string> active_virtual_outputs;
-      std::vector<std::string> all_virtual_outputs;
-      for (const auto &info : virtual_displays) {
-        if (auto mapped = map_to_dxgi_name(info.device_name)) {
-          if (is_dxgi_display_name(*mapped)) {
-            all_virtual_outputs.push_back(*mapped);
-            if (info.is_active) {
-              active_virtual_outputs.push_back(*mapped);
-            }
-          }
-        }
-      }
-
-      std::string configured_virtual_output;
-      const auto configured_output = config::get_active_output_name();
-      if (!configured_output.empty() && VDISPLAY::is_virtual_display_output(configured_output)) {
-        const auto mapped = display_device::map_output_name(configured_output);
-        if (is_dxgi_display_name(mapped)) {
-          configured_virtual_output = mapped;
-        }
-      }
-
-      return policy::select_preferred_virtual_output(
-        configured_virtual_output,
-        active_virtual_outputs,
-        all_virtual_outputs
-      );
-    }
-#endif
-
-    bool ensure_virtual_display_ready(
-      std::vector<std::string> &display_names,
-      int &display_index,
-      const bool allow_process_display_preference = true
-    ) {
-#ifdef _WIN32
-      static thread_local std::chrono::steady_clock::time_point wait_start {};
-      static thread_local std::string pending_virtual_name;
-
-      if (display_names.empty()) {
-        display_index = 0;
-        wait_start = {};
-        pending_virtual_name.clear();
-        return false;
-      }
-
-      display_index = std::clamp(display_index, 0, static_cast<int>(display_names.size()) - 1);
-
-      if (!allow_process_display_preference) {
-        wait_start = {};
-        pending_virtual_name.clear();
-        return true;
-      }
-
-      if (!should_prefer_virtual_display()) {
-        wait_start = {};
-        pending_virtual_name.clear();
-        return true;
-      }
-
-      if (auto desired_name = active_virtual_display_dxgi_name()) {
-        for (int i = 0; i < static_cast<int>(display_names.size()); ++i) {
-          if (boost::iequals(display_names[i], *desired_name)) {
-            display_index = i;
-            wait_start = {};
-            pending_virtual_name.clear();
-            return true;
-          }
-        }
-        pending_virtual_name = *desired_name;
-      } else {
-        pending_virtual_name.clear();
-      }
-
-      const auto now = std::chrono::steady_clock::now();
-      if (wait_start == std::chrono::steady_clock::time_point {}) {
-        wait_start = now;
-        std::ostringstream available;
-        for (size_t i = 0; i < display_names.size(); ++i) {
-          if (i) {
-            available << ", ";
-          }
-          available << display_names[i];
-        }
-        BOOST_LOG(debug) << "Capture waiting for virtual display to become ready. desired='"
-                         << (pending_virtual_name.empty() ? std::string("(unresolved)") : pending_virtual_name)
-                         << "' active_output='" << config::get_active_output_name()
-                         << "' available=[" << available.str() << "]";
-      }
-
-      constexpr auto max_wait = std::chrono::seconds(3);
-      if (now - wait_start >= max_wait) {
-        BOOST_LOG(debug) << "Capture virtual display wait timed out after "
-                         << std::chrono::duration_cast<std::chrono::milliseconds>(max_wait).count()
-                         << "ms. desired='" << (pending_virtual_name.empty() ? std::string("(unresolved)") : pending_virtual_name)
-                         << "' active_output='" << config::get_active_output_name()
-                         << "'. Retrying without changing the capture target.";
-        wait_start = {};
-        pending_virtual_name.clear();
-        // A readiness timeout must not authorize capture of index zero (often
-        // a physical display). Return to the caller's cancellable retry loop.
-        return false;
-      }
-
-      return false;
-#else
-      if (display_names.empty()) {
-        display_index = 0;
-        return false;
-      }
-
-      display_index = std::clamp(display_index, 0, static_cast<int>(display_names.size()) - 1);
-      return true;
-#endif
-    }
-
-    bool is_placeholder_capture_image(const platf::img_t &img) {
-#ifdef _WIN32
-      if (auto d3d_img = dynamic_cast<const platf::dxgi::img_d3d_t *>(&img)) {
-        return d3d_img->dummy;
-      }
-#endif
-
-      return false;
-    }
-
-    struct encode_bootstrap_state_t {
-      bool allow_placeholder_before_first_real = false;
-      bool placeholder_encoded = false;
-      bool real_frame_seen = false;
-      bool current_input_placeholder = true;
-
-      bool should_encode_placeholder() const {
-        return !real_frame_seen && current_input_placeholder &&
-               allow_placeholder_before_first_real && !placeholder_encoded;
-      }
-    };
 
     struct probe_cache_key_t {
       std::string encoder_configuration;
@@ -1597,50 +1319,6 @@ namespace video {
     std::array<pending_timestamp_slot_t, 256> pending_timestamps {};
   };
 
-  struct rtx_hdr_metadata_refresh_state_t {
-    std::uint32_t observed_generation {0};
-    int pending_peak_nits {0};
-    std::chrono::steady_clock::time_point stable_since {};
-  };
-
-  struct sync_session_ctx_t {
-    safe::signal_t *join_event;
-    safe::mail_raw_t::event_t<bool> shutdown_event;
-    safe::mail_raw_t::queue_t<packet_t> packets;
-    safe::mail_raw_t::event_t<bool> idr_events;
-    safe::mail_raw_t::event_t<hdr_info_t> hdr_events;
-    safe::mail_raw_t::event_t<input::touch_port_t> touch_port_events;
-    safe::mail_raw_t::event_t<int> bitrate_events;
-
-    config_t config;
-    int frame_nr;
-    void *channel_data;
-    // Last HDR info raised to this session's client, used to suppress duplicates on reinit.
-    std::optional<hdr_info_raw_t> last_hdr_info;
-    rtx_hdr_metadata_refresh_state_t rtx_hdr_metadata_refresh;
-  };
-
-  struct sync_session_t {
-    sync_session_ctx_t *ctx;
-    std::unique_ptr<encode_session_t> session;
-    encode_bootstrap_state_t bootstrap;
-  };
-
-  using encode_session_ctx_queue_t = safe::queue_t<sync_session_ctx_t>;
-  using encode_e = platf::capture_e;
-
-  struct capture_ctx_t {
-    img_event_t images;
-    config_t config;
-    safe::mail_raw_t::event_t<input::touch_port_t> touch_port_events;
-  };
-
-  void raise_touch_port_if_geometry_changed(
-    const safe::mail_raw_t::event_t<input::touch_port_t> &event,
-    platf::display_t *display,
-    const config_t &config
-  );
-
 #ifdef _WIN32
   SS_HDR_METADATA synthetic_probe_hdr_metadata() {
     SS_HDR_METADATA metadata {};
@@ -1883,28 +1561,6 @@ namespace video {
     return {};
   }
 #endif
-
-  struct capture_thread_async_ctx_t {
-    std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue;
-    std::thread capture_thread;
-
-    safe::signal_t reinit_event;
-    const encoder_t *encoder_p;
-    sync_util::sync_t<std::weak_ptr<platf::display_t>> display_wp;
-  };
-
-  struct capture_thread_sync_ctx_t {
-    encode_session_ctx_queue_t encode_session_ctx_queue {30};
-  };
-
-  int start_capture_sync(capture_thread_sync_ctx_t &ctx);
-  void end_capture_sync(capture_thread_sync_ctx_t &ctx);
-  int start_capture_async(capture_thread_async_ctx_t &ctx);
-  void end_capture_async(capture_thread_async_ctx_t &ctx);
-
-  // Keep a reference counter to ensure the capture thread only runs when other threads have a reference to the capture thread
-  auto capture_thread_async = safe::make_shared<capture_thread_async_ctx_t>(start_capture_async, end_capture_async);
-  auto capture_thread_sync = safe::make_shared<capture_thread_sync_ctx_t>(start_capture_sync, end_capture_sync);
 
 #ifdef _WIN32
   encoder_t nvenc {
@@ -2892,17 +2548,6 @@ namespace video {
     return probe_status.advertised_capabilities;
   }
 
-  /** A desk streamed as it is (phones) is shown 1:1 from its top-left corner:
-   *  a mode larger than the client's screen (for Windows scaling beyond what
-   *  a display of the screen's size allows) is cut off, not scaled. */
-  void apply_desk_framing(platf::display_t &disp, const config_t &config) {
-#ifdef _WIN32
-    if (config.desk_client.empty()) return;
-    rust_desk_options_t options;
-    if (rust_desk_get_options({config.desk_client.data(), config.desk_client.size()}, &options) && options.direct) disp.pad_output = true;
-#endif
-  }
-
   void reset_display(
     std::shared_ptr<platf::display_t> &disp,
     const platf::mem_type_e &type,
@@ -2926,8 +2571,6 @@ namespace video {
       disp.reset();
       disp = platf::display(type, display_name, config, required_adapter);
       if (disp) {
-        disp->recovery_capture_instance = capture_recovery::observations().begin_capture();
-        apply_desk_framing(*disp, config);
         break;
       }
 
@@ -2935,674 +2578,6 @@ namespace video {
       // Use progressive delays for topology changes to give the display time to settle.
       auto delay = base_delay + std::chrono::milliseconds(x * 100);
       std::this_thread::sleep_for(delay);
-    }
-  }
-
-  /**
-   * @brief Update the list of display names before or during a stream.
-   * @details This will attempt to keep `current_display_index` pointing at the same display.
-   * @param dev_type The encoder device type used for display lookup.
-   * @param display_names The list of display names to repopulate.
-   * @param current_display_index The current display index or -1 if not yet known.
-   */
-  void refresh_displays(
-    platf::mem_type_e dev_type,
-    std::vector<std::string> &display_names,
-    int &current_display_index,
-    const std::optional<std::string> &required_output = std::nullopt,
-    const bool log_failure = true
-  ) {
-    if (required_output && !required_output->empty()) {
-      display_names = platf::display_names(dev_type);
-      const auto exact = std::find_if(display_names.begin(), display_names.end(), [&](const auto &candidate) {
-        return boost::iequals(candidate, *required_output);
-      });
-      if (exact == display_names.end()) {
-        // This is a topology-owned target. Do not reuse a previous list or
-        // index zero because that can silently capture a physical display.
-        display_names.clear();
-        current_display_index = -1;
-        return;
-      }
-      current_display_index = static_cast<int>(std::distance(display_names.begin(), exact));
-      return;
-    }
-    // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
-    const char *runtime_output_override = rust_config_get_output_override();
-    const bool has_runtime_output_override = runtime_output_override;
-    const auto output_name = display_device::map_output_name(config::get_active_output_name());
-    std::string current_display_name;
-    auto names_match = [](const std::string &lhs, const std::string &rhs) {
-      return boost::iequals(lhs, rhs);
-    };
-
-    // If we have a current display index, let's start with that
-    if (current_display_index >= 0 && current_display_index < display_names.size()) {
-      current_display_name = display_names.at(current_display_index);
-    }
-
-    // Refresh the display names
-    auto old_display_names = std::move(display_names);
-    display_names = platf::display_names(dev_type);
-
-    // If we now have no displays, let's put the old display array back and fail
-    if (display_names.empty() && !old_display_names.empty()) {
-#ifdef _WIN32
-      // During a topology change (e.g. display helper just applied ensure_only_display),
-      // DXGI may temporarily report no displays. Don't fall back to stale names that
-      // include now-disabled physical displays — this causes the reinit loop to waste
-      // time trying to init on unavailable outputs. Instead, use the configured output
-      // name so the reinit loop targets the correct display.
-      const auto ms_since_apply = display_helper_integration::ms_since_last_apply();
-      if (ms_since_apply < 5000 && !output_name.empty()) {
-        if (log_failure) {
-          BOOST_LOG(info) << "No displays found after reenumeration during topology change; "
-                          << "using configured output ["sv << output_name << "] instead of stale list"sv;
-        }
-        display_names.clear();
-        display_names.emplace_back(output_name);
-      } else {
-        if (log_failure) {
-          BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
-        }
-        display_names = std::move(old_display_names);
-        return;
-      }
-#else
-      if (log_failure) {
-        BOOST_LOG(error) << "No displays were found after reenumeration; retrying with backoff."sv;
-      }
-      display_names = std::move(old_display_names);
-      return;
-#endif
-    } else if (display_names.empty()) {
-      display_names.emplace_back(output_name);
-    }
-
-    // We now have a new display name list, so reset the index back to 0
-    current_display_index = 0;
-
-    if (has_runtime_output_override && !output_name.empty()) {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (names_match(display_names[x], output_name)) {
-          current_display_index = x;
-          return;
-        }
-      }
-
-      BOOST_LOG(warning) << "Runtime display override [" << runtime_output_override
-                         << "] mapped to [" << output_name
-                         << "] but was not found in the capture display list";
-    }
-
-    // If we had a name previously, let's try to find it in the new list
-    if (!current_display_name.empty()) {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (names_match(display_names[x], current_display_name)) {
-          current_display_index = x;
-          return;
-        }
-      }
-
-      // The old display was removed, so we'll start back at the first display again
-      BOOST_LOG(warning) << "Previous active display ["sv << current_display_name << "] is no longer present"sv;
-
-      // If the previous display disappeared, prefer moving back to configured output before
-      // defaulting to index 0 (often primary physical display during transient display churn).
-      if (!output_name.empty()) {
-        for (int x = 0; x < display_names.size(); ++x) {
-          if (names_match(display_names[x], output_name)) {
-            current_display_index = x;
-            return;
-          }
-        }
-      }
-    } else {
-      for (int x = 0; x < display_names.size(); ++x) {
-        if (names_match(display_names[x], output_name)) {
-          current_display_index = x;
-          return;
-        }
-      }
-    }
-  }
-
-  void captureThread(
-    std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
-    sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
-    safe::signal_t &reinit_event,
-    const encoder_t &encoder
-  ) {
-    std::vector<capture_ctx_t> capture_ctxs;
-
-    auto fg = util::fail_guard([&]() {
-      capture_ctx_queue->stop();
-
-      // Stop all sessions listening to this thread
-      for (auto &capture_ctx : capture_ctxs) {
-        capture_ctx.images->stop();
-      }
-      for (auto &capture_ctx : capture_ctx_queue->unsafe()) {
-        capture_ctx.images->stop();
-      }
-    });
-
-    auto switch_display_event = mail::man->event<int>(mail::switch_display);
-    std::uint64_t switch_display_generation {switch_display_event->generation()};
-    std::optional<std::string> pending_switch_output;
-
-    // Wait for the initial capture context or a request to stop the queue
-    auto initial_capture_ctx = capture_ctx_queue->pop();
-    if (!initial_capture_ctx) {
-      return;
-    }
-    capture_ctxs.emplace_back(std::move(*initial_capture_ctx));
-    const auto manual_switch_selection =
-      capture_ctxs.front().config.capture_source == capture_source_e::active_output ?
-        video::policy::capture_selection_e::process_preferred :
-        video::policy::capture_selection_e::exact_output;
-
-    // Get all the monitor names now, rather than at boot, to
-    // get the most up-to-date list available monitors
-    std::vector<std::string> display_names;
-    int display_p = -1;
-    std::shared_ptr<platf::display_t> disp;
-    std::size_t display_retry_failures = 0;
-    config_t producer_config {};
-
-    auto capture_pacing_for_display = [&]() {
-      capture_pacing_context_t pacing;
-#ifdef _WIN32
-      pacing.adjust_to_display = true;
-      if (auto *windows_display = dynamic_cast<platf::dxgi::display_base_t *>(disp.get())) {
-        pacing.display_refresh = {
-          static_cast<int>(windows_display->display_refresh_rate.Numerator),
-          static_cast<int>(windows_display->display_refresh_rate.Denominator)
-        };
-        pacing.rounded_refresh = windows_display->display_refresh_rate_rounded;
-      }
-#endif
-      return pacing;
-    };
-
-    while (capture_ctx_queue->running()) {
-      const auto demand = await_capture_config(capture_ctxs, *capture_ctx_queue, capture_pacing_for_display());
-      if (!demand) {
-        return;
-      }
-      producer_config = *demand;
-      const auto &capture_config = producer_config;
-      if (capture_config.capture_source == capture_source_e::synthetic_black) {
-        disp = make_black_display(capture_config);
-        if (disp) break;
-        BOOST_LOG(error) << "Synthetic black capture is unavailable for the selected encoder backend.";
-        return;
-      }
-
-      if (capture_config.capture_target_valid && !capture_config.capture_target_valid()) return;
-      const auto required_output = capture_config.capture_source == capture_source_e::exact_output ? capture_config.capture_output : std::nullopt;
-      const bool log_display_retry = policy::should_log_display_retry(display_retry_failures);
-      refresh_displays(encoder.platform_formats->dev_type, display_names, display_p, required_output, log_display_retry);
-
-      const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
-        capture_config.capture_source == capture_source_e::active_output ?
-          video::policy::capture_selection_e::process_preferred :
-          video::policy::capture_selection_e::exact_output
-      );
-      if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
-        wait_before_display_retry(display_retry_failures);
-        continue;
-      }
-
-      if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-        pending_switch_output = video::policy::select_manual_display_output(
-          manual_switch_selection,
-          *requested,
-          display_names
-        );
-      }
-      if (pending_switch_output) {
-        if (auto requested_index = video::policy::resolve_display_output(*pending_switch_output, display_names)) {
-          display_p = *requested_index;
-        }
-        pending_switch_output.reset();
-      }
-
-      if (log_display_retry) {
-        BOOST_LOG(info) << "Capture worker selecting source=" << static_cast<int>(capture_config.capture_source)
-                        << " output='" << display_names[display_p] << "'.";
-      }
-      disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_config);
-      if (disp) {
-        disp->recovery_capture_instance = capture_recovery::observations().begin_capture();
-        apply_desk_framing(*disp, capture_config);
-        break;
-      }
-
-      wait_before_display_retry(display_retry_failures);
-    }
-
-    if (!disp) {
-      return;
-    }
-
-    display_wp = disp;
-
-    constexpr auto capture_buffer_size = 12;
-    std::list<std::shared_ptr<platf::img_t>> imgs(capture_buffer_size);
-    uint64_t image_pool_wait_count = 0;
-
-    std::vector<std::optional<std::chrono::steady_clock::time_point>> imgs_used_timestamps;
-    auto release_image_pool = [&]() {
-#ifdef _WIN32
-      std::vector<std::shared_ptr<platf::img_t>> d3d_images;
-#endif
-
-      for (auto &img : imgs) {
-        if (!img) {
-          continue;
-        }
-
-#ifdef _WIN32
-        if (is_d3d_capture_image(img)) {
-          d3d_images.emplace_back(std::move(img));
-          continue;
-        }
-#endif
-
-        img.reset();
-      }
-
-#ifdef _WIN32
-      release_d3d_capture_images_async(std::move(d3d_images));
-#endif
-      imgs_used_timestamps.clear();
-    };
-    auto release_image_pool_guard = util::fail_guard([&]() {
-      release_image_pool();
-    });
-
-    const std::chrono::seconds trim_timeot = 3s;
-    auto trim_imgs = [&]() {
-#ifdef _WIN32
-      if (std::any_of(std::begin(imgs), std::end(imgs), [](const auto &img) {
-            return img && is_d3d_capture_image(img);
-          })) {
-        return;
-      }
-#endif
-
-      // count allocated and used within current pool
-      size_t allocated_count = 0;
-      size_t used_count = 0;
-      for (const auto &img : imgs) {
-        if (img) {
-          allocated_count += 1;
-          if (img.use_count() > 1) {
-            used_count += 1;
-          }
-        }
-      }
-
-      // remember the timestamp of currently used count
-      const auto now = std::chrono::steady_clock::now();
-      if (imgs_used_timestamps.size() <= used_count) {
-        imgs_used_timestamps.resize(used_count + 1);
-      }
-      imgs_used_timestamps[used_count] = now;
-
-      // decide whether to trim allocated unused above the currently used count
-      // based on last used timestamp and universal timeout
-      size_t trim_target = used_count;
-      for (size_t i = used_count; i < imgs_used_timestamps.size(); i++) {
-        if (imgs_used_timestamps[i] && now - *imgs_used_timestamps[i] < trim_timeot) {
-          trim_target = i;
-        }
-      }
-
-      // trim allocated unused above the newly decided trim target
-      if (allocated_count > trim_target) {
-        size_t to_trim = allocated_count - trim_target;
-        // prioritize trimming least recently used
-        for (auto it = imgs.rbegin(); it != imgs.rend(); it++) {
-          auto &img = *it;
-          if (img && img.use_count() == 1) {
-            img.reset();
-            to_trim -= 1;
-            if (to_trim == 0) {
-              break;
-            }
-          }
-        }
-        // forget timestamps that no longer relevant
-        imgs_used_timestamps.resize(trim_target + 1);
-      }
-    };
-
-    auto pull_free_image_callback = [&](std::shared_ptr<platf::img_t> &img_out) -> bool {
-      img_out.reset();
-      std::optional<std::chrono::steady_clock::time_point> wait_start;
-      uint32_t wait_iterations = 0;
-      while (capture_ctx_queue->running()) {
-        // pick first allocated but unused
-        for (auto it = imgs.begin(); it != imgs.end(); it++) {
-          if (*it && it->use_count() == 1) {
-            img_out = *it;
-            if (it != imgs.begin()) {
-              // move image to the front of the list to prioritize its reusal
-              imgs.erase(it);
-              imgs.push_front(img_out);
-            }
-            break;
-          }
-        }
-        // otherwise pick first unallocated
-        if (!img_out) {
-          for (auto it = imgs.begin(); it != imgs.end(); it++) {
-            if (!*it) {
-              // allocate image
-              *it = disp->alloc_img();
-              img_out = *it;
-              if (it != imgs.begin()) {
-                // move image to the front of the list to prioritize its reusal
-                imgs.erase(it);
-                imgs.push_front(img_out);
-              }
-              break;
-            }
-          }
-        }
-        if (img_out) {
-          if (wait_start) {
-            const auto wait_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - *wait_start).count();
-            ++image_pool_wait_count;
-            if (image_pool_wait_count <= 5 || wait_ms > 1.5 || image_pool_wait_count % 120 == 0) {
-              BOOST_LOG(debug) << "Capture image pool waited " << wait_ms
-                               << "ms for a free image"
-                               << " iterations=" << wait_iterations
-                               << " count=" << image_pool_wait_count;
-            }
-          }
-
-          // trim allocated but unused portion of the pool based on timeouts
-          trim_imgs();
-          img_out->frame_timestamp.reset();
-          img_out->host_processing_timestamp.reset();
-          img_out->capture_pacing_timestamp.reset();
-          return true;
-        } else {
-          if (!wait_start) {
-            wait_start = std::chrono::steady_clock::now();
-          }
-          ++wait_iterations;
-          // sleep and retry if image pool is full
-          std::this_thread::sleep_for(1ms);
-        }
-      }
-      return false;
-    };
-
-    // Capture takes place on this thread
-    platf::set_thread_name("video::capture");
-    platf::adjust_thread_priority(platf::thread_priority_e::critical);
-
-    while (capture_ctx_queue->running()) {
-      bool artificial_reinit = false;
-      const bool event_driven_capture = disp->is_event_driven_capture();
-
-      auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
-#ifdef _WIN32
-        if (frame_captured && img && display_p >= 0 && static_cast<std::size_t>(display_p) < display_names.size()) {
-          observe_recovery_capture_frame(display_names[display_p], disp->recovery_capture_instance);
-        }
-#endif
-        if (event_driven_capture) {
-          bool new_context_needs_frame = false;
-          while (auto pending_context = capture_ctx_queue->pop(0ms)) {
-            auto new_context = std::move(*pending_context);
-            if (!frame_captured && new_context.images->running()) {
-              new_context_needs_frame = true;
-            }
-            capture_ctxs.emplace_back(std::move(new_context));
-          }
-
-          if (new_context_needs_frame) {
-            disp->request_refresh();
-          }
-        }
-
-        KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-          if (!capture_ctx->images->running()) {
-            capture_ctx = capture_ctxs.erase(capture_ctx);
-
-            continue;
-          }
-
-          if (frame_captured) {
-            capture_ctx->images->raise(img);
-          }
-
-          ++capture_ctx;
-        })
-
-        if (!capture_ctx_queue->running()) {
-          return false;
-        }
-
-        if (!event_driven_capture) {
-          while (auto pending_context = capture_ctx_queue->pop(0ms)) {
-            capture_ctxs.emplace_back(std::move(*pending_context));
-          }
-        }
-
-        const auto pacing = capture_pacing_for_display();
-        if (const auto demand = capture_config_for_consumers(capture_ctxs, pacing); demand && !same_capture_demand(producer_config, *demand, pacing)) {
-          // Reuse the existing serialized teardown: all encoders release the
-          // old display before its single replacement is created. This also
-          // refreshes WGC admission and the capture loop's pacing state.
-          artificial_reinit = true;
-          return false;
-        }
-
-        if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-          pending_switch_output = video::policy::select_manual_display_output(
-            manual_switch_selection,
-            *requested,
-            display_names
-          );
-          if (*requested < 0 || pending_switch_output) {
-            artificial_reinit = true;
-            return false;
-          }
-        }
-
-        return true;
-      };
-
-      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, producer_config.hide_cursor ? &video::cursor_never : &video::effective_display_cursor);
-
-      if (artificial_reinit && status != platf::capture_e::error) {
-        BOOST_LOG(debug) << "Capture restart: source=explicit-display-switch";
-        status = platf::capture_e::reinit;
-
-        artificial_reinit = false;
-      }
-
-      // Close the async session admission gate only for a reinit before draining
-      // the queue. Every capture return still publishes terminal geometry to
-      // already-admitted contexts, without changing non-reinit encoder teardown.
-      input::geometry::terminalize_capture_contexts(
-        reinit_event,
-        *capture_ctx_queue,
-        capture_ctxs,
-        status == platf::capture_e::reinit,
-        [](const auto &capture_ctx) { return capture_ctx.images->running(); },
-        [&](auto &capture_ctx) {
-          raise_touch_port_if_geometry_changed(capture_ctx.touch_port_events, disp.get(), capture_ctx.config);
-        }
-      );
-
-      switch (status) {
-        case platf::capture_e::reinit:
-          {
-            disp->prepare_for_reinit();
-
-            // Some classes of images contain references to the display --> display won't delete unless img is deleted.
-            //
-            // D3D capture images additionally own cross-device SHARED keyed-mutex surfaces
-            // that the per-client encoder devices still have open. Freeing them now (the old
-            // behavior, on a detached thread) races the encoders' teardown and the GPU's
-            // deferred eviction during the mode change, which can bugcheck the kernel video
-            // memory manager (VIDEO_MEMORY_MANAGEMENT_INTERNAL 0x10e) when a second client is
-            // connected. These surfaces hold no display reference, so deferring them does not
-            // block the use_count() wait below; hold them until every encoder has dropped its
-            // display reference, then free them once no device still has them open.
-#ifdef _WIN32
-            std::vector<std::shared_ptr<platf::img_t>> deferred_d3d_images;
-            for (auto &img : imgs) {
-              if (img && is_d3d_capture_image(img)) {
-                deferred_d3d_images.emplace_back(std::move(img));
-              }
-            }
-#endif
-            release_image_pool();
-
-            // display_wp is modified in this thread only
-            // Wait for the other shared_ptr's of display to be destroyed.
-            // New displays will only be created in this thread.
-            while (display_wp->use_count() != 1) {
-              // If capture is being torn down (stream/session ending), stop waiting on
-              // encoder threads that may still hold a display reference while blocked in a
-              // slow or hung driver call. Spinning here until those threads are force-joined
-              // is what lets a wedged reinit escalate into the 10s teardown watchdog crash.
-              if (!capture_ctx_queue->running()) {
-#ifdef _WIN32
-                // Don't block this bail-out on a synchronous D3D teardown; hand the deferred
-                // surfaces to the async releaser as the old code path did.
-                release_d3d_capture_images_async(std::move(deferred_d3d_images));
-#endif
-                return;
-              }
-
-              // Free images that weren't consumed by the encoders. These can reference the display and prevent
-              // the ref count from reaching 1. We do this here rather than on the encoder thread to avoid race
-              // conditions where the encoding loop might free a good frame after reinitializing if we capture
-              // a new frame here before the encoder has finished reinitializing.
-              KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
-                if (!capture_ctx->images->running()) {
-                  capture_ctx = capture_ctxs.erase(capture_ctx);
-                  continue;
-                }
-
-                while (capture_ctx->images->pop(0ms)) {}
-
-                ++capture_ctx;
-              });
-
-              std::this_thread::sleep_for(20ms);
-            }
-
-#ifdef _WIN32
-            // Every encoder device has now released the shared capture surfaces (their
-            // display references reached zero above), so it is safe to free them. Done
-            // synchronously on this thread rather than on a detached thread, so no surface
-            // is freed while another device still references it or while it is still queued
-            // for GPU eviction during the mode change. Take the teardown mutex so this free
-            // cannot overlap an async d3dRelease thread still draining a previous generation.
-            {
-              std::lock_guard lg {encode_session_teardown_mutex};
-              deferred_d3d_images.clear();
-            }
-#endif
-
-            // Metadata was observed by this exact capture instance. Let it
-            // advance that observation only after every old encoder released
-            // its display reference, then republish it for encoder selection.
-            if (disp->commit_pending_capture_metadata()) {
-              display_wp = disp;
-              reinit_event.reset();
-              continue;
-            }
-
-            while (auto pending_context = capture_ctx_queue->pop(0ms)) {
-              if (pending_context->images->running()) {
-                capture_ctxs.emplace_back(std::move(*pending_context));
-              }
-            }
-            std::size_t display_retry_failures = 0;
-            while (capture_ctx_queue->running()) {
-              const auto demand = await_capture_config(capture_ctxs, *capture_ctx_queue, capture_pacing_for_display());
-              if (!demand) {
-                return;
-              }
-              producer_config = *demand;
-
-              // Release the display before reenumerating displays, since some capture backends
-              // only support a single display session per device/application.
-              disp.reset();
-
-              // Refresh display names since a display removal might have caused the reinitialization
-              if (capture_ctxs.front().config.capture_target_valid && !capture_ctxs.front().config.capture_target_valid()) return;
-              const auto required_output = capture_ctxs.front().config.capture_source == capture_source_e::exact_output ? capture_ctxs.front().config.capture_output : std::nullopt;
-              refresh_displays(
-                encoder.platform_formats->dev_type,
-                display_names,
-                display_p,
-                required_output,
-                policy::should_log_display_retry(display_retry_failures)
-              );
-
-              const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
-                capture_ctxs.front().config.capture_source == capture_source_e::active_output ?
-                  video::policy::capture_selection_e::process_preferred :
-                  video::policy::capture_selection_e::exact_output
-              );
-              if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
-                wait_before_display_retry(display_retry_failures);
-                continue;
-              }
-
-              // Process any pending display switch with the new list of displays.
-              // Negative values mean "reinit only; keep display selection logic intact".
-              if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-                pending_switch_output = video::policy::select_manual_display_output(
-                  manual_switch_selection,
-                  *requested,
-                  display_names
-                );
-              }
-              if (pending_switch_output) {
-                if (auto requested_index = video::policy::resolve_display_output(*pending_switch_output, display_names)) {
-                  display_p = *requested_index;
-                }
-                pending_switch_output.reset();
-              }
-
-              // reset_display() will sleep between retries
-              reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], producer_config);
-              if (disp) {
-                break;
-              }
-              wait_before_display_retry(display_retry_failures);
-            }
-            if (!disp) {
-              return;
-            }
-
-            display_wp = disp;
-
-            reinit_event.reset();
-            continue;
-          }
-        case platf::capture_e::error:
-        case platf::capture_e::ok:
-        case platf::capture_e::timeout:
-        case platf::capture_e::interrupted:
-          return;
-        default:
-          BOOST_LOG(error) << "Unrecognized capture status ["sv << (int) status << ']';
-          return;
-      }
     }
   }
 
@@ -3818,73 +2793,6 @@ namespace video {
     m.maxContentLightLevel = safe_peak_nits;  // nits
     m.maxFrameAverageLightLevel = safe_peak_nits / 4;  // nits
     return m;
-  }
-#endif
-
-  // Raise hdr_info unless it matches what this session last raised. Some clients
-  // (moonlight-xbox) perform a full HDMI display mode-set for every HDR mode message,
-  // so a redundant one on reinit costs seconds of black screen mid-stream.
-  void raise_hdr_info_if_changed(safe::mail_raw_t::event_t<hdr_info_t> &event, std::optional<hdr_info_raw_t> &last_hdr_info, hdr_info_t hdr_info) {
-    if (last_hdr_info && last_hdr_info->enabled == hdr_info->enabled &&
-        std::memcmp(&last_hdr_info->metadata, &hdr_info->metadata, sizeof(hdr_info->metadata)) == 0) {
-      return;
-    }
-
-    last_hdr_info = *hdr_info;
-    event->raise(std::move(hdr_info));
-  }
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  bool refresh_rtx_hdr_metadata_if_needed(
-    config_t &config,
-    encode_session_t *encode_session,
-    safe::mail_raw_t::event_t<hdr_info_t> &hdr_event,
-    std::optional<hdr_info_raw_t> &last_hdr_info,
-    rtx_hdr_metadata_refresh_state_t &refresh_state
-  ) {
-    using namespace std::chrono_literals;
-
-    if (!config.rtx_hdr_active) {
-      return false;
-    }
-
-    const auto live_state = platf::rtx_hdr::live_output_metadata_state();
-    if (live_state.generation == 0) {
-      return false;
-    }
-
-    const auto now = std::chrono::steady_clock::now();
-    if (live_state.generation != refresh_state.observed_generation) {
-      refresh_state.observed_generation = live_state.generation;
-      const int new_peak_nits = std::clamp(live_state.peak_brightness, 400, 2000);
-      if (refresh_state.pending_peak_nits != new_peak_nits) {
-        refresh_state.pending_peak_nits = new_peak_nits;
-        refresh_state.stable_since = now;
-      }
-    }
-
-    // Live sliders may publish several intermediate values while being dragged. Wait
-    // for the peak to settle so clients that mode-set on HDR messages see one update.
-    if (refresh_state.pending_peak_nits == 0 || now - refresh_state.stable_since < 250ms) {
-      return false;
-    }
-
-    const int peak_nits = refresh_state.pending_peak_nits;
-    refresh_state.pending_peak_nits = 0;
-    if (config.rtx_hdr_peak_nits == peak_nits) {
-      return false;
-    }
-
-    config.rtx_hdr_peak_nits = peak_nits;
-    const auto metadata = synthesize_rtx_hdr_metadata(peak_nits);
-    if (encode_session) encode_session->set_hdr_metadata(metadata);
-    raise_hdr_info_if_changed(
-      hdr_event,
-      last_hdr_info,
-      std::make_unique<hdr_info_raw_t>(true, metadata)
-    );
-    BOOST_LOG(info) << "RTX HDR: updated live HDR10 metadata to peak " << peak_nits << " nits; forcing IDR.";
-    return true;
   }
 #endif
 
@@ -5010,729 +3918,6 @@ namespace video {
     return completed;
   }
 
-  /** A desk turned with the phone: the newest size asked for goes into the
-   *  session's config. True when it differs (the encoder is made again). */
-  bool take_desk_resize(const safe::mail_raw_t::event_t<std::pair<int, int>> &events, config_t &config) {
-    bool changed = false;
-    while (events->peek()) {
-      auto size = events->pop(0ms);
-      if (!size || (size->first == config.width && size->second == config.height)) continue;
-      BOOST_LOG(info) << "Desk resize: stream " << config.width << 'x' << config.height << " -> "
-                      << size->first << 'x' << size->second << ", encoder made again in place";
-      config.width = size->first;
-      config.height = size->second;
-      changed = true;
-    }
-    return changed;
-  }
-
-  enum class encode_run_result_e {
-    completed,
-    native_nvenc_identity_failed,
-    native_amf_failed,
-    temporarily_busy,
-    initialization_failed,
-  };
-
-  encode_run_result_e encode_run(
-    int &frame_nr,  // Store progress of the frame number
-    safe::mail_t mail,
-    img_event_t images,
-    config_t &config,
-    std::shared_ptr<platf::display_t> disp,
-    std::unique_ptr<platf::encode_device_t> encode_device,
-    std::unique_ptr<encode_session_t> prepared_session,
-    safe::signal_t &reinit_event,
-    const encoder_t &encoder,
-    hdr_info_t pending_hdr_info,
-    void *channel_data,
-    std::chrono::steady_clock::time_point initialization_deadline,
-    initialization_cancel_t initialization_cancelled,
-    std::optional<hdr_info_raw_t> &last_hdr_info,
-    rtx_hdr_metadata_refresh_state_t &rtx_hdr_metadata_refresh
-  ) {
-    const encoder_t *session_encoder = &encoder;
-    const int effective_encoding_framerate_milli_fps = framerate_policy::effective_encoding_framerate_milli_fps(
-      config.encodingFramerate,
-      config.framerate
-    );
-    bool initialization_was_cancelled = false;
-    bool initialization_gate_contended = false;
-    auto session = prepared_session ?
-                     std::move(prepared_session) :
-                     make_encode_session(
-                       disp.get(), encoder, config, disp->width, disp->height,
-                       std::move(encode_device), initialization_deadline, initialization_cancelled,
-                       &initialization_was_cancelled, &initialization_gate_contended);
-#if defined(__linux__)
-    BOOST_LOG(info) << "Linux encoder dimensions: encoder=" << encoder.name
-                    << " capture=" << disp->width << 'x' << disp->height
-                    << " encoder_context=" << config.width << 'x' << config.height
-                    << " stream_fps=" << config.framerate
-                    << " requested_encoding_framerate_milli_fps=" << config.encodingFramerate
-                    << " effective_encoding_framerate_milli_fps=" << effective_encoding_framerate_milli_fps
-                    << " result=" << (session ? "ready" : initialization_gate_contended ? "temporarily_busy" :
-                                                                                          "failed")
-                    << '.';
-#endif
-#ifdef _WIN32
-    if (initialization_was_cancelled) return encode_run_result_e::completed;
-    if (!session && &encoder == &amdvce_experimental) {
-      BOOST_LOG(error) << "AMF: native session initialization failed; refusing silent amdvce_ffmpeg fallback"sv;
-    }
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-    if (!session && &encoder == &nvenc) {
-      BOOST_LOG(error) << "NvEnc: native session initialization failed; refusing silent FFmpeg NVENC fallback"sv;
-    }
-#endif
-    if (!session) {
-      if (initialization_gate_contended) return encode_run_result_e::temporarily_busy;
-      return encode_run_result_e::initialization_failed;
-    }
-    // One RTTI lookup for the whole session — the pointer stays valid until the
-    // fail_guard teardown moves the session out after the encode loop exits.
-    auto *const native_session = dynamic_cast<amf_encode_session_t *>(session.get());
-    const bool native_amf_session = native_session != nullptr;
-#ifdef _WIN32
-    const bool legacy_amf_session = session_encoder == &amdvce_ffmpeg;
-#else
-    const bool legacy_amf_session = false;
-#endif
-    bool native_amf_runtime_failed = false;
-    const auto session_encoder_flags = session_encoder->flags;
-
-    auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
-
-    bool force_sync_teardown = false;
-
-    // As a workaround for NVENC hangs and to generally speed up encoder reinit,
-    // we will complete the encoder teardown in a separate thread if supported.
-    // This will move expensive processing off the encoder thread to allow us
-    // to restart encoding as soon as possible. For cases where the NVENC driver
-    // hang occurs, this thread may probably never exit, but it will allow
-    // streaming to continue without requiring a full restart of Sunshine.
-    auto fail_guard = util::fail_guard([session_encoder_flags, legacy_amf_session, &session, &force_sync_teardown, &reinit_event, shutdown_event] {
-      if (session_encoder_flags & OWNER_THREAD_TEARDOWN) {
-        // Linux GL conversion devices keep EGL current on this encoding
-        // thread. A watchdog worker cannot unregister their CUDA resources or
-        // delete their GL objects, even if we wait for that worker to finish.
-        std::lock_guard lock {encode_session_teardown_mutex};
-        session.reset();
-        return;
-      }
-      const bool shutdown_teardown = shutdown_event && shutdown_event->peek();
-      // A display reinit (resolution/HDR/colorspace change, e.g. alt-tabbing a game on a
-      // virtual display) frees the shared capture surfaces this encoder's device has open.
-      // Tearing the encoder down on a detached thread during that window abandons a hung
-      // NVENC session that races the surface free and the GPU's deferred eviction, which can
-      // bugcheck the kernel video memory manager (VIDEO_MEMORY_MANAGEMENT_INTERNAL 0x10e),
-      // especially with a second client connected. Force an ordered synchronous teardown
-      // whenever a reinit is in progress so this encoder releases its surfaces before the
-      // capture side frees them.
-      const bool sync_teardown = force_sync_teardown || shutdown_teardown || reinit_event.peek();
-      if ((session_encoder_flags & ASYNC_TEARDOWN) && !sync_teardown) {
-        const bool native_amf_session = dynamic_cast<amf_encode_session_t *>(session.get()) != nullptr;
-        auto display_lease = native_amf_session ?
-                               static_cast<amf_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                             legacy_amf_session ?
-                               static_cast<avcodec_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                               nullptr;
-        std::thread encoder_teardown_thread {[session = std::move(session), native_amf_session, legacy_amf_session, display_lease = std::move(display_lease)]() mutable {
-          BOOST_LOG(info) << "Starting async encoder teardown";
-          if (native_amf_session) {
-            // Supervise the vendor destructor from this already-asynchronous path.
-            // On timeout, the inner worker retains ownership while future sessions
-            // refuse to re-enter either AMF backend instead of accumulating more
-            // calls into the same wedged AMD runtime.
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the native session in async teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(display_lease), "async native AMF"sv);
-                return;
-            }
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = amf::lifecycle::run_with_timeout(
-              [session = std::move(session), display_lease = std::move(display_lease)]() mutable {
-                session.reset();
-                (void) display_lease;
-              },
-              5s);
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (!completed) {
-              BOOST_LOG(error) << "AMF: async teardown exceeded 5 seconds; quarantining native AMF until host restart"sv;
-            }
-          } else if (legacy_amf_session) {
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the FFmpeg session in async teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(display_lease), "async FFmpeg AMF"sv);
-                return;
-            }
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = amf::lifecycle::run_with_timeout(
-              [session = std::move(session), display_lease = std::move(display_lease)]() mutable {
-                std::lock_guard lg {encode_session_teardown_mutex};
-                session.reset();
-                (void) display_lease;
-              },
-              5s);
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (!completed) {
-              BOOST_LOG(error) << "AMF: FFmpeg async teardown exceeded 5 seconds; quarantining AMD encoding until host restart"sv;
-            }
-          } else {
-            std::lock_guard lg {encode_session_teardown_mutex};
-            session.reset();
-          }
-          BOOST_LOG(info) << "Async encoder teardown complete";
-        }};
-        encoder_teardown_thread.detach();
-      } else {
-        if ((session_encoder_flags & ASYNC_TEARDOWN) && sync_teardown) {
-          BOOST_LOG(debug) << "Using synchronous encoder teardown during "
-                           << (shutdown_teardown ? "shutdown"sv : "capture reinit"sv);
-        }
-
-        // Destroy the session here, under the teardown mutex, rather than letting it die at
-        // scope exit. During a capture reinit both video threads reach this point at the same
-        // moment; unserialized concurrent NVENC/D3D11 device destruction crashes the NVIDIA UMD
-        // (access violation in nvwgf2umx during cross-device shared-resource dependency cleanup).
-        const bool native_amf_session = dynamic_cast<amf_encode_session_t *>(session.get()) != nullptr;
-        if (native_amf_session) {
-          destroy_encode_session_bounded(session, "native AMF"sv);
-        } else if (dynamic_cast<avcodec_encode_session_t *>(session.get())) {
-          // A wedged driver can block avcodec session destruction indefinitely.
-          // During shutdown that blocks videoThread.join();
-          // during reinit it prevents capture recovery. Run destruction on a helper
-          // thread and abandon it if it overruns. An abandoned
-          // session leaks, but the stream host survives.
-          // NVENC keeps the fully synchronous teardown: its driver waits are already bounded
-          // (nvenc_base) and its teardown-vs-surface-free ordering is load-bearing
-          // (VIDEO_MEMORY_MANAGEMENT_INTERNAL 0x10e bugcheck).
-          std::promise<void> done;
-          auto done_future = done.get_future();
-          auto legacy_display_lease = legacy_amf_session ?
-                                        static_cast<avcodec_encode_session_t *>(session.get())->release_display_lease_for_driver_work() :
-                                        nullptr;
-          if (legacy_amf_session) {
-            const auto gate_deadline = std::chrono::steady_clock::now() + 5s;
-            switch (native_amf_lifecycle_gate.begin_teardown_until(gate_deadline)) {
-              case amf::lifecycle::teardown_admission_e::granted:
-                break;
-              case amf::lifecycle::teardown_admission_e::quarantined:
-                BOOST_LOG(error) << "AMF: abandoning the FFmpeg session in sync teardown because the AMD runtime is quarantined"sv;
-                abandon_quarantined_session(session, std::move(legacy_display_lease));
-                return;
-              case amf::lifecycle::teardown_admission_e::contended:
-                defer_contended_amf_teardown(std::move(session), std::move(legacy_display_lease), "sync FFmpeg AMF"sv);
-                return;
-            }
-            std::thread teardown_thread {[session = std::move(session), done = std::move(done), display_lease = std::move(legacy_display_lease)]() mutable {
-              std::lock_guard lg {encode_session_teardown_mutex};
-              session.reset();
-              (void) display_lease;
-              done.set_value();
-            }};
-            // Fresh destruction budget once the fence is held — gate contention
-            // is not driver teardown time.
-            const bool completed = done_future.wait_for(5s) == std::future_status::ready;
-            native_amf_lifecycle_gate.finish_teardown(completed);
-            if (completed) teardown_thread.join();
-            else {
-              BOOST_LOG(error) << "Encoder teardown did not finish within its 5 second destruction budget; abandoning the session"sv;
-              teardown_thread.detach();
-            }
-            return;
-          }
-          std::thread teardown_thread {[session = std::move(session), done = std::move(done), display_lease = std::move(legacy_display_lease)]() mutable {
-            std::lock_guard lg {encode_session_teardown_mutex};
-            session.reset();
-            (void) display_lease;
-            done.set_value();
-          }};
-          const bool completed = done_future.wait_for(5s) == std::future_status::ready;
-          if (completed) {
-            teardown_thread.join();
-          } else {
-            BOOST_LOG(error) << "Encoder teardown did not finish within 5 seconds; abandoning the session to keep the stream host alive"sv;
-            teardown_thread.detach();
-          }
-        } else {
-          std::lock_guard lg {encode_session_teardown_mutex};
-          session.reset();
-        }
-      }
-    });
-
-    auto native_amf_failure = [&]() {
-      force_sync_teardown = native_amf_session;
-      return native_amf_session ? encode_run_result_e::native_amf_failed : encode_run_result_e::completed;
-    };
-
-    // encodingFramerate is milli-fps (fps * 1000) and comes straight off the client's
-    // SETUP request, so it can be absent or zero. The native AMF tail-flush budget below
-    // divides by it, so clamp it before anything reads it.
-    if (config.encodingFramerate <= 0) {
-      const int fallback_fps = effective_encoding_framerate_milli_fps;
-      BOOST_LOG(warning) << "Encoding framerate missing; falling back to " << fallback_fps;
-      config.encodingFramerate = fallback_fps;
-    }
-
-    // set max frame time based on client-requested target framerate.
-    double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : config.framerate;
-    // A stream that is quiet when idle (a slow link; an app-window desk or a
-    // client that asked at launch): nothing is repeated faster than a frame a
-    // second while the picture stands still (each repeat costs whole packets,
-    // error correction included)
-    bool quiet_idle = config.quiet_idle;
-#ifdef _WIN32
-    if (!config.desk_client.empty()) {
-      rust_desk_options_t options;
-      if (rust_desk_get_options({config.desk_client.data(), config.desk_client.size()}, &options) && options.quiet_idle) {
-        quiet_idle = true;
-      }
-    }
-#endif
-    if (quiet_idle) {
-      minimum_fps_target = 2.0;
-    }
-    std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
-    // One frame period at the negotiated encoding framerate. Native AMF uses it to bound how
-    // long the encode loop waits for PreAnalysis to release its retained tail frame.
-    std::chrono::duration<double, std::milli> encode_frame_threshold {1000000.0 / config.encodingFramerate};
-    BOOST_LOG(info) << "Minimum FPS target set to ~"sv << (minimum_fps_target / 2) << "fps ("sv << max_frametime.count() * 2 << "ms)"sv;
-
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    auto idr_events = mail->event<bool>(mail::idr);
-    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
-    auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-    auto bitrate_events = mail->event<int>(mail::dynamic_bitrate);
-    auto desk_resize_events = mail->event<std::pair<int, int>>(mail::desk_resize);
-
-    {
-      // Load a dummy image into the AVFrame to ensure we have something to encode
-      // even if we timeout waiting on the first frame. This is a relatively large
-      // allocation which can be freed immediately after convert(), so we do this
-      // in a separate scope.
-      auto dummy_img = disp->alloc_img();
-      if (!dummy_img || disp->dummy_img(dummy_img.get()) || session->convert(*dummy_img)) {
-        return native_amf_failure();
-      }
-    }
-
-    if (initialization_cancelled()) {
-      force_sync_teardown = true;
-      return encode_run_result_e::completed;
-    }
-    session->request_idr_frame();
-    raise_hdr_info_if_changed(hdr_event, last_hdr_info, std::move(pending_hdr_info));
-
-    encode_bootstrap_state_t bootstrap_state {.allow_placeholder_before_first_real = frame_nr <= 1};
-
-    auto deliver_ready_amf_output = [&]() {
-      if (!amf::lifecycle::deliver_ready_output(native_session, [&](auto &frames) {
-            deliver_amf_frames(frame_nr, *native_session, frames, packets, channel_data);
-          })) {
-        BOOST_LOG(error) << "AMF failed while delivering ready output"sv;
-        native_amf_runtime_failed = true;
-        return false;
-      }
-      return true;
-    };
-
-    // Per-session encode-loop accounting. When several clients share one capture target, a
-    // single client can freeze while the others stream fine, and nothing else in the log
-    // distinguishes a session that is encoding live frames from one that is starved or gated.
-    // The channel_data pointer is a stable per-session tag for correlating these lines.
-    struct {
-      uint64_t popped_real = 0;
-      uint64_t popped_placeholder = 0;
-      uint64_t pop_timeouts = 0;
-      uint64_t gate_skipped = 0;
-      uint64_t converted = 0;
-      uint64_t repeated_inputs = 0;
-      uint64_t encoded = 0;
-      uint64_t dropped_submissions = 0;
-      std::chrono::steady_clock::time_point last_log = std::chrono::steady_clock::now();
-    } loop_stats;
-
-    // A keyframe request that arrived with an input the conversion then reported as a repeat.
-    bool retry_idr = false;
-
-    while (true) {
-      raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-      if (auto now = std::chrono::steady_clock::now(); now - loop_stats.last_log >= 10s) {
-        BOOST_LOG(debug) << "Encode loop [" << channel_data << "] " << config.width << 'x' << config.height
-                         << ": popped_real=" << loop_stats.popped_real
-                         << " popped_placeholder=" << loop_stats.popped_placeholder
-                         << " pop_timeouts=" << loop_stats.pop_timeouts
-                         << " gate_skipped=" << loop_stats.gate_skipped
-                         << " converted=" << loop_stats.converted
-                         << " repeated_inputs=" << loop_stats.repeated_inputs
-                         << " encoded=" << loop_stats.encoded
-                         << " dropped_submissions=" << loop_stats.dropped_submissions
-                         << " frame_nr=" << frame_nr;
-        loop_stats = {};
-        loop_stats.last_log = now;
-      }
-      // Break out of the encoding loop if any of the following are true:
-      // a) The stream is ending
-      // b) Sunshine is quitting
-      // c) The capture side is waiting to reinit and we've encoded at least one frame
-      //
-      // If we have to reinit before we have received any captured frames, we will encode
-      // the blank dummy frame just to let Moonlight know that we're alive.
-      // Capture can change before the first encoded packet too.
-      const bool reinit_pending = reinit_event.peek();
-      if (shutdown_event->peek() || !images->running() || reinit_pending) {
-        force_sync_teardown = reinit_pending;
-        break;
-      }
-
-      // A new desk size: capture_async makes the encoder again with config
-      if (take_desk_resize(desk_resize_events, config)) {
-        break;
-      }
-
-      // Apply any runtime bitrate change, coalescing rapid ABR updates to the latest value so a
-      // burst of requests causes at most one reconfigure/rebuild. NVENC reconfigures the live
-      // encoder seamlessly; encoders that cannot (avcodec-based) report failure and we rebuild this
-      // session by breaking out, so capture_async re-enters with config (held by reference) anew.
-      std::optional<int> latest_bitrate;
-      while (bitrate_events->peek()) {
-        if (auto new_bitrate = bitrate_events->pop(0ms)) {
-          latest_bitrate = *new_bitrate;
-        }
-      }
-      if (latest_bitrate) {
-        config.bitrate = *latest_bitrate;
-        config.client_requested_bitrate = *latest_bitrate;
-        if (session->set_bitrate(*latest_bitrate)) {
-          BOOST_LOG(info) << "Applied runtime bitrate "sv << *latest_bitrate << " kbps (live)"sv;
-        } else if (frame_nr > 1) {
-          BOOST_LOG(info) << "Rebuilding encoder to apply runtime bitrate "sv << *latest_bitrate << " kbps"sv;
-          break;
-        }
-      }
-
-      bool requested_idr_frame = std::exchange(retry_idr, false);
-
-      while (invalidate_ref_frames_events->peek()) {
-        if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
-          // A failed invalidation requests an IDR inside the backend. Carry it
-          // through duplicate-input skips just like an explicit client IDR.
-          requested_idr_frame |= !session->invalidate_ref_frames(frames->first, frames->second);
-        }
-      }
-
-      if (idr_events->peek()) {
-        requested_idr_frame = true;
-        idr_events->pop();
-      }
-
-      if (requested_idr_frame) {
-        session->request_idr_frame();
-      }
-
-      std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-      std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-      bool placeholder_input = bootstrap_state.current_input_placeholder;
-
-      // Also service ready output on zero-wait bootstrap and requested-IDR
-      // iterations, which can bypass the normal capture wait entirely.
-      if (!deliver_ready_amf_output()) {
-        break;
-      }
-
-      // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
-        auto image_wait_budget = max_frametime;
-        if (bootstrap_state.should_encode_placeholder()) {
-          // Prime a lookahead encoder immediately; waiting for minimum FPS between
-          // bootstrap placeholders needlessly delays the first packet.
-          image_wait_budget = decltype(max_frametime)::zero();
-        }
-
-        const auto image_wait_started = std::chrono::steady_clock::now();
-        if (auto *amf_session = native_session;
-            amf_session && image_wait_budget > decltype(max_frametime)::zero()) {
-          // Wait for either the next capture or output that became due with the
-          // previous native submission. This preserves high-refresh pipelining
-          // when another image arrives, while delivering the final moving frame
-          // promptly when WGC transitions to a sparse/static cadence.
-          const auto wait_started = std::chrono::steady_clock::now();
-          const auto delivery_grace = std::min(
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(image_wait_budget),
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(32ms));
-          const auto delivery_deadline = wait_started + delivery_grace;
-          bool delayed_output_failed = false;
-          while (!images->peek() && amf_session->has_output_due() &&
-                 std::chrono::steady_clock::now() < delivery_deadline) {
-            auto delayed = amf_session->drain_frames(1ms);
-            if (delayed.fatal || std::any_of(delayed.frames.begin(), delayed.frames.end(), [](const auto &frame) { return frame.fatal; })) {
-              BOOST_LOG(error) << "AMF failed while delivering sparse-capture output"sv;
-              delayed_output_failed = true;
-              break;
-            }
-            deliver_amf_frames(frame_nr, *amf_session, delayed.frames, packets, channel_data);
-          }
-          if (delayed_output_failed) {
-            native_amf_runtime_failed = true;
-            break;
-          }
-
-          const auto waited = std::chrono::duration_cast<decltype(image_wait_budget)>(
-            std::chrono::steady_clock::now() - wait_started);
-          image_wait_budget = waited < image_wait_budget ?
-                                image_wait_budget - waited :
-                                decltype(max_frametime)::zero();
-        }
-
-        if (auto *amf_session = native_session;
-            amf_session && amf_session->has_retained_preanalysis_tail()) {
-          // Check after sparse draining as well as before the final image wait:
-          // QueryOutput may have completed during the drain and exposed PA's
-          // retained tail. The one-shot session gate prevents the duplicate used
-          // here from arming an endless negotiated-FPS duplicate train.
-          const auto tail_flush_budget = std::chrono::duration_cast<decltype(image_wait_budget)>(
-            encode_frame_threshold + 1ms);
-          const auto tail_started = amf_session->input_accepted_at().value_or(image_wait_started);
-          const auto elapsed = std::chrono::duration_cast<decltype(image_wait_budget)>(
-            std::chrono::steady_clock::now() - tail_started);
-          const auto remaining_tail_budget = elapsed < tail_flush_budget ?
-                                               tail_flush_budget - elapsed :
-                                               decltype(image_wait_budget)::zero();
-          image_wait_budget = std::min(image_wait_budget, remaining_tail_budget);
-        }
-
-        auto img = images->pop(image_wait_budget);
-        raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-        // Completion can race the pre-wait drain, including when capture and
-        // output become ready together. Send the older packet before acquiring
-        // the next image's GPU mutex or reserving/converting its input surface.
-        // This is zero-wait and leaves the captured image and frame index intact.
-        if (!deliver_ready_amf_output()) {
-          break;
-        }
-        if (img) {
-          placeholder_input = is_placeholder_capture_image(*img);
-          if (placeholder_input) {
-            ++loop_stats.popped_placeholder;
-          } else {
-            ++loop_stats.popped_real;
-          }
-          if (!placeholder_input && bootstrap_state.current_input_placeholder) {
-            session->request_idr_frame();
-          }
-
-          if (session->convert(*img)) {
-            BOOST_LOG(error) << "Could not convert image"sv;
-            native_amf_runtime_failed = native_amf_session;
-            break;
-          }
-
-          // Direct WGC input reads the helper's live frame, so the conversion reports
-          // which frame it actually got. Pixels this session already sent would only
-          // repeat that frame; wait for the next capture instead.
-          const auto converted = policy::resolve_converted_input(session->converted_frame(), img->frame_timestamp, img->host_processing_timestamp);
-          if (!converted.encode) {
-            ++loop_stats.repeated_inputs;
-            // Skipping must not delay a requested keyframe until the next capture: carry
-            // it into the next iteration, which encodes the last input without waiting.
-            retry_idr = policy::retry_idr_after_repeat(converted, requested_idr_frame);
-            continue;
-          }
-          ++loop_stats.converted;
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-          if (refresh_rtx_hdr_metadata_if_needed(
-                config,
-                session.get(),
-                hdr_event,
-                last_hdr_info,
-                rtx_hdr_metadata_refresh
-              )) {
-            session->request_idr_frame();
-          }
-#endif
-
-          bootstrap_state.current_input_placeholder = placeholder_input;
-
-          if (!placeholder_input) {
-            bootstrap_state.real_frame_seen = true;
-            frame_timestamp = converted.frame_timestamp;
-            host_processing_timestamp = converted.host_processing_timestamp;
-          } else {
-            frame_timestamp.reset();
-            host_processing_timestamp.reset();
-          }
-        } else if (!images->running()) {
-          break;
-        } else {
-          ++loop_stats.pop_timeouts;
-          placeholder_input = bootstrap_state.current_input_placeholder;
-#ifdef _WIN32
-          // A desk with no windows (the client standing by for one): nothing
-          // to show, so nothing is repeated until something changes
-          if (!config.desk_client.empty() && bootstrap_state.real_frame_seen && rust_desk_is_standing_by({config.desk_client.data(), config.desk_client.size()})) {
-            continue;
-          }
-#endif
-        }
-      }
-
-      if (placeholder_input && !bootstrap_state.should_encode_placeholder()) {
-        ++loop_stats.gate_skipped;
-        continue;
-      }
-
-      if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp, host_processing_timestamp)) {
-        BOOST_LOG(error) << "Could not encode video packet"sv;
-        native_amf_runtime_failed = native_amf_session;
-        break;
-      }
-      ++loop_stats.encoded;
-
-      // A dropped submission leaves a hole in the wire frameIndex sequence, which
-      // the client reads as loss. Reusing the index instead is NOT safe: several
-      // recoverable conditions (a minimum-FPS duplicate finding no free surface,
-      // exhausted submit backpressure) report "not accepted" indefinitely, and
-      // withholding the increment turns those into a permanently frozen stream.
-      // Count the drops so the condition stays observable.
-      if (native_session && !native_session->was_last_input_accepted()) {
-        ++loop_stats.dropped_submissions;
-      }
-
-      if (placeholder_input) {
-        // PA can accept the first placeholder while intentionally emitting
-        // nothing until its lookahead is primed. Keep submitting placeholders
-        // until a packet actually exists; accepted input is not packet delivery.
-        bootstrap_state.placeholder_encoded = !native_session || native_session->has_emitted_any_frame();
-      }
-
-      session->request_normal_frame();
-
-      // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
-      // This is useful for KVM switch scenarios where mouse may disappear during streaming
-      platf::enable_mouse_keys();
-    }
-    if (auto *native_session = dynamic_cast<nvenc_encode_session_t *>(session.get());
-        native_session && native_session->has_output_identity_failure()) {
-      // Signal stream termination before driver teardown can block this thread.
-      shutdown_event->raise(true);
-      force_sync_teardown = true;
-      return encode_run_result_e::native_nvenc_identity_failed;
-    }
-    if (native_amf_runtime_failed) {
-      force_sync_teardown = true;
-    }
-    return native_amf_runtime_failed ?
-             encode_run_result_e::native_amf_failed :
-             encode_run_result_e::completed;
-  }
-
-  input::touch_port_t make_port(platf::display_t *display, const config_t &config) {
-    float wd = display->width;
-    float hd = display->height;
-
-    float wt = config.width;
-    float ht = config.height;
-
-    auto scalar = std::fminf(wt / wd, ht / hd);
-    // App-window capture is shown 1:1 from the top-left: padded when it fits
-    // the frame, cut off when it is larger (a desk with room for its scale).
-    const bool padded = display->pad_output;
-    if (padded) {
-      scalar = 1.0f;
-    }
-
-    // we initialize scalar_tpcoords and logical dimensions to default values in case they are not set (non-KMS)
-    float scalar_tpcoords = 1.0f;
-    int display_env_logical_width = 0;
-    int display_env_logical_height = 0;
-    if (display->logical_width > 0 && display->logical_height > 0 &&
-        display->env_logical_width > 0 && display->env_logical_height > 0) {
-      float lwd = display->logical_width;
-      float lhd = display->logical_height;
-      scalar_tpcoords = std::fminf(wd / lwd, hd / lhd);
-      display_env_logical_width = display->env_logical_width;
-      display_env_logical_height = display->env_logical_height;
-    }
-
-    auto w2 = scalar * wd;
-    auto h2 = scalar * hd;
-
-    auto offsetX = padded ? 0.0f : (config.width - w2) * 0.5f;
-    auto offsetY = padded ? 0.0f : (config.height - h2) * 0.5f;
-
-    input::touch_port_t result {
-      {
-        display->offset_x,
-        display->offset_y,
-        config.width,
-        config.height,
-        0,
-        0,
-        display->input_output_name,
-      },
-      display->env_width,
-      display->env_height,
-      offsetX,
-      offsetY,
-      1.0f / scalar,
-      scalar_tpcoords,
-      display_env_logical_width,
-      display_env_logical_height
-    };
-
-    if (auto geometry = display->input_geometry_snapshot()) {
-      input::geometry::apply_snapshot_to_port(result, *geometry);
-    }
-#ifdef _WIN32
-    if (!config.desk_client.empty()) {
-      // Desk session: the picture is the atlas, the windows (and so the
-      // pointer) are on the desk
-      int x = 0, y = 0;
-      if (rust_desk_get_input_origin({config.desk_client.data(), config.desk_client.size()}, &x, &y)) {
-        result.offset_x = x;
-        result.offset_y = y;
-      }
-    }
-#endif
-    return result;
-  }
-
-  void publish_touch_port(
-    const safe::mail_raw_t::event_t<input::touch_port_t> &event,
-    input::touch_port_t port
-  ) {
-    input::geometry::publish_monotonic_port(event, std::move(port));
-  }
-
-  void raise_touch_port_if_geometry_changed(
-    const safe::mail_raw_t::event_t<input::touch_port_t> &event,
-    platf::display_t *display,
-    const config_t &config
-  ) {
-    input::geometry::publish_port_if_geometry_changed(event, make_port(display, config));
-  }
-
   std::unique_ptr<platf::encode_device_t> make_encode_device(
     platf::display_t &disp,
     const encoder_t &encoder,
@@ -5843,1010 +4028,226 @@ namespace video {
     return result;
   }
 
-  std::optional<sync_session_t> make_synced_session(std::shared_ptr<platf::display_t> disp, const encoder_t &encoder, platf::img_t &img, sync_session_ctx_t &ctx) {
-    sync_session_t encode_session;
+  namespace {
+    using clock = std::chrono::steady_clock;
 
-    encode_session.ctx = &ctx;
-    const auto initialization_deadline = std::chrono::steady_clock::now() + 5s;
-    initialization_cancel_t initialization_cancelled = [&]() {
-      return ctx.shutdown_event && ctx.shutdown_event->peek();
+    struct client_t {
+      safe::mail_raw_t::event_t<bool> shutdown;
+      safe::mail_raw_t::event_t<bool> idr;
+      safe::mail_raw_t::event_t<std::pair<std::int64_t, std::int64_t>> invalidation;
+      safe::mail_raw_t::event_t<int> bitrate;
+      safe::mail_raw_t::event_t<std::pair<int, int>> size;
+      safe::mail_raw_t::event_t<hdr_info_t> hdr;
+      safe::mail_raw_t::event_t<input::touch_port_t> touch_port;
+      safe::mail_raw_t::queue_t<packet_t> packets;
+      std::function<bool()> target_valid;
+      void *channel_data;
     };
 
-    std::unique_ptr<platf::encode_device_t> encode_device;
-    std::unique_ptr<encode_session_t> session;
-    bool session_hdr_metadata_valid = false;
-    SS_HDR_METADATA session_hdr_metadata {};
-#ifdef _WIN32
-    if (&encoder == &amdvce_ffmpeg) {
-      bool legacy_cancelled = false;
-      bool legacy_gate_contended = false;
-      auto legacy = make_legacy_amf_session_bounded(
-        disp, ctx.config, img.width, img.height,
-        initialization_deadline, initialization_cancelled,
-        legacy_cancelled, legacy_gate_contended);
-      if (legacy_cancelled || legacy_gate_contended) return std::nullopt;
-      if (legacy) {
-        session = std::move(legacy->session);
-        session_hdr_metadata_valid = legacy->hdr_metadata_valid;
-        session_hdr_metadata = legacy->hdr_metadata;
-      }
-    } else
-#endif
-    {
-      encode_device = make_encode_device(*disp, encoder, ctx.config);
-      if (encode_device) {
-        session_hdr_metadata_valid = encode_device->hdr_metadata_valid;
-        session_hdr_metadata = encode_device->hdr_metadata;
-      }
-    }
-    if (!encode_device && !session) return std::nullopt;
-
-    // absolute mouse coordinates require that the dimensions of the screen are known
-    publish_touch_port(ctx.touch_port_events, make_port(disp.get(), ctx.config));
-
-    if (!session) {
-      session = make_encode_session(
-        disp.get(), encoder, ctx.config, img.width, img.height,
-        std::move(encode_device), initialization_deadline, initialization_cancelled);
-    }
-    if (!session) {
-      return std::nullopt;
+    client_t &to_client(void *context) {
+      return *static_cast<client_t *>(context);
     }
 
-    // Load the initial image to prepare for encoding
-    if (session->convert(img)) {
-      BOOST_LOG(error) << "Could not convert initial image"sv;
-      return std::nullopt;
-    }
-
-    if (initialization_cancelled()) {
-#ifdef _WIN32
-      if (&encoder == &amdvce_ffmpeg) destroy_legacy_amf_session_bounded(session, "cancelled encoder initialization"sv);
-      else
-#endif
-      destroy_encode_session_bounded(session, "cancelled encoder initialization"sv);
-      return std::nullopt;
-    }
-    session->request_idr_frame();
-    // Update client with our current HDR stream state
-    hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
-    if (session_hdr_metadata_valid) {
-      hdr_info = std::make_unique<hdr_info_raw_t>(true, session_hdr_metadata);
-    }
-    raise_hdr_info_if_changed(ctx.hdr_events, ctx.last_hdr_info, std::move(hdr_info));
-
-    encode_session.bootstrap.allow_placeholder_before_first_real = ctx.frame_nr <= 1;
-    encode_session.session = std::move(session);
-
-    return encode_session;
-  }
-
-  encode_e encode_run_sync(
-    std::vector<std::unique_ptr<sync_session_ctx_t>> &synced_session_ctxs,
-    encode_session_ctx_queue_t &encode_session_ctx_queue,
-    std::vector<std::string> &display_names,
-    int &display_p,
-    std::uint64_t &switch_display_generation,
-    std::optional<std::string> &pending_switch_output
-  ) {
-    const auto *enc_ptr = chosen_encoder;
-    if (!enc_ptr) {
-      BOOST_LOG(error) << "No encoder available for sync encoding"sv;
-      return encode_e::error;
-    }
-    const auto &encoder = *enc_ptr;
-
-    std::shared_ptr<platf::display_t> disp;
-
-    auto switch_display_event = mail::man->event<int>(mail::switch_display);
-
-    if (synced_session_ctxs.empty()) {
-      auto ctx = encode_session_ctx_queue.pop();
-      if (!ctx) {
-        return encode_e::ok;
-      }
-
-      synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*ctx)));
-    }
-    const auto manual_switch_selection =
-      synced_session_ctxs.front()->config.capture_source == capture_source_e::active_output ?
-        video::policy::capture_selection_e::process_preferred :
-        video::policy::capture_selection_e::exact_output;
-
-    std::size_t display_retry_failures = 0;
-    while (encode_session_ctx_queue.running()) {
-      // Admit queued peers before checking shutdown. A peer can disconnect
-      // while the first session is still waiting for its capture display.
-      while (auto pending_ctx = encode_session_ctx_queue.pop(0ms)) {
-        synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*pending_ctx)));
-      }
-      // Capture readiness may outlive the client. Release stopped sessions here
-      // rather than waiting for a display before acknowledging their shutdown.
-      std::erase_if(synced_session_ctxs, [](const auto &ctx) {
-        if (!ctx->shutdown_event->peek()) {
-          return false;
-        }
-        ctx->join_event->raise(true);
-        return true;
-      });
-      if (synced_session_ctxs.empty()) {
-        return encode_e::ok;
-      }
-      // Refresh display names since a display removal might have caused the reinitialization
-      if (synced_session_ctxs.front()->config.capture_target_valid && !synced_session_ctxs.front()->config.capture_target_valid()) return encode_e::error;
-      const auto required_output = synced_session_ctxs.front()->config.capture_source == capture_source_e::exact_output ? synced_session_ctxs.front()->config.capture_output : std::nullopt;
-      refresh_displays(
-        encoder.platform_formats->dev_type,
-        display_names,
-        display_p,
-        required_output,
-        policy::should_log_display_retry(display_retry_failures)
-      );
-
-      const bool allow_process_display_preference = video::policy::may_apply_process_display_preference(
-        synced_session_ctxs.front()->config.capture_source == capture_source_e::active_output ?
-          video::policy::capture_selection_e::process_preferred :
-          video::policy::capture_selection_e::exact_output
-      );
-      if (!ensure_virtual_display_ready(display_names, display_p, allow_process_display_preference)) {
-        wait_before_display_retry(display_retry_failures);
-        continue;
-      }
-
-      // Process any pending display switch with the new list of displays.
-      // Negative values mean "reinit only; keep display selection logic intact".
-      if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-        pending_switch_output = video::policy::select_manual_display_output(
-          manual_switch_selection,
-          *requested,
-          display_names
-        );
-      }
-      if (pending_switch_output) {
-        if (auto requested_index = video::policy::resolve_display_output(*pending_switch_output, display_names)) {
-          display_p = *requested_index;
-        }
-        pending_switch_output.reset();
-      }
-
-      // reset_display() will sleep between retries
-      reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
-      if (disp) {
-        break;
-      }
-      wait_before_display_retry(display_retry_failures);
-    }
-
-    if (!disp) {
-      return encode_e::error;
-    }
-    const bool event_driven_capture = disp->is_event_driven_capture();
-
-    auto img = disp->alloc_img();
-    if (!img || disp->dummy_img(img.get())) {
-      return encode_e::error;
-    }
-
-    std::vector<sync_session_t> synced_sessions;
-    for (auto &ctx : synced_session_ctxs) {
-      auto synced_session = make_synced_session(disp, encoder, *img, *ctx);
-      if (!synced_session) {
-        return encode_e::error;
-      }
-
-      synced_sessions.emplace_back(std::move(*synced_session));
-    }
-
-    const auto bootstrap_image = img;
-    auto ec = platf::capture_e::ok;
-    while (encode_session_ctx_queue.running()) {
-      auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
-#ifdef _WIN32
-        if (frame_captured && img && display_p >= 0 && static_cast<std::size_t>(display_p) < display_names.size()) {
-          observe_recovery_capture_frame(display_names[display_p], disp->recovery_capture_instance);
-        }
-#endif
-        if (frame_captured && !img) {
-          BOOST_LOG(error) << "Capture backend reported a frame without an image"sv;
-          ec = platf::capture_e::error;
-          return false;
-        }
-
-        if (!frame_captured && !img) img = bootstrap_image;
-        if (event_driven_capture && !frame_captured && encode_session_ctx_queue.peek()) {
-          disp->request_refresh();
-        }
-
-        while (!event_driven_capture || frame_captured) {
-          auto encode_session_ctx = encode_session_ctx_queue.pop(0ms);
-          if (!encode_session_ctx) break;
-
-          synced_session_ctxs.emplace_back(std::make_unique<sync_session_ctx_t>(std::move(*encode_session_ctx)));
-
-          auto encode_session = make_synced_session(disp, encoder, *img, *synced_session_ctxs.back());
-          if (!encode_session) {
-            ec = platf::capture_e::error;
-            return false;
-          }
-
-          synced_sessions.emplace_back(std::move(*encode_session));
-        }
-
-        KITTY_WHILE_LOOP(auto pos = std::begin(synced_sessions), pos != std::end(synced_sessions), {
-          auto ctx = pos->ctx;
-          raise_touch_port_if_geometry_changed(ctx->touch_port_events, disp.get(), ctx->config);
-          if (ctx->shutdown_event->peek()) {
-            // Let waiting thread know it can delete shutdown_event
-            ctx->join_event->raise(true);
-
-            pos = synced_sessions.erase(pos);
-            synced_session_ctxs.erase(std::find_if(std::begin(synced_session_ctxs), std::end(synced_session_ctxs), [&ctx_p = ctx](auto &ctx) {
-              return ctx.get() == ctx_p;
-            }));
-
-            if (synced_sessions.empty()) {
-              if (!event_driven_capture) {
-                return false;
-              }
-              if (!encode_session_ctx_queue.wait_for_data(50ms)) {
-                return false;
-              }
-              disp->request_refresh();
-            }
-
-            continue;
-          }
-
-          bool idr_requested = false;
-          if (ctx->idr_events->peek()) {
-            idr_requested = true;
-            pos->session->request_idr_frame();
-            ctx->idr_events->pop();
-          }
-          if (ctx->bitrate_events->peek()) {
-            // Coalesce rapid ABR updates to the latest requested value.
-            std::optional<int> latest_bitrate;
-            while (ctx->bitrate_events->peek()) {
-              if (auto new_bitrate = ctx->bitrate_events->pop(0ms)) {
-                latest_bitrate = *new_bitrate;
-              }
-            }
-            if (latest_bitrate) {
-              ctx->config.bitrate = *latest_bitrate;
-              ctx->config.client_requested_bitrate = *latest_bitrate;
-              if (pos->session->set_bitrate(*latest_bitrate)) {
-                BOOST_LOG(info) << "Applied runtime bitrate "sv << *latest_bitrate << " kbps (live, sync)"sv;
-              } else {
-                // avcodec encoder: rebuild synced sessions from their (now-updated) ctx config.
-                BOOST_LOG(info) << "Rebuilding encoder to apply runtime bitrate "sv << *latest_bitrate << " kbps (sync)"sv;
-                ec = platf::capture_e::reinit;
-                return false;
-              }
-            }
-          }
-
-          std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-          std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-          bool placeholder_input = pos->bootstrap.current_input_placeholder;
-
-          if (frame_captured) {
-            placeholder_input = is_placeholder_capture_image(*img);
-            if (!placeholder_input && pos->bootstrap.current_input_placeholder) {
-              pos->session->request_idr_frame();
-            }
-
-            if (pos->session->convert(*img)) {
-              BOOST_LOG(error) << "Could not convert image"sv;
-              ctx->shutdown_event->raise(true);
-
-              continue;
-            }
-
-            // Direct WGC input: encode the frame the conversion actually read, and
-            // skip pixels this session already sent rather than repeating them.
-            const auto converted = policy::resolve_converted_input(pos->session->converted_frame(), img->frame_timestamp, img->host_processing_timestamp);
-            if (!converted.encode && !policy::retry_idr_after_repeat(converted, idr_requested)) {
-              ++pos;
-              continue;
-            }
-            // Otherwise a requested keyframe is not delayed behind the repeat: the last
-            // input is encoded as the IDR now, unstamped like the no-new-frame path.
-
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-            if (refresh_rtx_hdr_metadata_if_needed(
-                  ctx->config,
-                  pos->session.get(),
-                  ctx->hdr_events,
-                  ctx->last_hdr_info,
-                  ctx->rtx_hdr_metadata_refresh
-                  )) {
-              pos->session->request_idr_frame();
-            }
-#endif
-
-            pos->bootstrap.current_input_placeholder = placeholder_input;
-
-            if (!placeholder_input) {
-              pos->bootstrap.real_frame_seen = true;
-              frame_timestamp = converted.frame_timestamp;
-              host_processing_timestamp = converted.host_processing_timestamp;
-            }
-          } else {
-            placeholder_input = pos->bootstrap.current_input_placeholder;
-          }
-
-          if (placeholder_input && !pos->bootstrap.should_encode_placeholder()) {
-            ++pos;
-            continue;
-          }
-
-          if (encode(ctx->frame_nr++, *pos->session, ctx->packets, ctx->channel_data, frame_timestamp, host_processing_timestamp)) {
-            BOOST_LOG(error) << "Could not encode video packet"sv;
-            ctx->shutdown_event->raise(true);
-
-            continue;
-          }
-
-          if (placeholder_input) {
-            auto *amf_session = dynamic_cast<amf_encode_session_t *>(pos->session.get());
-            pos->bootstrap.placeholder_encoded = !amf_session || amf_session->has_emitted_any_frame();
-          }
-
-          pos->session->request_normal_frame();
-
-          ++pos;
-        })
-
-        if (auto requested = switch_display_event->view_if_newer(switch_display_generation)) {
-          pending_switch_output = video::policy::select_manual_display_output(
-            manual_switch_selection,
-            *requested,
-            display_names
-          );
-          if (*requested < 0 || pending_switch_output) {
-            ec = platf::capture_e::reinit;
-            return false;
-          }
-        }
-
-        if (!encode_session_ctx_queue.running()) {
-          return false;
-        }
-
-        return true;
-      };
-
-      auto pull_free_image_callback = [&img](std::shared_ptr<platf::img_t> &img_out) -> bool {
-        img_out = img;
-        img_out->frame_timestamp.reset();
-        img_out->host_processing_timestamp.reset();
-        img_out->capture_pacing_timestamp.reset();
-        return true;
-      };
-
-      auto status = disp->capture(push_captured_image_callback, pull_free_image_callback, synced_session_ctxs.front()->config.hide_cursor ? &video::cursor_never : &video::effective_display_cursor);
-      // capture() terminalizes this display's geometry before returning. Make
-      // the terminal mapping visible to every active synchronous session before
-      // tearing down their encoder state or returning to the caller.
-      for (auto &ctx : synced_session_ctxs) {
-        raise_touch_port_if_geometry_changed(ctx->touch_port_events, disp.get(), ctx->config);
-      }
-      if (status == platf::capture_e::reinit && ec == platf::capture_e::ok) {
-        // Synchronous encoders share this thread, so destroying their sessions
-        // is the equivalent of the async worker's display-reference barrier.
-        synced_sessions.clear();
-        if (disp->commit_pending_capture_metadata()) {
-          for (auto &ctx : synced_session_ctxs) {
-            auto session = make_synced_session(disp, encoder, *img, *ctx);
-            if (!session) return encode_e::error;
-            synced_sessions.emplace_back(std::move(*session));
-          }
-          continue;
+    template<class T>
+    bool take_last(const safe::mail_raw_t::event_t<T> &event, T &value) {
+      bool taken = false;
+      while (event->peek()) {
+        if (auto next = event->pop(0ms)) {
+          value = std::move(*next);
+          taken = true;
         }
       }
-      switch (status) {
-        case platf::capture_e::reinit:
-        case platf::capture_e::error:
-        case platf::capture_e::ok:
-        case platf::capture_e::timeout:
-        case platf::capture_e::interrupted:
-          return ec != platf::capture_e::ok ? ec : status;
-      }
+      return taken;
     }
 
-    return encode_e::ok;
-  }
-
-  void captureThreadSync() {
-    auto ref = capture_thread_sync.ref();
-
-    std::vector<std::unique_ptr<sync_session_ctx_t>> synced_session_ctxs;
-
-    auto &ctx = ref->encode_session_ctx_queue;
-    auto lg = util::fail_guard([&]() {
-      ctx.stop();
-
-      for (auto &ctx : synced_session_ctxs) {
-        ctx->shutdown_event->raise(true);
-        ctx->join_event->raise(true);
-      }
-
-      for (auto &ctx : ctx.unsafe()) {
-        ctx.shutdown_event->raise(true);
-        ctx.join_event->raise(true);
-      }
-    });
-
-    // Encoding and capture takes place on this thread
-    platf::set_thread_name("video::capture_sync");
-    platf::adjust_thread_priority(platf::thread_priority_e::high);
-
-    std::vector<std::string> display_names;
-    int display_p = -1;
-    auto switch_display_event = mail::man->event<int>(mail::switch_display);
-    std::uint64_t switch_display_generation {switch_display_event->generation()};
-    std::optional<std::string> pending_switch_output;
-    while (encode_run_sync(
-             synced_session_ctxs,
-             ctx,
-             display_names,
-             display_p,
-             switch_display_generation,
-             pending_switch_output
-           ) == encode_e::reinit) {}
-  }
-
-  /**
-   * @brief Stream colorspace and HDR info for a PyroWave session.
-   *
-   * Shares the source state and metadata lifetime of codec streams.
-   * Synthesized HDR uses SDR capture and session-owned HDR10 metadata.
-   */
-  sunshine_colorspace_t pyrowave_session_colorspace(platf::display_t &disp, const config_t &config, hdr_info_t &hdr_info) {
-    const bool display_is_hdr = disp.is_hdr();
-    bool hdr_display = display_is_hdr || config.rtx_hdr_active;
-
-    const auto colorspace = colorspace_from_client_config(config, hdr_display);
-
-    hdr_info = std::make_unique<hdr_info_raw_t>(false);
-    if (colorspace_is_hdr(colorspace)) {
-      SS_HDR_METADATA metadata {};
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-      if (config.rtx_hdr_active) {
-        metadata = synthesize_rtx_hdr_metadata(config.rtx_hdr_peak_nits);
-        hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
-      } else
-#endif
-      if (display_is_hdr && disp.get_hdr_metadata(metadata)) {
-        hdr_info = std::make_unique<hdr_info_raw_t>(true, metadata);
-      } else {
-        BOOST_LOG(error) << "Couldn't get display hdr metadata when colorspace selection indicates it should have one";
-      }
+    std::string_view to_view(const rust_str_t &text) {
+      return {reinterpret_cast<const char *>(text.data), text.length};
     }
 
-    const auto color_coding = colorspace.colorspace == colorspace_e::bt2020    ? "HDR (Rec. 2020 + SMPTE 2084 PQ)" :
-                              colorspace.colorspace == colorspace_e::rec601    ? "SDR (Rec. 601)" :
-                              colorspace.colorspace == colorspace_e::rec709    ? "SDR (Rec. 709)" :
-                              colorspace.colorspace == colorspace_e::bt2020sdr ? "SDR (Rec. 2020)" :
-                                                                                 "unknown";
-    BOOST_LOG(info) << "Creating encoder [pyrowave]";
-    BOOST_LOG(info) << "Color coding: " << color_coding;
-    BOOST_LOG(info) << "Color depth: " << colorspace.bit_depth << "-bit";
-    BOOST_LOG(info) << "Color range: " << (colorspace.full_range ? "JPEG" : "MPEG");
-    return colorspace;
-  }
-
-  /**
-   * @brief Encode loop of a PyroWave session (docs/pyrowave-protocol.md).
-   *
-   * PyroWave bypasses encoder_t: every frame is intra-coded, so IDR requests and
-   * reference frame invalidation need no action, and a bitrate change only moves the
-   * per-frame byte budget. When no new capture arrives within the minimum-FPS
-   * interval (by default a fifth of the stream rate), the last image is encoded again.
-   *
-   * @return true when the capture side is reinitializing and the session should
-   *         continue with the new display; false when the stream is over or the
-   *         encoder failed.
-   */
-  bool encode_run_pyrowave(
-    int &frame_nr,
-    safe::mail_t mail,
-    img_event_t images,
-    config_t &config,
-    std::shared_ptr<platf::display_t> disp,
-    const sunshine_colorspace_t &colorspace,
-    safe::signal_t &reinit_event,
-    void *channel_data,
-    hdr_info_t pending_hdr_info,
-    std::optional<hdr_info_raw_t> &last_hdr_info
-  ) {
-    pyrowave::host::session_params_t params;
-    params.width = config.width;
-    params.height = config.height;
-    params.yuv444 = config.chromaSamplingType == 1;
-    params.colorspace = colorspace;
-    params.rtx_hdr = config.rtx_hdr_active;
-    params.framerate = config.framerate;
-    params.bitrate_kbps = config.bitrate;
-    params.framing = config.pyrowave_framing;
-    params.packetsize = config.packetsize;
-    params.critical_fec_percentage = config::stream.pyrowave_critical_fec_percentage;
-    params.min_parity_shards = config.pyrowave_min_parity_shards;
-    params.critical_fec = params.critical_fec_percentage > 0;
-
-    const int maximum_wire_kbps = config.client_requested_bitrate > 0 ? config.client_requested_bitrate : config.bitrate;
-    const int audio_control_reserve_kbps = std::max(0, maximum_wire_kbps - config.bitrate);
-
-    auto encoder = pyrowave::host::make_encoder(params, disp);
-    if (!encoder) {
-      BOOST_LOG(error) << "PyroWave: could not create the encoder for "sv << config.width << 'x' << config.height;
-      return false;
-    }
-    // Serialize GPU device destruction with the other encoders' teardown.
-    auto destroy_encoder = util::fail_guard([&encoder]() {
-      std::lock_guard lg {encode_session_teardown_mutex};
-      encoder.reset();
-    });
-
-    // Independent frames recover from packet loss on the next submission. Default
-    // to the negotiated cadence. With record FEC, image size stays bounded by
-    // that cadence's allowance and slower submissions leave room for parity.
-    const double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ?
-                                        std::min(config::video.minimum_fps_target, double(config.framerate)) :
-                                        double(config.framerate);
-    const std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
-
-    auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
-    auto idr_events = mail->event<bool>(mail::idr);
-    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
-    auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-    auto bitrate_events = mail->event<int>(mail::dynamic_bitrate);
-
-    // Encoded until the first capture arrives, so the client sees the stream come up.
-    std::shared_ptr<platf::img_t> last_img = disp->alloc_img();
-    if (!last_img || disp->dummy_img(last_img.get())) {
-      BOOST_LOG(error) << "PyroWave: could not allocate the initial frame"sv;
-      return false;
+    std::optional<clock::time_point> to_time(clock::time_point now, std::int64_t age) {
+      return age < 0 ? std::nullopt : std::optional {now - std::chrono::nanoseconds {age}};
     }
 
-    std::vector<std::uint8_t> frame;
-    std::size_t critical_bytes = 0;
-    pyrowave::policy::detail_fec_controller_t detail_fec_controller(config.framerate);
-    rtx_hdr_metadata_refresh_state_t metadata_refresh;
-    while (true) {
-      raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-      // Capture can change before the first encoded packet too.
-      const bool reinit_pending = reinit_event.peek();
-      if (shutdown_event->peek() || !images->running() || reinit_pending) {
-        return reinit_pending && !shutdown_event->peek() && images->running();
+    struct packet_raw_rust: packet_raw_t {
+      explicit packet_raw_rust(const rust_video_packet_t &packet):
+          packet {packet} {
+        const auto now = clock::now();
+        after_ref_frame_invalidation = packet.after_invalidation;
+        pyrowave_critical_bytes = packet.critical_bytes;
+        pyrowave_detail_fec_percentage = packet.detail_fec_percentage;
+        pyrowave_frame_wire_budget = packet.wire_budget;
+        frame_timestamp = to_time(now, packet.captured_ns);
+        host_processing_timestamp = to_time(now, packet.processed_ns);
+        rust_video_get_replacements(packet.handle, &header_replacements, [](void *context, const rust_video_replacement_t *replacement) {
+          static_cast<std::vector<replace_t> *>(context)->emplace_back(to_view(replacement->old), to_view(replacement->replacement));
+        });
+        replacements = &header_replacements;
       }
 
-      std::optional<int> latest_bitrate;
-      while (bitrate_events->peek()) {
-        if (auto new_bitrate = bitrate_events->pop(0ms)) {
-          latest_bitrate = *new_bitrate;
-        }
-      }
-      if (latest_bitrate) {
-        config.client_requested_bitrate = std::clamp(*latest_bitrate, 0, maximum_wire_kbps);
-        config.bitrate = std::max(0, config.client_requested_bitrate - audio_control_reserve_kbps);
-        encoder->set_bitrate(config.bitrate);
-      }
-      if (idr_events->peek()) idr_events->pop();
-      if (invalidate_ref_frames_events->peek()) invalidate_ref_frames_events->pop();
+      packet_raw_rust(const packet_raw_rust &) = delete;
 
-
-      std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-      std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-      if (auto img = images->pop(max_frametime)) {
-        if (!is_placeholder_capture_image(*img)) {
-          frame_timestamp = img->frame_timestamp;
-          host_processing_timestamp = img->host_processing_timestamp;
-        }
-        last_img = std::move(img);
-      } else if (!images->running()) {
-        return false;
-      }
-      raise_touch_port_if_geometry_changed(touch_port_event, disp.get(), config);
-
-      const auto submitted_at = std::chrono::steady_clock::now();
-      encoder->on_frame(submitted_at);
-      const int result = encoder->encode(*last_img, frame, critical_bytes);
-      if (result < 0) {
-        BOOST_LOG(error) << "PyroWave: encoding failed; ending the video stream"sv;
-        return false;
-      }
-      if (result > 0) {
-        continue;
+      ~packet_raw_rust() override {
+        rust_video_free_packet(packet.handle);
       }
 
-      if (pending_hdr_info) raise_hdr_info_if_changed(hdr_event, last_hdr_info, std::move(pending_hdr_info));
-      // Every PyroWave frame is intra-coded; refreshed metadata precedes it.
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-      refresh_rtx_hdr_metadata_if_needed(config, nullptr, hdr_event, last_hdr_info, metadata_refresh);
-#endif
+      bool is_idr() override {
+        return packet.idr;
+      }
 
-      const auto detail_fec = params.critical_fec && params.framing == pyrowave::policy::framing_e::records ?
-                                detail_fec_controller.observe(frame, submitted_at, config.bitrate) :
-                                pyrowave::policy::detail_fec_t {};
-      auto packet = std::make_unique<packet_raw_generic>(std::move(frame), frame_nr++, true);
-      frame = {};
-      packet->channel_data = channel_data;
-      packet->pyrowave_critical_bytes = critical_bytes;
-      packet->pyrowave_detail_fec_percentage = detail_fec.percentage;
-      packet->pyrowave_frame_wire_budget = detail_fec.frame_wire_budget;
-      packet->frame_timestamp = frame_timestamp;
-      packet->host_processing_timestamp = host_processing_timestamp;
-      packet->packet_enqueue_timestamp = std::chrono::steady_clock::now();
-      // Replace this session's pending frame when sending falls behind, without
-      // discarding frames belonging to other sessions.
-      packets->raise_latest(std::move(packet), [channel_data](const packet_t &pending) {
-        return pending->channel_data == channel_data;
-      });
+      int64_t frame_index() override {
+        return packet.frame;
+      }
 
-      // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
-      // This is useful for KVM switch scenarios where mouse may disappear during streaming
-      platf::enable_mouse_keys();
-    }
-  }
+      uint8_t *data() override {
+        return const_cast<uint8_t *>(packet.data);
+      }
 
-  void capture_async(
-    safe::mail_t mail,
-    config_t &config,
-    void *channel_data
-  ) {
-    auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto touch_port_event = mail->event<input::touch_port_t>(mail::touch_port);
+      size_t data_size() override {
+        return packet.length;
+      }
 
-    auto images = std::make_shared<img_event_t::element_type>();
-    // DXGI allows only one duplication per process/output. Normal mirror
-    // clients must share that producer, including WGC's secure-desktop fallback.
-    // Exact Remote Monitor outputs and synthetic Input stay session-local.
-    capture_source_lease_t source {
-      config.capture_source,
-      capture_thread_async,
-      start_capture_async,
-      end_capture_async
+      rust_video_packet_t packet;
+      std::vector<replace_t> header_replacements;
     };
-    if (!source.get()) {
-      return;
-    }
-    auto &source_ctx = *source.get();
-    auto lg = util::fail_guard([&]() {
-      images->stop();
-      shutdown_event->raise(true);
-    });
 
-    if (!source_ctx.capture_ctx_queue->try_raise(capture_ctx_t {images, config, touch_port_event})) {
-      BOOST_LOG(error) << "Shared capture session queue is full or stopped; rejecting the session."sv;
-      return;
-    }
-
-    if (!source_ctx.capture_ctx_queue->running()) {
-      return;
-    }
-
-    int frame_nr = 1;
-
-    // Suppress duplicate client HDR messages across capture reinitialization.
-    std::optional<hdr_info_raw_t> last_hdr_info;
-    rtx_hdr_metadata_refresh_state_t rtx_hdr_metadata_refresh;
-
-    auto hdr_event = mail->event<hdr_info_t>(mail::hdr);
-    auto desk_resize_events = mail->event<std::pair<int, int>>(mail::desk_resize);
-#if defined(_WIN32) || (defined(__linux__) && defined(SUNSHINE_BUILD_CUDA))
-    int consecutive_encoder_initialization_failures = 0;
-#endif
-#ifdef _WIN32
-    int consecutive_native_amf_runtime_failures = 0;
-    amf::lifecycle::initialization_fallback_t amd_initialization_fallback;
-#endif
-
-    // Encoding takes place on this thread
-    platf::adjust_thread_priority(platf::thread_priority_e::high);
-
-    while (!shutdown_event->peek() && images->running()) {
-      // Wait for the main capture event when the display is being reinitialized
-      if (source_ctx.reinit_event.peek()) {
-        std::this_thread::sleep_for(20ms);
-        continue;
-      }
-      // Wait for the display to be ready
-      std::shared_ptr<platf::display_t> display;
-      {
-        auto lg = source_ctx.display_wp.lock();
-        if (source_ctx.display_wp->expired()) {
-          continue;
+    const rust_video_client_t client_callbacks {
+      .is_shut_down = [](void *context) {
+        return to_client(context).shutdown->peek();
+      },
+      .shut_down = [](void *context) {
+        to_client(context).shutdown->raise(true);
+      },
+      .is_target_valid = [](void *context) {
+        const auto &is_valid = to_client(context).target_valid;
+        return !is_valid || is_valid();
+      },
+      .take_idr_request = [](void *context) {
+        const auto &idr = to_client(context).idr;
+        return idr->peek() && idr->pop();
+      },
+      .take_invalidation = [](void *context, std::int64_t *first, std::int64_t *last) {
+        std::pair<std::int64_t, std::int64_t> frames;
+        if (!take_last(to_client(context).invalidation, frames)) {
+          return false;
         }
-
-        display = source_ctx.display_wp->lock();
-      }
-
-      // A desk size that came while no encoder ran
-      take_desk_resize(desk_resize_events, config);
-
-      if (config.videoFormat == 3) {
-        hdr_info_t hdr_info;
-        const auto colorspace = pyrowave_session_colorspace(*display, config, hdr_info);
-
-        // absolute mouse coordinates require that the dimensions of the screen are known
-        publish_touch_port(touch_port_event, make_port(display.get(), config));
-        if (!encode_run_pyrowave(frame_nr, mail, images, config, display, colorspace, source_ctx.reinit_event, channel_data, std::move(hdr_info), last_hdr_info)) {
-          // Shutdown, or an encoder failure: end the session either way.
-          return;
+        std::tie(*first, *last) = frames;
+        return true;
+      },
+      .take_bitrate = [](void *context, int *kbps) {
+        return take_last(to_client(context).bitrate, *kbps);
+      },
+      .take_size = [](void *context, int *width, int *height) {
+        std::pair<int, int> size;
+        if (!take_last(to_client(context).size, size)) {
+          return false;
         }
-        continue;
-      }
-
-      auto *enc_ptr = chosen_encoder;
-      if (!enc_ptr) {
-        BOOST_LOG(error) << "No encoder available for async capture"sv;
-        return;
-      }
-#ifdef _WIN32
-      if (config::video.encoder.empty() && enc_ptr == &amdvce_ffmpeg &&
-          native_amf_probe_retry_allowed.load(std::memory_order_acquire)) {
-        enc_ptr = &amdvce_experimental;
-      }
-#endif
-      auto &encoder = *enc_ptr;
-      const auto initialization_deadline = std::chrono::steady_clock::now() + 5s;
-      initialization_cancel_t initialization_cancelled = [&]() {
-        return shutdown_event->peek() || source_ctx.reinit_event.peek() || !images->running();
-      };
-
-      std::unique_ptr<platf::encode_device_t> encode_device;
-      std::unique_ptr<encode_session_t> prepared_session;
-      bool session_hdr_metadata_valid = false;
-      SS_HDR_METADATA session_hdr_metadata {};
-      bool initialization_was_cancelled = false;
-      bool initialization_gate_contended = false;
-#ifdef _WIN32
-      if (&encoder == &amdvce_experimental || &encoder == &amdvce_ffmpeg) {
-        using failure_e = amf::lifecycle::initialization_failure_e;
-        using result_t = amf::lifecycle::initialization_result_t<legacy_amf_session_bundle_t>;
-        const bool automatic = config::video.encoder.empty();
-        const auto &amd = config::video.amd;
-        const bool native_options = amd.amd_av1_tiles != 0 || amd.amd_ltr_frames != 0 ||
-                                    amd.amd_input_queue_size != 0 || amd.amd_smart_access_video ||
-                                    amd.amd_lowlatency_mode || amd.amd_high_motion_quality_boost ||
-                                    amd.amd_av1_screen_content || amd.amd_av1_latency_mode;
-        const bool compatible = amf::lifecycle::legacy_stream_format_compatible(
-          config.videoFormat, config.chromaSamplingType, config.dynamicRange != 0,
-          config.enableIntraRefresh == 1, native_options, config.numRefFrames,
-          amdvce_ffmpeg.codec_from_config(config)[encoder_t::REF_FRAMES_RESTRICT]);
-        std::optional<sunshine_colorspace_t> native_colorspace;
-        std::optional<SS_HDR_METADATA> native_hdr_metadata;
-        const auto native = [&]() -> result_t {
-          auto device = make_encode_device(*display, encoder, config);
-          if (!device) return {std::nullopt, failure_e::device_or_capture};
-          legacy_amf_session_bundle_t bundle;
-          bundle.hdr_metadata_valid = device->hdr_metadata_valid;
-          bundle.hdr_metadata = device->hdr_metadata;
-          native_colorspace = device->colorspace;
-          if (device->hdr_metadata_valid) native_hdr_metadata = device->hdr_metadata;
-          failure_e failure = failure_e::device_or_capture;
-          bundle.session = make_encode_session(
-            display.get(), encoder, config, display->width, display->height,
-            std::move(device), initialization_deadline, initialization_cancelled,
-            &initialization_was_cancelled, &initialization_gate_contended, &failure);
-          if (bundle.session) return {std::move(bundle), failure_e::none};
-          if (initialization_was_cancelled) failure = failure_e::cancelled;
-          else if (initialization_gate_contended) failure = failure_e::busy;
-          else if (native_amf_lifecycle_gate.is_quarantined()) failure = failure_e::unsafe_runtime;
-          if (failure == failure_e::encoder_create || failure == failure_e::encoder_init) {
-            BOOST_LOG(error) << "AMF: native encoder creation/initialization failed after completed cleanup"sv;
-          }
-          return {std::nullopt, failure};
+        std::tie(*width, *height) = size;
+        return true;
+      },
+      .set_hdr_mode = [](void *context, const void *metadata) {
+        auto info = std::make_unique<hdr_info_raw_t>(metadata != nullptr);
+        if (metadata) {
+          std::memcpy(&info->metadata, metadata, sizeof(info->metadata));
+        }
+        to_client(context).hdr->raise(std::move(info));
+      },
+      .publish_touch_port = [](void *context, const rust_video_touch_port_t *port) {
+        input::touch_port_t result {
+          {port->offset_x, port->offset_y, port->width, port->height, 0, 0, std::string {to_view(port->output)}},
+          port->env_width,
+          port->env_height,
+          port->client_offset_x,
+          port->client_offset_y,
+          port->inverse_scale,
+          port->logical_scale,
+          port->env_logical_width,
+          port->env_logical_height,
+          port->generation,
+          port->sequence,
+          port->valid,
         };
-        const auto legacy = [&]() -> result_t {
-          // Fresh bounded vendor budget after native cleanup. Reuse the exact
-          // negotiated config: codec, depth, chroma and HDR are never relaxed.
-          auto bundle = make_legacy_amf_session_bounded(
-            display, config, display->width, display->height,
-            std::chrono::steady_clock::now() + 5s, initialization_cancelled,
-            initialization_was_cancelled, initialization_gate_contended,
-            native_colorspace, native_hdr_metadata ? &*native_hdr_metadata : nullptr);
-          if (bundle && bundle->session) return {std::move(*bundle), failure_e::none};
-          return {std::nullopt, initialization_was_cancelled ? failure_e::cancelled :
-                                initialization_gate_contended ? failure_e::busy : failure_e::encoder_init};
-        };
-        if (&encoder == &amdvce_ffmpeg) amd_initialization_fallback.legacy = true;
-        auto initialized = amd_initialization_fallback.initialize(
-          automatic, compatible, native, legacy, [&](failure_e) {
-            BOOST_LOG(warning) << "AMF: automatic native initialization failed; trying amdvce_ffmpeg once for this stream with the same codec/depth/chroma/HDR. The next stream will retry native AMF"sv;
+        to_client(context).touch_port->raise(std::move(result));
+      },
+      .send = [](void *context, const rust_video_packet_t *raw, bool replaces_pending) {
+        auto &client = to_client(context);
+        packet_t packet = std::make_unique<packet_raw_rust>(*raw);
+        packet->channel_data = client.channel_data;
+        if (replaces_pending) {
+          // Other sessions' packets stay
+          client.packets->raise_latest(std::move(packet), [channel_data = client.channel_data](const packet_t &pending) {
+            return pending->channel_data == channel_data;
           });
-        if (amd_initialization_fallback.legacy) enc_ptr = &amdvce_ffmpeg;
-        if (initialized.value) {
-          prepared_session = std::move(initialized.value->session);
-          session_hdr_metadata_valid = initialized.value->hdr_metadata_valid;
-          session_hdr_metadata = initialized.value->hdr_metadata;
-        } else if (amd_initialization_fallback.failed_rollback ||
-                   (!initialization_was_cancelled && !initialization_gate_contended)) {
-          BOOST_LOG(error) << "AMF: stream initialization failed (stage=" << amf::lifecycle::initialization_failure_name(initialized.failure)
-                           << ", implementation=" << enc_ptr->name << "); ending stream without changing negotiated format"sv;
-          return;
+        } else {
+          client.packets->raise(std::move(packet));
         }
-      } else
-#endif
-      {
-        encode_device = make_encode_device(*display, encoder, config);
-        if (encode_device) {
-          session_hdr_metadata_valid = encode_device->hdr_metadata_valid;
-          session_hdr_metadata = encode_device->hdr_metadata;
-        }
-      }
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      if (!encode_device && !prepared_session && &encoder == &nvenc) {
-        ++consecutive_encoder_initialization_failures;
-        if (consecutive_encoder_initialization_failures >= 3) {
-          BOOST_LOG(error) << "NvEnc: native device creation failed 3 times; ending the stream without changing encoder implementations"sv;
-          return;
-        }
-        const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-        BOOST_LOG(warning) << "NvEnc: native device creation failed; retrying in " << retry_delay.count()
-                           << "ms without falling back to FFmpeg NVENC"sv;
-        std::this_thread::sleep_for(retry_delay);
-        continue;
-      }
-#endif
-      if (initialization_was_cancelled) continue;
-      if (initialization_gate_contended && !encode_device && !prepared_session) {
-        std::this_thread::sleep_for(100ms);
-        continue;
-      }
-      if (!encode_device && !prepared_session) {
-        return;
-      }
-      auto &session_encoder = *enc_ptr;
-
-      // absolute mouse coordinates require that the dimensions of the screen are known
-      publish_touch_port(touch_port_event, make_port(display.get(), config));
-
-      hdr_info_t pending_hdr_info = std::make_unique<hdr_info_raw_t>(false);
-      if (session_hdr_metadata_valid) pending_hdr_info = std::make_unique<hdr_info_raw_t>(true, session_hdr_metadata);
-      const auto encode_result = encode_run(
-        frame_nr,
-        mail,
-        images,
-        config,
-        display,
-        std::move(encode_device),
-        std::move(prepared_session),
-        source_ctx.reinit_event,
-        session_encoder,
-        std::move(pending_hdr_info),
-        channel_data,
-        initialization_deadline,
-        initialization_cancelled,
-        last_hdr_info,
-        rtx_hdr_metadata_refresh
-      );
-      if (encode_result == encode_run_result_e::native_nvenc_identity_failed) {
-        // No replacement encoder may resume this client decoder after identity
-        // was lost. The capture scope's guard stops images and signals shutdown.
-        BOOST_LOG(error) << "NvEnc: ending stream after output picture identity failure"sv;
-        return;
-      }
-#ifdef _WIN32
-      if (encode_result == encode_run_result_e::native_amf_failed && &session_encoder == &amdvce_experimental) {
-        // Runtime fatals (TDR, sustained backpressure, output stalls) are
-        // classified by the encoder layer as reinit requests. Rebuild the same
-        // native session like every other encoder does — never a silent
-        // amdvce_ffmpeg fallback — but stay bounded so a wedged driver cannot
-        // busy-loop the stream.
-        if (native_amf_lifecycle_gate.is_quarantined()) {
-          BOOST_LOG(error) << "AMF: native runtime failed while quarantined; ending the stream. Host restart is required before retrying AMD encoding"sv;
-          return;
-        }
-        ++consecutive_native_amf_runtime_failures;
-        if (consecutive_native_amf_runtime_failures >= 3) {
-          BOOST_LOG(error) << "AMF: native runtime failed 3 times without a stable session; ending the stream without changing encoder implementations"sv;
-          return;
-        }
-        BOOST_LOG(warning) << "AMF: native runtime failed; rebuilding the native session (attempt "
-                           << consecutive_native_amf_runtime_failures << " of 3)"sv;
-        continue;
-      }
-#endif
-      if (encode_result == encode_run_result_e::initialization_failed) {
-#ifdef _WIN32
-        if (&session_encoder != &amdvce_experimental && &session_encoder != &amdvce_ffmpeg) {
-          continue;
-        }
-        if (native_amf_lifecycle_gate.is_quarantined()) {
-          BOOST_LOG(error) << "AMF: ending the stream after a watchdog timeout; host restart is required before retrying AMD encoding"sv;
-          return;
-        }
-        ++consecutive_encoder_initialization_failures;
-        if (consecutive_encoder_initialization_failures >= 3) {
-          BOOST_LOG(error) << "Encoder initialization failed 3 times; ending the stream instead of busy-looping"sv;
-          return;
-        }
-        const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-        BOOST_LOG(warning) << "Encoder initialization failed; retrying in " << retry_delay.count() << "ms";
-        std::this_thread::sleep_for(retry_delay);
-        continue;
-#else
-  #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-        if (&session_encoder == &nvenc) {
-          ++consecutive_encoder_initialization_failures;
-          if (consecutive_encoder_initialization_failures >= 3) {
-            BOOST_LOG(error) << "NvEnc: native session initialization failed 3 times; ending the stream without changing encoder implementations"sv;
-            return;
-          }
-          const auto retry_delay = std::chrono::milliseconds(100 * (1 << (consecutive_encoder_initialization_failures - 1)));
-          BOOST_LOG(warning) << "NvEnc: native session initialization failed; retrying in " << retry_delay.count()
-                             << "ms without falling back to FFmpeg NVENC"sv;
-          std::this_thread::sleep_for(retry_delay);
-        }
-  #endif
-        continue;
-#endif
-      }
-      if (encode_result == encode_run_result_e::temporarily_busy) {
-        std::this_thread::sleep_for(100ms);
-        continue;
-      }
-#if defined(_WIN32) || (defined(__linux__) && defined(SUNSHINE_BUILD_CUDA))
-      consecutive_encoder_initialization_failures = 0;
-#endif
-#ifdef _WIN32
-      consecutive_native_amf_runtime_failures = 0;
-#endif
-    }
-  }
+      },
+      .free = [](void *context) {
+        delete static_cast<client_t *>(context);
+      },
+    };
+  }  // namespace
 
   void capture(
     safe::mail_t mail,
     config_t config,
     void *channel_data
   ) {
-    // Snapshot the encoder pointer to avoid races with concurrent probe_encoders() calls
-    auto *encoder = chosen_encoder;
-    if (!encoder) {
-      BOOST_LOG(error) << "No encoder available for capture"sv;
-      return;
-    }
+    const rust_video_request_t request {
+      .stream = {
+        .width = config.width,
+        .height = config.height,
+        .framerate = config.framerate,
+        .framerate_x100 = config.framerateX100,
+        .bitrate_kbps = config.bitrate,
+        .slices_per_frame = config.slicesPerFrame,
+        .reference_frames = config.numRefFrames,
+        .video_format = config.videoFormat,
+        .ten_bit = config.dynamicRange != 0,
+        .yuv444 = config.chromaSamplingType == 1,
+        .force_sdr = config.force_sdr,
+        .prefer_ten_bit_sdr = config.prefer_sdr_10bit,
+        .rtx_hdr = config.rtx_hdr_active,
+        .intra_refresh = config.enableIntraRefresh != 0,
+        .vrr_low_latency = config.vrr_low_latency,
+        .efficient = config.efficient,
+        .needs_stable_images = config.shared_capture_pyrowave,
+        .desk_client = {config.desk_client.data(), config.desk_client.size()},
+      },
+      .source = static_cast<int>(config.capture_source),
+      .has_output = config.capture_output.has_value(),
+      .output = config.capture_output ? rust_str_t {config.capture_output->data(), config.capture_output->size()} : rust_str_t {},
+      .csc_mode = config.encoderCscMode,
+      .encoding_framerate = config.encodingFramerate,
+      .client_bitrate_kbps = config.client_requested_bitrate,
+      .rtx_hdr_peak_nits = config.rtx_hdr_peak_nits,
+      .hide_cursor = config.hide_cursor,
+      .quiet_idle = config.quiet_idle,
+      .packet_size = config.packetsize,
+      .length_prefixed = config.pyrowave_framing == pyrowave::policy::framing_e::length_prefixed,
+      .min_parity_shards = config.pyrowave_min_parity_shards,
+    };
+    auto client = std::make_unique<client_t>(
+      mail->event<bool>(mail::shutdown),
+      mail->event<bool>(mail::idr),
+      mail->event<std::pair<std::int64_t, std::int64_t>>(mail::invalidate_ref_frames),
+      mail->event<int>(mail::dynamic_bitrate),
+      mail->event<std::pair<int, int>>(mail::desk_resize),
+      mail->event<hdr_info_t>(mail::hdr),
+      mail->event<input::touch_port_t>(mail::touch_port),
+      mail::man->queue<packet_t>(mail::video_packets),
+      config.capture_target_valid,
+      channel_data
+    );
+    rust_video_run(client.release(), &client_callbacks, &request);
+  }
 
-    auto idr_events = mail->event<bool>(mail::idr);
-
-    idr_events->raise(true);
-    // PyroWave sessions always run on the async path (see encode_run_pyrowave).
-    if ((encoder->flags & PARALLEL_ENCODING) || config.capture_source != capture_source_e::active_output ||
-        config.videoFormat == 3) {
-      capture_async(std::move(mail), config, channel_data);
-    } else {
-      safe::signal_t join_event;
-      auto ref = capture_thread_sync.ref();
-      auto shutdown_event = mail->event<bool>(mail::shutdown);
-      sync_session_ctx_t session_ctx {
-        &join_event,
-        shutdown_event,
-        mail::man->queue<packet_t>(mail::video_packets),
-        std::move(idr_events),
-        mail->event<hdr_info_t>(mail::hdr),
-        mail->event<input::touch_port_t>(mail::touch_port),
-        mail->event<int>(mail::dynamic_bitrate),
-        config,
-        1,
-        channel_data,
-      };
-      if (!video::policy::try_admit_capture_session(
-            ref->encode_session_ctx_queue,
-            std::move(session_ctx),
-            *shutdown_event,
-            join_event
-          )) {
-        BOOST_LOG(error) << "Shared capture session queue is full or stopped; rejecting the session."sv;
-        return;
-      }
-
-      // Wait for join signal
-      join_event.view();
-    }
+  static void publish_capabilities(const encoder_t &encoder) {
+    const std::uint32_t codecs[] {
+      static_cast<std::uint32_t>(encoder.h264.capabilities.to_ulong()),
+      static_cast<std::uint32_t>(encoder.hevc.capabilities.to_ulong()),
+      static_cast<std::uint32_t>(encoder.av1.capabilities.to_ulong()),
+    };
+    rust_video_set_capabilities({encoder.name.data(), encoder.name.size()}, &codecs);
   }
 
   enum validate_flag_e {
@@ -7711,6 +5112,14 @@ namespace video {
     // Publish the new encoder only after the probe has fully succeeded,
     // so concurrent capture threads never observe a null chosen_encoder.
     chosen_encoder = new_encoder;
+#ifdef _WIN32
+    publish_capabilities(amdvce_ffmpeg);
+    const bool retry_native_amd = native_amf_probe_retry_allowed.load(std::memory_order_acquire);
+#else
+    const bool retry_native_amd = false;
+#endif
+    publish_capabilities(encoder);
+    rust_video_choose_encoder({encoder.name.data(), encoder.name.size()}, retry_native_amd);
 
     restore_previous_probe_state.disable();
     return 0;
@@ -7827,53 +5236,6 @@ namespace video {
     return ctx_buf;
   }
 #endif
-
-  int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    capture_thread_ctx.encoder_p = chosen_encoder;
-    capture_thread_ctx.reinit_event.reset();
-
-    capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);
-
-    capture_thread_ctx.capture_thread = std::thread {
-      captureThread,
-      capture_thread_ctx.capture_ctx_queue,
-      std::ref(capture_thread_ctx.display_wp),
-      std::ref(capture_thread_ctx.reinit_event),
-      std::ref(*capture_thread_ctx.encoder_p)
-    };
-
-    return 0;
-  }
-
-  void end_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    capture_thread_ctx.capture_ctx_queue->stop();
-
-#ifdef _WIN32
-    {
-      // The queue cannot interrupt a WGC helper handshake already in progress.
-      // Notify this generation without entering the driver. Release the borrowed
-      // display before joining, so capture reinit can still drain its references.
-      std::shared_ptr<platf::display_t> display;
-      {
-        auto lock = capture_thread_ctx.display_wp.lock();
-        display = capture_thread_ctx.display_wp->lock();
-      }
-      if (auto *windows_display = dynamic_cast<platf::dxgi::display_base_t *>(display.get())) {
-        windows_display->request_capture_stop();
-      }
-    }
-#endif
-
-    capture_thread_ctx.capture_thread.join();
-  }
-
-  int start_capture_sync(capture_thread_sync_ctx_t &ctx) {
-    std::thread {&captureThreadSync}.detach();
-    return 0;
-  }
-
-  void end_capture_sync(capture_thread_sync_ctx_t &ctx) {
-  }
 
   platf::mem_type_e map_base_dev_type(AVHWDeviceType type) {
     switch (type) {

@@ -38,7 +38,7 @@ extern "C" fn rust_video_add_cursor_hide_request(delta: i32) {
     CURSOR_HIDE_REQUESTS.fetch_add(delta, Ordering::AcqRel);
 }
 
-fn is_cursor_shown() -> bool {
+pub fn is_cursor_shown() -> bool {
     SHOWS_CURSOR.load(Ordering::Acquire) && CURSOR_HIDE_REQUESTS.load(Ordering::Acquire) <= 0
 }
 

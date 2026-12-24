@@ -317,6 +317,31 @@ impl Buffer {
     }
 }
 
+fn query_version(module: HMODULE) -> Option<u64> {
+    let query = unsafe { GetProcAddress(module, s!("AMFQueryVersion")) }?;
+    let query = unsafe {
+        std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            unsafe extern "C" fn(*mut u64) -> i32,
+        >(query)
+    };
+    let mut version = 0;
+    (unsafe { query(&mut version) } == OK).then_some(version)
+}
+
+pub fn describe_version(version: u64) -> String {
+    let [major, minor, release, build] = [48, 32, 16, 0].map(|shift| version >> shift & 0xffff);
+    format!("{major}.{minor}.{release}.{build}")
+}
+
+/// Of the installed driver
+pub fn get_runtime_version() -> Option<u64> {
+    let module = unsafe { LoadLibraryW(w!("amfrt64.dll")) }.ok()?;
+    let version = query_version(module);
+    let _ = unsafe { FreeLibrary(module) };
+    version
+}
+
 pub struct Runtime {
     module: HMODULE,
     factory: NonNull<c_void>,
@@ -334,35 +359,21 @@ impl Runtime {
             module,
             factory: NonNull::dangling(),
         };
-        let (Some(query_version), Some(init)) = (unsafe {
-            (
-                GetProcAddress(module, s!("AMFQueryVersion")),
-                GetProcAddress(module, s!("AMFInit")),
-            )
-        }) else {
+        let Some(init) = (unsafe { GetProcAddress(module, s!("AMFInit")) }) else {
             error!("AMF: missing entry points in amfrt64.dll");
             return None;
         };
-        let (query_version, init) = unsafe {
-            (
-                std::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    unsafe extern "C" fn(*mut u64) -> i32,
-                >(query_version),
-                std::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    unsafe extern "C" fn(u64, *mut *mut c_void) -> i32,
-                >(init),
-            )
+        let init = unsafe {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "C" fn(u64, *mut *mut c_void) -> i32,
+            >(init)
         };
-
-        let mut version = 0;
-        if unsafe { query_version(&mut version) } != OK {
+        let Some(version) = query_version(module) else {
             error!("AMF: failed to query runtime version");
             return None;
-        }
-        let [major, minor, release, build] = [48, 32, 16, 0].map(|shift| version >> shift & 0xffff);
-        info!("AMF runtime version: {major}.{minor}.{release}.{build}");
+        };
+        info!("AMF runtime version: {}", describe_version(version));
 
         let mut factory = ptr::null_mut();
         let result = unsafe { init(VERSION, &mut factory) };
