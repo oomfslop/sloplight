@@ -139,8 +139,7 @@ fn is_steamos() -> bool {
 }
 
 /// Finds how to capture, false if there is no way
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_capture_select() -> bool {
+pub fn select_capture() -> bool {
     std::panic::catch_unwind(select).ok().flatten().is_some()
 }
 

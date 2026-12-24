@@ -45,8 +45,6 @@
   #include "src/rust_games.h"
   #include "src/rust_win_platform.h"
 #elif defined(__linux__)
-  #include "src/platform/linux/capability_sanitizer.h"
-  #include "src/platform/linux/maintenance_cli.h"
   #include "src/rust_linux_capture.h"
   #include "src/rust.h"
 
@@ -218,23 +216,13 @@ int main(int argc, char *argv[]) {
   std::signal(SIGPIPE, SIG_IGN);
 #endif
 #ifdef __linux__
-  #ifdef SUNSHINE_BUILD_STEAMOS
-  if (platf::linux_cli::command(argc, argv)) {
-    std::fputs("Vibeshine: native Linux maintenance commands are unavailable in the SteamOS user bundle.\n", stderr);
-    return 2;
-  }
-  #else
   // Maintenance never enters host initialization. In particular, sudo must
   // reach the root-owned administrative helper before the host-only capability
   // policy rejects a root process. No configuration or logging is parsed here.
-  if (const auto result = platf::linux_cli::dispatch(argc, argv)) {
-    return *result;
+  if (const auto exit_code = rust_linux_run_maintenance(argc, argv); exit_code >= 0) {
+    return exit_code;
   }
-  #endif
-  if (!platf::linux_security::sanitize_startup_capabilities()) {
-    const int error_number = errno ? errno : EPERM;
-    std::fprintf(stderr, "Vibeshine: failed to sanitize Linux startup capabilities: %s\n",
-                 std::strerror(error_number));
+  if (!rust_linux_sanitize_capabilities()) {
     return 1;
   }
   // Block termination before any worker or GPU resource can exist. Every
@@ -341,13 +329,6 @@ int main(int argc, char *argv[]) {
           {"min_log_level", rust_is_prerelease(PROJECT_VERSION) ? 1 : 2},
         }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         write(context, reinterpret_cast<const std::uint8_t *>(json.data()), json.size());
-      });
-    },
-    .apply = [] {
-      return catch_exception([] {
-#ifdef __linux__
-        rust_linux_rtx_hdr_update_settings();
-#endif
       });
     },
 #ifdef _WIN32
@@ -460,10 +441,6 @@ int main(int argc, char *argv[]) {
   log_publisher_data();
 
   rust_config_log_settings();
-
-#ifdef __APPLE__
-  video::register_backends();
-#endif
 
 #ifdef _WIN32
   rust_state_repair_permissions(config::sunshine.config_file.c_str());

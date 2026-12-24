@@ -6,7 +6,7 @@
 
 #include "logging.h"
 #ifdef __linux__
-  #include "platform/linux/maintenance_cli.h"
+  #include "rust_linux_capture.h"
 #endif
 
 #ifdef SETUP_AV_LOGGING
@@ -53,8 +53,8 @@ namespace logging {
 #endif
 
   void print_help(const char *name) {
-#if defined(__linux__) && !defined(SUNSHINE_BUILD_STEAMOS)
-    std::cout << platf::linux_cli::help << std::endl;
+#ifdef __linux__
+    rust_linux_print_maintenance_help();
 #endif
     std::cout
       << "Usage: "sv << name << " [options] [/path/to/configuration_file] [--cmd]"sv << std::endl

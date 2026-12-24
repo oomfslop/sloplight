@@ -34,10 +34,6 @@
 #include "nvhttp.h"
 #include "platform/common.h"
 #include "rust_games.h"
-#ifndef _WIN32
-  #include "boost_process_shim.h"
-  #include "managed_app_focus.h"
-#endif
 #ifdef _WIN32
   #include "rust_win_platform.h"
 #elif defined(__linux__)
@@ -55,49 +51,11 @@ using namespace std::literals;
 
 namespace nvhttp {
 
-#ifndef _WIN32
-  namespace {
-    std::string_view to_view(rust_str_t text) {
-      return {text.data, text.length};
-    }
-
-    const rust_nvhttp_platform_t rust_platform {
-      .get_mac_address = [](rust_str_t local, void *context, rust_write_bytes_t write) {
-        rust_pass_string(context, write, platf::get_mac_address(to_view(local)));
-      },
-    };
-  }  // namespace
-#endif
-
   void init_process() {
-#ifndef _WIN32
-    static std::unique_ptr<managed_app_focus::session> focus;
-    static constexpr auto to_string = [](rust_str_t value) {
-      return std::string {value.data, value.length};
-    };
-    static constexpr auto to_paths = [](const rust_str_t *dirs, std::size_t count) {
-      std::vector<std::filesystem::path> paths;
-      for (std::size_t i = 0; i < count; ++i) paths.emplace_back(to_string(dirs[i]));
-      return paths;
-    };
-#endif
     static const rust_process_platform_t platform {
-#ifndef _WIN32
-      .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
-        focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, {config::app_focus.attempts, config::app_focus.timeout_secs, config::app_focus.exit_on_first});
-      },
-      .stop_focus = [] {
-        focus.reset();
-      },
-#endif
       .shutdown_requested = [] {
         return mail::man && mail::man->event<bool>(mail::shutdown)->peek();
       },
-#ifndef _WIN32
-      .reap_detached = [] {
-        boost_process_shim::child::reap_detached();
-      },
-#endif
     };
     rust_process_init(&platform);
   }
@@ -120,11 +78,7 @@ namespace nvhttp {
       retry_delay = std::min<std::chrono::seconds>(retry_delay * 2, 5min);
     }
 
-#ifdef _WIN32
     auto *servers = rust_nvhttp_start();
-#else
-    auto *servers = rust_nvhttp_start(&rust_platform);
-#endif
     if (!servers) {
       shutdown_event->raise(true);
     }

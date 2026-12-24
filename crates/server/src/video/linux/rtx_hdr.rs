@@ -32,8 +32,7 @@ pub fn get_settings() -> Settings {
 }
 
 /// Has to be called after a config was applied
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_rtx_hdr_update_settings() {
+pub fn update_settings() {
     let config = settings::get().video.rtx_hdr;
     let mut current = CURRENT.lock();
     let next = Settings {

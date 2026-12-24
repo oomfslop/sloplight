@@ -85,8 +85,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/capture.h"
         "${CMAKE_SOURCE_DIR}/src/rust_audio.h"
         "${CMAKE_SOURCE_DIR}/src/platform/common.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/common_services.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/common_services.h"
         "${CMAKE_SOURCE_DIR}/src/steam_controller_protocol.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"
@@ -99,12 +97,7 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/rswrapper.h"
         ${PLATFORM_TARGET_FILES})
 if(NOT WIN32)
-    list(APPEND SUNSHINE_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp")
-endif()
-if(APPLE)
-    list(APPEND SUNSHINE_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/video_backends.cpp"
-            "${CMAKE_SOURCE_DIR}/src/pyrowave_host.cpp")
+    list(APPEND SUNSHINE_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/unix.cpp")
 endif()
 
 if(NOT SUNSHINE_ASSETS_DIR_DEF)

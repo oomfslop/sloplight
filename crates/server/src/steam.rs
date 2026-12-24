@@ -57,6 +57,7 @@ fn parse_stoull(text: &str) -> Option<u64> {
 }
 
 /// Like std::from_chars into a u32: digits only, the whole text
+#[cfg(target_os = "linux")]
 pub fn parse_u32(text: &str) -> Option<u32> {
     if text.is_empty() || !text.bytes().all(|c| c.is_ascii_digit()) {
         return None;
@@ -1409,6 +1410,7 @@ pub fn get_session_launch_command(app_id: u32, p: &SessionLaunchPolicy) -> Strin
 }
 
 /// The session broker's arguments for a canonical session launch command
+#[cfg(target_os = "linux")]
 pub fn get_session_launch_arguments(command: &str) -> Option<Vec<String>> {
     let tokens: Vec<&str> = command.split(' ').collect();
     if tokens.iter().any(|t| t.is_empty())

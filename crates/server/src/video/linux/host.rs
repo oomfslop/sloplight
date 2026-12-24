@@ -84,8 +84,3 @@ pub fn set_thread_priority(is_critical: bool) {
         }
     }
 }
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_set_thread_priority(is_critical: bool) {
-    let _ = std::panic::catch_unwind(|| set_thread_priority(is_critical));
-}

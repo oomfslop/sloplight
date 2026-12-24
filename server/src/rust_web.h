@@ -24,11 +24,7 @@ extern "C" {
   bool rust_servers_load_state();
   // The servers run until rust_stop_service, null if they can't start
   void *rust_webui_start();
-#ifdef _WIN32
   void *rust_nvhttp_start();
-#else
-  void *rust_nvhttp_start(const rust_nvhttp_platform_t *platform);
-#endif
   // Announces the host over mDNS until rust_stop_service
   void *rust_publish_service(const char *host_name);
   // Maps the ports on the router until rust_stop_service, null unless UPnP is on

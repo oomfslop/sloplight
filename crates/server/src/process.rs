@@ -14,13 +14,15 @@ use crate::admission::{self, Lifecycle};
 use crate::apps::{self, App, Env};
 use crate::apps_api::FileLock;
 use crate::config::{self, Vars};
+#[cfg(windows)]
+use crate::focus::Focus;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::frame_limiter;
 use crate::launch::{self, LaunchSession};
-#[cfg(not(windows))]
-use crate::http::RawStr;
 #[cfg(target_os = "linux")]
 use crate::mangohud;
+#[cfg(unix)]
+use crate::platform::{self, Focus};
 #[cfg(windows)]
 use crate::rtsp::launches;
 use crate::session::runtime;
@@ -33,14 +35,7 @@ use crate::{dhhost, focus, lossless, rtss, win};
 /// The C++ the app's processes need
 #[repr(C)]
 pub struct Platform {
-    #[cfg(not(windows))]
-    start_focus: unsafe extern "C" fn(kind: RawStr, id: RawStr, dirs: *const RawStr, count: usize),
-    #[cfg(not(windows))]
-    stop_focus: extern "C" fn(),
     shutdown_requested: extern "C" fn() -> bool,
-    /// Collects the C++ side's detached children that exited
-    #[cfg(not(windows))]
-    reap_detached: extern "C" fn(),
 }
 
 const RUNNING: c_int = 0;
@@ -206,17 +201,11 @@ pub fn is_app_process(pid: u32) -> bool {
             .is_ok_and(|session| session.group.get_pids().is_some_and(|pids| pids.contains(&pid)))
 }
 
-#[cfg(not(windows))]
-fn to_raw(strings: &[impl AsRef<str>]) -> Vec<RawStr> {
-    strings.iter().map(|s| s.as_ref().into()).collect()
-}
-
 fn publish_tracked_pids(tracker: &Tracker) {
     *TRACKED_PIDS.lock().unwrap_or_else(PoisonError::into_inner) = tracker.get_pids();
 }
 
-#[cfg(windows)]
-static FOCUS: Mutex<Option<focus::Focus>> = Mutex::new(None);
+static FOCUS: Mutex<Option<Focus>> = Mutex::new(None);
 
 #[cfg(windows)]
 fn start_focus(_: &str, _: &str, dirs: &[impl AsRef<str>]) {
@@ -224,10 +213,10 @@ fn start_focus(_: &str, _: &str, dirs: &[impl AsRef<str>]) {
     *FOCUS.lock().unwrap() = focus::start(dirs);
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 fn start_focus(kind: &str, id: &str, dirs: &[impl AsRef<str>]) {
-    let dirs = to_raw(dirs);
-    unsafe { (platform().start_focus)(kind.into(), id.into(), dirs.as_ptr(), dirs.len()) }
+    let dirs: Vec<_> = dirs.iter().map(AsRef::as_ref).collect();
+    *FOCUS.lock().unwrap() = platform::start_focus(kind, id, &dirs);
 }
 
 /// How boost::filesystem::path prints
@@ -1194,10 +1183,7 @@ pub fn terminate(
     #[cfg(target_os = "linux")]
     frame_limiter::stop_application();
     let _lifecycle = (!lifecycle_held).then(Lifecycle::lock);
-    #[cfg(windows)]
     drop(FOCUS.lock().unwrap().take());
-    #[cfg(not(windows))]
-    (platform().stop_focus)();
     // Before teardown, so a concurrent final audio owner restores directly
     audio::handle_app_termination();
     // App termination can remove a display and keeps encoder probing out of its whole tail
@@ -1320,8 +1306,6 @@ fn observe(paused_only: bool) -> i32 {
     }
     // Detached launchers need collecting, other children keep their own wait status
     spawn::reap_detached();
-    #[cfg(not(windows))]
-    (platform().reap_detached)();
     let app_id = get_app_id();
     #[cfg(windows)]
     if DEFERRED.load(Relaxed) {

@@ -7,6 +7,8 @@ use std::sync::{Mutex, OnceLock};
 use super::gamepad::{Arrival, MotionKind, Touch};
 #[cfg(target_os = "linux")]
 use super::linux::Injector;
+#[cfg(target_os = "macos")]
+use super::macos::Injector;
 #[cfg(windows)]
 use super::windows::Injector;
 use super::{
@@ -201,6 +203,7 @@ unsafe extern "C" fn trackpad(context: *mut c_void, trackpad: *const Trackpad) {
 }
 
 unsafe extern "C" fn free_context(context: *mut c_void) {
+    #[cfg(not(target_os = "macos"))]
     with_injector(|injector| {
         injector.pointers.remove(&(context as usize));
     });

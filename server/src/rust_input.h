@@ -15,7 +15,6 @@ extern "C" {
     std::size_t length;
   };
 
-#ifndef __APPLE__
   enum rust_feedback_admission_e {
     // raise_gamepad_feedback
     RUST_FEEDBACK_COALESCE,
@@ -50,5 +49,4 @@ extern "C" {
   bool rust_input_probe_gamepads();
   // platform_caps
   std::uint32_t rust_input_get_capabilities();
-#endif
 }

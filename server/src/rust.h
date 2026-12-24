@@ -32,13 +32,6 @@ extern "C" {
   // passes JSON. On failure it passes an error message and returns false.
   using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
 
-#ifndef _WIN32
-  // Called on the route threads
-  struct rust_nvhttp_platform_t {
-    void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
-  };
-#endif
-
   // Refuses new stream mutations and ends a start waiting behind a cancel
   void rust_nvhttp_stop_admission();
   // After the servers stopped: waits for the running stream mutation and hardware metrics sample
@@ -59,7 +52,6 @@ extern "C" {
     std::size_t file_count;
     void (*restart)();
     rust_str_t config_file;
-    rust_str_t appdata;
     rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
     bool (*has_encoder_probe_failed)();
     rust_webui_query_t get_metadata;
@@ -80,9 +72,6 @@ extern "C" {
   // {provider, limit_millihz, preset, always_show_graph, limiter_method, smooth_motion, smooth_motion_graphics_queue,
   // hdr, wayland_hdr_compatibility, proton_dualsense_compatibility, playstation_controller_attached}
   void rust_steam_session_launch_command(std::uint32_t app_id, const char *policy, void *context, rust_write_bytes_t write);
-  // Write the session broker's arguments as a JSON array, false if the command isn't a canonical one
-  bool rust_steam_session_launch_arguments(const char *command, void *context, rust_write_bytes_t write);
-  bool rust_lutris_session_launch_arguments(const char *command, bool wayland_hdr_compatibility, void *context, rust_write_bytes_t write);
   // Writes the install directory of a "steam" or "lutris" game, empty if not found
   void rust_provider_get_directory(const char *provider, std::uint64_t id, void *context, rust_write_bytes_t write);
   // The session's catalog scanner: provider [id]
@@ -93,8 +82,6 @@ extern "C" {
   struct rust_config_platform_t {
     // Writes {appdata, assets, host_name, gamepads, default_gamepad, min_log_level}
     const char *(*get_context)(void *context, rust_write_bytes_t write);
-    // Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
-    const char *(*apply)();
 #ifdef _WIN32
     void (*set_ffmpeg_log_level)(int min_log_level);
 #endif
@@ -120,15 +107,7 @@ extern "C" {
 
   // What the app's processes need
   struct rust_process_platform_t {
-#ifndef _WIN32
-    void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
-    void (*stop_focus)();
-#endif
     bool (*shutdown_requested)();
-#ifndef _WIN32
-    // Collects the C++ side's detached children that exited
-    void (*reap_detached)();
-#endif
   };
   void rust_process_init(const rust_process_platform_t *platform);
   // Starts checking whether a paused app still runs
@@ -175,67 +154,6 @@ extern "C" {
   void rust_linux_display_preserve_for_shutdown();
 #endif
 
-  struct rust_input_viewport_t {
-    int offset_x;
-    int offset_y;
-    int width;
-    int height;
-    rust_str_t output_name;
-  };
-
-  struct rust_gamepad_state_t {
-    std::uint32_t buttons;
-    std::uint8_t left_trigger;
-    std::uint8_t right_trigger;
-    std::int16_t left_stick_x;
-    std::int16_t left_stick_y;
-    std::int16_t right_stick_x;
-    std::int16_t right_stick_y;
-  };
-
-  // A touch, or a pen without pointer_id
-  struct rust_input_contact_t {
-    std::uint8_t event_type;
-    std::uint8_t tool_type;
-    std::uint8_t pen_buttons;
-    std::uint8_t tilt;
-    std::uint16_t rotation;
-    std::uint32_t pointer_id;
-    float x;
-    float y;
-    float pressure;
-    float contact_area_major;
-    float contact_area_minor;
-  };
-
-  struct rust_trackpad_t {
-    std::uint8_t count;
-    struct {
-      std::uint32_t id;
-      float x;
-      float y;
-    } contacts[5];
-    float width;
-    float height;
-    std::uint32_t timestamp;
-  };
-
-  struct rust_steam_attributes_t {
-    int id;
-    std::uint8_t controller;
-    std::uint8_t transport;
-    std::uint8_t valid_mask;
-    std::uint32_t firmware_build_time;
-    std::uint32_t bootloader_build_time;
-    std::uint32_t board_revision;
-    std::uint32_t capabilities;
-    std::uint32_t radio_firmware_build_time;
-    std::uint32_t dongle_firmware_build_time;
-    char build_id[16];
-    char unit_serial[16];
-    char board_serial[16];
-  };
-
   // input::touch_port_t
   struct rust_input_geometry_t {
     int offset_x;
@@ -255,37 +173,6 @@ extern "C" {
     bool valid;
     rust_str_t output_name;
   };
-
-#ifdef __APPLE__
-  // Called on the task pool thread, except run. context is the session's, from rust_stream_platform_t::open_input.
-  struct rust_input_platform_t {
-    void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);
-    void (*move_mouse)(int delta_x, int delta_y);
-    void (*move_mouse_to)(const rust_input_viewport_t *viewport, float x, float y);
-    void (*press_mouse)(int button, bool release);
-    void (*scroll)(int distance, bool horizontal);
-    bool (*requires_scroll_ticks)();
-    void (*press_key)(std::uint16_t key, bool release, std::uint8_t flags);
-    bool (*repeats_key_natively)(std::uint16_t key);
-    void (*type_text)(const std::uint8_t *text, std::size_t length);
-    void (*switch_display)(int index);
-    void (*toggle_cursor)();
-    bool (*create_gamepad)(void *context, int id, std::uint8_t controller, std::uint8_t type, std::uint16_t capabilities, std::uint32_t supported_buttons, bool persist, std::uint64_t speaker_owner);
-    void (*update_gamepad)(int id, const rust_gamepad_state_t *state);
-    void (*remove_gamepad)(int id);
-    void (*touch_gamepad)(int id, std::uint8_t controller, std::uint8_t event_type, std::uint32_t pointer_id, float x, float y, float pressure, std::uint8_t touchpad);
-    void (*move_gamepad)(int id, std::uint8_t controller, std::uint8_t motion_type, float x, float y, float z);
-    void (*report_gamepad_battery)(int id, std::uint8_t controller, std::uint8_t state, std::uint8_t percentage);
-    void (*set_gamepad_attributes)(const rust_steam_attributes_t *attributes);
-    void (*touch)(void *context, bool pen, const rust_input_viewport_t *viewport, const rust_input_contact_t *contact);
-    void (*trackpad)(void *context, const rust_trackpad_t *trackpad);
-    // The geometry published since generation, valid until the next call; null if none
-    const rust_input_geometry_t *(*view_geometry)(void *context, std::uint64_t *generation);
-    void (*free_context)(void *context);
-  };
-
-  void rust_input_init(const rust_input_platform_t *platform);
-#endif
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {

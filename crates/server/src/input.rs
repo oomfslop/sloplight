@@ -20,18 +20,17 @@ use crate::http::RawStr;
 mod device;
 #[cfg(any(windows, target_os = "linux"))]
 mod dualsense;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod feedback;
-#[cfg(any(windows, target_os = "linux"))]
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod gamepad;
-#[cfg(any(windows, target_os = "linux"))]
 mod injector;
 #[cfg(windows)]
 mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod playstation;
 #[cfg(windows)]

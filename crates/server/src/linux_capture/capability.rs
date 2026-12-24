@@ -124,6 +124,111 @@ impl fmt::Display for RaiseError {
     }
 }
 
+fn fail(error: io::Error, operation: &str) -> io::Error {
+    eprintln!("Vibeshine: capability sanitization failed while {operation}");
+    error
+}
+
+fn deny(operation: &str) -> io::Error {
+    fail(io::Error::from_raw_os_error(libc::EPERM), operation)
+}
+
+fn call_prctl(option: libc::c_int, arguments: [libc::c_ulong; 4]) -> io::Result<libc::c_int> {
+    let [a, b, c, d] = arguments;
+    match unsafe { libc::prctl(option, a, b, c, d) } {
+        -1 => Err(io::Error::last_os_error()),
+        result => Ok(result),
+    }
+}
+
+fn apply(sets: &Sets, applying: &str, verifying: &str) -> io::Result<()> {
+    write(sets).map_err(|e| fail(e, applying))?;
+    match read() {
+        Ok(verified) if verified == *sets => Ok(()),
+        Ok(_) => Err(deny(verifying)),
+        Err(e) => Err(fail(e, verifying)),
+    }
+}
+
+/// Removes inherited execution privilege, before configuration or logging is parsed. Only
+/// the machine host keeps capabilities, which it can raise later.
+pub fn sanitize_at_startup() -> io::Result<()> {
+    let entry = read().map_err(|e| fail(e, "reading the capability sets"))?;
+
+    // User managers may pass capabilities such as CAP_WAKE_ALARM in the
+    // inheritable set even though the process has no permitted or effective
+    // privilege. Ambient capabilities require a matching permitted bit, so an
+    // otherwise-empty entry context is still unprivileged. Clear inherited
+    // bits without imposing no_new_privs on ordinary child applications, whose
+    // launchers may need their own setuid/file-capability transitions.
+    if entry
+        .iter()
+        .all(|set| set.effective == 0 && set.permitted == 0)
+    {
+        return apply(
+            &Sets::default(),
+            "clearing inherited unprivileged capabilities",
+            "verifying the unprivileged capability set",
+        );
+    }
+
+    call_prctl(
+        libc::PR_CAP_AMBIENT,
+        [libc::PR_CAP_AMBIENT_CLEAR_ALL as _, 0, 0, 0],
+    )
+    .map_err(|e| fail(e, "clearing ambient capabilities"))?;
+
+    // A privileged machine host must enter exactly as packaged: both allowed
+    // capabilities permitted, with no effective or inheritable capabilities.
+    // Reject rather than normalize any broader or partial execution context.
+    let mut retained = Sets::default();
+    retained[0].permitted = Capability::SysAdmin as u32 | Capability::SysNice as u32;
+    if entry[0].permitted & retained[0].permitted != retained[0].permitted {
+        return Err(deny("verifying both required permitted capabilities"));
+    }
+    if entry != retained {
+        return Err(deny("verifying the exact entry capability set"));
+    }
+    apply(
+        &retained,
+        "applying the sanitized capability set",
+        "verifying the sanitized capability set",
+    )?;
+
+    // PR_CAP_AMBIENT_CLEAR_ALL is authoritative for capabilities newer than
+    // the build headers. Probe the runtime namespace as well so startup fails
+    // if the kernel reports any ambient capability still raised.
+    for capability in 0.. {
+        let ambient = call_prctl(
+            libc::PR_CAP_AMBIENT,
+            [libc::PR_CAP_AMBIENT_IS_SET as _, capability, 0, 0],
+        );
+        match ambient {
+            Ok(0) if capability < 4096 => {}
+            Ok(_) => {
+                return Err(deny("verifying that ambient capabilities are empty"));
+            }
+            Err(e) if e.raw_os_error() == Some(libc::EINVAL) => break,
+            Err(e) => return Err(fail(e, "probing the runtime ambient capability limit")),
+        }
+    }
+    call_prctl(libc::PR_SET_NO_NEW_PRIVS, [1, 0, 0, 0])
+        .map_err(|e| fail(e, "setting no_new_privs"))?;
+    match call_prctl(libc::PR_GET_NO_NEW_PRIVS, [0; 4]) {
+        Ok(1) => Ok(()),
+        Ok(_) => Err(deny("verifying no_new_privs")),
+        Err(e) => Err(fail(e, "verifying no_new_privs")),
+    }
+}
+
+/// False if the process may not go on
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_sanitize_capabilities() -> bool {
+    sanitize_at_startup()
+        .inspect_err(|e| eprintln!("Vibeshine: failed to sanitize Linux startup capabilities: {e}"))
+        .is_ok()
+}
+
 /// Makes no capability effective when it goes out of scope, on the thread that made it
 pub struct Raised(PhantomData<*const ()>);
 

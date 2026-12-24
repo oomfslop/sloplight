@@ -38,6 +38,7 @@ pub fn add_cursor_hide_request(delta: i32) {
     CURSOR_HIDE_REQUESTS.fetch_add(delta, Ordering::AcqRel);
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn is_cursor_shown() -> bool {
     SHOWS_CURSOR.load(Ordering::Acquire) && CURSOR_HIDE_REQUESTS.load(Ordering::Acquire) <= 0
 }

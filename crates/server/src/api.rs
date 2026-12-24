@@ -1127,10 +1127,6 @@ pub fn update_client(info: &RawRequest, _: &str) -> Option<Reply> {
     })
 }
 
-fn get_appdata() -> String {
-    String::from_utf8_lossy(unsafe { platform().appdata.as_bytes() }).into_owned()
-}
-
 /// The extension of the URL's file name, lowercase, else ".img"
 fn get_url_extension(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or_default();
@@ -1174,7 +1170,7 @@ pub fn upload_cover(info: &RawRequest, _: &str) -> Option<Reply> {
             return Ok(Some(reply_error(400, "Cover key is required")));
         }
         let url = get_str(&input, "url")?;
-        let directory = format!("{}/covers/", get_appdata());
+        let directory = format!("{}/covers/", config::get_appdata());
         let _ = fs::create_dir_all(&directory);
         let name = utf8_percent_encode(key, COOKIE_SAFE).to_string();
         let destination = format!("{directory}{name}.png");

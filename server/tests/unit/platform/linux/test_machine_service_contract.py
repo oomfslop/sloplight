@@ -69,7 +69,7 @@ kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
 monitor = (root.resolve().parent / "crates/server/src/monitor.rs").read_text()
-linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
+platform = (root.resolve().parent / "crates/server/src/platform.rs").read_text()
 main_source = (root / "src/main.cpp").read_text()
 sysusers = (linux / "vibeshine.sysusers").read_text()
 packaging = (root / "cmake/packaging/linux.cmake").read_text()
@@ -281,21 +281,13 @@ forbid(host, "trap 'forward_host_signal", "duplicate service signal delivery")
 
 # API restart of the private child exits back to the readiness-gating wrapper.
 # Ordinary Linux launches retain the historical atexit self-reexec path.
-restart_body = linux_misc.split("\n  void restart() {\n", 1)[1].split("\n  }\n", 1)[0]
-for invariant in (
-    'std::getenv("VIBESHINE_MACHINE_HOST")',
-    "machine_host[0] == '1'",
-    "machine_host[1] == '\\0'",
-    "lifetime::exit_sunshine(0, true);",
-    "atexit(restart_on_exit);",
-):
-    require(restart_body, invariant, "machine-host restart delegation")
-machine_guard_at = restart_body.index('std::getenv("VIBESHINE_MACHINE_HOST")')
+restart_body = platform.split("fn rust_platform_restart_on_exit() {", 1)[1].split("\n}\n", 1)[0]
+machine_guard_at = restart_body.index('env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1")')
 machine_return_at = restart_body.index("return;", machine_guard_at)
-self_reexec_at = restart_body.index("atexit(restart_on_exit);")
+self_reexec_at = restart_body.index("atexit(restart_on_exit)")
 if not machine_guard_at < machine_return_at < self_reexec_at:
     raise AssertionError("machine-host restart guard does not precede ordinary self-reexec registration")
-require(linux_misc, "execv(executable, lifetime::get_argv())", "ordinary Linux self-reexec")
+require(platform, "command.args(args).exec()", "ordinary Linux self-reexec")
 
 # A supervised machine child must complete ordered GPU teardown.  Its service
 # manager owns termination; an in-process deadline may not bypass destructors.
@@ -415,7 +407,6 @@ if prepare.index("display_power::acquire()") > prepare.index("session.clear_virt
     raise AssertionError("power recovery must precede display topology preparation")
 if prepare.index("could not be woken for streaming") > prepare.index("cancel_scheduled_revert()"):
     raise AssertionError("failed power admission must preserve scheduled display cleanup")
-forbid(linux_misc, "display_power::acquire()", "retained shared runtime must not inhibit sleep")
 # Idle screen-off of a private-only topology wedged NVIDIA GSP with no client
 # left. Its hold blocks only screen changes and ends with the restore.
 require(broker, '!strcmp(argv[1], "display-retain") && argc == 2', "fixed retained screen operation")

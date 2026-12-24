@@ -111,11 +111,6 @@ impl Frame {
         let frame = unsafe { sys::av_frame_alloc() };
         (!frame.is_null()).then_some(Self(frame))
     }
-
-    #[cfg(target_os = "macos")]
-    pub fn into_raw(self) -> *mut sys::AVFrame {
-        std::mem::ManuallyDrop::new(self).0
-    }
 }
 
 impl std::ops::Deref for Frame {

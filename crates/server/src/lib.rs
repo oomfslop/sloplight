@@ -72,6 +72,8 @@ mod lutris;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
+mod maintenance;
+#[cfg(target_os = "linux")]
 mod mangohud;
 mod monitor;
 mod network;
@@ -85,6 +87,8 @@ mod nvhttp;
 #[cfg(windows)]
 mod nvprefs;
 mod pairing;
+#[cfg(unix)]
+mod platform;
 mod port_mapping;
 mod power;
 #[cfg(windows)]
@@ -303,35 +307,6 @@ unsafe extern "C" fn rust_steam_session_launch_command(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_steam_session_launch_arguments(
-    command: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let Some(arguments) = steam::get_session_launch_arguments(&get_cstr(command)) else {
-        return false;
-    };
-    write_text(context, write, &serde_json::to_string(&arguments).unwrap());
-    true
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_lutris_session_launch_arguments(
-    command: *const c_char,
-    wayland_hdr_compatibility: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let Some(arguments) =
-        lutris::get_session_launch_arguments(&get_cstr(command), wayland_hdr_compatibility)
-    else {
-        return false;
-    };
-    write_text(context, write, &serde_json::to_string(&arguments).unwrap());
-    true
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_provider_get_directory(
     provider: *const c_char,
     id: u64,
@@ -397,12 +372,6 @@ extern "C" fn rust_linux_display_preserve_for_shutdown() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_rtss_audit_pending_recovery() -> bool {
     rtss::audit_pending_recovery()
-}
-
-#[cfg(target_os = "macos")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_input_init(platform: *const input::Platform) {
-    input::init(unsafe { ptr::read(platform) });
 }
 
 #[unsafe(no_mangle)]

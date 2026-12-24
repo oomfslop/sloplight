@@ -528,8 +528,6 @@ pub fn get() -> Settings {
 pub struct Platform {
     /// {appdata, assets, host_name, gamepads, default_gamepad, min_log_level}
     get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
-    /// Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
-    apply: extern "C" fn() -> *const c_char,
     #[cfg(windows)]
     set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
 }
@@ -677,7 +675,8 @@ fn apply(vars: Vars) -> Result<(), String> {
         }
         unsafe { mirror().write(settings) };
     }
-    check_hook((platform().apply)())?;
+    #[cfg(target_os = "linux")]
+    crate::video::linux::update_rtx_hdr_settings();
     #[cfg(windows)]
     {
         let dd = &settings.video.dd;

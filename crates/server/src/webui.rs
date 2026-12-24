@@ -533,7 +533,6 @@ pub struct Platform {
     file_count: usize,
     restart: unsafe extern "C" fn(),
     pub config_file: RawStr,
-    pub appdata: RawStr,
     /// Version, commit, prerelease, branch and release date
     pub build: [RawStr; 5],
     pub has_encoder_probe_failed: extern "C" fn() -> bool,

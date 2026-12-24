@@ -269,8 +269,6 @@ sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE un
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp")
 sunshine_register_component(NAME test_component_shutdown_phase TEST_SOURCE unit/test_shutdown_phase.cpp)
 
-sunshine_register_component(NAME test_component_platform_common TEST_SOURCE unit/platform/test_common.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/common_services.cpp")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT TARGET sunshine_libvirtualdisplay_uapi)
         if(SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR)
@@ -297,8 +295,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
             "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_vibeshine_present_policy.cpp"
         LINK_LIBRARIES GTest::gtest sunshine_libvirtualdisplay_uapi)
-    sunshine_register_component(NAME test_component_linux_boost_process_shim TEST_SOURCE unit/platform/linux/test_boost_process_shim.cpp
-        LINK_LIBRARIES Boost::process)
     add_test(
         NAME test_component_linux_mangohud_wrapper
         COMMAND sh
@@ -375,26 +371,9 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 
-    add_executable(test_linux_capability_sanitizer
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_capability_sanitizer.cpp")
-    target_include_directories(test_linux_capability_sanitizer PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-    target_link_libraries(test_linux_capability_sanitizer PRIVATE "${LIBCAP_LIBRARIES}")
-    if(SUNSHINE_BUILD_STEAMOS)
-        target_compile_definitions(test_linux_capability_sanitizer PRIVATE SUNSHINE_BUILD_STEAMOS=1)
-    endif()
-    add_test(NAME test_component_linux_capability_sanitizer COMMAND test_linux_capability_sanitizer)
-    set_tests_properties(test_component_linux_capability_sanitizer PROPERTIES LABELS "component")
-
-    add_executable(test_linux_maintenance_cli
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_maintenance_cli.cpp")
-    add_test(NAME test_component_linux_maintenance_cli COMMAND test_linux_maintenance_cli)
-    set_tests_properties(test_component_linux_maintenance_cli PROPERTIES LABELS "component")
-
     add_executable(test_linux_session_exec_policy
         "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_session_exec_policy.c")
     pkg_check_modules(TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
-    sunshine_register_component(NAME test_component_linux_display_helper_process TEST_SOURCE unit/platform/linux/test_display_helper_process.cpp
-        LINK_LIBRARIES PkgConfig::TEST_GIO Threads::Threads)
     target_include_directories(test_linux_session_exec_policy PRIVATE "${LIBCAP_INCLUDE_DIRS}")
     target_link_libraries(test_linux_session_exec_policy PRIVATE "${LIBCAP_LIBRARIES}")
     add_test(NAME test_component_linux_session_exec_policy COMMAND test_linux_session_exec_policy)

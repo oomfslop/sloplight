@@ -16,6 +16,8 @@ pyrowave = ["dep:ash"]
 # Compiles the CUDA kernels with $NVCC and $NVCC_FLAGS
 cuda = []
 vulkan = []
+# For the SteamOS user bundle
+steamos = []
 
 [build-dependencies]
 cc = "1"

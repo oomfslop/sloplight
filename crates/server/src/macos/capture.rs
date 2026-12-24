@@ -1,7 +1,8 @@
 //! Screen capture through AVFoundation
 
-use std::ffi::{c_char, c_int, c_void};
-use std::ptr;
+use std::ffi::c_int;
+use std::mem;
+use std::slice;
 use std::sync::{Mutex, PoisonError};
 
 use dispatch2::{
@@ -26,24 +27,18 @@ use objc2_core_graphics::{
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferGetHeight, CVPixelBufferIsPlanar, CVPixelBufferLockBaseAddress,
     CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
     kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
     kCVReturnSuccess,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString, ns_string};
 
-use crate::{WriteBytes, to_str};
-
 /// A captured picture, mapped for reading
-#[repr(C)]
-pub struct Frame {
-    pixels: CFRetained<CVPixelBuffer>,
-    data: *mut u8,
-    width: c_int,
-    height: c_int,
-    row_pitch: c_int,
-}
+pub struct Frame(CFRetained<CVPixelBuffer>);
+
+unsafe impl Send for Frame {}
+unsafe impl Sync for Frame {}
 
 impl Frame {
     /// None for a sample without a picture
@@ -54,35 +49,37 @@ impl Frame {
         {
             return None;
         }
-        Some(Frame {
-            data: CVPixelBufferGetBaseAddress(&pixels).cast(),
-            width: CVPixelBufferGetWidth(&pixels) as c_int,
-            height: CVPixelBufferGetHeight(&pixels) as c_int,
-            row_pitch: CVPixelBufferGetBytesPerRow(&pixels) as c_int,
-            pixels,
-        })
+        Some(Frame(pixels))
+    }
+
+    pub fn get_pixel_buffer(&self) -> &CFRetained<CVPixelBuffer> {
+        &self.0
+    }
+
+    /// With the row pitch, None unless all are in one plane
+    pub fn get_pixels(&self) -> Option<(&[u8], usize)> {
+        let data = CVPixelBufferGetBaseAddress(&self.0).cast::<u8>();
+        if data.is_null() || CVPixelBufferIsPlanar(&self.0) {
+            return None;
+        }
+        let row_pitch = CVPixelBufferGetBytesPerRow(&self.0);
+        let length = row_pitch * CVPixelBufferGetHeight(&self.0);
+        Some((unsafe { slice::from_raw_parts(data, length) }, row_pitch))
     }
 }
 
 impl Drop for Frame {
     fn drop(&mut self) {
-        unsafe { CVPixelBufferUnlockBaseAddress(&self.pixels, CVPixelBufferLockFlags::ReadOnly) };
+        unsafe { CVPixelBufferUnlockBaseAddress(&self.0, CVPixelBufferLockFlags::ReadOnly) };
     }
 }
 
-/// Takes the frame; returns whether it wants more
-type OnFrame = unsafe extern "C" fn(context: *mut c_void, frame: *mut Frame) -> bool;
-
-struct FrameSink {
-    context: *mut c_void,
-    on_frame: OnFrame,
-}
-
-unsafe impl Send for FrameSink {}
+/// Takes a frame; returns whether it wants more
+type OnFrame<'a> = Box<dyn FnMut(Frame) -> bool + Send + 'a>;
 
 struct FrameDelegateIvars {
     /// None once it wants no more frames
-    sink: Mutex<Option<FrameSink>>,
+    on_frame: Mutex<Option<OnFrame<'static>>>,
     finished: DispatchRetained<DispatchSemaphore>,
 }
 
@@ -103,16 +100,14 @@ define_class!(
             _connection: &AVCaptureConnection,
         ) {
             let ivars = self.ivars();
-            let mut guard = ivars.sink.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some(sink) = &*guard else {
+            let mut guard = ivars
+                .on_frame
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let Some(on_frame) = &mut *guard else {
                 return;
             };
-            let wants_more = autoreleasepool(|_| {
-                let Some(frame) = Frame::new(sample) else {
-                    return true;
-                };
-                unsafe { (sink.on_frame)(sink.context, Box::into_raw(Box::new(frame))) }
-            });
+            let wants_more = autoreleasepool(|_| Frame::new(sample).is_none_or(&mut *on_frame));
             if !wants_more {
                 *guard = None;
                 ivars.finished.signal();
@@ -133,8 +128,11 @@ pub struct Capture {
     format: Mutex<Format>,
 }
 
+unsafe impl Send for Capture {}
+unsafe impl Sync for Capture {}
+
 impl Capture {
-    fn new(display: CGDirectDisplayID, frame_rate: c_int) -> Option<Capture> {
+    fn new(display: CGDirectDisplayID, frame_rate: c_int) -> Option<(Capture, (c_int, c_int))> {
         let mode = CGDisplayCopyDisplayMode(display)?;
         let session = unsafe {
             let input =
@@ -148,21 +146,62 @@ impl Capture {
             session.startRunning();
             session
         };
-        Some(Capture {
+        let width = CGDisplayMode::pixel_width(Some(&mode)) as c_int;
+        let height = CGDisplayMode::pixel_height(Some(&mode)) as c_int;
+        let capture = Capture {
             session: Mutex::new(session),
             format: Mutex::new(Format {
                 pixel_format: kCVPixelFormatType_32BGRA,
-                width: CGDisplayMode::pixel_width(Some(&mode)) as c_int,
-                height: CGDisplayMode::pixel_height(Some(&mode)) as c_int,
+                width,
+                height,
             }),
+        };
+        Some((capture, (width, height)))
+    }
+
+    /// Opens the active display with this name, else the main one, and tells its size
+    pub fn open(display_name: &str, frame_rate: c_int) -> Option<(Capture, (c_int, c_int))> {
+        autoreleasepool(|_| {
+            info!("Detecting displays");
+            for display in get_active_displays() {
+                info!(
+                    "Detected display: {} (id: {display}) connected: true",
+                    get_display_name(display)
+                );
+            }
+            let display = find_display(display_name);
+            info!("Configuring selected display ({display}) to stream");
+            let capture = Capture::new(display, frame_rate);
+            if capture.is_none() {
+                error!("Video setup failed.");
+            }
+            capture
         })
     }
 
-    /// Passes frames until the sink wants no more; returns whether it could capture
-    fn run(&self, sink: FrameSink) -> bool {
+    /// Applies to the next run, as does the size
+    pub fn set_pixel_format(&self, pixel_format: u32) {
+        let mut format = self.format.lock().unwrap_or_else(PoisonError::into_inner);
+        format.pixel_format = pixel_format;
+    }
+
+    pub fn set_size(&self, width: c_int, height: c_int) {
+        let mut format = self.format.lock().unwrap_or_else(PoisonError::into_inner);
+        format.width = width;
+        format.height = height;
+    }
+
+    /// Passes frames on another thread until it wants no more; returns whether it could capture
+    pub fn run<'a>(&self, on_frame: impl FnMut(Frame) -> bool + Send + 'a) -> bool {
+        autoreleasepool(|_| self.run_boxed(Box::new(on_frame)))
+    }
+
+    fn run_boxed(&self, on_frame: OnFrame) -> bool {
+        // It's dropped before this returns
+        let on_frame = unsafe { mem::transmute::<OnFrame<'_>, OnFrame<'static>>(on_frame) };
         let finished = DispatchSemaphore::new(0);
         let delegate = FrameDelegate::alloc().set_ivars(FrameDelegateIvars {
-            sink: Mutex::new(Some(sink)),
+            on_frame: Mutex::new(Some(on_frame)),
             finished: finished.clone(),
         });
         let delegate: Retained<FrameDelegate> = unsafe { msg_send![super(delegate), init] };
@@ -204,6 +243,9 @@ impl Capture {
                 session.stopRunning();
                 if !session.canAddOutput(&output) {
                     error!("Can't add a video output to the capture session");
+                    output.setSampleBufferDelegate_queue(None, None);
+                    let on_frame = &delegate.ivars().on_frame;
+                    *on_frame.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     return false;
                 }
                 session.addOutput(&output);
@@ -231,11 +273,8 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         let session = self.session.get_mut();
-        unsafe {
-            session
-                .unwrap_or_else(PoisonError::into_inner)
-                .stopRunning()
-        };
+        let session = session.unwrap_or_else(PoisonError::into_inner);
+        autoreleasepool(|_| unsafe { session.stopRunning() });
     }
 }
 
@@ -278,88 +317,9 @@ fn get_display_name(display: CGDirectDisplayID) -> String {
         .unwrap_or_default()
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_display_names(context: *mut c_void, write: WriteBytes) {
-    for display in get_active_displays() {
-        let name = (display as i32).to_string();
-        unsafe { write(context, name.as_ptr(), name.len()) };
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_capture_new(
-    display_name: *const c_char,
-    frame_rate: c_int,
-    width: *mut c_int,
-    height: *mut c_int,
-) -> *mut Capture {
-    autoreleasepool(|_| {
-        info!("Detecting displays");
-        for display in get_active_displays() {
-            info!(
-                "Detected display: {} (id: {display}) connected: true",
-                get_display_name(display)
-            );
-        }
-        let display = find_display(&to_str(display_name));
-        info!("Configuring selected display ({display}) to stream");
-        let Some(mut capture) = Capture::new(display, frame_rate) else {
-            error!("Video setup failed.");
-            return ptr::null_mut();
-        };
-        let format = capture
-            .format
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        unsafe {
-            *width = format.width;
-            *height = format.height;
-        }
-        Box::into_raw(Box::new(capture))
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_capture_free(capture: *mut Capture) {
-    autoreleasepool(|_| drop(unsafe { Box::from_raw(capture) }));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_capture_set_pixel_format(
-    capture: *const Capture,
-    pixel_format: u32,
-) {
-    let mut format = unsafe { &*capture }
-        .format
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    format.pixel_format = pixel_format;
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_capture_set_size(
-    capture: *const Capture,
-    width: c_int,
-    height: c_int,
-) {
-    let mut format = unsafe { &*capture }
-        .format
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    format.width = width;
-    format.height = height;
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_capture_run(
-    capture: *const Capture,
-    context: *mut c_void,
-    on_frame: OnFrame,
-) -> bool {
-    autoreleasepool(|_| unsafe { &*capture }.run(FrameSink { context, on_frame }))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_frame_free(frame: *mut Frame) {
-    drop(unsafe { Box::from_raw(frame) });
+pub fn get_display_names() -> Vec<String> {
+    get_active_displays()
+        .into_iter()
+        .map(|display| (display as i32).to_string())
+        .collect()
 }

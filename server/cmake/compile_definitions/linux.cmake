@@ -22,12 +22,9 @@ if(LIBDRM_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${LIBDRM_LIBRARIES})
 endif()
 
-# The Linux entry point always sanitizes its process capabilities before it
-# parses configuration or initializes logging.
+# For the packaged helpers
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(LIBCAP REQUIRED)
-    include_directories(SYSTEM ${LIBCAP_INCLUDE_DIRS})
-    list(APPEND PLATFORM_LIBRARIES ${LIBCAP_LIBRARIES})
 endif()
 
 # vaapi
@@ -67,9 +64,6 @@ if (${SUNSHINE_BUILD_FLATPAK})
 endif ()
 
 list(APPEND PLATFORM_TARGET_FILES
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/libva_compat.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp")
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/libva_compat.c")
 list(APPEND PLATFORM_LIBRARIES
         dl)
-
-list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/linux/managed_app_focus.cpp")

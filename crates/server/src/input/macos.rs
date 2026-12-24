@@ -1,9 +1,9 @@
 //! Keyboard and mouse input through Quartz events
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_int, c_void};
 use std::time::{Duration, Instant};
 
-use log::{debug, warn};
+use log::{debug, info, warn};
 use objc2_core_foundation::{
     CFNumber, CFPreferencesCopyValue, CFRetained, CFString, CGPoint, kCFPreferencesAnyApplication,
     kCFPreferencesAnyHost, kCFPreferencesCurrentUser,
@@ -15,7 +15,10 @@ use objc2_core_graphics::{
     CGWarpMouseCursorPosition,
 };
 
-use crate::to_str;
+use super::gamepad::{Arrival, MotionKind, Touch};
+use super::{Contact, GamepadState, SteamAttributes, Trackpad, Viewport};
+use crate::macos::capture::find_display;
+use crate::settings;
 
 const DEFAULT_SCROLL_SCALING: f64 = 0.3125;
 const DEFAULT_SCROLL_LINES_PER_DETENT: f64 = 5.0;
@@ -29,8 +32,7 @@ const RIGHT_OPTION: u16 = 0x3D;
 const CONTROL: u16 = 0x3B;
 const RIGHT_CONTROL: u16 = 0x3E;
 
-/// Used on one thread at a time
-pub struct Input {
+pub struct Injector {
     display: CGDirectDisplayID,
     display_scaling: f64,
     source: Option<CFRetained<CGEventSource>>,
@@ -43,9 +45,11 @@ pub struct Input {
     last_clicks: [[Option<Instant>; 2]; 3],
 }
 
-impl Input {
-    fn new(display_name: &str) -> Input {
-        let display = super::capture::find_display(display_name);
+unsafe impl Send for Injector {}
+
+impl Injector {
+    pub fn new() -> Injector {
+        let display = find_display(&settings::get_active_output().to_str());
         // Input coordinates are based on the virtual resolution not the physical, so we need the scaling factor
         let display_scaling = CGDisplayCopyDisplayMode(display).map_or(1.0, |mode| {
             CGDisplayPixelsWide(display) as f64 / CGDisplayMode::pixel_width(Some(&mode)) as f64
@@ -61,7 +65,7 @@ impl Input {
             CGDisplayPixelsWide(display),
             CGDisplayPixelsHigh(display)
         );
-        Input {
+        Injector {
             display,
             display_scaling,
             keyboard_source: CGEventSource::new(CGEventSourceStateID::Private),
@@ -74,7 +78,7 @@ impl Input {
         }
     }
 
-    fn press_key(&mut self, vk: u16, release: bool) {
+    pub fn press_key(&mut self, vk: u16, release: bool, _flags: u8) {
         let key = get_key_code(vk);
         debug!(
             "got keycode: {vk:#x}, translated to: {:#x}, release: {release}",
@@ -169,6 +173,24 @@ impl Input {
         CGWarpMouseCursorPosition(clamped);
     }
 
+    pub fn move_mouse(&self, dx: c_int, dy: c_int) {
+        let current = self.get_mouse_location();
+        let location = CGPoint {
+            x: current.x + f64::from(dx),
+            y: current.y + f64::from(dy),
+        };
+        self.post_move(location, current);
+    }
+
+    pub fn move_mouse_to(&self, _viewport: &Viewport, x: f32, y: f32) {
+        let origin = CGDisplayBounds(self.display).origin;
+        let location = CGPoint {
+            x: origin.x + f64::from(x) * self.display_scaling,
+            y: origin.y + f64::from(y) * self.display_scaling,
+        };
+        self.post_move(location, self.get_mouse_location());
+    }
+
     fn post_move(&self, location: CGPoint, previous: CGPoint) {
         let event_type = match self.pressed {
             [true, ..] => CGEventType::LeftMouseDragged,
@@ -179,7 +201,7 @@ impl Input {
         self.post_mouse(CGMouseButton::Left, event_type, location, previous, 0);
     }
 
-    fn press_mouse(&mut self, button: c_int, release: bool) {
+    pub fn press_mouse(&mut self, button: c_int, release: bool) {
         let (button, down, up) = match button {
             1 => (
                 CGMouseButton::Left,
@@ -216,7 +238,7 @@ impl Input {
         );
     }
 
-    fn scroll(&self, distance: c_int, horizontal: bool) {
+    pub fn scroll(&self, distance: c_int, horizontal: bool) {
         let pixels_per_line = match CGEventSource::pixels_per_line(self.source.as_deref()) {
             pixels if pixels > 0.0 => ((pixels + 0.5) as i64).max(1),
             _ => 10,
@@ -246,6 +268,51 @@ impl Input {
         );
         CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event));
     }
+
+    pub fn requires_scroll_ticks(&self) -> bool {
+        false
+    }
+
+    pub fn repeats_key_natively(&self, _key: u16) -> bool {
+        false
+    }
+
+    pub fn type_text(&self, _text: &str) {
+        info!("unicode: Unicode input not yet implemented for MacOS.");
+    }
+
+    pub fn create_gamepad(&self, _context: *mut c_void, _id: usize, _arrival: &Arrival) -> bool {
+        info!("alloc_gamepad: Gamepad not yet implemented for MacOS.");
+        false
+    }
+
+    pub fn update_gamepad(&self, _id: usize, _state: &GamepadState) {}
+
+    pub fn remove_gamepad(&self, _id: usize) {}
+
+    pub fn touch_gamepad(&self, _id: usize, _touch: &Touch) {}
+
+    pub fn move_gamepad(&self, _id: usize, _kind: MotionKind, _motion: [f32; 3]) {}
+
+    pub fn report_battery(&self, _id: usize, _state: u8, _percentage: u8) {}
+
+    pub fn set_attributes(&self, _id: usize, _attributes: &SteamAttributes) {}
+
+    pub fn touch(&self, _context: usize, _pen: bool, _viewport: &Viewport, _contact: &Contact) {}
+
+    pub fn trackpad(&self, _context: usize, _trackpad: &Trackpad) {}
+}
+
+/// Whether some driver can provide a virtual controller
+#[unsafe(no_mangle)]
+extern "C" fn rust_input_probe_gamepads() -> bool {
+    false
+}
+
+/// The input that the client may send, as platform_caps
+#[unsafe(no_mangle)]
+extern "C" fn rust_input_get_capabilities() -> u32 {
+    0
 }
 
 /// The slider's position and the lines a wheel detent scrolls for it
@@ -411,55 +478,4 @@ fn get_key_code(vk: u16) -> Option<u16> {
         0xFE => 0x47,   // VKEY_OEM_CLEAR, kVK_ANSI_KeypadClear
         _ => return None,
     })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_new(display_name: *const c_char) -> *mut Input {
-    Box::into_raw(Box::new(Input::new(&to_str(display_name))))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_free(input: *mut Input) {
-    drop(unsafe { Box::from_raw(input) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_press_key(input: *mut Input, vk: u16, release: bool) {
-    unsafe { &mut *input }.press_key(vk, release);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_move_mouse(
-    input: *mut Input,
-    delta_x: c_int,
-    delta_y: c_int,
-) {
-    let input = unsafe { &*input };
-    let current = input.get_mouse_location();
-    let location = CGPoint {
-        x: current.x + f64::from(delta_x),
-        y: current.y + f64::from(delta_y),
-    };
-    input.post_move(location, current);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_move_mouse_to(input: *mut Input, x: f32, y: f32) {
-    let input = unsafe { &*input };
-    let origin = CGDisplayBounds(input.display).origin;
-    let location = CGPoint {
-        x: origin.x + f64::from(x) * input.display_scaling,
-        y: origin.y + f64::from(y) * input.display_scaling,
-    };
-    input.post_move(location, input.get_mouse_location());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_press_mouse(input: *mut Input, button: c_int, release: bool) {
-    unsafe { &mut *input }.press_mouse(button, release);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_input_scroll(input: *mut Input, distance: c_int, horizontal: bool) {
-    unsafe { &*input }.scroll(distance, horizontal);
 }

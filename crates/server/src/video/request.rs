@@ -27,6 +27,7 @@ pub struct Request {
     pub client_bitrate_kbps: i32,
     pub rtx_hdr_peak_nits: i32,
     /// Leaves the cursor out of the capture
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub hides_cursor: bool,
     /// Repeats a still picture about once a second, not at the minimum frame rate
     pub is_quiet_idle: bool,
@@ -94,6 +95,7 @@ fn compare_paces(a: &StreamConfig, b: &StreamConfig, display_rate: Option<Ration
 pub struct Demand {
     pub stream: StreamConfig,
     pub source: Source,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub hides_cursor: bool,
 }
 

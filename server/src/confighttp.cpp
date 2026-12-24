@@ -62,7 +62,6 @@ namespace confighttp {
   void init() {
     rust_apps_init(SUNSHINE_ASSETS_DIR);
 
-    static const auto appdata = platf::appdata().string();
     static const rust_webui_platform_t webui_platform {
       .files = web_ui::files.data(),
       .file_count = web_ui::files.size(),
@@ -70,7 +69,6 @@ namespace confighttp {
         platf::restart();
       },
       .config_file = {config::sunshine.config_file.data(), config::sunshine.config_file.size()},
-      .appdata = {appdata.data(), appdata.size()},
       .build = {
         {PROJECT_VERSION, sizeof(PROJECT_VERSION) - 1},
         {PROJECT_VERSION_COMMIT, sizeof(PROJECT_VERSION_COMMIT) - 1},

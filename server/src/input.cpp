@@ -13,18 +13,13 @@
 #include "input.h"
 #include "rust_video.h"
 #include "video.h"
-#ifndef __APPLE__
-  #include "rust_input.h"
-#endif
+#include "rust_input.h"
 
 namespace input {
   namespace {
     struct context_t {
       safe::mail_raw_t::event_t<touch_port_t> touch_port_event;
       platf::feedback_queue_t feedback_queue;
-#ifdef __APPLE__
-      std::unique_ptr<platf::client_input_t> client;
-#endif
       touch_port_t port {};
       rust_input_geometry_t geometry {};
     };
@@ -53,7 +48,6 @@ namespace input {
       delete static_cast<context_t *>(context);
     }
 
-#ifndef __APPLE__
     using speaker_epoch_t = std::shared_ptr<controller_speaker_pcm::producer_epoch>;
 
     const rust_input_host_t host {
@@ -113,126 +107,21 @@ namespace input {
         rust_input_deinit();
       }
     };
-#else
-    platf::input_t platf_input;
-
-    platf::touch_port_t make_platform_port(const rust_input_viewport_t *viewport) {
-      return {viewport->offset_x, viewport->offset_y, viewport->width, viewport->height, 0, 0, std::string(viewport->output_name.data, viewport->output_name.length)};
-    }
-
-    const rust_input_platform_t platform {
-      .run = run,
-      .move_mouse = [](int delta_x, int delta_y) {
-        platf::move_mouse(platf_input, delta_x, delta_y);
-      },
-      .move_mouse_to = [](const rust_input_viewport_t *viewport, float x, float y) {
-        platf::abs_mouse(platf_input, {viewport->offset_x, viewport->offset_y, viewport->width, viewport->height}, x, y);
-      },
-      .press_mouse = [](int button, bool release) {
-        platf::button_mouse(platf_input, button, release);
-      },
-      .scroll = [](int distance, bool horizontal) {
-        horizontal ? platf::hscroll(platf_input, distance) : platf::scroll(platf_input, distance);
-      },
-      .requires_scroll_ticks = [] {
-        return false;
-      },
-      .press_key = [](std::uint16_t key, bool release, std::uint8_t flags) {
-        platf::keyboard_update(platf_input, key, release, flags);
-      },
-      .repeats_key_natively = [](std::uint16_t key) {
-        return false;
-      },
-      .type_text = [](const std::uint8_t *text, std::size_t length) {
-        std::string utf8(reinterpret_cast<const char *>(text), length);
-        platf::unicode(platf_input, utf8.data(), static_cast<int>(utf8.size()));
-      },
-      .switch_display = rust_video_switch_display,
-      .toggle_cursor = rust_video_toggle_cursor,
-      .create_gamepad = [](void *context, int id, std::uint8_t controller, std::uint8_t type, std::uint16_t capabilities, std::uint32_t supported_buttons, bool persist, std::uint64_t speaker_owner) {
-        return !platf::alloc_gamepad(platf_input, {id, controller}, {type, capabilities, supported_buttons, persist, speaker_owner}, static_cast<context_t *>(context)->feedback_queue);
-      },
-      .update_gamepad = [](int id, const rust_gamepad_state_t *state) {
-        platf::gamepad_update(platf_input, id, {state->buttons, state->left_trigger, state->right_trigger, state->left_stick_x, state->left_stick_y, state->right_stick_x, state->right_stick_y});
-      },
-      .remove_gamepad = [](int id) {
-        platf::free_gamepad(platf_input, id);
-      },
-      .touch_gamepad = [](int id, std::uint8_t controller, std::uint8_t event_type, std::uint32_t pointer_id, float x, float y, float pressure, std::uint8_t touchpad) {
-        platf::gamepad_touch(platf_input, {{id, controller}, event_type, pointer_id, x, y, pressure, touchpad});
-      },
-      .move_gamepad = [](int id, std::uint8_t controller, std::uint8_t motion_type, float x, float y, float z) {
-        platf::gamepad_motion(platf_input, {{id, controller}, motion_type, x, y, z});
-      },
-      .report_gamepad_battery = [](int id, std::uint8_t controller, std::uint8_t state, std::uint8_t percentage) {
-        platf::gamepad_battery(platf_input, {{id, controller}, state, percentage});
-      },
-      .set_gamepad_attributes = [](const rust_steam_attributes_t *a) {
-        platf::steam_controller_attributes_t attributes {{a->id, a->controller}, a->transport, a->valid_mask, a->firmware_build_time, a->bootloader_build_time, a->board_revision, a->capabilities, a->radio_firmware_build_time, a->dongle_firmware_build_time};
-        std::copy_n(a->build_id, attributes.build_id.size(), attributes.build_id.begin());
-        std::copy_n(a->unit_serial, attributes.unit_serial.size(), attributes.unit_serial.begin());
-        std::copy_n(a->board_serial, attributes.board_serial.size(), attributes.board_serial.begin());
-        platf::gamepad_attributes(platf_input, attributes);
-      },
-      .touch = [](void *context, bool pen, const rust_input_viewport_t *viewport, const rust_input_contact_t *c) {
-        auto client = static_cast<context_t *>(context)->client.get();
-        if (pen) {
-          platf::pen_update(client, make_platform_port(viewport), {c->event_type, c->tool_type, c->pen_buttons, c->tilt, c->rotation, c->x, c->y, c->pressure, c->contact_area_major, c->contact_area_minor});
-        } else {
-          platf::touch_update(client, make_platform_port(viewport), {c->event_type, c->rotation, c->pointer_id, c->x, c->y, c->pressure, c->contact_area_major, c->contact_area_minor});
-        }
-      },
-      .trackpad = [](void *context, const rust_trackpad_t *t) {
-        platf::trackpad_input_t trackpad {.count = t->count, .width = t->width, .height = t->height, .timestamp = t->timestamp};
-        for (std::uint8_t i = 0; i < t->count; ++i) {
-          trackpad.contacts[i] = {t->contacts[i].id, t->contacts[i].x, t->contacts[i].y};
-        }
-        platf::trackpad_update(static_cast<context_t *>(context)->client.get(), trackpad);
-      },
-      .view_geometry = view_geometry,
-      .free_context = free_context,
-    };
-
-    class deinit_t: public platf::deinit_t {
-    public:
-      ~deinit_t() override {
-        platf_input.reset();
-      }
-    };
-#endif
   }  // namespace
 
   std::unique_ptr<platf::deinit_t> init() {
-#ifndef __APPLE__
     rust_input_init(&host);
-#else
-    platf_input = platf::input();
-    rust_input_init(&platform);
-#endif
     return std::make_unique<deinit_t>();
   }
 
   bool probe_gamepads() {
-#ifndef __APPLE__
     return !rust_input_probe_gamepads();
-#else
-    // Backends take the raw input behind the handle
-    for (auto &gamepad : platf::supported_gamepads(static_cast<platf::input_t *>(platf_input.get()))) {
-      if (gamepad.is_enabled && gamepad.name != "auto") {
-        return false;
-      }
-    }
-    return true;
-#endif
   }
 
   void *open_context(const safe::mail_t &mail) {
     return new context_t {
       mail->event<touch_port_t>(mail::touch_port),
       mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback, platf::GAMEPAD_FEEDBACK_QUEUE_CAPACITY, false),
-#ifdef __APPLE__
-      platf::allocate_client_input_context(platf_input),
-#endif
     };
   }
 }  // namespace input

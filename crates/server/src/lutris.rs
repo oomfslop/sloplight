@@ -235,6 +235,7 @@ fn get_launch_command(id: i64) -> String {
 
 /// The session broker's arguments for the canonical fixed-operation command. Arbitrary Lutris
 /// commands still use the administrator-authorized application path.
+#[cfg(target_os = "linux")]
 pub fn get_session_launch_arguments(
     command: &str,
     wayland_hdr_compatibility: bool,

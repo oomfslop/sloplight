@@ -16,7 +16,7 @@ use crate::api::get_folders;
 use crate::apps_api::get_str;
 use crate::auth;
 use crate::http::RawRequest;
-use crate::webui::{Reply, authenticate, parse_body, platform, reply_error, reply_json};
+use crate::webui::{Reply, authenticate, parse_body, reply_error, reply_json};
 
 const READ_LIMIT: usize = 64 << 20;
 
@@ -513,8 +513,7 @@ fn collect_support_logs() -> Vec<Entry> {
             logs.add_newest(files, 6, "");
         }
     }
-    let appdata = String::from_utf8_lossy(unsafe { platform().appdata.as_bytes() }).into_owned();
-    let installer = list_files(&Path::new(&appdata).join("logs/installer"), |name| {
+    let installer = list_files(&Path::new(&crate::config::get_appdata()).join("logs/installer"), |name| {
         name.starts_with("vibeshine_") && name.ends_with(".log")
     });
     logs.add_newest(&installer, 12, "installer/");

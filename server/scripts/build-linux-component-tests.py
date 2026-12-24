@@ -18,8 +18,8 @@ def component_targets(build):
     if len(configurations) != 1:
         raise ValueError("Linux package requires one configured build type")
     targets = sorted({t["name"] for t in configurations[0]["targets"] if re.fullmatch(r"test_(?:component|fast)_[A-Za-z0-9_]+", t["name"])})
-    if "test_component_linux_boost_process_shim" not in targets:
-        raise ValueError("Required Linux process component was not configured")
+    if "test_fast_vibeshine_present_policy" not in targets:
+        raise ValueError("Required Linux component was not configured")
     return targets
 
 

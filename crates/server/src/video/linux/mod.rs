@@ -31,7 +31,10 @@ mod vulkan;
 mod vulkan_video;
 
 pub use display::{find_importable_dmabufs, get_render_device};
-pub use sources::{get_display_names, get_display_names_for_restore, is_gamescope_selected};
+pub use rtx_hdr::update_settings as update_rtx_hdr_settings;
+pub use sources::{
+    get_display_names, get_display_names_for_restore, is_gamescope_selected, select_capture,
+};
 
 /// A picture of the screen
 #[derive(Default)]

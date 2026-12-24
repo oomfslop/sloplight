@@ -3,18 +3,21 @@
 #[cfg(windows)]
 mod amd;
 mod avcodec;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub mod backend;
 mod capture;
 mod cbs;
 mod client;
 mod color;
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
 mod cpp;
 mod detail_fec;
 mod encoder;
 pub mod ffmpeg;
 #[cfg(target_os = "linux")]
 pub mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 mod probe;
 mod pyrowave;
 #[cfg(windows)]
@@ -27,6 +30,8 @@ mod sync;
 
 #[cfg(target_os = "linux")]
 use linux::host as cpp;
+#[cfg(target_os = "macos")]
+use macos as cpp;
 pub use backend::{StreamConfig, VideoFormat};
 pub use capture::add_cursor_hide_request;
 pub use client::{Client, Packet, RawTouchPort, Replacement};

@@ -184,11 +184,7 @@ extern "C" fn rust_webui_start() -> *mut Service {
 
 /// The GameStream HTTP and HTTPS servers, null if either can't start
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_start(
-    #[cfg(not(windows))] platform: *const nvhttp::Platform,
-) -> *mut Service {
-    #[cfg(not(windows))]
-    nvhttp::init(unsafe { std::ptr::read(platform) });
+extern "C" fn rust_nvhttp_start() -> *mut Service {
     let (http_port, https_port) = (map_port(HTTP_PORT), map_port(HTTPS_PORT));
     let address = network::get_bind_address();
     let servers = read_credentials()

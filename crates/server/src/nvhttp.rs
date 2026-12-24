@@ -7,12 +7,10 @@ use log::{debug, info, trace, warn};
 use serde_json::{Map, Value, json};
 
 use crate::apps::{self, App};
-#[cfg(not(windows))]
-use crate::apps_api::write_bytes;
 use crate::clients::{self, Client};
-#[cfg(not(windows))]
-use crate::http::RawStr;
 use crate::http::{Callback, HttpRequest, RawHeader, RawRequest};
+#[cfg(unix)]
+use crate::platform::get_mac_address;
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
@@ -20,7 +18,7 @@ use crate::rtsp::launches;
 use crate::stream::route;
 use crate::video::{self, Modes};
 #[cfg(windows)]
-use crate::win;
+use crate::win::get_mac_address;
 use crate::{clipboard, config, frame_limiter, pairing, power, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
@@ -365,27 +363,11 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.extend(get_virtual_display_info());
     // Only paired clients over HTTPS get the MAC address, Moonlight ignores this placeholder
     let mut mac = "00:00:00:00:00:00".to_owned();
-    #[cfg(windows)]
     if https {
-        match local_address.as_ref().ok().and_then(win::get_mac_address) {
+        match local_address.as_ref().ok().and_then(get_mac_address) {
             Some(address) => mac = address,
             None => warn!("Unable to find MAC address for {local}"),
         }
-    }
-    #[cfg(not(windows))]
-    if https {
-        let mut bytes = Vec::new();
-        let address = local_address
-            .as_ref()
-            .map_or_else(|_| local.to_owned(), |ip| ip.to_string());
-        unsafe {
-            (platform().get_mac_address)(
-                address.as_str().into(),
-                (&raw mut bytes).cast(),
-                write_bytes,
-            )
-        };
-        mac = String::from_utf8_lossy(&bytes).into_owned();
     }
     root.insert("mac".into(), mac.into());
     // Moonlight keeps LAN IPv6 addresses apart from LocalIP, which must stay IPv4: IPv6 requests
@@ -588,34 +570,11 @@ fn appasset(info: &RawRequest, mut request: Box<HttpRequest>) {
     send(&mut request, 200, &[("Content-Type", "image/png")], &image);
 }
 
-/// Called on the route threads
-#[cfg(not(windows))]
-#[repr(C)]
-pub struct Platform {
-    get_mac_address: unsafe extern "C" fn(
-        local: RawStr,
-        context: *mut std::ffi::c_void,
-        write: crate::WriteBytes,
-    ),
-}
-
-#[cfg(not(windows))]
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static CREDENTIALS: OnceLock<(String, String)> = OnceLock::new();
 static DISCOVERY_LANE: Mutex<()> = Mutex::new(());
 
-#[cfg(not(windows))]
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
-}
-
 pub fn set_credentials(cert_pem: String, key_pem: String) {
     let _ = CREDENTIALS.set((cert_pem, key_pem));
-}
-
-#[cfg(not(windows))]
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_nvhttp_start wasn't called")
 }
 
 pub fn get_cert_pem() -> &'static str {

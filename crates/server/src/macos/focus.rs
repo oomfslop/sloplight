@@ -1,9 +1,7 @@
 //! Brings the windows of a launched app to the front as they appear
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::fs;
 use std::path::PathBuf;
-use std::{fs, ptr, slice};
 
 use objc2::rc::autoreleasepool;
 use objc2::runtime::AnyObject;
@@ -16,7 +14,6 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
 use crate::focus::{Budget, Focus};
-use crate::http::RawStr;
 
 /// A window number, or None for the app itself, of a process
 type Window = (i32, Option<u32>);
@@ -90,25 +87,15 @@ fn focus_app(dirs: &[PathBuf], budget: &mut Budget<Window>, is_stopped: &dyn Fn(
     }
 }
 
-/// Null if the settings don't want it
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_focus_start(dirs: *const RawStr, count: usize) -> *mut Focus {
-    let dirs: Vec<PathBuf> = unsafe { slice::from_raw_parts(dirs, count) }
+/// None if the settings don't want it
+pub fn start(_provider: &str, _id: &str, dirs: &[&str]) -> Option<Focus> {
+    let dirs: Vec<PathBuf> = dirs
         .iter()
-        .map(|dir| PathBuf::from(OsStr::from_bytes(unsafe { dir.as_bytes() })))
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| fs::canonicalize(&dir).unwrap_or(dir))
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| fs::canonicalize(dir).unwrap_or_else(|_| dir.into()))
         .collect();
-    let Some(budget) = Budget::from_settings().filter(|_| !dirs.is_empty()) else {
-        return ptr::null_mut();
-    };
-    let focus = Focus::start(budget, move |budget, is_stopped| {
+    let budget = Budget::from_settings().filter(|_| !dirs.is_empty())?;
+    Some(Focus::start(budget, move |budget, is_stopped| {
         autoreleasepool(|_| focus_app(&dirs, budget, is_stopped));
-    });
-    Box::into_raw(Box::new(focus))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_focus_stop(focus: *mut Focus) {
-    drop(unsafe { Box::from_raw(focus) });
+    }))
 }

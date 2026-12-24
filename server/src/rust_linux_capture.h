@@ -7,12 +7,11 @@
 #include "rust.h"
 
 extern "C" {
-  // Finds how to capture, false if there is no way
-  bool rust_linux_capture_select();
+  // Runs a maintenance command of the package and returns its exit code, -1 for other arguments
+  int rust_linux_run_maintenance(int argc, char **argv);
+  void rust_linux_print_maintenance_help();
+  // False if the process may not go on
+  bool rust_linux_sanitize_capabilities();
   // Whether a managed virtual display is captured
   bool rust_linux_capture_is_managed();
-  // After a config was applied
-  void rust_linux_rtx_hdr_update_settings();
-  // Critical for a capture, else high
-  void rust_linux_set_thread_priority(bool critical);
 }
