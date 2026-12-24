@@ -1,74 +1,27 @@
 # windows specific compile definitions
 
-enable_language(RC)
-set(CMAKE_RC_COMPILER windres)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
 
-# sunshine icon
-if(NOT DEFINED SUNSHINE_ICON_PATH)
-    set(SUNSHINE_ICON_PATH "${CMAKE_SOURCE_DIR}/sunshine.ico")
-endif()
-
-list(APPEND SUNSHINE_BUILD_INFO "APP_USER_MODEL_ID=${WINDOWS_APP_USER_MODEL_ID}")
-
-# Generate Windows fixed FILEVERSION metadata at build time.  The generator is
-# intentionally run for every build so dirty/local builds and post-tag rebuilds
-# can advance the fourth version field without requiring a fresh CMake configure.
-set(SUNSHINE_WINDOWS_VERSIONINFO_DIR "${CMAKE_BINARY_DIR}/generated_versioninfo")
-set(SUNSHINE_WINDOWS_VERSIONINFO_HEADER "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/windows_versioninfo_generated.h")
-set(SUNSHINE_WINDOWS_VERSIONINFO_CACHE "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/windows_versioninfo_generated.cache")
-set(SUNSHINE_WINDOWS_VERSIONINFO_STAMP "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/windows_versioninfo_generated.stamp")
-
-add_custom_target(generate_windows_versioninfo
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-    COMMAND ${CMAKE_COMMAND}
-            "-DOUTPUT_FILE=${SUNSHINE_WINDOWS_VERSIONINFO_HEADER}"
-            "-DCACHE_FILE=${SUNSHINE_WINDOWS_VERSIONINFO_CACHE}"
-            "-DSOURCE_DIR=${CMAKE_SOURCE_DIR}"
-            "-DPROJECT_VERSION_FULL=${PROJECT_VERSION_FULL}"
-            "-DPROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}"
-            "-DPROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR}"
-            "-DPROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH}"
-            "-DPROJECT_VERSION_PRERELEASE=${PROJECT_VERSION_PRERELEASE}"
-            -P "${CMAKE_SOURCE_DIR}/cmake/prep/emit_windows_versioninfo.cmake"
-    COMMAND ${CMAKE_COMMAND} -E touch "${SUNSHINE_WINDOWS_VERSIONINFO_STAMP}"
-    BYPRODUCTS
-            "${SUNSHINE_WINDOWS_VERSIONINFO_HEADER}"
-            "${SUNSHINE_WINDOWS_VERSIONINFO_CACHE}"
-            "${SUNSHINE_WINDOWS_VERSIONINFO_STAMP}"
-    COMMENT "Generating Windows VERSIONINFO header"
-    VERBATIM
-)
-
-set_source_files_properties("${SUNSHINE_WINDOWS_VERSIONINFO_HEADER}" PROPERTIES GENERATED TRUE)
-set_source_files_properties("${CMAKE_SOURCE_DIR}/src/platform/windows/windows.rc" PROPERTIES
-    OBJECT_DEPENDS "${SUNSHINE_WINDOWS_VERSIONINFO_HEADER};${SUNSHINE_WINDOWS_VERSIONINFO_STAMP}")
-
-# Create a separate object library for the RC file with minimal includes
-add_library(sunshine_rc_object OBJECT "${CMAKE_SOURCE_DIR}/src/platform/windows/windows.rc")
-add_dependencies(sunshine_rc_object generate_windows_versioninfo)
-
-# Set minimal properties for RC compilation - only what's needed for the resource file
-# Otherwise compilation can fail due to "line too long" errors
-set_target_properties(sunshine_rc_object PROPERTIES
-    COMPILE_DEFINITIONS "PROJECT_ICON_PATH=${SUNSHINE_ICON_PATH};PROJECT_NAME=${PROJECT_NAME};PROJECT_VENDOR=${SUNSHINE_PUBLISHER_NAME};PROJECT_VERSION=${PROJECT_VERSION_FULL};PROJECT_VERSION_MAJOR=${PROJECT_VERSION_MAJOR};PROJECT_VERSION_MINOR=${PROJECT_VERSION_MINOR};PROJECT_VERSION_PATCH=${PROJECT_VERSION_PATCH}"  # cmake-lint: disable=C0301
-    INCLUDE_DIRECTORIES "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-)
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/version.py" --file-version "${PROJECT_VERSION_FULL}"
+    OUTPUT_VARIABLE PROJECT_FILE_VERSION
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY)
+message(STATUS "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}")
+list(APPEND SUNSHINE_BUILD_INFO
+        "APP_USER_MODEL_ID=${WINDOWS_APP_USER_MODEL_ID}"
+        "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}"
+        "RESOURCE_DIR=${SUNSHINE_CARGO_OUTPUT_DIR}")
 
 # The small tools and the helpers are written in Rust (crates/windows-tools, crates/display-helper, crates/wgc-capture)
 set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_display_helper sunshine_end_stream_hotkey sunshine_wgc_capture sunshinesvc)
 set(_rust_tool_files "")
 foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
-    set(_versioninfo_file_description "${_rust_tool}")
-    set(_versioninfo_internal_name "${_rust_tool}")
-    set(_versioninfo_original_filename "${_rust_tool}.exe")
-    set(_versioninfo_product_name "${_rust_tool}")
-    configure_file("${CMAKE_SOURCE_DIR}/src/platform/windows/tool_version.rc.in"
-            "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/${_rust_tool}_versioninfo.rc" @ONLY)
     list(APPEND _rust_tool_files "${SUNSHINE_CARGO_OUTPUT_DIR}/${_rust_tool}.exe")
 endforeach()
 add_custom_target(rust_tools ALL
-    COMMAND ${CMAKE_COMMAND} -E env "SUNSHINE_VERSIONINFO_DIR=${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
+    COMMAND ${CMAKE_COMMAND} -E env "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}"
+            "PROJECT_VERSION=${PROJECT_VERSION_FULL}" "PUBLISHER_NAME=${SUNSHINE_PUBLISHER_NAME}"
             "${CARGO_EXECUTABLE}" build -p windows-tools -p display-helper -p wgc-capture ${SUNSHINE_CARGO_ARGUMENTS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
@@ -77,7 +30,6 @@ add_custom_target(rust_tools ALL
     USES_TERMINAL
     VERBATIM
 )
-add_dependencies(rust_tools generate_windows_versioninfo)
 
 # ViGEmBus version
 set(VIGEMBUS_PACKAGED_V "1.21.442")

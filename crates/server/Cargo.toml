@@ -21,6 +21,7 @@ steamos = []
 
 [build-dependencies]
 cc = "1"
+windows-resource = { path = "../windows-resource" }
 
 [dependencies]
 aes = "0.8"

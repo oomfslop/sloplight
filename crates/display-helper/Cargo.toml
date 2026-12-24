@@ -10,6 +10,9 @@ publish = false
 name = "sunshine_display_helper"
 path = "src/main.rs"
 
+[build-dependencies]
+windows-resource = { path = "../windows-resource" }
+
 [target.'cfg(windows)'.dependencies]
 display = { path = "../display" }
 helper-ipc = { path = "../helper-ipc" }

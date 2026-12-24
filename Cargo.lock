@@ -1601,6 +1601,7 @@ dependencies = [
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-resource",
 ]
 
 [[package]]
@@ -6144,6 +6145,7 @@ dependencies = [
  "which",
  "windows 0.62.2",
  "windows-core 0.62.2",
+ "windows-resource",
  "x11rb",
  "x509-parser",
  "zbus",
@@ -7522,6 +7524,7 @@ dependencies = [
  "helper-ipc",
  "log",
  "windows 0.62.2",
+ "windows-resource",
 ]
 
 [[package]]
@@ -7971,6 +7974,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-resource"
+version = "0.1.0"
+dependencies = [
+ "winresource",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8074,6 +8084,7 @@ dependencies = [
  "base64 0.22.1",
  "serde_json",
  "windows 0.62.2",
+ "windows-resource",
 ]
 
 [[package]]

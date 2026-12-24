@@ -152,9 +152,25 @@ fn embed_web_ui() {
     fs::write(get_output("web_ui.rs"), code).unwrap();
 }
 
+fn compile_windows_resource(server: &Path) {
+    println!("cargo:rerun-if-env-changed=RESOURCE_DIR");
+    let name = env::var("PROJECT_NAME").unwrap_or_default();
+    let Some(mut resource) = windows_resource::create_version_resource(&name) else {
+        return;
+    };
+    let icon = server.join("sunshine.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    resource
+        .set_icon_with_id(icon.to_str().unwrap(), "SuperDuperAmazing")
+        .set_output_directory(&env::var("RESOURCE_DIR").unwrap())
+        .compile()
+        .unwrap();
+}
+
 fn main() {
     embed_web_ui();
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
+    compile_windows_resource(&server);
     let is_linux = env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux";
     check_ffmpeg_bindings(&server, is_linux);
     if is_linux {

@@ -6,6 +6,9 @@ description = "The server's small Windows executables: service wrapper, end-stre
 license = "GPL-3.0-or-later"
 publish = false
 
+[build-dependencies]
+windows-resource = { path = "../windows-resource" }
+
 [target.'cfg(windows)'.dependencies]
 base64 = "0.22"
 serde_json = "1.0.154"

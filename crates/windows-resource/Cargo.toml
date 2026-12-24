@@ -1,0 +1,10 @@
+[package]
+name = "windows-resource"
+version = "0.1.0"
+edition = "2024"
+description = "The version resource of the server's Windows executables, for their build scripts"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+winresource = "0.1"

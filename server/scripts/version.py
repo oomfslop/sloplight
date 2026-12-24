@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Prints the version of the build as KEY=VALUE lines.
+"""Prints the version of the build as KEY=VALUE lines, or its Windows file version.
 
 The version is $BUILD_VERSION, the first argument, $TAG, or the highest release tag before HEAD.
 """
+import argparse
 import datetime
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 
 
 def run_git(*arguments):
@@ -34,17 +36,45 @@ def encode_build(version, patch):
     match = re.search(r'-([A-Za-z]+)(?:\.([0-9]+))?', version)
     if not match:
         return patch * 100 + 99
-    number = int(match[2] or 1)
-    if number > 29:
-        print(f'Prerelease number {number} is over 29, newer {match[1]} builds will not sort after it', file=sys.stderr)
-        number = 29
+    number = min(int(match[2] or 1), 29)
     ordinals = {'alpha': number, 'beta': 30 + number, 'rc': 60 + number, 'stable': 99}
     return patch * 100 + ordinals.get(match[1].lower(), 90)
 
 
+def create_file_version(version, major, minor, patch):
+    """The last number grows every 2 minutes after the release tag, so installers replace the files of older builds."""
+    if patch > 65534:
+        return f'{major}.{minor}.{patch // 100}.{patch % 100}'
+    build = encode_build(version, patch)
+    tags = []
+    for line in run_git('tag', '--merged', 'HEAD', '--format=%(refname:short)|%(creatordate:unix)').splitlines():
+        tag, created = line.rsplit('|', 1)
+        match = re.fullmatch(r'v?([0-9]+)\.([0-9]+)\.([0-9]+)([-.+].*)?', tag)
+        if match and match.group(1, 2) == (major, minor):
+            tags.append((int(match[3]), match[4], encode_build(tag, int(match[3])), int(created)))
+    if re.search(r'-(daily|nightly)\.', version):
+        starts = (
+            [created for tag_patch, suffix, _, created in tags if tag_patch == patch and not suffix]
+            or [created for tag_patch, suffix, _, created in tags if tag_patch == patch - 1 and not suffix])
+        if not starts:
+            sys.exit(f'{version} needs the tag {major}.{minor}.{patch} or the one before it, in a clone with history')
+    else:
+        starts = [created for _, _, tag_build, created in tags if tag_build == build]
+    now = int(time.time())
+    start = min(starts) if starts else int(run_git('log', '-1', '--format=%ct') or now)
+    revision = max(now - start, 0) // 120 + 1
+    if revision > 65534:
+        sys.exit(f'{version} is over 91 days old, Windows file versions cannot count further: use a newer version')
+    return f'{major}.{minor}.{build}.{revision}'
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('version', nargs='?')
+    parser.add_argument('--file-version', action='store_true')
+    arguments = parser.parse_args()
     environment = os.environ.get
-    build_version = environment('BUILD_VERSION') or ''.join(sys.argv[1:2])
+    build_version = environment('BUILD_VERSION') or arguments.version
     commit = environment('COMMIT')
     release_date = environment('RELEASE_DATE')
     git_branch = ''
@@ -65,6 +95,12 @@ def main():
     numeric, major, minor, patch, prerelease = match.groups()
     if numeric == '0.0.0':
         sys.exit('0.0.0 is older than every release, installing it would be a downgrade: set BUILD_VERSION')
+
+    if arguments.file_version:
+        print(create_file_version(version, major, minor, int(patch)))
+        return
+    if re.match(r'-(alpha|beta|rc)\.([3-9][0-9]|[0-9]{3})', prerelease, re.IGNORECASE):
+        print(f'{version} will not sort before newer prereleases, their numbers go up to 29', file=sys.stderr)
 
     for name, value in {
         'BUILD_VERSION': build_version,

@@ -10,6 +10,9 @@ publish = false
 name = "sunshine_wgc_capture"
 path = "src/main.rs"
 
+[build-dependencies]
+windows-resource = { path = "../windows-resource" }
+
 [target.'cfg(windows)'.dependencies]
 helper-ipc = { path = "../helper-ipc" }
 log = "0.4.34"

@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$BuildDir,
+    [string]$FileVersion = "",
     [string]$MsiPath = "",
     [string]$OutputName = "",
     [switch]$UninstallOnly,
@@ -129,30 +130,6 @@ function Get-MsiProductVersion([string]$MsiPath) {
     return $null
 }
 
-function Get-GeneratedWindowsFileVersion([string]$BuildDir) {
-    $headerPath = Join-Path $BuildDir "generated_versioninfo\windows_versioninfo_generated.h"
-    if (-not (Test-Path -LiteralPath $headerPath)) {
-        return $null
-    }
-
-    $content = Get-Content -LiteralPath $headerPath -Raw
-    $fields = @{}
-    foreach ($name in @("MAJOR", "MINOR", "BUILD", "REVISION")) {
-        if ($content -match "(?m)^\s*#define\s+RC_VERSION_$name\s+(\d+)\s*$") {
-            $fields[$name] = [int]$matches[1]
-        }
-    }
-
-    foreach ($name in @("MAJOR", "MINOR", "BUILD", "REVISION")) {
-        if (-not $fields.ContainsKey($name)) {
-            Write-Warning "Generated Windows version header is missing RC_VERSION_$name`: $headerPath"
-            return $null
-        }
-    }
-
-    return "{0}.{1}.{2}.{3}" -f $fields["MAJOR"], $fields["MINOR"], $fields["BUILD"], $fields["REVISION"]
-}
-
 function Resolve-CscPath {
     $candidates = @(
         (Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"),
@@ -239,8 +216,7 @@ $outputPath = Join-Path $artifactDir $OutputName
 $tagVersion = Get-GitTagVersion -RepoRoot $repoRoot
 $fallbackTag = if ($null -eq $tagVersion) { "" } else { $tagVersion.Tag }
 $informationalVersion = Get-GitInformationalVersion -RepoRoot $repoRoot -fallbackTag $fallbackTag
-$generatedFileVersion = Get-GeneratedWindowsFileVersion -BuildDir $BuildDir
-$assemblyVersion = $generatedFileVersion
+$assemblyVersion = $FileVersion
 
 if (-not $UninstallOnly) {
     $msiProductVersion = Get-MsiProductVersion -MsiPath $MsiPath
