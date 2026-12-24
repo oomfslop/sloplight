@@ -70,6 +70,53 @@ pub struct Color {
     pub bit_depth: u32,
 }
 
+impl Color {
+    /// The rows that make Y, U and V from RGB of 0 to 1, with an offset in the last column. The
+    /// results are 0 to 1 if `is_unorm`, else code values to truncate.
+    pub fn get_matrix(&self, is_unorm: bool) -> [[f32; 4]; 3] {
+        let (red, blue) = match self.colorspace {
+            Colorspace::Rec601 => (0.299, 0.114),
+            Colorspace::Rec709 => (0.2126, 0.0722),
+            Colorspace::Bt2020Sdr | Colorspace::Bt2020 => (0.2627, 0.0593),
+        };
+        let green = 1.0 - red - blue;
+
+        let maximum = f64::from((1 << self.bit_depth) - 1);
+        let step = f64::from(1 << (self.bit_depth - 8));
+        let (mut luma, mut luma_offset, mut chroma, mut chroma_offset) = if self.is_full_range {
+            (maximum, 0.0, maximum, 128.0 * step)
+        } else {
+            (219.0 * step, 16.0 * step, 224.0 * step, 128.0 * step)
+        };
+        if is_unorm {
+            luma /= maximum;
+            luma_offset /= maximum;
+            chroma /= maximum;
+            chroma_offset /= maximum;
+        } else {
+            luma_offset += 0.5;
+            chroma_offset += 0.5;
+        }
+
+        [
+            [red * luma, green * luma, blue * luma, luma_offset],
+            [
+                -0.5 * red / (1.0 - blue) * chroma,
+                -0.5 * green / (1.0 - blue) * chroma,
+                0.5 * chroma,
+                chroma_offset,
+            ],
+            [
+                0.5 * chroma,
+                -0.5 * green / (1.0 - red) * chroma,
+                -0.5 * blue / (1.0 - red) * chroma,
+                chroma_offset,
+            ],
+        ]
+        .map(|row| row.map(|value| value as f32))
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HdrMetadata {
