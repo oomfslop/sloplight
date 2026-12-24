@@ -1181,17 +1181,29 @@ pub mod output_worker {
     use super::OUTPUT;
     use crate::dhhost;
 
-    static WORKER: Mutex<(bool, Option<JoinHandle<()>>)> = Mutex::new((false, None));
+    struct Worker {
+        stopped: bool,
+        /// A deferred output arrived since the worker last looked
+        pending: bool,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    static WORKER: Mutex<Worker> = Mutex::new(Worker {
+        stopped: false,
+        pending: false,
+        thread: None,
+    });
     static WAKE: Condvar = Condvar::new();
 
     pub(super) fn schedule() {
         let mut worker = WORKER.lock().unwrap();
-        if worker.0 {
+        if worker.stopped {
             return;
         }
-        if worker.1.is_none() {
+        worker.pending = true;
+        if worker.thread.is_none() {
             match thread::Builder::new().spawn(run) {
-                Ok(thread) => worker.1 = Some(thread),
+                Ok(thread) => worker.thread = Some(thread),
                 Err(e) => {
                     error!("Unable to create deferred virtual output reapply worker: {e}");
                     return;
@@ -1203,20 +1215,21 @@ pub mod output_worker {
     }
 
     fn is_stopped() -> bool {
-        WORKER.lock().unwrap().0
+        WORKER.lock().unwrap().stopped
     }
 
-    /// True once stopped
+    /// True once stopped; a new deferred output ends it early
     fn wait(timeout: Duration) -> bool {
         let worker = WORKER.lock().unwrap();
-        WAKE.wait_timeout_while(worker, timeout, |worker| !worker.0)
+        WAKE.wait_timeout_while(worker, timeout, |worker| !worker.stopped && !worker.pending)
             .unwrap()
             .0
-            .0
+            .stopped
     }
 
     fn run() {
         while !is_stopped() {
+            WORKER.lock().unwrap().pending = false;
             let has_deferred = OUTPUT
                 .read()
                 .unwrap()
@@ -1275,13 +1288,13 @@ pub mod output_worker {
     }
 
     pub fn stop() {
-        WORKER.lock().unwrap().0 = true;
+        WORKER.lock().unwrap().stopped = true;
         WAKE.notify_all();
     }
 
     pub fn join() {
         stop();
-        let thread = WORKER.lock().unwrap().1.take();
+        let thread = WORKER.lock().unwrap().thread.take();
         if let Some(thread) = thread {
             let _ = thread.join();
         }
