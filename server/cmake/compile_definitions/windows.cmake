@@ -12,7 +12,6 @@ list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-misleading-indentation)
 # Disable warnings for Windows ARM64
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
     list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-dll-attribute-on-redeclaration)  # Boost
-    list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-unknown-warning-option)  # ViGEmClient
     list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-unused-variable)  # Boost
 endif()
 
@@ -33,30 +32,7 @@ file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/third-party/nvapi/*.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.cpp")
 
-# vigem
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include")
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
-
-# libvirtualgamepad: the control-protocol client for Vibeshine's own UMDF/VHF gamepad driver.
-# Only the header-only protocol and the small SetupAPI client are compiled here; the driver
-# itself is consumed as an independently released signed package.
-set(SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR "" CACHE PATH "Path to libvirtualgamepad source")
-if(NOT SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR)
-    if(EXISTS "${CMAKE_SOURCE_DIR}/third-party/libvirtualgamepad/include/libvirtualgamepad/protocol.h")
-        set(SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR "${CMAKE_SOURCE_DIR}/third-party/libvirtualgamepad")
-    elseif(EXISTS "${CMAKE_SOURCE_DIR}/../libvirtualgamepad/include/libvirtualgamepad/protocol.h")
-        set(SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR "${CMAKE_SOURCE_DIR}/../libvirtualgamepad")
-    endif()
-endif()
-
-if(NOT SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR OR
-   NOT EXISTS "${SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR}/include/libvirtualgamepad/protocol.h")
-    message(FATAL_ERROR "libvirtualgamepad source not found. Initialize third-party/libvirtualgamepad "
-                        "or set SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR.")
-endif()
-
-set(SUNSHINE_LIBVIRTUALGAMEPAD_INCLUDE_DIR "${SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR}/include")
-include_directories(SYSTEM "${SUNSHINE_LIBVIRTUALGAMEPAD_INCLUDE_DIR}")
 
 set(SUNSHINE_WINDOWS_VDISPLAY_SOURCES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.cpp"
@@ -199,7 +175,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/misc_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_output_monitor.cpp"
@@ -226,22 +201,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/vhf_gamepad.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/dualsense_usbip_protocol.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/dualsense_usbip_transport.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/dualsense_usbip_gamepad.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/vhf_gamepad.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/vhf_gamepad_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/vhf_gamepad_policy.cpp"
-        "${SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR}/client/client.cpp"
-        "${SUNSHINE_LIBVIRTUALGAMEPAD_SOURCE_DIR}/driver/src/dualsense.cpp"
-        "${SUNSHINE_LIBVIRTUALGAMEPAD_INCLUDE_DIR}/libvirtualgamepad/client.h"
-        "${SUNSHINE_LIBVIRTUALGAMEPAD_INCLUDE_DIR}/libvirtualgamepad/protocol.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/src/ViGEmClient.cpp"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Client.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Common.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Util.h"
-        "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/km/BusShared.h"
         # Native AMD AMF encoder (D3D11), implemented in crates/server
         "${CMAKE_SOURCE_DIR}/src/amf/amf_encoded_frame.h"
         "${CMAKE_SOURCE_DIR}/src/amf/amf_encoder.h"

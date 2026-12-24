@@ -49,6 +49,8 @@ mod host_stats;
 mod hotkeys;
 mod http;
 mod input;
+#[cfg(windows)]
+mod keyboard_language;
 mod launch;
 #[cfg(target_os = "linux")]
 mod linux_display;
@@ -1708,6 +1710,7 @@ unsafe extern "C" fn rust_vdisplay_is_protected_name(device_name: *const u16) ->
     vdisplay::is_protected_name(to_wide(device_name))
 }
 
+#[cfg(not(windows))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_input_init(platform: *const input::Platform) {
     input::init(unsafe { ptr::read(platform) });

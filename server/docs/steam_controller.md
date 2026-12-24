@@ -107,10 +107,9 @@ with the next arrival.
 
 ## Protocol notes
 
-The new client type, capability bits, button flags and packet types are
-defined once in `src/steam_controller_protocol.h`. Each is a fallback define
-guarded by a `static_assert`, so a `moonlight-common-c` that carries the real
-names with other values fails the build instead of silently masking a drift.
+The new client type and capability bits are defined in
+`crates/server/src/input/gamepad.rs`, the control packet types in
+`src/steam_controller_protocol.h`.
 The bits and packet types are additive: a client that does not advertise a
 capability never receives the corresponding packet.
 
@@ -119,20 +118,9 @@ capability never receives the corresponding packet.
 The profile, the extra button bits, the `steam_haptic`/`steam_settings`
 feedback types, the per-slot feedback counters and the
 `set_steam_controller_attributes` call are part of the libvirtualgamepad
-protocol (header and driver). The host must be built against
-a libvirtualgamepad that defines them and ships a driver that offers the
-profile; an installed driver without the profile falls back as described
-above.
+protocol, which `crates/server/src/input/vhf_protocol.rs` follows. An
+installed driver without the profile falls back as described above.
 
 ## Tests
 
-* `tests/unit/platform/windows/test_vhf_gamepad_policy.cpp`: profile
-  selection, the button mask and the explicit-click metadata bit, split-pad
-  touch ownership, haptic/settings decoding and rumble synthesis (including
-  the side conventions), the feedback counters and the firmware attribute
-  relay (packet layout, gating, field and flag mapping, string sanitising,
-  UTC formatting and the log line).
-* `tests/input/test_haptic_queue.py`, `test_steam_settings_forward.py`,
-  `test_vhf_feedback_retirement.py`, `test_vhf_fallback.py`,
-  `test_sc26_buttons.py`, `test_steam_attributes_forward.py`: see
-  `tests/input/README.md`.
+* `tests/input/test_haptic_queue.py`: see `tests/input/README.md`.

@@ -3,7 +3,6 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::OnceLock;
-use std::sync::atomic::Ordering;
 
 use windows::core::GUID;
 
@@ -89,15 +88,6 @@ unsafe extern "C" fn rust_desk_get_input_origin(
     };
     unsafe { (*x, *y) = origin };
     true
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_desk_get_pointer_shift(x: *mut c_int, y: *mut c_int) {
-    let [shift_x, shift_y] = &state::POINTER_SHIFT;
-    unsafe {
-        *x = shift_x.load(Ordering::Relaxed);
-        *y = shift_y.load(Ordering::Relaxed);
-    }
 }
 
 #[unsafe(no_mangle)]

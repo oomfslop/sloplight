@@ -58,9 +58,6 @@
 #include <fcntl.h>
 #include <io.h>
 
-// lib includes
-#include <libvirtualgamepad/client.h>
-
 // local includes
 #include "misc.h"
 #include "src/platform/common_services.h"
@@ -72,6 +69,7 @@
 #include "src/platform/common.h"
 #include "src/rust_audio.h"
 #include "src/rust_games.h"
+#include "src/rust_input.h"
 #include "src/utility.h"
 #include "image_convert.h"
 #include "utf_utils.h"
@@ -305,14 +303,21 @@ namespace platf {
   }
 
   bool is_virtual_gamepad_driver_available() {
-    // Opening the control interface is the only honest test: the driver package
-    // can be staged while the source device is not started, and a stream would
-    // fail in exactly that case.
-    lvg::client probe;
-    if (probe.connect() != ERROR_SUCCESS) {
-      return false;
+    return rust_input_has_gamepad_driver();
+  }
+
+  std::vector<supported_gamepad_t> &supported_gamepads(input_t *) {
+    static std::vector<supported_gamepad_t> names;
+    if (names.empty()) {
+      for (const auto name : {"auto", "x360", "ds4", "vhf", "vhf_xbox", "vhf_xbox_one", "vhf_ds4", "vhf_ds5", "usbip_ds5", "vhf_switch", "vhf_steam"}) {
+        names.push_back({name, false, ""});
+      }
     }
-    return probe.available_profiles() != 0;
+    return names;
+  }
+
+  platform_caps::caps_t get_capabilities() {
+    return rust_input_get_capabilities();
   }
 
   bool is_vigem_installed(std::string *version_out) {

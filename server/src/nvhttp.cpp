@@ -59,7 +59,6 @@
 #include "rust_games.h"
 #ifdef _WIN32
   #include "platform/windows/display.h"
-  #include "platform/windows/dualsense_usbip_gamepad.h"
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
@@ -73,7 +72,6 @@
 #include "rtsp.h"
 #include "rust_desk.h"
 #include "app_launcher.h"
-#include "keyboard_language.h"
 #include "stream.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -821,11 +819,6 @@ namespace nvhttp {
         const bool ok = !id.empty() ? app_launcher::launch_app(id, error) : app_launcher::launch_command(args.at("command").get<std::string>(), error);
         return with_error(ok, error);
       }
-      if (call == "set_keyboard_language") {
-        std::string error;
-        const bool ok = keyboard_language::set(args.at("lang").get<std::string>(), error);
-        return with_error(ok, error);
-      }
       throw std::invalid_argument("Unknown desk call " + call);
     }
 
@@ -1324,11 +1317,6 @@ namespace nvhttp {
       .stop_frame_limiter = [] {
 #ifdef __linux__
         platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::application);
-#endif
-      },
-      .set_application_active = []([[maybe_unused]] bool active) {
-#ifdef _WIN32
-        platf::dualsense_usbip_gamepad::set_application_active(active);
 #endif
       },
       .get_session_count = rtsp_stream::session_count_no_cleanup,

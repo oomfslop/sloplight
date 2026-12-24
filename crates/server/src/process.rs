@@ -51,7 +51,6 @@ pub struct Platform {
     show_stopped: unsafe extern "C" fn(name: RawStr),
     /// The app no longer owns the Linux frame limiter's Proton hook
     stop_frame_limiter: extern "C" fn(),
-    set_application_active: extern "C" fn(active: bool),
     get_session_count: extern "C" fn() -> c_int,
     /// Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix,
     /// gen2_framegen_fix, lossless_scaling_framegen, frame_generation_provider, virtual_screen,
@@ -1043,7 +1042,8 @@ pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
         state.vdd_token = s.normal_vdd_identity_token;
     }
     audio::handle_app_start();
-    (platform().set_application_active)(true);
+    #[cfg(windows)]
+    crate::input::usbip::set_application_active(true);
     // A replacement app owns the display configuration: the last app's deferred revert mustn't fire
     #[cfg(windows)]
     clear_deferred_display_revert();
@@ -1367,7 +1367,8 @@ pub fn terminate(
         state.launched = None;
     }
     APP_ID.store(-1, Relaxed);
-    (platform.set_application_active)(false);
+    #[cfg(windows)]
+    crate::input::usbip::set_application_active(false);
     if had_active_app {
         // A failed launch can get here with its caller's config read gate held: applying would deadlock
         settings::set_overrides(&Vars::new());

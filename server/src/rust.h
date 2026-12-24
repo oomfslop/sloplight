@@ -669,7 +669,6 @@ extern "C" {
     void (*show_stopped)(rust_str_t name);
     // The app no longer owns the Linux frame limiter's Proton hook
     void (*stop_frame_limiter)();
-    void (*set_application_active)(bool active);
     int (*get_session_count)();
     // Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix, gen2_framegen_fix,
     // lossless_scaling_framegen, frame_generation_provider, virtual_screen, virtual_display_mode_override,
@@ -1157,6 +1156,7 @@ extern "C" {
     rust_str_t output_name;
   };
 
+#ifndef _WIN32
   // Called on the task pool thread, except run. context is the one given to rust_input_new.
   struct rust_input_platform_t {
     void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);
@@ -1185,6 +1185,7 @@ extern "C" {
   };
 
   void rust_input_init(const rust_input_platform_t *platform);
+#endif
   // Takes context and frees it on the task pool thread once reset
   rust_input_t *rust_input_new(void *context, int guide_key, int guide_controller, bool persist_gamepads);
   // Called on the control thread with a decrypted input packet

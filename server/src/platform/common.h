@@ -99,20 +99,6 @@ namespace platf {
   constexpr std::uint32_t PADDLE4 = 0x080000;
   constexpr std::uint32_t TOUCHPAD_BUTTON = 0x100000;
   constexpr std::uint32_t MISC_BUTTON = 0x200000;
-  // Moonlight extension (LI_CCAP_GRIP_SENSE): the Steam Controller (2026)'s capacitive
-  // grip sensors, "held" rather than pressed. Only the VHF Steam Controller profile
-  // consumes them; every other backend ignores the two bits.
-  constexpr std::uint32_t LEFT_GRIP_TOUCH = LEFT_GRIP_TOUCH_FLAG;
-  constexpr std::uint32_t RIGHT_GRIP_TOUCH = RIGHT_GRIP_TOUCH_FLAG;
-  // Moonlight extension (LI_CCAP_STICK_TOUCH): capacitive touch of the Steam Controller's
-  // sticks, held rather than pressed. Same consumer as the grips.
-  constexpr std::uint32_t LEFT_STICK_TOUCH = LEFT_STICK_TOUCH_FLAG;
-  constexpr std::uint32_t RIGHT_STICK_TOUCH = RIGHT_STICK_TOUCH_FLAG;
-  // LI_CCAP_SC26_BUTTONS: independent physical pad and trigger end-stop clicks.
-  constexpr std::uint32_t LEFT_PAD_CLICK = LEFT_PAD_CLICK_FLAG;
-  constexpr std::uint32_t RIGHT_PAD_CLICK = RIGHT_PAD_CLICK_FLAG;
-  constexpr std::uint32_t LEFT_TRIGGER_CLICK = LEFT_TRIGGER_CLICK_FLAG;
-  constexpr std::uint32_t RIGHT_TRIGGER_CLICK = RIGHT_TRIGGER_CLICK_FLAG;
 
   struct supported_gamepad_t {
     std::string name;
@@ -1017,12 +1003,6 @@ namespace platf {
   void button_mouse(input_t &input, int button, bool release);
   void scroll(input_t &input, int distance);
   void hscroll(input_t &input, int distance);
-#ifdef _WIN32
-  // The active Windows HID backend accepts only whole wheel detents.
-  bool mouse_requires_scroll_ticks(input_t &input);
-  // HID keyboard keys use the Windows keyboard stack's own repeat handling.
-  bool keyboard_uses_native_repeat(input_t &input, std::uint16_t key);
-#endif
   void keyboard_update(input_t &input, uint16_t modcode, bool release, uint8_t flags);
   void gamepad_update(input_t &input, int nr, const gamepad_state_t &gamepad_state);
   void unicode(input_t &input, char *utf8, int size);

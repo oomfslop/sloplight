@@ -62,7 +62,6 @@ extern "C" {
 #include "rust_stats.h"
 #include "steam_controller_protocol.h"
 #include "stream.h"
-#include "keyboard_language.h"
 #include "stream_broadcast_runtime.h"
 #include "sync.h"
 #include "system_tray.h"
@@ -76,6 +75,7 @@ extern "C" {
   #include "platform/windows/misc.h"
   #include "rust_games.h"
   #include "platform/windows/virtual_display.h"
+  #include "src/rust_input.h"
 #elif defined(__linux__)
   #include "platform/linux/frame_limiter.h"
   #include "platform/linux/misc.h"
@@ -1779,7 +1779,9 @@ namespace stream {
 
       // Release input before any potentially hung capture joins.
       rust_input_reset(session.input.get());
-      keyboard_language::clear();
+#ifdef _WIN32
+      rust_keyboard_language_clear();
+#endif
       if (session.hide_cursor) {
         session.hide_cursor = false;
         video::add_cursor_hide_request(-1);

@@ -2159,7 +2159,7 @@ pub mod user_scope {
     }
 
     /// The user's SID string and whether it's SYSTEM
-    fn get_token_user(token: HANDLE) -> Option<(String, bool)> {
+    pub fn get_token_user(token: HANDLE) -> Option<(String, bool)> {
         let mut bytes = 0;
         let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut bytes) };
         if (bytes as usize) < size_of::<TOKEN_USER>() || bytes > 65536 {

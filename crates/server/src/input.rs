@@ -16,6 +16,35 @@ use serde_json::Value;
 
 use crate::http::RawStr;
 
+#[cfg(windows)]
+mod device;
+#[cfg(windows)]
+mod dualsense;
+#[cfg(windows)]
+mod feedback;
+#[cfg(windows)]
+mod gamepad;
+#[cfg(windows)]
+mod keys;
+#[cfg(windows)]
+mod pointer;
+#[cfg(windows)]
+pub mod usbip;
+#[cfg(windows)]
+mod usbip_session;
+#[cfg(windows)]
+mod usbip_transport;
+#[cfg(windows)]
+mod vhf;
+#[cfg(windows)]
+mod vhf_client;
+#[cfg(windows)]
+mod vhf_protocol;
+#[cfg(windows)]
+mod vigem;
+#[cfg(windows)]
+mod windows;
+
 const KEY_DOWN: u32 = 0x03;
 const KEY_UP: u32 = 0x04;
 const MOUSE_MOVE_ABS: u32 = 0x05;

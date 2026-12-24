@@ -33,9 +33,8 @@ def function(source, signature):
 
 
 stream = read('src/stream.cpp')
-drain_start = stream.index('            auto &feedback_queue = session->control.feedback_queue;')
-drain = stream[drain_start:stream.index('            auto &hdr_queue', drain_start)].rstrip()
-retire = function(read('src/platform/windows/vhf_gamepad.cpp'), '  void vhf_gamepad_t::free(')
+drain_start = stream.index('        auto &feedback_queue = session->control.feedback_queue;')
+drain = stream[drain_start:stream.index('        auto &hdr_queue', drain_start)].rstrip()
 common = read('src/platform/common.h')
 types = common[common.index('  enum class gamepad_feedback_e'):common.index('  using feedback_queue_t')]
 code = r'''
@@ -47,19 +46,11 @@ code = r'''
 #include <functional>
 #include <iostream>
 #include <memory>
-#include <shared_mutex>
 #include <thread>
 #include <vector>
 #include "thread_safe_test.h"
 #include "controller_speaker_pcm.h"
-#include "platform/windows/vhf_keyboard_mouse_policy.h"
-namespace vhf_keyboard_mouse = platf::vhf_keyboard_mouse;
 using namespace std::literals;
-#define BOOST_LOG(level) std::clog
-using DWORD = unsigned;
-constexpr DWORD ERROR_SUCCESS = 0;
-constexpr int MAX_GAMEPADS = 16;
-namespace util { struct hex { DWORD n; std::string to_string_view() const { return std::to_string(n); } }; }
 @TYPES@
 // The production queue with a barrier between the consumer's readiness check
 // and its dequeue. The hook runs at most once, on the consumer thread, while a
@@ -92,35 +83,18 @@ struct barrier_queue_t : safe::queue_t<gamepad_feedback_msg_t> {
 using queue_t = barrier_queue_t;
 struct slot_t {
     bool active = false;
-    int profile = 0;
     std::uint16_t client_relative_index = 0;
     std::shared_ptr<queue_t> feedback_queue;
-    void reset() { active = false; client_relative_index = 0; feedback_queue.reset(); }
 };
-struct client_t {
-    DWORD status = ERROR_SUCCESS;
-    int destroyed = 0, closes = 0;
-    DWORD destroy_controller(std::uint32_t) { ++destroyed; return status; }
-    void close() { ++closes; }
+struct impl_t { std::array<slot_t, 16> slots; };
+struct vhf_gamepad_t {
+    impl_t* impl;
+    void free(int nr) {
+        auto& slot = impl->slots[nr];
+        slot.feedback_queue->discard_if([index = slot.client_relative_index](const auto& msg) { return msg.id == index; });
+        slot = {};
+    }
 };
-void log_feedback_counters(client_t&, int, int) {}
-struct recovery_t {
-    bool pending() const { return false; }
-    void reset() {}
-};
-struct impl_t {
-    std::shared_mutex lifetime;
-    std::array<slot_t, MAX_GAMEPADS> slots;
-    std::atomic<unsigned> active_count {0};
-    client_t client;
-    recovery_t recovery;
-    bool recovery_failure_logged = false;
-    bool keyboard_mouse_owned = false, keyboard_mouse_faulted = false;
-    bool keyboard_mouse_teardown_confirmed = false, keyboard_mouse_recovery_needs_probe = false;
-    void observe_status(DWORD) {}
-};
-struct vhf_gamepad_t { impl_t* impl; void free(int); };
-@RETIRE@
 // The control thread's view of a session: only the feedback mailbox matters here.
 struct control_t { std::shared_ptr<queue_t> feedback_queue; };
 struct session_t { control_t control; };
@@ -152,7 +126,6 @@ int main() {
         state.slots[global].active = true;
         state.slots[global].client_relative_index = relative;
         state.slots[global].feedback_queue = queue;
-        ++state.active_count;
     };
     {
         impl_t state; vhf_gamepad_t host {&state};
@@ -192,8 +165,8 @@ int main() {
         queue->try_raise(gamepad_feedback_msg_t::make_steam_haptic(0, 8, {0x81, 0, 1, 0, 1, 0, 1, 0}));
         queue->after_ready = [&] { host.free(3); };
         sent.clear();
-        check(drain_finishes(session) && sent.empty() && state.active_count == 0 && state.client.closes == 1,
-              "the drain returns when the last controller retires in the window and closes the driver client");
+        check(drain_finishes(session) && sent.empty(),
+              "the drain returns when the last controller retires in the window");
     }
     {
         impl_t state; vhf_gamepad_t host {&state};
@@ -226,7 +199,7 @@ int main() {
     }
     return failures != 0;
 }
-'''.replace('@TYPES@', types).replace('@RETIRE@', retire).replace('@DRAIN@', drain)
+'''.replace('@TYPES@', types).replace('@DRAIN@', drain)
 
 with tempfile.TemporaryDirectory(prefix='vhf-drain-') as directory:
     work = Path(directory)

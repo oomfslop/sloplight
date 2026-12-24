@@ -37,8 +37,6 @@ extern "C" {
   // Where absolute pointer input for the client's desk session goes, relative to the virtual
   // desktop's origin; false without a desk
   bool rust_desk_get_input_origin(rust_str_t client, int *x, int *y);
-  // Added to where absolute pointer input goes while a UAC prompt is up
-  void rust_desk_get_pointer_shift(int *x, int *y);
   // The client's desk is open with no windows on it: its stream sends nothing while nothing changes
   bool rust_desk_is_standing_by(rust_str_t client);
   // A desk closes when its last stream ended and none started again for a while

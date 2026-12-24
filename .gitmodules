@@ -45,10 +45,6 @@
 	path = server/third-party/plasma-wayland-protocols
 	url = https://github.com/KDE/plasma-wayland-protocols.git
 	branch = master
-[submodule "server/third-party/ViGEmClient"]
-	path = server/third-party/ViGEmClient
-	url = https://github.com/LizardByte/Virtual-Gamepad-Emulation-Client.git
-	branch = master
 [submodule "server/third-party/wayland-protocols"]
 	path = server/third-party/wayland-protocols
 	url = https://github.com/LizardByte-infrastructure/wayland-protocols.git

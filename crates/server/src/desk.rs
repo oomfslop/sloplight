@@ -45,7 +45,7 @@ pub use routes::{
     act_on_window, get_desk_layout, get_window_icon, hit_test_window, list_windows, update_desk,
 };
 #[cfg(windows)]
-pub use state::get_options;
+pub use state::{POINTER_SHIFT, get_options};
 
 /// The display of the client's open desk and the one its sessions capture
 pub fn get_displays(client: &str) -> Option<(String, String)> {
@@ -153,10 +153,15 @@ pub fn set_keyboard_language(info: &RawRequest, mut request: Box<HttpRequest>) {
     if get_identity(info).is_none() {
         return send_status(&mut request, 401, true);
     }
-    let input = json!({ "lang": get_text(info, "lang") });
-    if let Some(result) = call("set_keyboard_language", input) {
-        send_json(&mut request, 200, &result);
-    }
+    #[cfg(windows)]
+    let result = crate::keyboard_language::set(&get_text(info, "lang"));
+    #[cfg(not(windows))]
+    let result: Result<(), _> = Err("not supported on this platform");
+    let result = match result {
+        Ok(()) => json!({ "status": true }),
+        Err(e) => json!({ "error": e, "status": false }),
+    };
+    send_json(&mut request, 200, &result);
 }
 
 #[cfg(not(windows))]

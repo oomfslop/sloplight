@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Compile actual raw feedback forwarding and mailbox code with host-only slot fakes.
+"""Compile the actual mailbox code with host-only slot fakes.
 
 Set AUDIT_JSON_INCLUDE to nlohmann/json's include directory. --baseline reads HEAD.
-The synthesized rumble path is covered by test_vhf_gamepad_policy.cpp separately.
 """
 import os
 from pathlib import Path
@@ -12,10 +11,10 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[2]
 def read(name):
     return subprocess.check_output(['git','show','HEAD:'+name],cwd=ROOT,text=True) if '--baseline' in sys.argv else (ROOT/name).read_text()
-s=read('src/platform/windows/vhf_gamepad.cpp')
-start=s.index('  void vhf_gamepad_t::impl_t::raise_steam_haptic(')
-end=s.index('    const std::uint8_t sides =',start)
-body=s[start:end].replace('vhf_gamepad_t::impl_t::','')+'  }\n'
+body='''void raise_steam_haptic(int nr, const std::array<std::uint8_t,12> &report) {
+ raise_gamepad_feedback(*slots[nr].feedback_queue, gamepad_feedback_msg_t::make_steam_haptic(slots[nr].client_relative_index, report.size(), report));
+}
+'''
 common=(ROOT/'src/platform/common.h').read_text()
 types=common[common.index('  enum class gamepad_feedback_e'):common.index('  using feedback_queue_t')]
 policy=common
@@ -38,13 +37,10 @@ code=r'''
 #include "thread_safe_test.h"
 #include "controller_speaker_pcm.h"
 using namespace std::literals;
-#define BOOST_LOG(level) std::clog
-constexpr int LI_CCAP_STEAM_HAPTIC=1;
 TYPES
 PARSER
 HELPERS
-namespace vhf_gamepad {struct steam_haptic_t {std::uint8_t length;std::array<std::uint8_t,12> report;}; }
-struct slot_t {bool active=true;unsigned client_capabilities=1;std::uint16_t client_relative_index=0;
+struct slot_t {std::uint16_t client_relative_index=0;
  std::shared_ptr<safe::queue_t<gamepad_feedback_msg_t>> feedback_queue;};
 std::array<slot_t,16> slots;
 BODY
@@ -53,9 +49,9 @@ int main(){int failures=0;
  auto queue=std::make_shared<safe::queue_t<gamepad_feedback_msg_t>>(256);
  for(int i=0;i<16;i++){slots[i].client_relative_index=i;slots[i].feedback_queue=queue;}
  auto send=[&](int id,int type,int side,bool stop){
-   vhf_gamepad::steam_haptic_t h {12,{}};h.report[0]=type;h.report[1]=side;
-   if(!stop){h.report[2]=3;h.report[4]=1;h.report[6]=1;h.report[7]=1;}
-   raise_steam_haptic(id,h,std::chrono::steady_clock::now());
+   std::array<std::uint8_t,12> report {};report[0]=type;report[1]=side;
+   if(!stop){report[2]=3;report[4]=1;report[6]=1;report[7]=1;}
+   raise_steam_haptic(id,report);
  };
  send(0,0x80,0,false);
  check(bool(queue->pop(0ms)),"Steam haptics follow Shine unconditional rumble forwarding");
