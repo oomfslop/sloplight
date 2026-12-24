@@ -261,14 +261,12 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Common.h"
         "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/Util.h"
         "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include/ViGEm/km/BusShared.h"
-        # Native AMD AMF encoder (D3D11). AMF SDK headers are provided by the
-        # bundled FFmpeg build-deps (include/AMF), so no extra dependency is
-        # required - the runtime (amfrt64.dll) is loaded dynamically.
-        "${CMAKE_SOURCE_DIR}/src/amf/amf_config.h"
+        # Native AMD AMF encoder (D3D11), implemented in crates/server
         "${CMAKE_SOURCE_DIR}/src/amf/amf_encoded_frame.h"
         "${CMAKE_SOURCE_DIR}/src/amf/amf_encoder.h"
         "${CMAKE_SOURCE_DIR}/src/amf/amf_d3d11.h"
         "${CMAKE_SOURCE_DIR}/src/amf/amf_d3d11.cpp"
+        "${CMAKE_SOURCE_DIR}/src/rust_amf.h"
         ${NVPREFS_FILES})
 
 if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)

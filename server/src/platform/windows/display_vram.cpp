@@ -4,7 +4,6 @@
  */
 // standard includes
 #include <algorithm>
-#include <atomic>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -111,10 +110,6 @@ namespace platf::dxgi {
       return nv;
     }
   }  // namespace
-
-  namespace {
-    std::atomic<int> g_active_native_amf_encoders {0};
-  }
 
   template<class T>
   buf_t make_buffer(device_t::pointer device, const T &t) {
@@ -2253,15 +2248,6 @@ namespace platf::dxgi {
   // (zero-copy). The AMF runtime is loaded dynamically inside amf_d3d11.
   class d3d_amf_encode_device_t: public amf_encode_device_t {
   public:
-    ~d3d_amf_encode_device_t() override {
-      if (registered_active_encoder) {
-        amf = nullptr;
-        amf_d3d.reset();
-        const auto remaining = g_active_native_amf_encoders.fetch_sub(1, std::memory_order_acq_rel) - 1;
-        BOOST_LOG(info) << "AMF: native encoder session closed (active=" << remaining << ')';
-      }
-    }
-
     bool prepare_device(std::shared_ptr<platf::display_t> display, adapter_t::pointer adapter_p, pix_fmt_e pix_fmt) {
       if (!adapter_p || !base.prepare_display_lease(std::move(display))) {
         return false;
@@ -2289,11 +2275,7 @@ namespace platf::dxgi {
         BOOST_LOG(warning) << "Failed to query ID3D11Multithread interface from device [0x"sv << util::hex(status).to_string_view() << ']';
       }
 
-      amf_d3d = ::amf::create_amf_d3d11(base.device.get());
-      if (!amf_d3d) {
-        return false;
-      }
-
+      amf_d3d = std::make_unique<::amf::amf_d3d11>(base.device.get());
       base.enable_dynamic_output_textures();
       amf = amf_d3d.get();
       initialization_adapter.reset();
@@ -2314,157 +2296,15 @@ namespace platf::dxgi {
         return false;
       }
 
-      ::amf::amf_config amf_cfg;
-      // Initialization is single-flight at the video layer. Count this session
-      // as active only after AMF Init succeeds so a timed-out vendor call cannot
-      // permanently poison concurrency policy for every later session.
-      const auto active_encoder_count = g_active_native_amf_encoders.load(std::memory_order_acquire) + 1;
-      BOOST_LOG(info) << "AMF: creating native encoder session " << client_config.width << 'x' << client_config.height
-                      << '@' << client_config.framerate << " codec=" << client_config.videoFormat
-                      << " bitrate=" << client_config.bitrate << "kbps (active=" << active_encoder_count << ')';
-
-      // AMF SDK integer values are passed straight through from the existing
-      // amd_* config (shared with the FFmpeg amdvce_ffmpeg path).
-      if (client_config.videoFormat == 0) {
-        amf_cfg.usage = config::video.amd.amd_usage_h264;
-        amf_cfg.quality_preset = config::video.amd.amd_quality_h264;
-        amf_cfg.rc_mode = config::video.amd.amd_rc_h264;
-      } else if (client_config.videoFormat == 1) {
-        amf_cfg.usage = config::video.amd.amd_usage_hevc;
-        amf_cfg.quality_preset = config::video.amd.amd_quality_hevc;
-        amf_cfg.rc_mode = config::video.amd.amd_rc_hevc;
-      } else {
-        amf_cfg.usage = config::video.amd.amd_usage_av1;
-        amf_cfg.quality_preset = config::video.amd.amd_quality_av1;
-        amf_cfg.rc_mode = config::video.amd.amd_rc_av1;
-      }
-
-      amf_cfg.vbaq = config::video.amd.amd_vbaq;
-      amf_cfg.enforce_hrd = config::video.amd.amd_enforce_hrd;
-      amf_cfg.qvbr_quality_level = config::video.amd.amd_qvbr_quality_level;
-      amf_cfg.h264_cabac = ::amf::lifecycle::resolve_h264_cabac(config::video.amd.amd_coder);
-
-      // QVBR/HQVBR/HQCBR require PreAnalysis. Native AMF uses AMD's one-frame
-      // ultra-low-latency PA depth so those modes stay native without inheriting
-      // the much deeper transcoding/high-quality lookahead defaults.
-      const auto preanalysis_plan = ::amf::lifecycle::resolve_preanalysis(
-        amf_cfg.rc_mode,
-        config::video.amd.amd_preanalysis);
-      amf_cfg.preanalysis = preanalysis_plan.enabled ? 1 : 0;
-      if (preanalysis_plan.enabled) {
-        amf_cfg.pa_lookahead_depth = preanalysis_plan.lookahead_depth;
-        if (preanalysis_plan.enabled_for_rate_control &&
-            (!config::video.amd.amd_preanalysis || !*config::video.amd.amd_preanalysis)) {
-          BOOST_LOG(info) << "AMF: enabling native PreAnalysis required by the selected rate-control mode";
-        }
-      }
-
-      // AMF statistics feedback changes the driver submission path and is not a
-      // harmless consequence of debug logging. Keep it disabled unless a dedicated
-      // diagnostic option is added; normal debug logs must exercise the production
-      // encoder path.
-      amf_cfg.enable_statistics_feedback = false;
-
-      // Native-AMF tuning knobs.
-      amf_cfg.max_ltr_frames = config::video.amd.amd_ltr_frames;  // 0 = RFI off
-      if (config::video.amd.amd_input_queue_size > 0) {
-        amf_cfg.input_queue_size = config::video.amd.amd_input_queue_size;
-        if (client_config.vrr_low_latency && config::video.amd.amd_input_queue_size > 1) {
-          BOOST_LOG(info) << "AMF: explicit input queue size "
-                          << config::video.amd.amd_input_queue_size
-                          << " overrides the VRR low-latency queue request";
-        }
-      } else if (client_config.vrr_low_latency) {
-        // Queue depth 1 is the lowest-latency AMF path, but some drivers need
-        // a larger explicit host setting for stability. Respect that override
-        // above and otherwise make this tradeoff only for negotiated VRR.
-        amf_cfg.input_queue_size = 1;
-        BOOST_LOG(info) << "AMF: using input queue size 1 for VRR low-latency mode";
-      }
-
-      // Xbox clients request rolling intra refresh because they cannot always
-      // recover by asking for a keyframe. Match NVENC's 300-frame period using
-      // the codec-specific AMF controls. AMF forbids user-controlled LTR while
-      // intra refresh is active on all three codecs; H.264 additionally needs at
-      // least two reference frames.
-      const auto intra_refresh_plan = ::amf::lifecycle::resolve_intra_refresh(
-        client_config.enableIntraRefresh == 1,
-        client_config.videoFormat,
-        client_config.width,
-        client_config.height);
-      amf_cfg.intra_refresh_mbs = intra_refresh_plan.blocks_per_slot;
-      amf_cfg.intra_refresh_minimum_reference_frames = intra_refresh_plan.minimum_reference_frames;
-      amf_cfg.av1_intra_refresh_mode = intra_refresh_plan.av1_mode;
-      amf_cfg.av1_intra_refresh_stripes = intra_refresh_plan.av1_cycle_frames;
-      if (intra_refresh_plan.disable_ltr && amf_cfg.max_ltr_frames > 0) {
-        BOOST_LOG(warning) << "AMF: disabling LTR because the client requested intra refresh, "
-                              "which AMF does not support alongside user-controlled LTR";
-        amf_cfg.max_ltr_frames = 0;
-      }
-      if (intra_refresh_plan.enabled) {
-        BOOST_LOG(info) << "AMF: enabling client-requested intra refresh (period="
-                        << ::amf::lifecycle::intra_refresh_period_frames
-                        << ", blocks_per_slot=" << intra_refresh_plan.blocks_per_slot.value_or(0)
-                        << ", AV1_mode=" << intra_refresh_plan.av1_mode.value_or(0)
-                        << ", AV1_cycle=" << intra_refresh_plan.av1_cycle_frames.value_or(0) << ')';
-      }
-
-      // Curated opt-in AMF feature knobs. Each defaults to "auto" (nullopt), which
-      // leaves the AMF driver default untouched, so behavior is unchanged unless the
-      // user opts in. Tri-state knobs map nullopt -> unset, 1 -> true, 0 -> false.
-      auto amf_tristate = [](const std::optional<int> &v) -> std::optional<bool> {
-        if (!v) {
-          return std::nullopt;
-        }
-        return *v != 0;
-      };
-      amf_cfg.lowlatency_mode = amf_tristate(config::video.amd.amd_lowlatency_mode);
-      amf_cfg.high_motion_quality_boost_enable = amf_tristate(config::video.amd.amd_high_motion_quality_boost);
-      amf_cfg.av1_screen_content_tools = amf_tristate(config::video.amd.amd_av1_screen_content);
-      amf_cfg.av1_encoding_latency_mode = config::video.amd.amd_av1_latency_mode;
-      amf_cfg.av1_tiles = config::video.amd.amd_av1_tiles;
-
-      const auto concurrent_feature_plan = ::amf::lifecycle::resolve_concurrent_session_features(
-        active_encoder_count,
-        amf_cfg.lowlatency_mode,
-        amf_cfg.high_motion_quality_boost_enable);
-      amf_cfg.lowlatency_mode = concurrent_feature_plan.low_latency_mode;
-      amf_cfg.high_motion_quality_boost_enable = concurrent_feature_plan.high_motion_quality_boost;
-      if (concurrent_feature_plan.overrides_suppressed) {
-        BOOST_LOG(warning) << "AMF: preserving concurrent native session by leaving the optional"
-                              " Low Latency Mode/high-motion overrides unset; the AMF ultra-low-latency"
-                              " usage preset remains active";
-      }
-
-      // Resolve Smart Access Video against the post-suppression Low Latency
-      // Mode: a second concurrent session that suppressed LLM must not also
-      // lose an explicit SAV opt-in based on the stale pre-suppression value.
-      const auto smart_access_video_plan = ::amf::lifecycle::resolve_smart_access_video(
-        amf_tristate(config::video.amd.amd_smart_access_video),
-        amf_cfg.lowlatency_mode);
-      amf_cfg.smart_access_video = smart_access_video_plan.enabled;
-      if (smart_access_video_plan.disabled_for_low_latency) {
-        BOOST_LOG(warning) << "AMF: disabling Smart Access Video because AMF Low Latency Mode is enabled;"
-                              " this combination has caused AMD GPU watchdog resets";
-      }
-
-      if (!amf_d3d->create_encoder(amf_cfg, client_config, colorspace, buffer_format)) {
-        initialization_failure = amf_d3d->initialization_failure;
-        return false;
-      }
-      const auto registered_count = g_active_native_amf_encoders.fetch_add(1, std::memory_order_acq_rel) + 1;
-      registered_active_encoder = true;
-      if (registered_count != active_encoder_count) {
-        BOOST_LOG(debug) << "AMF: active session count changed during initialization (planned="
-                         << active_encoder_count << ", registered=" << registered_count << ')';
-      }
-      return true;
+      const bool created = amf_d3d->create_encoder(client_config, colorspace, buffer_format);
+      initialization_failure = amf_d3d->initialization_failure;
+      return created;
     }
 
     bool finish_encoder_initialization(const ::video::config_t &client_config, const ::video::sunshine_colorspace_t &colorspace) override {
       base.apply_colorspace(colorspace, client_config.rtx_hdr_active);
       return base.init_output(
-               static_cast<ID3D11Texture2D *>(amf_d3d->get_input_texture()),
+               amf_d3d->get_input_texture(),
                client_config.width,
                client_config.height,
                colorspace) == 0;
@@ -2489,7 +2329,6 @@ namespace platf::dxgi {
     std::unique_ptr<::amf::amf_d3d11> amf_d3d;
     adapter_t initialization_adapter;
     platf::pix_fmt_e buffer_format = platf::pix_fmt_e::unknown;
-    bool registered_active_encoder = false;
   };
 
   bool set_cursor_texture(device_t::pointer device, gpu_cursor_t &cursor, util::buffer_t<std::uint8_t> &&cursor_img, DXGI_OUTDUPL_POINTER_SHAPE_INFO &shape_info) {

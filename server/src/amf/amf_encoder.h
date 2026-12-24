@@ -4,7 +4,6 @@
  */
 #pragma once
 
-#include "amf_config.h"
 #include "amf_encoded_frame.h"
 
 #include "src/platform/common.h"
@@ -16,6 +15,26 @@
 namespace amf {
 
   /**
+   * @brief HDR metadata for AMF encoder.
+   */
+  struct amf_hdr_metadata {
+    struct {
+      uint16_t x;  // Normalized to 50,000
+      uint16_t y;  // Normalized to 50,000
+    } displayPrimaries[3];  // RGB order
+
+    struct {
+      uint16_t x;  // Normalized to 50,000
+      uint16_t y;  // Normalized to 50,000
+    } whitePoint;
+
+    uint16_t maxDisplayLuminance;        // Nits
+    uint16_t minDisplayLuminance;        // 1/10000th of a nit
+    uint16_t maxContentLightLevel;       // Nits
+    uint16_t maxFrameAverageLightLevel;  // Nits
+  };
+
+  /**
    * @brief Standalone AMF encoder interface.
    */
   class amf_encoder {
@@ -24,23 +43,15 @@ namespace amf {
 
     /**
      * @brief Create the encoder.
-     * @param config AMF encoder configuration.
      * @param client_config Stream configuration requested by the client.
      * @param colorspace YUV colorspace.
      * @param buffer_format Platform-agnostic input surface format.
      * @return `true` on success, `false` on error
      */
     virtual bool
-    create_encoder(const amf_config &config,
-      const video::config_t &client_config,
+    create_encoder(const video::config_t &client_config,
       const video::sunshine_colorspace_t &colorspace,
       platf::pix_fmt_e buffer_format) = 0;
-
-    /**
-     * @brief Destroy the encoder.
-     */
-    virtual void
-    destroy_encoder() = 0;
 
     /**
      * @brief Encode the next frame using platform-specific input surface.
@@ -110,13 +121,6 @@ namespace amf {
      */
     virtual bool
     set_hdr_metadata(const std::optional<amf_hdr_metadata> &metadata) = 0;
-
-    /**
-     * @brief Get the D3D11 input texture the encoder reads from.
-     * @return Pointer to ID3D11Texture2D, or nullptr.
-     */
-    virtual void *
-    get_input_texture() = 0;
   };
 
 }  // namespace amf

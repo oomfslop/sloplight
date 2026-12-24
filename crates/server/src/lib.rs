@@ -10,6 +10,8 @@ use std::{panic, ptr, slice};
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
+#[cfg(windows)]
+mod amf;
 mod api;
 mod apps;
 mod apps_api;
