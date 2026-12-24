@@ -44,15 +44,16 @@ const FIRMWARE: [u8; 64] = *b"\x20Jun 19 202314:47:34\
     \xC1\xC8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\
     \x30\x06\x00\x00\x14\x00\x00\x00\x0B\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00\x00";
 
-pub fn get_feature(id: u8, slot: u8) -> Option<Vec<u8>> {
+/// The address is the client's MAC, least significant octet first
+pub fn get_feature(id: u8, address: &[u8; 6]) -> Option<Vec<u8>> {
     match id {
         0x05 => Some(CALIBRATION.to_vec()),
         0x09 => {
-            // The client's MAC, least significant octet first and locally administered, then the
-            // three bytes real hardware always returns
             let mut pairing = vec![0; 20];
-            pairing[..10]
-                .copy_from_slice(&[0x09, slot, 0x53, 0x50, 0x47, 0x56, 0x02, 0x08, 0x25, 0x00]);
+            pairing[0] = 0x09;
+            pairing[1..7].copy_from_slice(address);
+            // Real hardware always returns these
+            pairing[7..10].copy_from_slice(&[0x08, 0x25, 0x00]);
             Some(pairing)
         }
         0x20 => Some(FIRMWARE.to_vec()),
@@ -267,6 +268,8 @@ pub struct Output {
 #[derive(Debug, Default, PartialEq)]
 pub struct Change {
     pub rumble: bool,
+    /// Whether the report sets the rumble, changed or not
+    pub sets_rumble: bool,
     pub color: bool,
     /// Only explicitly enabled trigger programs, `*_TRIGGER_EFFECT`
     pub triggers: u8,
@@ -285,9 +288,9 @@ impl Output {
         let rumble_valid = flag0 & FLAG0_VIBRATION != 0 || flag2 & FLAG2_VIBRATION != 0;
         // SDL disables emulated rumble with an unflagged zero-motor report. Reports carrying
         // other validity flags can be partial updates, whose unused motor bytes are no stop.
-        let rumble_disabled = [flag0, flag1, flag2, motor_left, motor_right] == [0; 5]
-            && (self.low, self.high) != (0, 0);
-        if rumble_valid || rumble_disabled {
+        let rumble_disabled = [flag0, flag1, flag2, motor_left, motor_right] == [0; 5];
+        change.sets_rumble = rumble_valid || rumble_disabled;
+        if rumble_valid || rumble_disabled && (self.low, self.high) != (0, 0) {
             let rumble = (u16::from(motor_left) << 8, u16::from(motor_right) << 8);
             change.rumble = !self.has_rumble || rumble != (self.low, self.high);
             (self.low, self.high) = rumble;

@@ -35,7 +35,6 @@ apt-get install -y --no-install-recommends \
   graphviz \
   libcap-dev \
   libdrm-dev \
-  libevdev-dev \
   libgbm-dev \
   libminiupnpc-dev \
   libnuma-dev \

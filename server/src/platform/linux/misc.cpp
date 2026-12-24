@@ -62,6 +62,7 @@
 #include "src/platform/common.h"
 #include "src/rust.h"
 #include "src/rust_games.h"
+#include "src/rust_input.h"
 #include "src/video.h"
 #ifdef __linux__
   #include "src/platform/linux/display.h"
@@ -534,6 +535,20 @@ namespace platf {
 
   void set_thread_name(const std::string &name) {
     pthread_setname_np(pthread_self(), name.c_str());
+  }
+
+  std::vector<supported_gamepad_t> &supported_gamepads(input_t *) {
+    static std::vector<supported_gamepad_t> names;
+    if (names.empty()) {
+      for (const auto name : {"auto", "xone", "ds4", "ds5", "switch"}) {
+        names.push_back({name, false, ""});
+      }
+    }
+    return names;
+  }
+
+  platform_caps::caps_t get_capabilities() {
+    return rust_input_get_capabilities();
   }
 
   void enable_mouse_keys() {

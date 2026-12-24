@@ -3,7 +3,7 @@
 use std::ffi::{c_int, c_void};
 use std::ptr;
 
-use super::windows::host;
+use super::injector::host;
 
 #[repr(C)]
 pub struct Host {

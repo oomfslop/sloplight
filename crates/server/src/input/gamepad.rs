@@ -1,6 +1,7 @@
 //! What the virtual gamepad backends share
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 pub mod buttons {
     pub const DPAD_UP: u32 = 0x0001;
@@ -167,5 +168,38 @@ impl Contacts {
             TOUCH_UP | TOUCH_CANCEL => self.0.remove(&key),
             _ => self.0.get(&key).copied(),
         }
+    }
+}
+
+/// 5 ms of 48 kHz S16LE stereo
+const PCM_BLOCK: usize = 960;
+const PCM_GAP: Duration = Duration::from_millis(50);
+
+/// Collects whole blocks, and drops what is left of one before a gap
+#[derive(Default)]
+pub struct Packetizer {
+    samples: Vec<u8>,
+    last: Option<Instant>,
+}
+
+impl Packetizer {
+    pub fn push(&mut self, samples: &[u8]) -> Vec<[u8; PCM_BLOCK]> {
+        if !samples.len().is_multiple_of(4) {
+            *self = Packetizer::default();
+            return Vec::new();
+        }
+        if self.has_gap() {
+            self.samples.clear();
+        }
+        self.last = Some(Instant::now());
+        self.samples.extend_from_slice(samples);
+        let (blocks, rest) = self.samples.as_chunks();
+        let blocks = blocks.to_vec();
+        self.samples = rest.to_vec();
+        blocks
+    }
+
+    pub fn has_gap(&self) -> bool {
+        self.last.is_some_and(|last| last.elapsed() > PCM_GAP)
     }
 }

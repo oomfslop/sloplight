@@ -275,7 +275,6 @@ function add_arch_deps() {
     'graphviz'
     'libcap'
     'libdrm'
-    'libevdev'
     'libmfx'
     'libpulse'
     'libva'
@@ -323,7 +322,6 @@ function add_debian_based_deps() {
     "graphviz"
     "libcap-dev"  # KMS
     "libdrm-dev"  # KMS
-    "libevdev-dev"
     "libclang-dev"  # PipeWire bindings
     "libgbm-dev"
     "libnuma-dev"
@@ -414,7 +412,6 @@ function add_fedora_deps() {
     "libappstream-glib"
     "libcap-devel"
     "libdrm-devel"
-    "libevdev-devel"
     "libX11-devel"  # X11
     "libxcb-devel"  # X11
     "libXcursor-devel"  # X11

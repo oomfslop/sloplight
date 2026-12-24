@@ -36,7 +36,6 @@ BuildRequires: git
 BuildRequires: libcap-devel
 BuildRequires: libdrm-devel
 BuildRequires: cargo
-BuildRequires: libevdev-devel
 BuildRequires: libva-devel
 BuildRequires: libX11-devel
 BuildRequires: libxcb-devel
@@ -157,7 +156,6 @@ Recommends: make
 Requires: python3 >= 3.9
 Requires: libcap >= 2.22
 Requires: libdrm > 2.4.97
-Requires: libevdev >= 1.5.6
 Requires: libkscreen
 Requires: libopusenc >= 0.2.1
 Requires: libva >= 2.14.0
@@ -173,7 +171,6 @@ Requires: vulkan-loader
 Requires: python311
 Requires: libcap2
 Requires: libdrm2
-Requires: libevdev2
 # The binary moved between openSUSE KScreen package generations; use the RPM
 # file capability so zypper selects the provider for the active release.
 Requires: /usr/bin/kscreen-doctor

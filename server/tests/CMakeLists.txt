@@ -490,12 +490,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     add_test(NAME test_component_linux_display_borrow_fence COMMAND test_linux_display_borrow_fence)
     set_tests_properties(test_component_linux_display_borrow_fence PROPERTIES LABELS "component" TIMEOUT 5)
 
-    add_executable(test_linux_touch_map_wait
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_touch_map_wait.cpp")
-    target_link_libraries(test_linux_touch_map_wait PRIVATE PkgConfig::TEST_GIO Threads::Threads)
-    add_test(NAME test_component_linux_touch_map_wait COMMAND test_linux_touch_map_wait)
-    set_tests_properties(test_component_linux_touch_map_wait PROPERTIES LABELS "component" TIMEOUT 5)
-
     pkg_check_modules(TEST_TOUCH_WAYLAND IMPORTED_TARGET wayland-client wayland-server)
     if(TEST_TOUCH_WAYLAND_FOUND)
         add_executable(test_linux_touch_output
@@ -801,33 +795,6 @@ if(SUNSHINE_TEST_POWERSHELL)
 endif()
 
 sunshine_register_component(NAME test_component_controller_speaker_pcm TEST_SOURCE unit/test_controller_speaker_pcm.cpp)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND TARGET libinputtino)
-    add_executable(test_ds5_haptics unit/platform/linux/test_ds5_haptics.cpp)
-    target_include_directories(test_ds5_haptics PRIVATE
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
-    add_test(NAME test_ds5_haptics COMMAND test_ds5_haptics)
-    foreach(profile ds4 ds5)
-        add_executable(test_${profile}_usb unit/platform/linux/test_${profile}_usb.cpp)
-        target_include_directories(test_${profile}_usb PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/inputtino/include")
-        add_test(NAME test_component_${profile}_usb COMMAND test_${profile}_usb)
-    endforeach()
-    # Manual only: creates temporary devices visible to the desktop and Steam.
-    add_executable(probe_playstation_uhid integration/probe_playstation_uhid.cpp
-        "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/linux/input/inputtino_ds4.cpp")
-    target_include_directories(probe_playstation_uhid PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(probe_playstation_uhid PRIVATE inputtino::libinputtino)
-    add_executable(probe_ds5_gadget_lifecycle integration/probe_ds5_gadget_lifecycle.cpp)
-    target_include_directories(probe_ds5_gadget_lifecycle PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(probe_ds5_gadget_lifecycle PRIVATE inputtino::libinputtino)
-    find_package(ALSA QUIET)
-    if(ALSA_FOUND)
-        add_executable(probe_ds5_haptics integration/probe_ds5_haptics.cpp)
-        target_include_directories(probe_ds5_haptics PRIVATE ${ALSA_INCLUDE_DIRS})
-        target_link_libraries(probe_ds5_haptics PRIVATE inputtino::libinputtino ${ALSA_LIBRARIES})
-    endif()
-endif()
 
 if(WIN32 AND TARGET pyrowave::capi)
     add_executable(test_pyrowave_windows_shaders test_pyrowave_windows_shaders.cpp)

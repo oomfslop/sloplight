@@ -402,7 +402,6 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             libcap2-bin, \
             libdrm2, \
             libgbm1, \
-            libevdev2, \
             iproute2, \
             jq, \
             kmod, \
@@ -431,7 +430,6 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             /usr/bin/xdpyinfo, \
             libcap >= 2.22, \
             libdrm >= 2.4.97, \
-            libevdev >= 1.5.6, \
             iproute, \
             jq, \
             kmod, \
@@ -454,7 +452,6 @@ if(VIBESHINE_DESKTOP_TRAY_PACKAGED)
 endif()
 list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         audio/opus
-        devel/libevdev
         multimedia/pipewire
         net/avahi
         x11/libX11

@@ -596,7 +596,9 @@ impl Session {
             (0x81, 10) => Some(vec![*self.alternate.get(usize::from(index))?]),
             // GET_REPORT, GET_IDLE and GET_PROTOCOL
             (0xA1, 1) if index == 3 && value == 0x0101 => Some(report.to_vec()),
-            (0xA1, 1) if index == 3 && value_high == 3 => get_feature(id, self.slot),
+            (0xA1, 1) if index == 3 && value_high == 3 => {
+                get_feature(id, &[self.slot, 0x53, 0x50, 0x47, 0x56, 0x02])
+            }
             (0xA1, 2) if index == 3 => Some(vec![self.idle]),
             (0xA1, 3) if index == 3 => Some(vec![self.protocol]),
             // The sampling frequency of both audio endpoints is fixed at 48 kHz

@@ -893,7 +893,7 @@ extern "C" {
     rust_str_t output_name;
   };
 
-#ifndef _WIN32
+#ifdef __APPLE__
   // Called on the task pool thread, except run. context is the one given to rust_input_new.
   struct rust_input_platform_t {
     void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);

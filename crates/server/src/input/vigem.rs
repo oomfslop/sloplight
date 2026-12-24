@@ -24,7 +24,7 @@ use windows::core::{GUID, Result as WindowsResult};
 use super::device::{READ_ACCESS, WRITE_ACCESS, list_interfaces, make_control_code};
 use super::feedback::{Message, Queue};
 use super::gamepad::{self, MotionKind, Touch, buttons};
-use super::windows::with_injector;
+use super::injector::with_injector;
 use super::{GAMEPADS, GamepadState, TOKENS, TOUCH_CANCEL_ALL, schedule};
 use crate::win::{borrow, own};
 

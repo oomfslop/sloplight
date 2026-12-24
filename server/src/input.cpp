@@ -15,6 +15,8 @@
 #include "video.h"
 #ifdef _WIN32
   #include "platform/windows/misc.h"
+#endif
+#ifndef __APPLE__
   #include "rust_input.h"
 #endif
 
@@ -23,7 +25,7 @@ namespace input {
     struct context_t {
       safe::mail_raw_t::event_t<touch_port_t> touch_port_event;
       platf::feedback_queue_t feedback_queue;
-#ifndef _WIN32
+#ifdef __APPLE__
       std::unique_ptr<platf::client_input_t> client;
 #endif
       touch_port_t port {};
@@ -54,7 +56,7 @@ namespace input {
       delete static_cast<context_t *>(context);
     }
 
-#ifdef _WIN32
+#ifndef __APPLE__
     using speaker_epoch_t = std::shared_ptr<controller_speaker_pcm::producer_epoch>;
 
     const rust_input_host_t host {
@@ -63,7 +65,9 @@ namespace input {
       .toggle_cursor = rust_video_toggle_cursor,
       .view_geometry = view_geometry,
       .free_context = free_context,
+#ifdef _WIN32
       .sync_thread_desktop = platf::syncThreadDesktop,
+#endif
       .open_feedback = [](void *context) -> void * {
         return new platf::feedback_queue_t {static_cast<context_t *>(context)->feedback_queue};
       },
@@ -205,7 +209,7 @@ namespace input {
   }  // namespace
 
   std::unique_ptr<platf::deinit_t> init() {
-#ifdef _WIN32
+#ifndef __APPLE__
     rust_input_init(&host);
 #else
     platf_input = platf::input();
@@ -215,7 +219,7 @@ namespace input {
   }
 
   bool probe_gamepads() {
-#ifdef _WIN32
+#ifndef __APPLE__
     return !rust_input_probe_gamepads();
 #else
     // Backends take the raw input behind the handle
@@ -232,7 +236,7 @@ namespace input {
     auto context = new context_t {
       mail->event<touch_port_t>(mail::touch_port),
       mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback, platf::GAMEPAD_FEEDBACK_QUEUE_CAPACITY, false),
-#ifndef _WIN32
+#ifdef __APPLE__
       platf::allocate_client_input_context(platf_input),
 #endif
     };

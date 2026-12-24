@@ -5,51 +5,18 @@
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use log::{debug, error, info};
 
 use super::dualsense::{LEFT_TRIGGER_EFFECT, Output, RIGHT_TRIGGER_EFFECT, Sensors};
 use super::feedback::{Admission, HAPTICS_PCM, Message, Queue, SPEAKER_PCM, SpeakerEpoch};
 use super::gamepad::{
-    self, Arrival, Contacts, MotionKind, PadTouch, Touch, capabilities, get_pad_event,
+    self, Arrival, Contacts, MotionKind, Packetizer, PadTouch, Touch, capabilities, get_pad_event,
     normalize_touch, to_milli,
 };
 use super::usbip_transport::Controller;
 use super::{GAMEPADS, GamepadState};
-
-/// 5 ms of 48 kHz S16LE stereo
-const PCM_BLOCK: usize = 960;
-const PCM_GAP: Duration = Duration::from_millis(50);
-
-/// Collects whole blocks, and drops what is left of one before a gap
-#[derive(Default)]
-struct Packetizer {
-    samples: Vec<u8>,
-    last: Option<Instant>,
-}
-
-impl Packetizer {
-    fn push(&mut self, samples: &[u8]) -> Vec<[u8; PCM_BLOCK]> {
-        if !samples.len().is_multiple_of(4) {
-            *self = Packetizer::default();
-            return Vec::new();
-        }
-        if self.has_gap() {
-            self.samples.clear();
-        }
-        self.last = Some(Instant::now());
-        self.samples.extend_from_slice(samples);
-        let (blocks, rest) = self.samples.as_chunks();
-        let blocks = blocks.to_vec();
-        self.samples = rest.to_vec();
-        blocks
-    }
-
-    fn has_gap(&self) -> bool {
-        self.last.is_some_and(|last| last.elapsed() > PCM_GAP)
-    }
-}
 
 /// What the client was not told yet
 #[derive(Default)]

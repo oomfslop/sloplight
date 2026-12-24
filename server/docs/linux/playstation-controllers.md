@@ -2,13 +2,10 @@
 
 Linux DS4 and DS5 emulation exposes USB HID devices. DS5 uses the composite
 USB driver when `/dev/vibeshine-ds5` is available and otherwise uses UHID
-(`BUS_USB`); DS4 uses UHID. The
-portable descriptor and feature contracts in Inputtino's `ds4_usb.hpp` and
-`ds5_usb.hpp` were ported from the libvirtualgamepad fixes identified in their
-source comments. Updating the Windows driver submodule alone does not update
-these Linux implementations. DualSense creation uses the USB report descriptor
-and firmware from `ds5_usb.hpp` for UHID. The composite driver's descriptor
-and feature replies must satisfy the same contract.
+(`BUS_USB`); DS4 uses UHID. The server's descriptors and feature replies were
+ported from libvirtualgamepad. Updating the Windows driver submodule alone does
+not update them. The composite driver's descriptor and feature replies must
+satisfy the same contract.
 
 Native games inspect feature usages, firmware revisions, calibration, and sensor
 initialization before accepting input. Browser or Steam controller detection is
@@ -19,8 +16,8 @@ firmware feature's UpdateVersion at offset 44 to be at least `0x0390`. Below
 that the library reports a required DualSense firmware update and does not
 program adaptive triggers or vibration. HD haptics still need the DualSense USB
 audio function, which UHID does not provide; rumble and trigger effects go
-through the HID output report. Keep UpdateVersion consistent in Inputtino,
-the portable Windows contract, and the Linux composite driver. Replacing
+through the HID output report. Keep UpdateVersion consistent in the server,
+the Windows driver, and the Linux composite driver. Replacing
 the firmware reply with an older hardware capture can regress this field
 even when FirmwareVersion at offset 28 remains valid.
 
@@ -44,33 +41,11 @@ the stream so systemd grants the newly created device and Vibeshine creates
 a composite controller. Restarting disconnects the stream and its game.
 
 The wire calibration is zero bias, 16 gyro counts per degree/second, and 8192
-accelerometer counts per g. Inputtino's public DS5 motion API takes radians/second
-and m/s²; Vibeshine's DS4 API takes degrees/second and m/s². Pairing replies must
-agree with each device's unique address, in reversed wire order.
+accelerometer counts per g. Pairing replies must agree with each device's unique
+address, in reversed wire order.
 
-Build and run the normal suite, including `test_component_ds4_usb` and
-`test_component_ds5_usb`. A separate manual test creates temporary controllers
-visible to the desktop and Steam, sends a Cross press and synthetic motion,
-and destroys only those controllers:
-
-```sh
-timeout 20 build/tests/probe_playstation_uhid
-```
-
-For the composite driver, with gadget slot 3 free:
-
-```sh
-timeout 30 build/tests/probe_ds5_gadget_lifecycle
-```
-
-This checks twenty create/destroy cycles, slot reuse, firmware UpdateVersion,
-continuous input reports, and Cross press/release. Both probes create devices
-visible to Steam and must remain manual tests.
-
-This verifies actual Linux UHID descriptors, feature reads/writes, unknown-request
-rejection, and input reports. It requires access to `/dev/uhid` and the resulting
-hidraw nodes. It does not establish game compatibility through Wine/Proton or
-client feedback behavior. After deployment, reconnect the stream to recreate
+A build does not establish game compatibility through Wine/Proton or client
+feedback behavior. After deployment, reconnect the stream to recreate
 controllers and validate the affected game with its actual Proton and Steam
 Input settings. DS4 and DS5 selections retain their respective device identities;
 game-specific translation by Steam or Proton is a separate layer.
@@ -79,8 +54,8 @@ game-specific translation by Steam or Proton is a separate layer.
 
 The coordinated Moonlight fork can advertise `LI_CCAP_HAPTICS_PCM` (`0x8000`) for
 a controller with a waveform renderer and SDP `ML_FF_HAPTICS_PCM` (`0x04`) for
-the connection. With the controller capability present, Inputtino passes the
-virtual USB audio samples to Vibeshine instead of reducing PCM to rumble RMS.
+the connection. With the controller capability present, the virtual USB audio
+samples go to the client instead of being reduced to rumble RMS.
 Normal HID rumble and adaptive-trigger callbacks remain separate. Clients that
 do not advertise the capability keep the existing PCM-to-rumble fallback.
 
@@ -97,11 +72,10 @@ The initial client renderer supports Linux Bluetooth DualSense and DualSense
 Edge through hidraw and the MPL-2.0 SAxense packet format. The client repository
 retains the pinned upstream source/license, adaptations and credits, and embeds
 them in the binary (`moonlight --haptics-license`). No SAxense code is linked into
-Vibeshine or Inputtino. USB/other clients retain rumble fallback; speaker and
+Vibeshine. USB/other clients retain rumble fallback; speaker and
 microphone transport are outside this extension.
 
-Test channel extraction/packet validation with `test_ds5_haptics`, and test the
-client resampler/worker using Moonlight's `tests/haptics/haptics.pro`. Validation
+Test the client resampler/worker using Moonlight's `tests/haptics/haptics.pro`. Validation
 must also include native game haptics, distinct left/right effects, simultaneous
 input and adaptive triggers, Bluetooth interruption, reconnect, stream teardown,
 and an unmodified client. Neither a build nor the socket-backed playback test
@@ -110,17 +84,7 @@ establishes that physical end-to-end behavior.
 The virtual HCD must schedule individual isochronous packets using the URB's
 interval. Completing a whole URB at each 125-us scheduler tick speeds up ALSA's
 sample clock and truncates packets after one gadget request fills. The corrected
-scheduler retains per-URB packet progress and a per-endpoint deadline. With slot
-3 free, the manual probe below checks signed sample continuity and approximately
-48 kHz delivery through the actual kernel/ALSA/Inputtino path:
-
-```sh
-timeout 12 build/tests/probe_ds5_haptics
-```
-
-It requires ALSA development files at build time and access to the newly created
-virtual sound node at runtime. It creates and destroys a temporary controller,
-so it is deliberately excluded from automatic CTest runs.
+scheduler retains per-URB packet progress and a per-endpoint deadline.
 
 ## Global Proton DualSense compatibility
 

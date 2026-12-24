@@ -36,7 +36,6 @@ depends=(
   'kmod'
   'libcap'
   'libdrm'
-  'libevdev'
   'libkscreen'
   'libmfx'
   'libpipewire'

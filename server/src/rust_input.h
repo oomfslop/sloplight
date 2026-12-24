@@ -32,7 +32,9 @@ extern "C" {
     // The geometry published since generation, valid until the next call; null if none
     const rust_input_geometry_t *(*view_geometry)(void *context, std::uint64_t *generation);
     void (*free_context)(void *context);
+#ifdef _WIN32
     bool (*sync_thread_desktop)();
+#endif
     // The feedback queue of the context, which may outlive it
     void *(*open_feedback)(void *context);
     void (*close_feedback)(void *queue);

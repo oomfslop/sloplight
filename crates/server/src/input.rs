@@ -18,16 +18,28 @@ use crate::http::RawStr;
 
 #[cfg(windows)]
 mod device;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod dualsense;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod feedback;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod gamepad;
+#[cfg(any(windows, target_os = "linux"))]
+mod injector;
 #[cfg(windows)]
 mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod playstation;
 #[cfg(windows)]
 mod pointer;
+#[cfg(target_os = "linux")]
+mod touch;
+#[cfg(target_os = "linux")]
+mod uinput;
 #[cfg(windows)]
 pub mod usbip;
 #[cfg(windows)]
@@ -968,6 +980,8 @@ impl Input {
             }),
             gamepads: AtomicU32::new(0),
         });
+        #[cfg(target_os = "linux")]
+        linux::open_pointers(context);
         refresh_geometry_periodically(Arc::downgrade(&input));
         // Makes the capture produce a frame for the new client
         schedule(Duration::from_millis(100), || {
@@ -1384,7 +1398,7 @@ impl State {
             .min(height * scale_y - offset_y);
         let x = (x - offset_x) * geometry.scalar_inv;
         let y = (y - offset_y) * geometry.scalar_inv;
-        // inputtino's coordinates are logical and desktop-relative, Windows and macOS add the
+        // Linux coordinates are logical and desktop-relative, Windows and macOS add the
         // monitor offset when injecting
         let scale = geometry.scalar_tpcoords;
         if cfg!(target_os = "linux") {

@@ -21,10 +21,6 @@
 	path = server/third-party/googletest
 	url = https://github.com/google/googletest.git
 	branch = main
-[submodule "server/third-party/inputtino"]
-	path = server/third-party/inputtino
-	url = https://github.com/Nonary/inputtino.git
-	branch = vibeshine
 [submodule "server/third-party/nanors"]
 	path = server/third-party/nanors
 	url = https://github.com/sleepybishop/nanors.git

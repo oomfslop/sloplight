@@ -60,7 +60,6 @@ pkg install -y \
   devel/cmake \
   devel/evdev-proto \
   devel/git \
-  devel/libevdev \
   devel/ninja \
   devel/pkgconf \
   graphics/libdrm \

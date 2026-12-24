@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, PCSTR, s, w};
 
-use super::windows::{host, with_injector};
+use super::injector::{host, with_injector};
 use super::{
     Contact, ROTATION_UNKNOWN, TOUCH_CANCEL, TOUCH_CANCEL_ALL, TOUCH_DOWN, TOUCH_HOVER, TOUCH_MOVE,
     TOUCH_UP, Trackpad, TrackpadContact, Viewport, schedule,
