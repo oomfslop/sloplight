@@ -287,9 +287,12 @@ fn get_user_sid(token: &OwnedHandle, session: u32) -> io::Result<String> {
 }
 
 /// A pipe only the user can write to
+///
+/// CreateFile always requests FILE_READ_ATTRIBUTES (0x80), which isn't in FILE_GENERIC_WRITE
+/// (0x120116)
 fn create_pipe(name: &str, user_sid: &str) -> io::Result<OwnedHandle> {
     let sddl = to_wide(&format!(
-        "D:P(A;;GA;;;SY)(A;;GW;;;{user_sid})S:(ML;;NW;;;ME)"
+        "D:P(A;;GA;;;SY)(A;;0x120196;;;{user_sid})S:(ML;;NW;;;ME)"
     ));
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     unsafe {
