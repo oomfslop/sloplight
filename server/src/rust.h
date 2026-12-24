@@ -146,16 +146,11 @@ extern "C" {
     void (*get_plaintext_warning)(void *context, rust_write_bytes_t write);
     // platf::display_names(), one write each
     void (*get_capture_outputs)(void *context, rust_write_bytes_t write);
-    bool (*probe_encoders)();  ///< true if it failed
-    bool (*has_successful_encoder_probe)();
 #ifdef _WIN32
     struct {
       bool (*is_virtual_display_ready)();
       void (*cancel_paused_display_cleanup)();
       std::uint8_t (*get_output_state)(rust_str_t output);  ///< display_device::output_state_e
-      std::uint64_t (*set_adapter_hint)();  ///< 0 when the adapter couldn't be resolved
-      void (*mark_adapter_hint_ready)(std::uint64_t lease);
-      void (*clear_adapter_hint)(std::uint64_t lease);
       int (*ensure_driver)();  ///< VDISPLAY::DRIVER_STATUS after opening the driver unless it's ready
       bool (*does_render_adapter_match)(const std::uint8_t *guid, rust_str_t context);
       bool (*should_auto_enable_virtual_display)();

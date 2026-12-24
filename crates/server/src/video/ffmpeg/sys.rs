@@ -33,6 +33,7 @@ pub const SWS_CS_ITU601: i32 = 5;
 pub const SWS_CS_SMPTE170M: i32 = 5;
 pub const SWS_CS_DEFAULT: i32 = 5;
 pub const SWS_CS_BT2020: i32 = 9;
+pub const AV_SAMPLE_FMT_FLTP: AVSampleFormat = 8;
 pub type AVSampleFormat = ::core::ffi::c_int;
 pub type AVMediaType = ::core::ffi::c_int;
 pub const AV_PICTURE_TYPE_NONE: AVPictureType = 0;
@@ -103,6 +104,7 @@ const _: () = {
     ["Offset of field: AVBufferRef::size"][::core::mem::offset_of!(AVBufferRef, size) - 16usize];
 };
 pub type AVChannel = ::core::ffi::c_int;
+pub const AV_CHANNEL_ORDER_NATIVE: AVChannelOrder = 1;
 pub type AVChannelOrder = ::core::ffi::c_uint;
 #[repr(C)]
 #[derive(Copy, Clone)]

@@ -250,7 +250,11 @@ pub struct Backends {
     set_pyrowave_bitrate: unsafe extern "C" fn(*mut RawPyrowave, c_int),
     start_pyrowave_frame: unsafe extern "C" fn(*mut RawPyrowave, i64),
 
+    /// Writes why not
+    probe_pyrowave: unsafe extern "C" fn(*const AdapterId, *mut c_void, WriteBytes) -> bool,
+
     map_output_name: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes),
+    is_output_active: unsafe extern "C" fn(RawStr) -> bool,
     set_thread_priority: unsafe extern "C" fn(is_critical: bool),
     enable_mouse_keys: unsafe extern "C" fn(),
     #[cfg(target_os = "linux")]
@@ -261,7 +265,26 @@ pub struct Backends {
     has_vulkan: bool,
     #[cfg(windows)]
     has_active_physical_display: unsafe extern "C" fn() -> bool,
+    #[cfg(windows)]
+    get_wgc_adapter: unsafe extern "C" fn(*mut AdapterId, *mut c_void, WriteBytes) -> bool,
+    #[cfg(windows)]
+    resolve_output_adapter: unsafe extern "C" fn(RawStr, *mut AdapterId) -> bool,
+    #[cfg(windows)]
+    resolve_automatic_output:
+        unsafe extern "C" fn(*const AdapterId, *mut AdapterId, *mut c_void, WriteBytes) -> bool,
+    #[cfg(windows)]
+    resolve_adapter: unsafe extern "C" fn(bool, *mut c_void, WriteResolution),
 }
+
+/// The adapter is null if there is none
+#[cfg(windows)]
+type WriteResolution = unsafe extern "C" fn(
+    context: *mut c_void,
+    adapter: *const AdapterId,
+    status: RawStr,
+    description: RawStr,
+    pnp_id: RawStr,
+);
 
 static BACKENDS: OnceLock<Backends> = OnceLock::new();
 
@@ -756,6 +779,89 @@ pub fn map_output_name(name: &str) -> String {
     let mut mapped = Vec::new();
     unsafe { (backends().map_output_name)(name.into(), (&raw mut mapped).cast(), extend_bytes) };
     String::from_utf8_lossy(&mapped).into_owned()
+}
+
+pub fn is_output_active(name: &str) -> bool {
+    unsafe { (backends().is_output_active)(name.into()) }
+}
+
+/// The GPU the last WGC capture ran on and its output
+#[cfg(windows)]
+pub fn get_wgc_adapter() -> Option<(AdapterId, String)> {
+    let (mut adapter, mut output) = (AdapterId::default(), Vec::new());
+    unsafe { (backends().get_wgc_adapter)(&mut adapter, (&raw mut output).cast(), extend_bytes) }
+        .then(|| (adapter, String::from_utf8_lossy(&output).into_owned()))
+}
+
+#[cfg(windows)]
+pub fn resolve_output_adapter(output: &str) -> Option<AdapterId> {
+    let mut adapter = AdapterId::default();
+    unsafe { (backends().resolve_output_adapter)(output.into(), &mut adapter) }.then_some(adapter)
+}
+
+/// The output a stream would capture and its GPU, of the required one if there is any
+#[cfg(windows)]
+pub fn resolve_automatic_output(required: Option<AdapterId>) -> Option<(String, AdapterId)> {
+    let (mut adapter, mut output) = (AdapterId::default(), Vec::new());
+    unsafe {
+        (backends().resolve_automatic_output)(
+            required.as_ref().map_or(ptr::null(), ptr::from_ref),
+            &mut adapter,
+            (&raw mut output).cast(),
+            extend_bytes,
+        )
+    }
+    .then(|| (String::from_utf8_lossy(&output).into_owned(), adapter))
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+pub struct AdapterResolution {
+    pub adapter: Option<AdapterId>,
+    pub status: String,
+    pub description: String,
+    pub pnp_id: String,
+}
+
+/// The GPU set in the settings. `prefers_any` takes the one with the most memory if none is.
+#[cfg(windows)]
+pub fn resolve_adapter(prefers_any: bool) -> AdapterResolution {
+    unsafe extern "C" fn write(
+        context: *mut c_void,
+        adapter: *const AdapterId,
+        status: RawStr,
+        description: RawStr,
+        pnp_id: RawStr,
+    ) {
+        let to_string =
+            |text: RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).into_owned();
+        *unsafe { &mut *context.cast::<AdapterResolution>() } = AdapterResolution {
+            adapter: unsafe { adapter.as_ref() }.copied(),
+            status: to_string(status),
+            description: to_string(description),
+            pnp_id: to_string(pnp_id),
+        };
+    }
+    let mut resolution = AdapterResolution::default();
+    unsafe { (backends().resolve_adapter)(prefers_any, (&raw mut resolution).cast(), write) };
+    resolution
+}
+
+/// Err is why not, empty if it's not built
+pub fn probe_pyrowave(adapter: Option<AdapterId>) -> Result<(), String> {
+    let mut reason = Vec::new();
+    let is_supported = unsafe {
+        (backends().probe_pyrowave)(
+            adapter.as_ref().map_or(ptr::null(), ptr::from_ref),
+            (&raw mut reason).cast(),
+            extend_bytes,
+        )
+    };
+    if is_supported {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&reason).into_owned())
+    }
 }
 
 /// Critical for a capture, else high

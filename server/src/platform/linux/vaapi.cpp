@@ -45,6 +45,7 @@ extern "C" {
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
+#include "src/rust_video.h"
 #include "src/video.h"
 
 using namespace std::literals;
@@ -606,11 +607,11 @@ namespace va {
       return false;
     }
 
-    if (video::active_hevc_mode > 1 && !query(display.get(), VAProfileHEVCMain)) {
+    if (rust_video_get_modes().hevc > 1 && !query(display.get(), VAProfileHEVCMain)) {
       return false;
     }
 
-    if (video::active_hevc_mode > 2 && !query(display.get(), VAProfileHEVCMain10)) {
+    if (rust_video_get_modes().hevc > 2 && !query(display.get(), VAProfileHEVCMain10)) {
       return false;
     }
 

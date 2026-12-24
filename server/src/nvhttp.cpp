@@ -75,7 +75,7 @@ namespace nvhttp {
 #ifdef _WIN32
   namespace {
     void log_http_encoder_capabilities(
-      const video::advertised_encoder_capabilities_t &caps,
+      const rust_video_modes_t &caps,
       bool probe_complete,
       std::string_view adapter_identity,
       std::string_view reason
@@ -87,13 +87,13 @@ namespace nvhttp {
         "HTTP encoder capabilities: adapter='{}', probe_complete={}, hdr={}, hevc_mode={}, av1_mode={}, pyrowave_mode={}, yuv444=[{},{},{}], source={}.",
         adapter_identity,
         probe_complete,
-        caps.hevc_mode == 3 || caps.av1_mode == 3,
-        caps.hevc_mode,
-        caps.av1_mode,
-        caps.pyrowave_mode,
-        caps.yuv444_for_codec[0],
-        caps.yuv444_for_codec[1],
-        caps.yuv444_for_codec[2],
+        caps.hevc == 3 || caps.av1 == 3,
+        caps.hevc,
+        caps.av1,
+        caps.pyrowave,
+        caps.yuv444[0],
+        caps.yuv444[1],
+        caps.yuv444[2],
         reason
       );
       // Discovery and web UI polling share this snapshot. Serialize comparison
@@ -108,8 +108,8 @@ namespace nvhttp {
 
     bool has_active_or_stopping_stream_session();
 
-    video::advertised_encoder_capabilities_t advertised_encoder_capabilities_for_http() {
-      std::optional<video::encoder_probe_adapter_hint_lease_t> idle_virtual_adapter_hint;
+    rust_video_modes_t advertised_encoder_capabilities_for_http() {
+      std::optional<std::uint64_t> idle_virtual_adapter_hint;
       std::optional<LUID> idle_virtual_required_adapter;
       if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
           !has_stream_session_activity()) {
@@ -120,18 +120,18 @@ namespace nvhttp {
         if (intended_adapter) {
           idle_virtual_required_adapter = *intended_adapter.luid;
           idle_virtual_adapter_hint =
-            video::set_pending_virtual_display_adapter_hint(*intended_adapter.luid);
+            rust_video_set_adapter_hint({intended_adapter.luid->HighPart, intended_adapter.luid->LowPart});
         }
       }
       auto idle_virtual_adapter_hint_guard = util::fail_guard([&] {
         if (idle_virtual_adapter_hint) {
-          (void) video::clear_pending_virtual_display_adapter_hint(*idle_virtual_adapter_hint);
+          rust_video_clear_adapter_hint(*idle_virtual_adapter_hint);
         }
       });
 
       std::string adapter_identity;
       const auto publish = [&adapter_identity](
-                             video::advertised_encoder_capabilities_t caps,
+                             rust_video_modes_t caps,
                              const bool probe_complete,
                              const std::string_view reason
                            ) {
@@ -140,7 +140,14 @@ namespace nvhttp {
       };
 
       bool probe_complete = false;
-      auto caps = video::advertised_encoder_capabilities(false, &probe_complete, &adapter_identity);
+      rust_video_modes_t caps;
+      const auto get_caps = [&](bool probe) {
+        adapter_identity.clear();
+        probe_complete = rust_video_get_advertised_modes(probe, &caps, &adapter_identity, [](void *context, const std::uint8_t *data, std::size_t length) {
+          static_cast<std::string *>(context)->assign(reinterpret_cast<const char *>(data), length);
+        });
+      };
+      get_caps(false);
       if (probe_complete) {
         return publish(std::move(caps), true, "matching-cache");
       }
@@ -155,7 +162,7 @@ namespace nvhttp {
       if (!lifecycle_lock.owns_lock()) {
         return publish(std::move(caps), false, "lifecycle-gate");
       }
-      caps = video::advertised_encoder_capabilities(false, &probe_complete, &adapter_identity);
+      get_caps(false);
       if (probe_complete) {
         return publish(std::move(caps), true, "matching-cache-after-gate");
       }
@@ -175,7 +182,7 @@ namespace nvhttp {
         BOOST_LOG(info)
           << "HTTP capability discovery is probing synthetic surfaces before the temporary display is published.";
       }
-      caps = video::advertised_encoder_capabilities(true, &probe_complete, &adapter_identity);
+      get_caps(true);
       return publish(std::move(caps), probe_complete, "idle-probe");
     }
 
@@ -359,10 +366,6 @@ namespace nvhttp {
       .get_capture_outputs = [](void *context, rust_write_bytes_t write) {
         pass_list(platf::display_names(), context, write);
       },
-      .probe_encoders = [] {
-        return video::probe_encoders() != 0;
-      },
-      .has_successful_encoder_probe = video::has_successful_encoder_probe,
 #ifdef _WIN32
       .windows = {
         .is_virtual_display_ready = [] {
@@ -371,19 +374,6 @@ namespace nvhttp {
         .cancel_paused_display_cleanup = stream::cancel_paused_display_cleanup,
         .get_output_state = [](rust_str_t output) {
           return static_cast<std::uint8_t>(display_device::get_output_state(std::string {to_view(output)}));
-        },
-        .set_adapter_hint = []() -> std::uint64_t {
-          const auto adapter = platf::resolve_preferred_render_adapter(config::video.adapter_name, config::video.adapter_pnp_id);
-          if (adapter) return video::set_pending_virtual_display_adapter_hint(*adapter.luid);
-          BOOST_LOG(warning) << "Cannot publish the pending virtual-display adapter identity before creation (status="
-                             << platf::adapter_resolution_status_name(adapter.status) << ").";
-          return 0;
-        },
-        .mark_adapter_hint_ready = [](std::uint64_t lease) {
-          (void) video::mark_pending_virtual_display_adapter_hint_ready_for_verification(lease);
-        },
-        .clear_adapter_hint = [](std::uint64_t lease) {
-          (void) video::clear_pending_virtual_display_adapter_hint(lease);
         },
         .ensure_driver = [] {
           if (VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) != VDISPLAY::DRIVER_STATUS::OK) {
@@ -474,13 +464,14 @@ namespace nvhttp {
 #ifdef _WIN32
         const auto caps = advertised_encoder_capabilities_for_http();
 #else
-        const auto caps = video::advertised_encoder_capabilities(true);
+        rust_video_modes_t caps;
+        rust_video_get_advertised_modes(true, &caps, nullptr, [](void *, const std::uint8_t *, std::size_t) {});
 #endif
         const nlohmann::json json {
-          {"hevc_mode", caps.hevc_mode},
-          {"av1_mode", caps.av1_mode},
-          {"pyrowave_mode", caps.pyrowave_mode},
-          {"yuv444", caps.yuv444_for_codec},
+          {"hevc_mode", caps.hevc},
+          {"av1_mode", caps.av1},
+          {"pyrowave_mode", caps.pyrowave},
+          {"yuv444", caps.yuv444},
         };
         rust_pass_string(context, write, json.dump());
       },

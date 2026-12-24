@@ -14,6 +14,7 @@
 #ifdef _WIN32
   #include "amf/amf_d3d11.h"
   #include "platform/windows/display_vram.h"
+  #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
 #endif
 #ifdef __linux__
@@ -501,9 +502,22 @@ namespace video {
       .start_pyrowave_frame = [](auto *self, std::int64_t ago_ns) {
         self->encoder->on_frame(clock::now() - std::chrono::nanoseconds {ago_ns});
       },
+      .probe_pyrowave = []([[maybe_unused]] const rust_video_adapter_t *adapter, [[maybe_unused]] void *context, [[maybe_unused]] rust_write_bytes_t write) {
+#ifdef SUNSHINE_ENABLE_PYROWAVE
+        std::string reason;
+        const bool supported = pyrowave::host::probe(to_adapter(adapter), reason);
+        write(context, reinterpret_cast<const std::uint8_t *>(reason.data()), reason.size());
+        return supported;
+#else
+        return false;
+#endif
+      },
       .map_output_name = [](rust_str_t name, void *context, rust_write_bytes_t write) {
         const auto mapped = display_device::map_output_name({name.data, name.length});
         write(context, reinterpret_cast<const std::uint8_t *>(mapped.data()), mapped.size());
+      },
+      .is_output_active = [](rust_str_t name) {
+        return display_device::output_is_active({name.data, name.length});
       },
       .set_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
@@ -528,6 +542,38 @@ namespace video {
 #endif
 #ifdef _WIN32
       .has_active_physical_display = VDISPLAY::has_active_physical_display,
+      .get_wgc_adapter = [](rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output) {
+        const auto identity = platf::dxgi::get_last_wgc_adapter_identity();
+        if (identity) {
+          *adapter = {identity->luid.HighPart, identity->luid.LowPart};
+          write_output(context, reinterpret_cast<const std::uint8_t *>(identity->output_name.data()), identity->output_name.size());
+        }
+        return identity.has_value();
+      },
+      .resolve_output_adapter = [](rust_str_t output, rust_video_adapter_t *adapter) {
+        const auto resolution = platf::resolve_output_adapter({output.data, output.length});
+        if (resolution) {
+          *adapter = {resolution.luid->HighPart, resolution.luid->LowPart};
+        }
+        return static_cast<bool>(resolution);
+      },
+      .resolve_automatic_output = [](const rust_video_adapter_t *required, rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output) {
+        const auto output = platf::dxgi::resolve_automatic_capture_output(platf::mem_type_e::dxgi, to_adapter(required));
+        if (output) {
+          *adapter = {output->adapter_id.high_part, output->adapter_id.low_part};
+          write_output(context, reinterpret_cast<const std::uint8_t *>(output->output_name.data()), output->output_name.size());
+        }
+        return output.has_value();
+      },
+      .resolve_adapter = [](bool prefer_any, void *context, auto write) {
+        const auto resolution = (prefer_any ? platf::resolve_preferred_render_adapter : platf::resolve_adapter)(config::video.adapter_name, config::video.adapter_pnp_id);
+        rust_video_adapter_t adapter;
+        if (resolution) {
+          adapter = {resolution.luid->HighPart, resolution.luid->LowPart};
+        }
+        const auto status = platf::adapter_resolution_status_name(resolution.status);
+        write(context, resolution ? &adapter : nullptr, {status.data(), status.size()}, {resolution.description.data(), resolution.description.size()}, {resolution.pnp_id.data(), resolution.pnp_id.size()});
+      },
 #endif
     };
     rust_video_set_backends(&backends);

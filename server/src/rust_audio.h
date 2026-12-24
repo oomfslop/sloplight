@@ -20,16 +20,8 @@ extern "C" {
     int dolby_bitrate_kbps;
   };
 
-  // Called on the audio threads
-  struct rust_audio_platform_t {
-    void (*raise_thread_priority)(bool critical);
-    void *(*open_dolby)(bool eac3, std::int64_t bitrate, int channels);
-    // Returns the packet length, or -1
-    int (*encode_dolby)(void *encoder, const float *samples, std::size_t count, std::uint8_t *packet, std::size_t capacity);
-    void (*free_dolby)(void *encoder);
-  };
-
-  void rust_audio_init(const rust_audio_platform_t *platform);
+  // Whether FFmpeg has the encoder for AC-3 or E-AC-3
+  bool rust_audio_has_dolby(bool eac3);
   // Encodes with the Dolby codec the client accepted, "AC3" or "EAC3", or Opus without one. Returns
   // the codec's name for the RTSP response.
   const char *rust_audio_configure_codec(rust_audio_config_t *config, rust_str_t accepted, bool high_quality);

@@ -21,6 +21,7 @@ pub struct Request {
     /// The low bit is the full range, the rest the SDR color space: Rec. 601, 709 or 2020
     pub csc_mode: i32,
     /// In 1/1000 fps, 0 if not told
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub encoding_framerate: i32,
     /// Before what error correction, audio and control take
     pub client_bitrate_kbps: i32,

@@ -1,7 +1,5 @@
 //! Capturing and encoding the screen
 
-#![allow(dead_code, reason = "the probing is still in C++")]
-
 #[cfg(windows)]
 mod amd;
 mod avcodec;
@@ -14,6 +12,7 @@ mod cpp;
 mod detail_fec;
 mod encoder;
 pub mod ffmpeg;
+mod probe;
 mod pyrowave;
 #[cfg(windows)]
 pub mod recovery;
@@ -23,5 +22,9 @@ mod source;
 mod stream;
 mod sync;
 
+pub use cpp::set_thread_priority;
+#[cfg(windows)]
+pub use probe::{clear_adapter_hint, mark_adapter_hint_ready, set_preferred_adapter_hint};
+pub use probe::{has_successful_probe, probe_encoders};
 #[cfg(windows)]
 pub use source::switch_display;

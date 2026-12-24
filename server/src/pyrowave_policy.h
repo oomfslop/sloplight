@@ -14,7 +14,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 namespace pyrowave::policy {
@@ -138,34 +137,6 @@ namespace pyrowave::policy {
    * @param shard_payload Shard size used for the alignment statistics; 0 skips them.
    */
   record_frame_info_t inspect_record_frame(std::span<const std::uint8_t> frame, std::size_t shard_payload);
-
-  /// Stop buying detail protection once parity costs half the protected data.
-  constexpr int MAX_DETAIL_FEC_PERCENTAGE = 50;
-
-  struct detail_fec_t {
-    int percentage = 0;
-    std::size_t frame_wire_budget = 0;
-  };
-
-  /// Conservative activity estimate from record contents, ignoring sequence bits
-  /// and padding. No GPU readback; quantization changes count as picture changes.
-  /// Extra protection requires 250 ms of similar frames below negotiated FPS.
-  /// The cadence shortfall determines the request, capped at 50% extra parity.
-  /// Only unused bitrate can pay for the resulting parity.
-  class detail_fec_controller_t {
-  public:
-    explicit detail_fec_controller_t(int framerate);
-    detail_fec_t observe(std::span<const std::uint8_t> frame, std::chrono::steady_clock::time_point when, int bitrate_kbps);
-
-  private:
-    double nominal_interval;
-    std::unordered_map<std::uint32_t, std::uint64_t> previous_blocks;
-    std::size_t previous_record_bytes = 0;
-    std::uint64_t previous_format = 0;
-    std::optional<std::chrono::steady_clock::time_point> previous_time;
-    double interval = 0.0;
-    double stable_seconds = 0.0;
-  };
 
   struct wire_budget_t {
     int packetsize;

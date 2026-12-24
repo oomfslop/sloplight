@@ -159,6 +159,7 @@ impl Bootstrap {
         }
     }
 
+    #[cfg(windows)]
     pub fn has_picture(&self) -> bool {
         self.has_picture
     }
@@ -246,7 +247,7 @@ pub fn run(client: Arc<Client>, request: Request) {
 /// How often an encoder failed in a row
 #[derive(Default)]
 struct Attempts {
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     failed_starts: u32,
     #[cfg(windows)]
     failed_runs: u32,
@@ -254,9 +255,9 @@ struct Attempts {
     fallback: Fallback,
 }
 
+#[cfg(target_os = "linux")]
 impl Attempts {
     /// Waits before another try, false after three
-    #[cfg(any(windows, target_os = "linux"))]
     fn wait(&mut self, encoder: &str) -> bool {
         self.failed_starts += 1;
         if self.failed_starts >= 3 {
@@ -276,6 +277,7 @@ enum Outcome {
     /// Shut down, or something changed that needs another encoder or display
     Done,
     /// The frames don't fit the ones they were made for any more
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     LostIdentity,
     Failed,
 }
@@ -420,7 +422,7 @@ fn run_encoder(
         }
         _ => {}
     }
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(target_os = "linux")]
     {
         attempts.failed_starts = 0;
     }
@@ -432,6 +434,7 @@ fn run_encoder(
 }
 
 /// In 1/1000 fps
+#[cfg(any(windows, target_os = "linux"))]
 fn get_encoding_framerate(request: &Request) -> i32 {
     match request.encoding_framerate {
         framerate @ 1.. => framerate,

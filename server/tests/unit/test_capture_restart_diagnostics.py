@@ -94,9 +94,6 @@ void release_snapshot() { ++releases; }
 '''
 program += "capture_e before_snapshot(Monitor *output_monitor) {\n" + before + "return capture_e::ok; }\n"
 program += "capture_e after_snapshot(Monitor *output_monitor, capture_e status) {\n" + after + "return status; }\n"
-video = (root / "src/video.cpp").read_text()
-program += "std::pair<capture_e, bool> manual_switch(capture_e status, bool artificial_reinit) {\n"
-program += block(video, "if (artificial_reinit && status != platf::capture_e::error)") + "return {status, artificial_reinit}; }\n"
 program += r'''
 bool contains(const std::string &value) {
   return std::any_of(logs.begin(), logs.end(), [&](const auto &line) { return line.find(value) != std::string::npos; });
@@ -131,9 +128,6 @@ int main() {
   assert(before_snapshot(&observed) == capture_e::reinit);
   assert(after_snapshot(&observed, capture_e::error) == capture_e::reinit && releases == 1);
   assert(contains("phase=before-snapshot") && contains("phase=after-snapshot"));
-  assert(manual_switch(capture_e::ok, true) == std::make_pair(capture_e::reinit, false));
-  assert(manual_switch(capture_e::error, true) == std::make_pair(capture_e::error, true));
-  assert(contains("source=explicit-display-switch"));
   logs.clear();
   // A burst of WinRT events retains the old sticky behavior and logs only its
   // first cause. An unreadable event still requests a DXGI refresh, not reinit.

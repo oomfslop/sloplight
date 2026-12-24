@@ -3,7 +3,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::{ptr, thread};
+use std::thread;
 
 use log::{error, info, warn};
 use opusic_sys::{
@@ -15,7 +15,9 @@ use opusic_sys::{
 use crate::http::RawStr;
 use crate::process;
 use crate::stream::Session;
+use crate::video;
 
+mod dolby;
 #[cfg_attr(windows, path = "audio/windows.rs")]
 #[cfg_attr(target_os = "macos", path = "audio/macos.rs")]
 #[cfg_attr(not(any(windows, target_os = "macos")), path = "audio/pulse.rs")]
@@ -25,6 +27,7 @@ mod session;
 #[cfg(windows)]
 mod timeline;
 
+use dolby::Dolby;
 use imp::Control;
 
 const SAMPLE_RATE: c_int = 48000;
@@ -80,31 +83,6 @@ pub const STREAM_CONFIGS: [StreamConfig; 6] = [
 
 /// Front left, front right, center, LFE, back left, back right, side left, side right
 pub const MAPPING: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-
-#[repr(C)]
-struct Platform {
-    raise_thread_priority: unsafe extern "C" fn(critical: bool),
-    open_dolby: unsafe extern "C" fn(eac3: bool, bitrate: i64, channels: c_int) -> *mut c_void,
-    encode_dolby: unsafe extern "C" fn(
-        encoder: *mut c_void,
-        samples: *const f32,
-        count: usize,
-        packet: *mut u8,
-        capacity: usize,
-    ) -> c_int,
-    free_dolby: unsafe extern "C" fn(encoder: *mut c_void),
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_audio_init was not called")
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_audio_init(platform: *const Platform) {
-    let _ = PLATFORM.set(unsafe { ptr::read(platform) });
-}
 
 struct Settings {
     stream: bool,
@@ -338,16 +316,16 @@ impl Frames {
 
 enum Encoder {
     Opus(*mut OpusMSEncoder),
-    Dolby(*mut c_void),
+    Dolby(Dolby),
 }
 
 impl Encoder {
     fn encode(&mut self, frame: &[f32], frame_size: c_int, packet: &mut [u8]) -> Option<usize> {
-        let length = match *self {
+        let length = match self {
             Encoder::Opus(encoder) => {
                 let length = unsafe {
                     opus_multistream_encode_float(
-                        encoder,
+                        *encoder,
                         frame.as_ptr(),
                         frame_size,
                         packet.as_mut_ptr(),
@@ -360,15 +338,7 @@ impl Encoder {
                 }
                 length
             }
-            Encoder::Dolby(encoder) => unsafe {
-                (platform().encode_dolby)(
-                    encoder,
-                    frame.as_ptr(),
-                    frame.len(),
-                    packet.as_mut_ptr(),
-                    packet.len(),
-                )
-            },
+            Encoder::Dolby(encoder) => return encoder.encode(frame, packet),
         };
         usize::try_from(length).ok()
     }
@@ -376,9 +346,8 @@ impl Encoder {
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        match *self {
-            Encoder::Opus(encoder) => unsafe { opus_multistream_encoder_destroy(encoder) },
-            Encoder::Dolby(encoder) => unsafe { (platform().free_dolby)(encoder) },
+        if let Encoder::Opus(encoder) = *self {
+            unsafe { opus_multistream_encoder_destroy(encoder) };
         }
     }
 }
@@ -397,15 +366,13 @@ fn open_encoder(config: &RawConfig, layout: &Layout) -> Option<Encoder> {
         let eac3 = config.codec == 2;
         let name = if eac3 { "E-AC-3" } else { "AC-3" };
         let kbps = config.dolby_bitrate_kbps;
-        let encoder = if kbps > 0 {
-            unsafe { (platform().open_dolby)(eac3, i64::from(kbps) * 1000, config.channels) }
-        } else {
-            ptr::null_mut()
-        };
-        if encoder.is_null() {
+        let encoder = (kbps > 0)
+            .then(|| Dolby::new(eac3, i64::from(kbps) * 1000, config.channels as usize))
+            .flatten();
+        let Some(encoder) = encoder else {
             error!("Couldn't initialize the linked FFmpeg {name} encoder");
             return None;
-        }
+        };
         info!(
             "{name} initialized: {} channels, 48 kHz, {kbps} kbit/s",
             config.channels
@@ -443,7 +410,7 @@ fn open_encoder(config: &RawConfig, layout: &Layout) -> Option<Encoder> {
 }
 
 fn encode(session: &Session, config: &RawConfig, layout: &Layout, frames: &Frames) {
-    unsafe { (platform().raise_thread_priority)(false) };
+    video::set_thread_priority(false);
     let Some(mut encoder) = open_encoder(config, layout) else {
         frames.stop();
         return;
@@ -523,7 +490,7 @@ fn capture(session: &Session, config: &RawConfig, wait_shutdown: impl Fn(i64) ->
         return;
     };
 
-    unsafe { (platform().raise_thread_priority)(true) };
+    video::set_thread_priority(true);
     let frames = Frames::default();
     let mut microphone = Some(microphone);
     thread::scope(|scope| {

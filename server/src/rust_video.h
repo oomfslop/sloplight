@@ -171,7 +171,11 @@ extern "C" {
     void (*set_pyrowave_bitrate)(rust_video_pyrowave_t *encoder, int bitrate_kbps);
     void (*start_pyrowave_frame)(rust_video_pyrowave_t *encoder, std::int64_t ago_ns);
 
+    // Writes why not
+    bool (*probe_pyrowave)(const rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write);
+
     void (*map_output_name)(rust_str_t name, void *context, rust_write_bytes_t write);
+    bool (*is_output_active)(rust_str_t name);
     void (*set_thread_priority)(bool critical);  ///< else high
     void (*enable_mouse_keys)();
 #ifdef __linux__
@@ -182,6 +186,13 @@ extern "C" {
 #endif
 #ifdef _WIN32
     bool (*has_active_physical_display)();
+    // The GPU the last WGC capture ran on and its output
+    bool (*get_wgc_adapter)(rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output);
+    bool (*resolve_output_adapter)(rust_str_t output, rust_video_adapter_t *adapter);
+    // The output a stream would capture
+    bool (*resolve_automatic_output)(const rust_video_adapter_t *required, rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output);
+    // The configured GPU. prefer_any takes the one with the most memory if none is configured.
+    void (*resolve_adapter)(bool prefer_any, void *context, void (*write)(void *context, const rust_video_adapter_t *adapter, rust_str_t status, rust_str_t description, rust_str_t pnp_id));
 #endif
   };
 
@@ -262,9 +273,31 @@ extern "C" {
   void rust_video_get_replacements(const rust_video_packet_handle_t *packet, void *context, void (*write)(void *context, const rust_video_replacement_t *replacement));
   void rust_video_free_packet(rust_video_packet_handle_t *packet);
 
-  // What the probe found: encoder_t::flag_e bits of H.264, HEVC and AV1
-  void rust_video_set_capabilities(rust_str_t encoder, const std::uint32_t (*codecs)[3]);
-  void rust_video_choose_encoder(rust_str_t encoder, bool retry_native_amd);
+  // Of HEVC and AV1 1 is unsupported, 2 is 8 bits and 3 is HDR too; of PyroWave 2 is supported.
+  // 0 is unknown.
+  struct rust_video_modes_t {
+    int hevc;
+    int av1;
+    int pyrowave;
+    bool yuv444[3];  ///< H.264, HEVC, AV1
+    bool invalidates_references;
+  };
+
+  // Of the last successful probe
+  rust_video_modes_t rust_video_get_modes();
+  // True if an encoder works, probed or from the cache. Not while a stream runs.
+  bool rust_video_probe_encoders();
+  // These two are for the current settings and GPU
+  bool rust_video_has_attempted_probe();
+  bool rust_video_has_successful_probe();
+  bool rust_video_has_failed_probe();
+  // What the current GPU can do, with its identity. False if that isn't known; probe finds out.
+  bool rust_video_get_advertised_modes(bool probe, rust_video_modes_t *modes, void *context, rust_write_bytes_t write_adapter);
+#ifdef _WIN32
+  // Expects the encoders on the GPU of a virtual display Windows doesn't list yet. Returns a lease.
+  std::uint64_t rust_video_set_adapter_hint(rust_video_adapter_t adapter);
+  void rust_video_clear_adapter_hint(std::uint64_t lease);
+#endif
 
   // Below 0 opens the current one again
   void rust_video_switch_display(int index);

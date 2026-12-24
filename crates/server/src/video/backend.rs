@@ -18,6 +18,7 @@ use crate::nvenc;
 use super::ffmpeg::{self, sys};
 
 /// Where the images of an encoder are
+#[allow(dead_code, reason = "each platform has some of them")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Memory {
@@ -29,6 +30,7 @@ pub enum Memory {
     Vulkan,
 }
 
+#[allow(dead_code, reason = "each platform has some of them")]
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -294,6 +296,7 @@ impl FreeImage {
     }
 
     /// The image to fill, None if it's not a `T`
+    #[allow(dead_code, reason = "for backends in Rust")]
     pub fn get_mut<T: Image>(&mut self) -> Option<&mut T> {
         let image: &mut dyn Any = Arc::get_mut(self.image.as_mut()?)?;
         image.downcast_mut()
@@ -423,6 +426,7 @@ pub trait Display: Send + Sync {
 
     /// Whether the GPU of the display encodes this with FFmpeg's codec, or the native one of
     /// that name
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn is_codec_supported(&self, _codec: &str, _config: &StreamConfig) -> bool {
         true
     }
@@ -477,6 +481,7 @@ pub trait AvcodecConverter: Converter {
     }
 
     /// Like that of the display, on the thread that initializes it
+    #[cfg_attr(not(windows), allow(dead_code))]
     fn is_codec_supported(&self, _codec: &str, _config: &StreamConfig) -> bool {
         true
     }

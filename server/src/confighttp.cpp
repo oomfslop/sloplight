@@ -16,6 +16,7 @@
 #include "logging.h"
 #include "platform/common.h"
 #include "rtsp.h"
+#include "rust_video.h"
 #include "rust_web.h"
 #include "stream.h"
 #include "utility.h"
@@ -72,13 +73,13 @@ namespace confighttp {
     nlohmann::json get_metadata(const std::string &) {
       nlohmann::json output;
       // UI status reads must never start a capture or probe an encoder.
-      bool probe_complete = false;
-      const auto encoder_caps = video::advertised_encoder_capabilities(false, &probe_complete);
+      rust_video_modes_t encoder_caps;
+      const bool probe_complete = rust_video_get_advertised_modes(false, &encoder_caps, nullptr, [](void *, const std::uint8_t *, std::size_t) {});
       output["encoder_status"] = {
-        {"state", probe_complete ? "ready" : video::has_attempted_encoder_probe() ? "failed" : "unknown"},
+        {"state", probe_complete ? "ready" : rust_video_has_attempted_probe() ? "failed" : "unknown"},
         {"h264", probe_complete},
-        {"hevc", probe_complete && encoder_caps.hevc_mode >= 2},
-        {"av1", probe_complete && encoder_caps.av1_mode >= 2},
+        {"hevc", probe_complete && encoder_caps.hevc >= 2},
+        {"av1", probe_complete && encoder_caps.av1 >= 2},
       };
 #if defined(__linux__)
   #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
@@ -206,7 +207,7 @@ namespace confighttp {
         {PROJECT_RELEASE_DATE, sizeof(PROJECT_RELEASE_DATE) - 1},
       },
       .count_sessions = rtsp_stream::session_count,
-      .has_encoder_probe_failed = video::last_encoder_probe_failed,
+      .has_encoder_probe_failed = rust_video_has_failed_probe,
 #ifdef _WIN32
       .set_vulkan_hdr_layer = platf::set_vulkan_hdr_layer_enabled,
 #else

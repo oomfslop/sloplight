@@ -19,6 +19,38 @@ pub fn describe_error(code: i32) -> String {
     .into_owned()
 }
 
+pub struct Context(*mut sys::AVCodecContext);
+
+unsafe impl Send for Context {}
+
+impl Context {
+    pub fn new(codec: *const sys::AVCodec) -> Option<Self> {
+        let context = unsafe { sys::avcodec_alloc_context3(codec) };
+        (!context.is_null()).then_some(Self(context))
+    }
+}
+
+impl std::ops::Deref for Context {
+    type Target = sys::AVCodecContext;
+
+    fn deref(&self) -> &sys::AVCodecContext {
+        unsafe { &*self.0 }
+    }
+}
+
+impl std::ops::DerefMut for Context {
+    fn deref_mut(&mut self) -> &mut sys::AVCodecContext {
+        unsafe { &mut *self.0 }
+    }
+}
+
+impl Drop for Context {
+    /// Doesn't drain the encoder, which could wait for the driver forever
+    fn drop(&mut self) {
+        unsafe { sys::avcodec_free_context(&mut self.0) };
+    }
+}
+
 /// A reference to one of FFmpeg's reference counted buffers
 pub struct Buffer(*mut sys::AVBufferRef);
 

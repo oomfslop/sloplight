@@ -17,7 +17,7 @@ use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
 use crate::settings::{self, Text};
-use crate::{WriteBytes, audio, clients, monitor, network, nvhttp, topology};
+use crate::{WriteBytes, audio, clients, monitor, network, nvhttp, topology, video};
 
 const DISABLED: u8 = 0;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -49,9 +49,6 @@ pub struct Platform {
     get_plaintext_warning: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     /// platf::display_names(), one write each
     get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    /// True if it failed
-    probe_encoders: extern "C" fn() -> bool,
-    has_successful_encoder_probe: extern "C" fn() -> bool,
     #[cfg(windows)]
     windows: WindowsPlatform,
 }
@@ -63,10 +60,6 @@ struct WindowsPlatform {
     cancel_paused_display_cleanup: extern "C" fn(),
     /// display_device::output_state_e
     get_output_state: unsafe extern "C" fn(output: RawStr) -> u8,
-    /// A lease of the pending virtual display's adapter, 0 when it couldn't be resolved
-    set_adapter_hint: extern "C" fn() -> u64,
-    mark_adapter_hint_ready: extern "C" fn(lease: u64),
-    clear_adapter_hint: extern "C" fn(lease: u64),
     /// Opens the virtual display driver unless it's ready; VDISPLAY::DRIVER_STATUS
     ensure_driver: extern "C" fn() -> i32,
     /// VDISPLAY::configuredRenderAdapterMatchesVirtualDisplay
@@ -1971,7 +1964,7 @@ impl Rollback {
         }
         #[cfg(windows)]
         if let Some(lease) = self.adapter_hint {
-            (platform().windows.clear_adapter_hint)(lease);
+            video::clear_adapter_hint(lease);
         }
         if self.output_override {
             set_output_override(None);
@@ -2191,10 +2184,9 @@ fn probe_encoders(
     fail: &dyn Fn(&mut Reply, u16, &str),
     action: &str,
 ) -> Option<()> {
-    let platform = platform();
-    let failed = if cfg!(windows) && (platform.has_successful_encoder_probe)() {
+    let is_working = if cfg!(windows) && video::has_successful_probe() {
         debug!("{action} encoder probe skipped (matching selected-GPU cache).");
-        false
+        true
     } else {
         #[cfg(windows)]
         if !s.virtual_display && !win::has_physical_display() {
@@ -2202,10 +2194,10 @@ fn probe_encoders(
                 "{action} could not acquire a temporary-display lease; continuing with synthetic encoder validation."
             );
         }
-        (platform.probe_encoders)()
+        video::probe_encoders()
     };
     let _ = s;
-    if failed {
+    if !is_working {
         let message = "Failed to initialize a video encoder on the selected adapter.";
         error!("{message}");
         fail(reply, 503, message);
@@ -4166,10 +4158,7 @@ mod win {
         preserve_owned_peers: bool,
         config: &Config,
     ) {
-        let lease = (windows().set_adapter_hint)();
-        if lease != 0 {
-            rollback.adapter_hint = Some(lease);
-        }
+        rollback.adapter_hint = video::set_preferred_adapter_hint();
         let status = (windows().ensure_driver)();
         if status != STATUS_OK {
             warn!(
@@ -4265,8 +4254,8 @@ mod win {
         if !s.virtual_display_device_id.is_empty() {
             set_output_override(Some(&s.virtual_display_device_id));
             rollback.output_override = true;
-            if lease != 0 {
-                (windows().mark_adapter_hint_ready)(lease);
+            if let Some(lease) = rollback.adapter_hint {
+                video::mark_adapter_hint_ready(lease);
             }
         }
         s.virtual_display_ready_since = created.ready_since;

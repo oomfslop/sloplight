@@ -6,7 +6,6 @@ use super::backend::{Memory, PixelFormat, StreamConfig, VideoFormat};
 #[cfg(target_os = "linux")]
 use super::cpp;
 use super::ffmpeg::sys;
-use crate::http::RawStr;
 use crate::settings;
 
 /// In the order they are preferred
@@ -64,38 +63,8 @@ pub fn get_chosen() -> Option<Encoder> {
     *CHOSEN.lock()
 }
 
-fn find(name: &RawStr) -> Option<Encoder> {
-    let name = unsafe { name.as_bytes() };
-    Encoder::get_all()
-        .into_iter()
-        .find(|encoder| encoder.get_name().as_bytes() == name)
-}
-
-/// The bits are PASSED, REF_FRAMES_RESTRICT, DYNAMIC_RANGE, YUV444 and VUI_PARAMETERS
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_video_set_capabilities(encoder: RawStr, codecs: *const [u32; 3]) {
-    let Some(encoder) = find(&encoder) else {
-        return;
-    };
-    let formats = [VideoFormat::H264, VideoFormat::Hevc, VideoFormat::Av1];
-    for (format, bits) in formats.into_iter().zip(unsafe { *codecs }) {
-        encoder.update_capabilities(format, |capabilities| {
-            *capabilities = Capabilities {
-                is_supported: bits & 1 != 0,
-                has_reference_limit: bits & 2 != 0,
-                has_hdr: bits & 4 != 0,
-                has_yuv444: bits & 8 != 0,
-                has_vui: bits & 16 != 0,
-            };
-        });
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_video_choose_encoder(encoder: RawStr, _retries_native_amd: bool) {
-    #[cfg(windows)]
-    super::amd::RETRIES_NATIVE.store(_retries_native_amd, std::sync::atomic::Ordering::Release);
-    *CHOSEN.lock() = find(&encoder);
+pub fn choose(encoder: Encoder) {
+    *CHOSEN.lock() = Some(encoder);
 }
 
 /// How FFmpeg gets the frames of an encoder
@@ -154,7 +123,7 @@ impl Encoder {
         .collect()
     }
 
-    fn is_built(self) -> bool {
+    pub fn is_built(self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
             Nvenc => cpp::has_cuda(),

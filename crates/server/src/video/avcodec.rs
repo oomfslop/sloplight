@@ -17,36 +17,11 @@ use super::backend::{
 use super::cbs;
 use super::client::{Packet, PacketData, Replacement};
 use super::encoder::Encoder;
-use super::ffmpeg::{self, Buffer, Dictionary, Frame, describe_error, sys};
+use super::ffmpeg::{self, Buffer, Context, Dictionary, Frame, describe_error, sys};
 use super::request::{Request, get_exact_framerate};
 use crate::settings;
 
 const EOF: i32 = -i32::from_le_bytes(*b"EOF ");
-
-struct Context(*mut sys::AVCodecContext);
-
-unsafe impl Send for Context {}
-
-impl std::ops::Deref for Context {
-    type Target = sys::AVCodecContext;
-
-    fn deref(&self) -> &sys::AVCodecContext {
-        unsafe { &*self.0 }
-    }
-}
-
-impl std::ops::DerefMut for Context {
-    fn deref_mut(&mut self) -> &mut sys::AVCodecContext {
-        unsafe { &mut *self.0 }
-    }
-}
-
-impl Drop for Context {
-    /// Doesn't drain the encoder, which could wait for the driver forever
-    fn drop(&mut self) {
-        unsafe { sys::avcodec_free_context(&mut self.0) };
-    }
-}
 
 struct Scaler(*mut sys::SwsContext);
 
@@ -321,10 +296,7 @@ impl AvcodecSession {
         let fallback = encoder.get_fallback_options(stream.format);
         let mut is_retry = false;
         let context = loop {
-            let mut context = Context(unsafe { sys::avcodec_alloc_context3(codec) });
-            if context.0.is_null() {
-                return None;
-            }
+            let mut context = Context::new(codec)?;
             configure(&mut context, encoder, request, color);
             context.sw_pix_fmt = formats.get_pixels(stream);
             // Has to outlive the opening
@@ -371,7 +343,7 @@ impl AvcodecSession {
                 converter.init_codec_options(&mut context, &mut options.0);
             }
 
-            let result = unsafe { sys::avcodec_open2(context.0, codec, &mut options.0) };
+            let result = unsafe { sys::avcodec_open2(&mut *context, codec, &mut options.0) };
             if result == 0 {
                 break context;
             }
@@ -463,7 +435,7 @@ impl AvcodecSession {
         frame.pts = frame_index;
         let is_idr_requested = frame.flags & sys::AV_FRAME_FLAG_KEY != 0;
         let frame = ptr::from_ref(frame);
-        let result = unsafe { sys::avcodec_send_frame(self.context.0, frame) };
+        let result = unsafe { sys::avcodec_send_frame(&mut *self.context, frame) };
         if result < 0 {
             error!(
                 "Could not send a frame for encoding: {}",
@@ -475,7 +447,8 @@ impl AvcodecSession {
             let Some(packet) = ffmpeg::Packet::new() else {
                 return false;
             };
-            let result = unsafe { sys::avcodec_receive_packet(self.context.0, packet.as_ptr()) };
+            let result =
+                unsafe { sys::avcodec_receive_packet(&mut *self.context, packet.as_ptr()) };
             if result == -libc::EAGAIN || result == EOF {
                 return true;
             }

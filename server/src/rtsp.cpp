@@ -27,7 +27,6 @@ extern "C" {
 #endif
 
 // local includes
-#include "audio.h"
 #include "host_stream_control.h"
 #include "globals.h"
 #include "input.h"
@@ -43,6 +42,8 @@ extern "C" {
 #include "hardware_metrics_session.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
+#include "rust_audio.h"
+#include "rust_video.h"
 #include "rust_web.h"
 #include "stream.h"
 #include "sync.h"
@@ -1007,18 +1008,18 @@ namespace rtsp_stream {
     auto &session = **static_cast<std::shared_ptr<launch_session_t> *>(launch);
     // ANNOUNCE must explicitly accept this exact offer before the encoder is selected.
     session.audio_codec_offered.clear();
-    if (config::audio.format == "ac3"sv && audio::ac3_available()) {
+    if (config::audio.format == "ac3"sv && rust_audio_has_dolby(false)) {
       session.audio_codec_offered = "AC3";
-    } else if (config::audio.format == "eac3"sv && audio::eac3_available()) {
+    } else if (config::audio.format == "eac3"sv && rust_audio_has_dolby(true)) {
       session.audio_codec_offered = "EAC3";
     }
     rust_rtsp_description_t description {
       .audio_codec_offer = {session.audio_codec_offered.data(), session.audio_codec_offered.size()},
       .feature_flags = static_cast<std::uint32_t>(platf::get_capabilities() | platf::platform_caps::client_key_repeat),
-      .ref_frame_invalidation = video::last_encoder_probe_supported_ref_frames_invalidation,
-      .hevc_mode = video::active_hevc_mode,
-      .av1_mode = video::active_av1_mode,
-      .pyrowave_mode = video::active_pyrowave_mode,
+      .ref_frame_invalidation = rust_video_get_modes().invalidates_references,
+      .hevc_mode = rust_video_get_modes().hevc,
+      .av1_mode = rust_video_get_modes().av1,
+      .pyrowave_mode = rust_video_get_modes().pyrowave,
       .surround_params = {session.surround_params.data(), session.surround_params.size()},
     };
     return description;
@@ -1087,8 +1088,8 @@ namespace rtsp_stream {
     const std::string_view accepted_audio_codec {request->audio_codec_accept.data, request->audio_codec_accept.length};
     const bool client_accepted_audio_codec =
       !session->audio_codec_offered.empty() && accepted_audio_codec == session->audio_codec_offered;
-    const bool ac3_encoder_available = session->audio_codec_offered == "AC3"sv && audio::ac3_available();
-    const bool eac3_encoder_available = session->audio_codec_offered == "EAC3"sv && audio::eac3_available();
+    const bool ac3_encoder_available = session->audio_codec_offered == "AC3"sv && rust_audio_has_dolby(false);
+    const bool eac3_encoder_available = session->audio_codec_offered == "EAC3"sv && rust_audio_has_dolby(true);
     const bool selected_encoder_available = ac3_encoder_available || eac3_encoder_available;
     const bool supported_dolby_channel_count = config.audio.channels == 2 || config.audio.channels == 6;
 
@@ -1138,9 +1139,9 @@ namespace rtsp_stream {
     }
 
     const bool prefer_10bit_sdr = effective_10bit_sdr_requested(*session);
-    const bool hevc_main10 = config.monitor.videoFormat == 1 && video::active_hevc_mode >= 3;
-    const bool av1_main10 = config.monitor.videoFormat == 2 && video::active_av1_mode >= 3;
-    const bool pyrowave_10bit = pyrowave_session && video::active_pyrowave_mode >= 2;
+    const bool hevc_main10 = config.monitor.videoFormat == 1 && rust_video_get_modes().hevc >= 3;
+    const bool av1_main10 = config.monitor.videoFormat == 2 && rust_video_get_modes().av1 >= 3;
+    const bool pyrowave_10bit = pyrowave_session && rust_video_get_modes().pyrowave >= 2;
     const bool supports_10bit_dynamic_range = hevc_main10 || av1_main10 || pyrowave_10bit;
     config.monitor.force_sdr = session->force_sdr;
     if (prefer_10bit_sdr) {
@@ -1225,19 +1226,19 @@ namespace rtsp_stream {
       config.monitor.bitrate = (int) configuredBitrateKbps;
     }
 
-    if (config.monitor.videoFormat == 1 && video::active_hevc_mode == 1) {
+    if (config.monitor.videoFormat == 1 && rust_video_get_modes().hevc == 1) {
       BOOST_LOG(warning) << "HEVC is disabled, yet the client requested HEVC"sv;
       rust_rtsp_reply(reply.get(), 400, nullptr);
       return;
     }
 
-    if (config.monitor.videoFormat == 2 && video::active_av1_mode == 1) {
+    if (config.monitor.videoFormat == 2 && rust_video_get_modes().av1 == 1) {
       BOOST_LOG(warning) << "AV1 is disabled, yet the client requested AV1"sv;
       rust_rtsp_reply(reply.get(), 400, nullptr);
       return;
     }
 
-    if (pyrowave_session && video::active_pyrowave_mode < 2) {
+    if (pyrowave_session && rust_video_get_modes().pyrowave < 2) {
       BOOST_LOG(warning) << "PyroWave is disabled or unsupported, yet the client requested PyroWave"sv;
       rust_rtsp_reply(reply.get(), 400, nullptr);
       return;

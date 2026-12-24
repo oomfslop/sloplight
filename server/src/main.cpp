@@ -20,7 +20,6 @@
 #include <thread>
 
 // local includes
-#include "audio.h"
 #include "confighttp.h"
 #include "entry_handler.h"
 #include "globals.h"
@@ -1054,7 +1053,6 @@ int main(int argc, char *argv[]) {
   }
 
   reed_solomon_init();
-  audio::init();
   auto input_deinit_guard = input::init();
 
   if (input::probe_gamepads()) {
@@ -1081,7 +1079,7 @@ int main(int argc, char *argv[]) {
     constexpr unsigned int max_startup_probe_attempts = 2;
     unsigned int attempts = 0;
     std::optional<LUID> required_adapter_luid;
-    std::optional<video::encoder_probe_adapter_hint_lease_t> adapter_hint_lease;
+    std::optional<std::uint64_t> adapter_hint_lease;
     if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled) {
       const auto preferred_adapter = platf::resolve_preferred_render_adapter(
         config::video.adapter_name,
@@ -1089,18 +1087,18 @@ int main(int argc, char *argv[]) {
       );
       if (preferred_adapter) {
         required_adapter_luid = *preferred_adapter.luid;
-        adapter_hint_lease = video::set_pending_virtual_display_adapter_hint(*preferred_adapter.luid);
+        adapter_hint_lease = rust_video_set_adapter_hint({preferred_adapter.luid->HighPart, preferred_adapter.luid->LowPart});
       }
     }
     auto clear_adapter_hint = util::fail_guard([&adapter_hint_lease]() {
       if (adapter_hint_lease) {
-        (void) video::clear_pending_virtual_display_adapter_hint(*adapter_hint_lease);
+        rust_video_clear_adapter_hint(*adapter_hint_lease);
       }
     });
 
     while (true) {
       const video::startup_encoder_probe_policy::state state {
-        .cache_successful = video::has_successful_encoder_probe(),
+        .cache_successful = rust_video_has_successful_probe(),
         .stream_active = has_startup_stream_activity(),
         .shutting_down = shutdown_event->peek(),
         .attempts = attempts,
@@ -1137,14 +1135,14 @@ int main(int argc, char *argv[]) {
       }
 
       ++attempts;
-      if (!video::probe_encoders()) {
+      if (rust_video_probe_encoders()) {
         startup_probe_succeeded = true;
         BOOST_LOG(info) << "Startup encoder probe produced a successful adapter-scoped cache.";
         return;
       }
 
       const video::startup_encoder_probe_policy::state failed_state {
-        .cache_successful = video::has_successful_encoder_probe(),
+        .cache_successful = rust_video_has_successful_probe(),
         .stream_active = has_startup_stream_activity(),
         .shutting_down = shutdown_event->peek(),
         .attempts = attempts,
@@ -1157,10 +1155,10 @@ int main(int argc, char *argv[]) {
       }
     }
 #else
-    if (video::has_successful_encoder_probe()) {
+    if (rust_video_has_successful_probe()) {
       return;
     }
-    if (video::probe_encoders()) {
+    if (!rust_video_probe_encoders()) {
       BOOST_LOG(error) << "Failed to probe encoders during startup.";
     }
 #endif
