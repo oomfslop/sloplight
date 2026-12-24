@@ -546,9 +546,6 @@ pub struct Platform {
     /// Takes {uuid, overrides}
     pub update_rtx_hdr_live: Option<Query>,
     pub terminate_virtual_display: Option<Query>,
-    /// {enabled, configured_provider, active_provider, nvidia_available, nvcp_ready,
-    /// disable_vsync}
-    pub get_frame_limiter_state: Option<Query>,
     /// {user_roaming, user_local}: the active user's app data, {appdata, local_appdata,
     /// common_appdata}: this process's, {temp, system, windows}: its directories, and drives
     pub get_folders: Option<Query>,

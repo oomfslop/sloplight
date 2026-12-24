@@ -59,14 +59,11 @@
 #include "rust_games.h"
 #ifdef _WIN32
   #include "platform/windows/display.h"
-  #include "platform/windows/frame_limiter.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
 #elif defined(__linux__)
   #include "platform/linux/display.h"
-  #include "platform/linux/frame_limiter.h"
   #include "platform/linux/routed_link.h"
-  #include "platform/linux/mangohud_policy.h"
 #endif
 
 #include "rtsp.h"
@@ -904,27 +901,6 @@ namespace nvhttp {
     }
 
     const rust_launch_platform_t launch_platform {
-      .prepare_app_launch = [](const rust_launch_session_t *session, rust_str_t request, void *context, rust_write_bytes_t write) {
-        auto launch = nlohmann::json::parse(to_view(request));
-        const auto launch_session = to_launch_session(*session);
-        nlohmann::json result {{"status", 0}};
-#ifdef _WIN32
-        if (launch.at("lossless_warmup").get<bool>()) {
-          platf::frame_limiter_prepare_launch(rtsp_stream::make_framegen_stream_start_policy(
-            *launch_session,
-            launch_session->lossless_scaling_rtss_limit.value_or(0) > 0 ? launch_session->lossless_scaling_rtss_limit : std::nullopt,
-            config::video.capture,
-            platf::dxgi::should_use_wgc_default(),
-            config::frame_limiter.virtual_display_limiter_enabled(),
-            config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-            config::frame_limiter.fixed_virtual_display_refresh_millihz(launch_session->client_vrr_requested)
-          ));
-        }
-#elif defined(__linux__)
-        result = platf::prepare_app_environment(*launch_session, launch.at("app"), launch.at("env"));
-#endif
-        confighttp::pass_string(context, write, result.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
-      },
       .get_config = [](void *context, rust_write_bytes_t write) {
         nlohmann::json json {
           {"sunshine_name", config::nvhttp.sunshine_name},
@@ -937,9 +913,6 @@ namespace nvhttp {
           {"config_revert_on_disconnect", config::video.dd.config_revert_on_disconnect},
           {"terminate_on_first_request", config::video.remote_monitor_terminate_on_first_request},
           {"confirm_app_replacement", config::video.remote_monitor_confirm_app_replacement},
-          {"refresh_multiplier", config::frame_limiter.fixed_virtual_display_refresh_multiplier()},
-          {"fixed_refresh_millihz", config::frame_limiter.fixed_virtual_display_refresh_millihz(false)},
-          {"vrr_fixed_refresh_millihz", config::frame_limiter.fixed_virtual_display_refresh_millihz(true)},
           {"rtx_hdr", rtsp_stream::rtx_hdr_enabled(config::video)},
         };
 #ifdef _WIN32
@@ -1176,21 +1149,7 @@ namespace nvhttp {
           {"uniqueid", http::unique_id},
           {"ServerSoftwareVersion", PROJECT_VERSION},
         };
-        // Optional Moonlight extension. These describe integration/configuration,
-        // not proof that a particular game's limiter was successfully applied.
-        // Virtual-display limiting is independent of the manual limiter switch.
-        // Report the configured default display path; app/client overrides and
-        // per-game provider success are resolved later at launch.
-        const bool automatic_virtual_limiter =
-          config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
-          config::frame_limiter.virtual_display_limiter_enabled();
 #ifdef _WIN32
-        state["FrameLimiterSupported"] = 1;
-        state["FrameLimiterEnabled"] = automatic_virtual_limiter || (config::frame_limiter.enable &&
-          !boost::iequals(std::string_view(config::frame_limiter.provider), "none") &&
-          !boost::iequals(std::string_view(config::frame_limiter.provider), "disabled")) ? 1 : 0;
-        state["VirtualDisplayFrameLimiterEnabled"] = config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
-        state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
         // Artemis discovers virtual-display support from /serverinfo before launch.
         // Driver readiness remains a separate runtime state so it can offer recovery
         // when the Windows device is present but unavailable.
@@ -1198,22 +1157,12 @@ namespace nvhttp {
         state["VirtualDisplayDriverReady"] = VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
         state["VirtualDisplayHDRCapable"] = true;
 #elif defined(__linux__)
-        const bool limiter_provider_selected = platf::mangohud::linux_provider_selected(config::frame_limiter.provider);
-        state["FrameLimiterSupported"] = 1;
-        state["FrameLimiterEnabled"] = limiter_provider_selected && (config::frame_limiter.enable || automatic_virtual_limiter) ? 1 : 0;
-        state["VirtualDisplayFrameLimiterEnabled"] = limiter_provider_selected && config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
-        state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
         // Independent monitor support is separate from compositor HDR capture.
         const auto display_capabilities = rust_linux_display_get_capabilities();
         state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
         state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
         state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
 #else
-        (void) automatic_virtual_limiter;
-        state["FrameLimiterSupported"] = 0;
-        state["FrameLimiterEnabled"] = 0;
-        state["VirtualDisplayFrameLimiterEnabled"] = 0;
-        state["FrameLimiterFpsLimitMilliHz"] = 0;
         state["VirtualDisplayCapable"] = false;
         state["VirtualDisplayDriverReady"] = false;
         state["VirtualDisplayHDRCapable"] = false;
@@ -1314,59 +1263,7 @@ namespace nvhttp {
         system_tray::update_tray_stopped(to_string(name));
 #endif
       },
-      .stop_frame_limiter = [] {
-#ifdef __linux__
-        platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::application);
-#endif
-      },
       .get_session_count = rtsp_stream::session_count_no_cleanup,
-      .prepare_deferred_launch = []([[maybe_unused]] rust_str_t request, [[maybe_unused]] int rtss_limit) {
-#ifdef _WIN32
-        const auto app = nlohmann::json::parse(to_view(request));
-        const std::optional<int> rtss_warmup_limit = rtss_limit > 0 ? std::make_optional(rtss_limit) : std::nullopt;
-        const bool frame_generation_enabled = app.at("frame_generation_enabled").get<bool>();
-        const bool gen1_framegen_fix = app.at("gen1_framegen_fix").get<bool>();
-        const bool gen2_framegen_fix = app.at("gen2_framegen_fix").get<bool>();
-        const bool wants_frame_limit = config::frame_limiter.enable ||
-                                       frame_generation_enabled ||
-                                       gen1_framegen_fix ||
-                                       gen2_framegen_fix ||
-                                       rtss_warmup_limit;
-        if (!wants_frame_limit) {
-          return false;
-        }
-        bool warmup_uses_virtual =
-          app.at("virtual_screen").get<bool>() ||
-          config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled;
-        if (const auto &mode = app.at("virtual_display_mode_override"); !mode.is_null()) {
-          warmup_uses_virtual = static_cast<config::video_t::virtual_display_mode_e>(mode.get<int>()) != config::video_t::virtual_display_mode_e::disabled;
-        }
-        if (const auto &output = app.at("output_name_override"); !output.is_null() && !output.get<std::string>().empty() && !VDISPLAY::is_virtual_display_selection(output.get<std::string>())) {
-          warmup_uses_virtual = false;
-        }
-        platf::frame_limiter_prepare_launch(framegen::make_stream_start_policy({
-          .fps = 0,
-          .frame_generation_enabled = frame_generation_enabled,
-          .gen1_framegen_fix = gen1_framegen_fix,
-          .gen2_framegen_fix = gen2_framegen_fix,
-          .lossless_scaling_framegen = app.at("lossless_scaling_framegen").get<bool>(),
-          .lossless_rtss_limit = rtss_warmup_limit,
-          .frame_generation_provider = app.at("frame_generation_provider").get<std::string>(),
-          .uses_virtual_display = warmup_uses_virtual,
-          .capture_mode = config::video.capture,
-          .auto_capture_uses_wgc = platf::dxgi::should_use_wgc_default(),
-          .auto_virtual_framegen_limiter = config::frame_limiter.virtual_display_limiter_enabled(),
-          .virtual_display_refresh_multiplier = config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-          .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(),
-        }));
-        const bool provider_auto = config::frame_limiter.provider.empty() ||
-                                   boost::iequals(std::string_view(config::frame_limiter.provider), "auto");
-        const bool provider_rtss = boost::iequals(std::string_view(config::frame_limiter.provider), "rtss");
-        return rust_rtss_is_configured() && (provider_auto || provider_rtss || frame_generation_enabled || gen1_framegen_fix || gen2_framegen_fix);
-#else
-        return false;
-#endif
-      },
     };
     rust_topology_init_leases({
       .enter_mutation = []() -> void * {

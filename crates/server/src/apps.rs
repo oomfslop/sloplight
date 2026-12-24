@@ -11,6 +11,7 @@ use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::frame_limiter::normalize_framegen_provider;
 use crate::remote_session;
 #[cfg(target_os = "linux")]
 use crate::secure_open::open_beneath;
@@ -599,19 +600,6 @@ fn parse_lossless_overrides(node: Option<&Value>) -> LosslessOverrides {
         sharpening: get_lenient_int(node, "sharpening"),
         anime4k_size: node.get("anime4k-size").map(|v| text(v).to_uppercase()),
         anime4k_vrs: get_lenient_flag(node, "anime4k-vrs"),
-    }
-}
-
-fn normalize_framegen_provider(value: &str) -> &'static str {
-    let normalized: String = value
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    match normalized.as_str() {
-        "nvidia" | "smoothmotion" | "nvidiasmoothmotion" => "nvidia-smooth-motion",
-        "game" | "gameprovided" | "gameprovider" => "game-provided",
-        _ => "lossless-scaling",
     }
 }
 

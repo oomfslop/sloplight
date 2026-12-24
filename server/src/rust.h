@@ -65,7 +65,7 @@ extern "C" {
     rust_webui_query_t desk;  ///< the launcher and the keyboard language
     // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
-    // The serverinfo fields of the host's identity, frame limiter and virtual displays
+    // The serverinfo fields of the host's identity and virtual displays
     void (*get_host_state)(void *context, rust_write_bytes_t write);
     void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
     // The outbound physical link to the peer, 0 if unknown, wireless or virtual
@@ -160,15 +160,9 @@ extern "C" {
   // Called on the route worker with the stream lifecycle gate held. JSON objects of config
   // overrides map raw config keys to values.
   struct rust_launch_platform_t {
-    // The stream's side of an app launch: the frame limiter's warmup, and on Linux the launch environment.
-    // Takes {app: {steam_id, cmd, working_dir, frame_generation_enabled, frame_generation_provider,
-    // lossless_scaling_framegen}, env: [[name, value]], lossless_warmup} and writes {status, cmd, working_dir,
-    // env: [[name, value]], stream_keys}
-    void (*prepare_app_launch)(const rust_launch_session_t *session, rust_str_t request, void *context, rust_write_bytes_t write);
     // Writes {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
     // hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect, terminate_on_first_request,
-    // confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz, vrr_fixed_refresh_millihz, rtx_hdr,
-    // windows_build?}
+    // confirm_app_replacement, rtx_hdr, windows_build?}
     void (*get_config)(void *context, rust_write_bytes_t write);
     bool (*has_stream_activity)(bool expire_pending);
     bool (*disconnect_game_sessions)();
@@ -424,8 +418,6 @@ extern "C" {
     // The rest are null where the platform lacks them
     rust_webui_query_t update_rtx_hdr_live;  ///< {uuid, overrides}
     rust_webui_query_t terminate_virtual_display;
-    // {enabled, configured_provider, active_provider, nvidia_available, nvcp_ready, disable_vsync}
-    rust_webui_query_t get_frame_limiter_state;
     // {user_roaming, user_local}: the active user's app data, {appdata, local_appdata, common_appdata}:
     // this process's, {temp, system, windows}: its directories, and drives
     rust_webui_query_t get_folders;
@@ -453,8 +445,6 @@ extern "C" {
   // Writes {roots, games: [{app_id, installed, name, install_dir, library_path, proton_path, launch_os, working_dir,
   // command, broker_command}]}: the default Steam roots and their installed games with their direct and broker commands
   void rust_steam_discover(void *context, rust_write_bytes_t write);
-  // Writes the command asking the Steam client to launch the app, empty for an invalid ID
-  void rust_steam_launch_command(const char *app_id, void *context, rust_write_bytes_t write);
   // Writes the machine-host command delegating a direct launch to the desktop session, empty for an invalid policy:
   // {provider, limit_millihz, preset, always_show_graph, limiter_method, smooth_motion, smooth_motion_graphics_queue,
   // hdr, wayland_hdr_compatibility, proton_dualsense_compatibility, playstation_controller_attached}
@@ -478,7 +468,7 @@ extern "C" {
   struct rust_config_platform_t {
     // Writes {appdata, assets, host_name, gamepads, default_gamepad, min_log_level, windows_11}
     const char *(*get_context)(void *context, rust_write_bytes_t write);
-    // Once the settings are installed: the web UI origin ACL, Windows' hotkeys, Linux's RTX HDR
+    // Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
     const char *(*apply)();
     // A pending launch, an RTSP session, or a stream session running or tearing down
     bool (*has_stream_sessions)();
@@ -663,13 +653,7 @@ extern "C" {
     void *(*reserve_cleanup)();
     void (*release_cleanup)(void *reservation);
     void (*show_stopped)(rust_str_t name);
-    // The app no longer owns the Linux frame limiter's Proton hook
-    void (*stop_frame_limiter)();
     int (*get_session_count)();
-    // Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix, gen2_framegen_fix,
-    // lossless_scaling_framegen, frame_generation_provider, virtual_screen, virtual_display_mode_override,
-    // output_name_override}; true to wait for RTSS
-    bool (*prepare_deferred_launch)(rust_str_t app, int rtss_limit);
   };
   void rust_process_init(const rust_process_platform_t *platform);
   // Starts checking whether a paused app still runs
@@ -707,18 +691,8 @@ extern "C" {
 #ifdef _WIN32
   // Launches the command as the console user, hidden and outside our job; null on failure
   void rust_rtss_init(void *(*launch)(rust_str_t cmd, rust_str_t working_dir));
-  // 0 if another limiter may be used, 1 if applied, 2 if RTSS may still limit without the
-  // requested rate confirmed, so no other limiter may be enabled
-  std::uint8_t rust_rtss_streaming_start(bool enabled, const char *frame_limit_type, int numerator, int denominator);
-  // Restores the settings changed at stream start; keeping RTSS running suits pause/resume
-  void rust_rtss_streaming_stop(bool keep_process_running);
   // Resolves a recovery snapshot of an earlier stream; true if RTSS must stay the only limiter
   bool rust_rtss_audit_pending_recovery();
-  // Whether the latest stream start abandoned the RTSS hooks after their deadline
-  bool rust_rtss_hooks_stalled();
-  // Starts RTSS ahead of a game launch so its hooks attach before the game starts
-  bool rust_rtss_warm_up();
-  bool rust_rtss_is_configured();
 
   // A Rust stop request lent for one call; null cancelled when it never stops
   struct rust_cancel_t {
@@ -1597,29 +1571,9 @@ namespace config {
     // Legacy uses a fixed 2x refresh; disabled leaves the automatic policy off.
     virtual_display_capture_mode_e virtual_display_capture_mode;
 
-    [[nodiscard]] bool virtual_display_limiter_enabled() const {
-      return virtual_display_capture_mode != virtual_display_capture_mode_e::disabled;
-    }
-
     [[nodiscard]] bool game_aware_virtual_display_refresh_enabled() const {
       return virtual_display_capture_mode == virtual_display_capture_mode_e::enabled ||
              virtual_display_capture_mode == virtual_display_capture_mode_e::vrr;
-    }
-
-    [[nodiscard]] int fixed_virtual_display_refresh_multiplier() const {
-      if (virtual_display_capture_mode == virtual_display_capture_mode_e::legacy) {
-        return 2;
-      }
-      return virtual_display_capture_mode == virtual_display_capture_mode_e::enabled ? 4 : 1;
-    }
-
-    // Exact virtual-display refresh that replaces the multiplier; 0 when unused. VRR mode
-    // always uses it; Automatic uses it when the client requested VRR presentation
-    // (clientVrrRequested), because such clients pace playback from the RTP timestamps.
-    [[nodiscard]] std::uint32_t fixed_virtual_display_refresh_millihz(const bool client_vrr_requested = false) const {
-      const bool vrr = virtual_display_capture_mode == virtual_display_capture_mode_e::vrr ||
-                       (client_vrr_requested && virtual_display_capture_mode == virtual_display_capture_mode_e::enabled);
-      return vrr ? 1'000'000u : 0u;
     }
   };
 

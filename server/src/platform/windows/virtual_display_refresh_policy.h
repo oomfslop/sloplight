@@ -4,8 +4,6 @@
  */
 #pragma once
 
-#include "src/framegen_policy.h"
-
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -45,7 +43,8 @@ namespace VDISPLAY::policy {
     std::uint32_t total_height,
     std::optional<std::uint32_t> windows_build
   ) {
-    requested = std::max(requested, framegen::saturating_refresh_millihz(base, multiplier));
+    const auto multiplied = static_cast<std::uint64_t>(base) * static_cast<std::uint32_t>(std::max(multiplier, 1));
+    requested = std::max(requested, static_cast<std::uint32_t>(std::min<std::uint64_t>(multiplied, std::numeric_limits<std::uint32_t>::max())));
     const auto limited = limit_refresh_millihz(requested, total_height, windows_build);
     // A capped maximum is not necessarily a multiple of the client rate.
     // Advertise that exact rate so APPLY does not fall back to a static mode.

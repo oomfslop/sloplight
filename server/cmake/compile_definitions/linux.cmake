@@ -273,15 +273,13 @@ list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_capture.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/mangohud_policy.h")
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND SUNSHINE_EXTERNAL_LIBRARIES glad_gles2)
     list(APPEND PLATFORM_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/platform/linux/gpu_snapshot.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/gpu_snapshot.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/routed_link.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/frame_limiter.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/display.h"
             "${CMAKE_SOURCE_DIR}/src/platform/linux/display.cpp")
 endif()

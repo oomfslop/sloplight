@@ -69,18 +69,16 @@ extern "C" {
 #include "utility.h"
 #include "uuid.h"
 #ifdef _WIN32
-  #include "platform/windows/frame_limiter.h"
   #include "platform/windows/display.h"
   #include "platform/windows/misc.h"
   #include "rust_games.h"
   #include "platform/windows/virtual_display.h"
   #include "src/rust_input.h"
 #elif defined(__linux__)
-  #include "platform/linux/frame_limiter.h"
   #include "platform/linux/misc.h"
   #include "platform/linux/routed_link.h"
   #include "drm_timing_trace.h"
-  #include "platform/linux/wayland_hdr_compatibility.h"
+  #include "rust_games.h"
   #include "src/rust.h"
 #endif
 
@@ -625,7 +623,7 @@ namespace stream {
 
 #ifdef _WIN32
   struct deferred_stream_start_t {
-    std::optional<framegen::stream_start_policy_t> policy;
+    bool limits_frames;
   };
 
   std::mutex &deferred_stream_start_mutex() {
@@ -696,11 +694,8 @@ namespace stream {
         }
 
         BOOST_LOG(info) << "Stream-start actions applied after user session became available.";
-        if (deferred->policy) {
-          platf::frame_limiter_streaming_start(
-            platf::frame_limiter_owner::rtsp,
-            *deferred->policy
-          );
+        if (deferred->limits_frames) {
+          rust_frame_limiter_start();
         }
         session::start_shared_platform_if_needed();
         return true;
@@ -1879,7 +1874,7 @@ namespace stream {
         {
           std::lock_guard lock(deferred_stream_start_mutex());
           if (deferred_stream_start_state()) {
-            deferred_stream_start_state()->policy.reset();
+            deferred_stream_start_state()->limits_frames = false;
           }
         }
       }
@@ -1902,13 +1897,10 @@ namespace stream {
         };
         const bool shared_runtime_still_owned =
           session::has_shared_runtime_owner(finalize_context);
-        platf::frame_limiter_streaming_stop(
-          platf::frame_limiter_owner::rtsp,
-          rust_process_get_app_id() > 0 || shared_runtime_still_owned
-        );
+        rust_frame_limiter_stop(rust_process_get_app_id() > 0 || shared_runtime_still_owned);
 #else
 #ifdef __linux__
-        platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::rtsp);
+        rust_frame_limiter_stop(false);
 #endif
         const session::shared_runtime_finalize_context_t finalize_context {
           .ignore_current_rtsp_teardown = true,
@@ -2075,88 +2067,35 @@ namespace stream {
 #if defined(_WIN32) || defined(__linux__)
         if (first_frame_limiter_session) {
           // Apply the stream-owned limiter independently of application launch.
-          std::optional<int> lossless_rtss_limit;
-          const bool using_lossless_provider = session.config.lossless_scaling_framegen &&
-                                               boost::iequals(session.config.frame_generation_provider, "lossless-scaling");
-          if (using_lossless_provider) {
-            if (session.config.lossless_scaling_rtss_limit && *session.config.lossless_scaling_rtss_limit > 0) {
-              lossless_rtss_limit = session.config.lossless_scaling_rtss_limit;
-            } else if (session.config.lossless_scaling_target_fps && *session.config.lossless_scaling_target_fps > 0) {
-              int computed = (int) std::lround(*session.config.lossless_scaling_target_fps * 0.5);
-              if (computed > 0) {
-                lossless_rtss_limit = computed;
-              }
-            }
-          }
-          const auto policy = framegen::make_stream_start_policy({
-            .fps = session.config.monitor.framerate,
+          const auto &config = session.config;
+          const rust_frame_limiter_stream_t limited_stream {
+            .fps = config.monitor.framerate,
             .display_refresh_millihz = session.client_display_refresh_millihz,
-            .frame_generation_enabled = session.config.frame_generation_enabled,
-            .gen1_framegen_fix = session.config.gen1_framegen_fix,
-            .gen2_framegen_fix = session.config.gen2_framegen_fix,
-            .lossless_scaling_framegen = session.config.lossless_scaling_framegen,
-            .lossless_rtss_limit = lossless_rtss_limit,
-            .frame_generation_provider = session.config.frame_generation_provider,
+            .lossless_rtss_limit = config.lossless_scaling_rtss_limit.value_or(0),
+            .lossless_target_fps = config.lossless_scaling_target_fps.value_or(0),
+            .frame_generation_provider = {config.frame_generation_provider.data(), config.frame_generation_provider.size()},
+            .frame_generation_enabled = config.frame_generation_enabled,
+            .lossless_scaling_framegen = config.lossless_scaling_framegen,
             .uses_virtual_display = session.virtual_display.active,
-            .capture_mode = config::video.capture,
-#ifdef _WIN32
-            .auto_capture_uses_wgc = platf::dxgi::should_use_wgc_default(),
-#else
-            .auto_capture_uses_wgc = false,
+#ifdef __linux__
+            .is_10_bit = config.monitor.dynamicRange != 0,
+            .prefers_sdr_10bit = config.monitor.prefer_sdr_10bit,
+            .forces_sdr = config.monitor.force_sdr,
 #endif
-            .auto_virtual_framegen_limiter = config::frame_limiter.virtual_display_limiter_enabled(),
-            .virtual_display_refresh_multiplier = config::frame_limiter.fixed_virtual_display_refresh_multiplier(),
-            .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(session.config.monitor.vrr_low_latency),
-          });
+          };
+          rust_frame_limiter_set_stream(&limited_stream);
 #ifdef _WIN32
           const bool defer_stream_start = platf::is_running_as_system() && !user_session_ready();
           if (defer_stream_start) {
-            deferred_stream_start_t deferred {.policy = policy};
-            defer_stream_start_actions(std::move(deferred));
+            defer_stream_start_actions({.limits_frames = true});
             BOOST_LOG(info) << "Stream-start actions deferred until user session is ready.";
           } else {
             clear_deferred_stream_start_actions();
-            platf::frame_limiter_streaming_start(
-              platf::frame_limiter_owner::rtsp,
-              policy
-            );
+            rust_frame_limiter_start();
             session::start_shared_platform_if_needed();
           }
 #else
-          const auto color_mode = session.config.monitor.dynamicRange != 0 &&
-                                    !session.config.monitor.prefer_sdr_10bit &&
-                                    !session.config.monitor.force_sdr ?
-                                    platf::proton_color_mode::hdr :
-                                  session.config.monitor.dynamicRange != 0 &&
-                                    session.config.monitor.prefer_sdr_10bit &&
-                                    !session.config.monitor.force_sdr ?
-                                    platf::proton_color_mode::sdr10 :
-                                    platf::proton_color_mode::sdr;
-          const auto wayland_hdr_compatibility = platf::wayland_hdr_compatibility::resolve(
-            config::video.dd.wayland_hdr_compatibility,
-            platf::wayland_hdr_compatibility::selected_session_is_wayland(
-              window_system == window_system_e::WAYLAND
-            ),
-            color_mode == platf::proton_color_mode::hdr
-          );
-          if (config::video.dd.wayland_hdr_compatibility && !wayland_hdr_compatibility.enabled) {
-            if (color_mode == platf::proton_color_mode::sdr10) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: 10-bit SDR preferred.";
-            } else if (session.config.monitor.force_sdr) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: HDR disabled by the final session/display policy.";
-            } else if (wayland_hdr_compatibility.suppression_reason ==
-                       platf::wayland_hdr_compatibility::suppression_reason_e::not_wayland) {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: the active session is not Wayland.";
-            } else {
-              BOOST_LOG(debug) << "Wayland HDR compatibility skipped: session resolved to SDR.";
-            }
-          }
-          platf::frame_limiter_streaming_start(
-            platf::frame_limiter_owner::rtsp,
-            policy,
-            {.color_mode = color_mode,
-             .wayland_hdr_compatibility = wayland_hdr_compatibility.enabled}
-          );
+          rust_frame_limiter_start();
           session::start_shared_platform_if_needed();
 #endif
         }

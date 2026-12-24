@@ -31,21 +31,25 @@ pub struct Reply {
     pub stderr: String,
 }
 
-pub fn spawn(argv: &[&str], stderr: bool) -> std::io::Result<Child> {
+/// Descriptors opened by C++ code (e.g. Boost.Asio sockets) lack CLOEXEC
+pub fn prevent_descriptor_inheritance(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    let mut command = Command::new(argv[0]);
-    command
-        .args(&argv[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(if stderr { Stdio::piped() } else { Stdio::null() });
-    // Descriptors opened by C++ code (e.g. Boost.Asio sockets) lack CLOEXEC.
     unsafe {
         command.pre_exec(|| {
             libc::close_range(3, u32::MAX, libc::CLOSE_RANGE_CLOEXEC as i32);
             Ok(())
         })
     };
+}
+
+pub fn spawn(argv: &[&str], stderr: bool) -> std::io::Result<Child> {
+    let mut command = Command::new(argv[0]);
+    command
+        .args(&argv[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(if stderr { Stdio::piped() } else { Stdio::null() });
+    prevent_descriptor_inheritance(&mut command);
     command.spawn()
 }
 

@@ -10,13 +10,83 @@ use std::{env, ffi::CString};
 
 use crate::http::RawStr;
 
+const PRELOAD_LIBRARY: &str = "/usr/$LIB/mangohud/libMangoHud_shim.so";
+
 #[repr(C)]
 pub struct RawLimit {
     provider: RawStr,
-    limit: RawStr,
+    millihz: u32,
     preset: RawStr,
     always_show_graph: bool,
     is_early: bool,
+}
+
+pub struct Limit<'a> {
+    pub provider: &'a str,
+    pub millihz: u32,
+    pub preset: &'a str,
+    pub always_show_graph: bool,
+    pub is_early: bool,
+}
+
+pub fn format_limit(millihz: u32) -> String {
+    let text = format!("{}.{:03}", millihz / 1000, millihz % 1000);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+fn is_builtin_preset(preset: &str) -> bool {
+    matches!(preset, "1" | "2" | "3" | "4")
+}
+
+fn get_overlay_options(preset: &str, always_show_graph: bool, is_shown: bool) -> String {
+    let mut options = "read_cfg".to_owned();
+    if is_builtin_preset(preset) {
+        options += &format!(",preset={preset}");
+    }
+    if is_shown || is_builtin_preset(preset) || always_show_graph {
+        options += ",no_display=0";
+    }
+    if always_show_graph {
+        options += ",frame_timing=1";
+    }
+    options
+}
+
+/// The MANGOHUD_CONFIG that applies the stream's limit over the user's configuration
+pub fn get_limit_config(
+    limit: &str,
+    preset: &str,
+    always_show_graph: bool,
+    is_early: bool,
+) -> String {
+    format!(
+        "{},fps_limit_method={},fps_limit={limit}",
+        get_overlay_options(preset, always_show_graph, false),
+        if is_early { "early" } else { "late" },
+    )
+}
+
+/// The MANGOHUD_CONFIG that only shows the overlay
+pub fn get_overlay_config(preset: &str, always_show_graph: bool) -> String {
+    get_overlay_options(preset, always_show_graph, true) + ",fps_limit=0"
+}
+
+pub fn add_preload(current: &str) -> String {
+    if current.is_empty() {
+        PRELOAD_LIBRARY.into()
+    } else if current.split(':').any(|item| item == PRELOAD_LIBRARY) {
+        current.into()
+    } else {
+        format!("{current}:{PRELOAD_LIBRARY}")
+    }
+}
+
+pub fn remove_preload(current: &str) -> String {
+    current
+        .split(':')
+        .filter(|item| !item.is_empty() && *item != PRELOAD_LIBRARY)
+        .collect::<Vec<_>>()
+        .join(":")
 }
 
 fn is_app_id(id: &str) -> bool {
@@ -35,16 +105,14 @@ fn get_state_dir() -> Option<PathBuf> {
         .or_else(|| Some(get("HOME")?.join(".config/vibeshine/mangohud-runtime")))
 }
 
-fn serialize(limit: &RawLimit) -> String {
-    let to_string = |raw: &RawStr| String::from_utf8_lossy(unsafe { raw.as_bytes() }).into_owned();
-    let preset = to_string(&limit.preset);
+fn serialize(limit: &Limit) -> String {
     let expires = SystemTime::now() + Duration::from_secs(3600);
     format!(
         "version=2\nprovider={}\nlimit={}\npreset={}\nalways_show_graph={}\nlimiter_method={}\nowner_pid={}\nexpires={}\n",
-        to_string(&limit.provider),
-        to_string(&limit.limit),
-        if matches!(preset.as_str(), "1" | "2" | "3" | "4") {
-            &preset
+        limit.provider,
+        format_limit(limit.millihz),
+        if is_builtin_preset(limit.preset) {
+            limit.preset
         } else {
             "custom"
         },
@@ -149,23 +217,29 @@ pub fn remove_state(id: &str) {
     }
 }
 
-/// Writes the limit for a Steam app. In the desktop session, where the helper runs, the directory
-/// must be private already.
+/// Writes the limit for a Steam app
+pub fn write_app_state(id: &str, limit: &Limit) -> bool {
+    is_app_id(id) && write_state(id, &serialize(limit)).is_ok()
+}
+
+/// Writes the limit from the desktop session, where the helper runs and the directory must be
+/// private already
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_mangohud_write_state(
-    app_id: RawStr,
+unsafe extern "C" fn rust_mangohud_write_session_state(
+    app_id: u32,
     limit: *const RawLimit,
-    is_session: bool,
 ) -> bool {
-    let id = String::from_utf8_lossy(unsafe { app_id.as_bytes() });
-    let contents = serialize(unsafe { &*limit });
-    is_app_id(&id)
-        && if is_session {
-            write_session_state(&id, &contents)
-        } else {
-            write_state(&id, &contents)
-        }
-        .is_ok()
+    let limit = unsafe { &*limit };
+    let provider = String::from_utf8_lossy(unsafe { limit.provider.as_bytes() });
+    let preset = String::from_utf8_lossy(unsafe { limit.preset.as_bytes() });
+    let contents = serialize(&Limit {
+        provider: &provider,
+        millihz: limit.millihz,
+        preset: &preset,
+        always_show_graph: limit.always_show_graph,
+        is_early: limit.is_early,
+    });
+    app_id != 0 && write_session_state(&app_id.to_string(), &contents).is_ok()
 }
 
 #[unsafe(no_mangle)]

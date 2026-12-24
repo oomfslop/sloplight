@@ -61,6 +61,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rust.h"
+#include "src/rust_games.h"
 #include "src/video.h"
 #ifdef __linux__
   #include "src/platform/linux/display.h"
@@ -1091,6 +1092,16 @@ namespace platf {
 
     // enable Vulkan video extensions for AMD RADV
     set_env("RADV_PERFTEST", "video_encode");
+
+#ifdef __linux__
+    static constexpr rust_frame_limiter_platform_t frame_limiter {
+      .is_wayland = [] {
+        return window_system == window_system_e::WAYLAND;
+      },
+      .is_gamescope_selected = gamescope_capture_selected,
+    };
+    rust_frame_limiter_init(&frame_limiter);
+#endif
 
     // These are allowed to fail.
     gbm::init();

@@ -6,9 +6,7 @@
 
 // standard includes
 #include "rust.h"
-#include "framegen_policy.h"
 #include "input_session_config.h"
-#include "hdr_stream_policy.h"
 #include "remote_session.h"
 
 #include <array>
@@ -183,10 +181,6 @@ namespace rtsp_stream {
            rtx_hdr_enabled(video_config);
   }
 
-  inline bool hdr_capture_required(const launch_session_t &session, const config::video_t &video_config) {
-    return video::hdr_stream_policy::requires_hdr_source(effective_hdr_requested(session), rtx_hdr_enabled(video_config));
-  }
-
   /**
    * @brief Whether the session should be encoded as Main10 with an SDR colorspace.
    *
@@ -204,63 +198,6 @@ namespace rtsp_stream {
 
   inline bool effective_10bit_sdr_requested(const launch_session_t &session) {
     return effective_10bit_sdr_requested(session.prefer_sdr_10bit, session.enable_hdr, session.force_sdr);
-  }
-
-  inline bool framegen_capture_fix_enabled(const launch_session_t &session) {
-    return session.gen1_framegen_fix || session.gen2_framegen_fix;
-  }
-
-  inline int framegen_refresh_multiplier(const launch_session_t &session) {
-    const bool has_integer_rate = session.framegen_refresh_rate && *session.framegen_refresh_rate > 0;
-    const bool has_exact_rate = session.framegen_refresh_millihz && *session.framegen_refresh_millihz > 0;
-    if (!has_integer_rate && !has_exact_rate) {
-      return 1;
-    }
-    return session.framegen_refresh_multiplier > 1 ? session.framegen_refresh_multiplier : 1;
-  }
-
-  inline std::uint32_t effective_display_refresh_millihz(const launch_session_t &session) {
-    if (session.framegen_refresh_millihz && *session.framegen_refresh_millihz > 0) {
-      return *session.framegen_refresh_millihz;
-    }
-    if (session.client_display_refresh_millihz > 0) {
-      return session.client_display_refresh_millihz;
-    }
-    if (session.framegen_refresh_rate && *session.framegen_refresh_rate > 0) {
-      return framegen::saturating_refresh_millihz(static_cast<std::uint32_t>(*session.framegen_refresh_rate), 1000);
-    }
-    return session.fps > 0 ? framegen::saturating_refresh_millihz(static_cast<std::uint32_t>(session.fps), 1000) : 0;
-  }
-
-  inline int saturating_refresh_fps(int fps, int multiplier) {
-    return framegen::saturating_refresh_fps(fps, multiplier);
-  }
-
-  inline framegen::stream_start_policy_t make_framegen_stream_start_policy(
-    const launch_session_t &session,
-    std::optional<int> lossless_rtss_limit,
-    std::string_view capture_mode,
-    bool auto_capture_uses_wgc,
-    bool auto_virtual_framegen_limiter,
-    int virtual_display_refresh_multiplier,
-    std::uint32_t virtual_display_fixed_refresh_millihz = 0
-  ) {
-    return framegen::make_stream_start_policy({
-      .fps = session.fps,
-      .display_refresh_millihz = session.client_display_refresh_millihz,
-      .frame_generation_enabled = session.frame_generation_enabled,
-      .gen1_framegen_fix = session.gen1_framegen_fix,
-      .gen2_framegen_fix = session.gen2_framegen_fix,
-      .lossless_scaling_framegen = session.lossless_scaling_framegen,
-      .lossless_rtss_limit = lossless_rtss_limit,
-      .frame_generation_provider = session.frame_generation_provider,
-      .uses_virtual_display = session.virtual_display,
-      .capture_mode = std::string(capture_mode),
-      .auto_capture_uses_wgc = auto_capture_uses_wgc,
-      .auto_virtual_framegen_limiter = auto_virtual_framegen_limiter,
-      .virtual_display_refresh_multiplier = virtual_display_refresh_multiplier,
-      .virtual_display_fixed_refresh_millihz = virtual_display_fixed_refresh_millihz,
-    });
   }
 
   // Returns false when the per-launch admission registry rejects the request.

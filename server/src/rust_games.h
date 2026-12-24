@@ -30,14 +30,14 @@ extern "C" {
 
   struct rust_mangohud_limit_t {
     rust_str_t provider;
-    rust_str_t limit;
+    std::uint32_t limit_millihz;
     rust_str_t preset;
     bool always_show_graph;
     bool early;
   };
 
-  // Writes the limit for a Steam app. In the desktop session the directory must be private already.
-  bool rust_mangohud_write_state(rust_str_t app_id, const rust_mangohud_limit_t *limit, bool session);
+  // Writes the limit for a Steam app from the desktop session, where the directory must be private already
+  bool rust_mangohud_write_session_state(std::uint32_t app_id, const rust_mangohud_limit_t *limit);
   void rust_mangohud_remove_session_state(std::uint32_t app_id);
 #elif defined(_WIN32)
   void rust_nvprefs_restore_undo();
@@ -47,8 +47,6 @@ extern "C" {
 
   void rust_nvcp_restore_left_overrides();
   bool rust_nvcp_is_available();
-  bool rust_nvcp_streaming_start(int fps, bool apply_frame_limit, bool disable_frame_limit, bool disable_vsync, bool apply_smooth_motion);
-  void rust_nvcp_streaming_stop();
 
   // Refines send timestamps for frames captured from the GDI device until stopped
   void *rust_present_timing_start(const wchar_t *device_name);
@@ -59,6 +57,13 @@ extern "C" {
   // Calls apply from its own thread, until stopped, when the display starts or stops showing a game
   void *rust_activity_start(const char *display_name, const RECT *display, std::uint32_t desktop_fps, std::uint32_t game_fps, void *context, bool (*apply)(void *context, std::uint32_t fps));
   void rust_activity_stop(void *monitor);
+
+  struct rust_stream_adapter_t {
+    bool resolved;
+    std::uint32_t vendor_id;
+    rust_str_t description;
+    rust_str_t status;
+  };
 
   struct rust_foreground_t {
     bool has_active_app;
@@ -78,11 +83,45 @@ extern "C" {
   bool rust_focus_is_foreground(std::uint64_t window);
   bool rust_focus_activate(std::uint64_t window, void *context, bool (*is_cancelled)(void *context));
 
-  // The keys are virtual-key codes, 0 for none
-  void rust_hotkeys_set_restore(int key, unsigned int modifiers);
-  void rust_hotkeys_set_end_stream(int key, unsigned int modifiers);
   // Ending the streams must recheck is_authorized once it has waited for anything
   void rust_hotkeys_start_end_stream(void (*terminate_streams)(const void *context, bool (*is_authorized)(const void *context)));
   void rust_hotkeys_stop_end_stream();
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
+  struct rust_frame_limiter_platform_t {
+  #ifdef _WIN32
+    bool (*has_nvidia_gpu)();
+    // The adapter that renders the stream's display
+    void (*resolve_adapter)(bool uses_virtual_display, void *context, void (*write)(void *context, const rust_stream_adapter_t *adapter));
+  #else
+    // Whether the host itself runs in a Wayland session
+    bool (*is_wayland)();
+    bool (*is_gamescope_selected)();
+  #endif
+  };
+
+  void rust_frame_limiter_init(const rust_frame_limiter_platform_t *platform);
+
+  struct rust_frame_limiter_stream_t {
+    int fps;
+    std::uint32_t display_refresh_millihz;  ///< the client's exact display refresh, 0 to use the fps
+    int lossless_rtss_limit;  ///< 0 for none
+    int lossless_target_fps;  ///< 0 for none
+    rust_str_t frame_generation_provider;
+    bool frame_generation_enabled;
+    bool lossless_scaling_framegen;
+    bool uses_virtual_display;
+  #ifdef __linux__
+    bool is_10_bit;
+    bool prefers_sdr_10bit;
+    bool forces_sdr;
+  #endif
+  };
+
+  // Resolves how the stream is limited once rust_frame_limiter_start is called
+  void rust_frame_limiter_set_stream(const rust_frame_limiter_stream_t *stream);
+  void rust_frame_limiter_start();
+  void rust_frame_limiter_stop(bool keep_rtss_running);
 #endif
 }

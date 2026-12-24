@@ -143,8 +143,6 @@ set(PLATFORM_TARGET_FILES
         ${SUNSHINE_WINDOWS_VDISPLAY_SOURCES}
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.h"

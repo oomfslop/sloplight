@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::WriteBytes;
 use crate::config::{self, Vars};
+#[cfg(windows)]
+use crate::hotkeys;
 use crate::{history, host_stats, process, state};
 
 /// Never freed, so C++ can keep a pointer across applies
@@ -337,6 +339,30 @@ pub struct FrameLimiter {
     pub virtual_display_capture_mode: i32,
 }
 
+impl FrameLimiter {
+    pub fn is_virtual_display_limiter_enabled(&self) -> bool {
+        self.virtual_display_capture_mode != 1
+    }
+
+    pub fn get_virtual_display_refresh_multiplier(&self) -> i32 {
+        match self.virtual_display_capture_mode {
+            0 => 4,
+            2 => 2,
+            _ => 1,
+        }
+    }
+
+    /// The virtual display's exact refresh that replaces the multiplier, 0 for none. Clients that
+    /// requested VRR pace playback from the RTP timestamps, so the automatic mode uses it for them.
+    pub fn get_virtual_display_fixed_refresh(&self, is_vrr_requested: bool) -> u32 {
+        match self.virtual_display_capture_mode {
+            3 => 1_000_000,
+            0 if is_vrr_requested => 1_000_000,
+            _ => 0,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Deserialize)]
 pub struct Rtss {
@@ -423,6 +449,60 @@ fn mirror() -> *mut Settings {
 /// Orders Rust's writes to the mirror and get(); C++ doesn't take it
 static WRITE: Mutex<()> = Mutex::new(());
 
+/// The settings a stream replaces until it ends, none to keep the configured ones
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub struct StreamSettings {
+    pub enable_frame_limiter: bool,
+    pub frame_limiter_provider: Option<Text>,
+    pub rtss_frame_limit_type: Option<Text>,
+    pub capture: Option<Text>,
+}
+
+#[cfg(windows)]
+impl StreamSettings {
+    fn swap(&mut self, settings: &mut Settings) {
+        std::mem::swap(
+            &mut self.enable_frame_limiter,
+            &mut settings.frame_limiter.enable,
+        );
+        for (own, field) in [
+            (
+                &mut self.frame_limiter_provider,
+                &mut settings.frame_limiter.provider,
+            ),
+            (
+                &mut self.rtss_frame_limit_type,
+                &mut settings.rtss.frame_limit_type,
+            ),
+            (&mut self.capture, &mut settings.video.capture),
+        ] {
+            if let Some(own) = own {
+                std::mem::swap(own, field);
+            }
+        }
+    }
+}
+
+/// The configured settings that the stream's replaced in the mirror; only accessed under WRITE
+#[cfg(windows)]
+static REPLACED: Mutex<Option<StreamSettings>> = Mutex::new(None);
+
+/// Replaces settings until it's called with none. An apply in between keeps the stream's.
+#[cfg(windows)]
+pub fn set_stream_settings(stream: Option<StreamSettings>) {
+    let _write = WRITE.lock().unwrap();
+    let mut replaced = REPLACED.lock().unwrap();
+    let settings = unsafe { &mut *mirror() };
+    if let Some(mut configured) = replaced.take() {
+        configured.swap(settings);
+    }
+    *replaced = stream.map(|mut stream| {
+        stream.swap(settings);
+        stream
+    });
+}
+
 /// The settings of the last apply, as C++ sees them
 pub fn get() -> Settings {
     let _write = WRITE.lock().unwrap();
@@ -434,7 +514,7 @@ pub fn get() -> Settings {
 pub struct Platform {
     /// {appdata, assets, host_name, gamepads, default_gamepad, min_log_level, windows_11}
     get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
-    /// Once the settings are installed: the web UI origin ACL, Windows' hotkeys, Linux's RTX HDR
+    /// Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
     apply: extern "C" fn() -> *const c_char,
     /// A pending launch, an RTSP session, or a stream session running or tearing down
     has_stream_sessions: extern "C" fn() -> bool,
@@ -582,9 +662,23 @@ fn apply(vars: Vars) -> Result<(), String> {
     }
     {
         let _write = WRITE.lock().unwrap();
+        #[cfg(windows)]
+        if let Some(stream) = REPLACED.lock().unwrap().as_mut() {
+            stream.swap(&mut unsafe { mirror().read() });
+            stream.swap(&mut settings);
+        }
         unsafe { mirror().write(settings) };
     }
     check_hook((platform().apply)())?;
+    #[cfg(windows)]
+    {
+        let dd = &settings.video.dd;
+        hotkeys::set_end_stream(dd.end_stream_hotkey, dd.end_stream_hotkey_modifiers);
+        hotkeys::set_restore(
+            dd.snapshot_restore_hotkey,
+            dd.snapshot_restore_hotkey_modifiers,
+        );
+    }
 
     let file_apps = resolved["stream"]["file_apps"].as_str().unwrap_or_default();
     if copy_apps(&assets, file_apps)?

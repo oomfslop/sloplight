@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use crate::apps_api::{get_str, write_bytes};
 use crate::config;
+use crate::frame_limiter::{self, LinuxProvider};
 use crate::http::RawRequest;
 use crate::webui::{
     COOKIE_SAFE, JSON, Query, Reply, authenticate, check_content_type, dump, get_origin,
@@ -1268,8 +1269,7 @@ fn reply_authenticated(
 #[cfg(windows)]
 pub fn get_rtss(info: &RawRequest, _: &str) -> Option<Reply> {
     reply_authenticated(info, || {
-        let query = platform().get_frame_limiter_state.ok_or("Not supported")?;
-        Ok(crate::rtss::describe(call_json(query, &json!({}))?))
+        Ok(crate::rtss::describe(frame_limiter::get_status()))
     })
 }
 
@@ -1289,27 +1289,12 @@ pub fn get_frame_limiter(info: &RawRequest, path: &str) -> Option<Reply> {
 fn get_mangohud_limiter() -> Value {
     let setting = |name| config::get_setting("frame_limiter", name);
     let provider = setting("provider").as_str().unwrap_or_default().to_owned();
-    let normalized: String = provider
-        .chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '-' | '_' | '+' | ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'
-            )
-        })
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let selected = normalized == "mangohud";
-    let overlay = matches!(
-        normalized.as_str(),
-        "" | "auto" | "mangohudproton" | "protonmangohud"
-    );
-    let proton = overlay || normalized == "proton";
-    let path = std::env::var_os("PATH").and_then(|paths| {
-        std::env::split_paths(&paths)
-            .map(|directory| directory.join("mangohud"))
-            .find(|path| fs::metadata(path).is_ok_and(|metadata| is_executable(path, &metadata)))
-    });
+    let LinuxProvider {
+        is_mangohud: selected,
+        is_proton: proton,
+        has_overlay: overlay,
+    } = frame_limiter::parse_linux_provider(&provider);
+    let path = crate::spawn::search_path("mangohud");
     let available = path.is_some();
     let enabled = setting("enable").as_bool().unwrap_or(false);
     let active = enabled && ((selected && available) || proton);

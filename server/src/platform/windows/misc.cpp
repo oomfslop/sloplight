@@ -62,6 +62,7 @@
 #include "misc.h"
 #include "src/platform/common_services.h"
 #include "src/boost_process_shim.h"
+#include "src/display_device.h"
 #include "src/display_helper_integration.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
@@ -71,6 +72,7 @@
 #include "src/rust_games.h"
 #include "src/rust_input.h"
 #include "src/utility.h"
+#include "display.h"
 #include "image_convert.h"
 #include "utf_utils.h"
 
@@ -3308,7 +3310,50 @@ namespace platf {
     int init();
   }
 
+  static adapter_resolution_t resolve_stream_adapter(bool uses_virtual_display) {
+    // A configured identity is authoritative, including resolution failure.
+    // Never let an unrelated adapter rescue a stale or ambiguous selection.
+    if (!config::video.adapter_name.empty() || !config::video.adapter_pnp_id.empty()) {
+      return resolve_adapter(config::video.adapter_name, config::video.adapter_pnp_id);
+    }
+
+    const auto output_name = display_device::map_output_name(config::get_active_output_name());
+    if (!output_name.empty()) {
+      const auto adapter = resolve_output_adapter(output_name);
+      if (adapter || !uses_virtual_display) {
+        return adapter;
+      }
+    }
+
+    // Stream-start limiting can precede capture initialization and virtual
+    // output publication. Use the same render preference as the VDD, rather
+    // than a sticky adapter from the previous capture session.
+    if (uses_virtual_display) {
+      return resolve_preferred_render_adapter({}, {});
+    }
+    if (const auto output = dxgi::resolve_automatic_capture_output(mem_type_e::dxgi)) {
+      return resolve_output_adapter(output->output_name);
+    }
+    return {};
+  }
+
   std::unique_ptr<deinit_t> init() {
+    static constexpr rust_frame_limiter_platform_t frame_limiter {
+      .has_nvidia_gpu = has_nvidia_gpu,
+      .resolve_adapter = [](bool uses_virtual_display, void *context, void (*write)(void *, const rust_stream_adapter_t *)) {
+        const auto adapter = resolve_stream_adapter(uses_virtual_display);
+        const auto status = adapter_resolution_status_name(adapter.status);
+        const rust_stream_adapter_t result {
+          .resolved = static_cast<bool>(adapter),
+          .vendor_id = adapter.vendor_id,
+          .description = {adapter.description.data(), adapter.description.size()},
+          .status = {status.data(), status.size()},
+        };
+        write(context, &result);
+      },
+    };
+    rust_frame_limiter_init(&frame_limiter);
+
     class platform_t: public deinit_t {
     public:
       platform_t() {

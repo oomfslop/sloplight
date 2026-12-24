@@ -405,10 +405,7 @@ int main(int argc, char *argv[]) {
     .apply = [] {
       return catch_exception([] {
         http::refresh_origin_acl();
-#ifdef _WIN32
-        rust_hotkeys_set_end_stream(config::video.dd.end_stream_hotkey, config::video.dd.end_stream_hotkey_modifiers);
-        rust_hotkeys_set_restore(config::video.dd.snapshot_restore_hotkey, config::video.dd.snapshot_restore_hotkey_modifiers);
-#elif defined(__linux__)
+#ifdef __linux__
         platf::rtx_hdr::notify_live_settings_changed();
 #endif
       });

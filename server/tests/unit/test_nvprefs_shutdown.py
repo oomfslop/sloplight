@@ -79,6 +79,7 @@ void rust_nvprefs_shutdown() noexcept {
   ++nvprefs.shutdowns;
   events.push_back(3);
 }
+void rust_desk_release_work_areas() {}
 struct ShutdownEvent { bool peek() { return true; } } shutdown;
 auto shutdown_event = &shutdown;
 struct Thread { void join() { events.push_back(2); } } configThread;

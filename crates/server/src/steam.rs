@@ -239,6 +239,16 @@ impl Game {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn is_proton(&self) -> bool {
+        self.launch_os == "windows"
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn get_working_dir(&self) -> String {
+        generic(&self.launch_working_dir)
+    }
+
     fn set_artwork(&mut self, art: Artwork) {
         self.artwork_path = [&art.portrait, &art.header, &art.icon]
             .into_iter()
@@ -1343,17 +1353,17 @@ pub const SESSION_EXEC: &str = "/usr/libexec/vibeshine/vibeshine-session-exec";
 
 #[derive(serde::Deserialize, Clone)]
 pub struct SessionLaunchPolicy {
-    provider: String,
-    limit_millihz: u32,
-    preset: String,
-    always_show_graph: bool,
-    limiter_method: String,
-    smooth_motion: bool,
-    smooth_motion_graphics_queue: bool,
-    hdr: bool,
-    wayland_hdr_compatibility: bool,
-    proton_dualsense_compatibility: bool,
-    playstation_controller_attached: bool,
+    pub provider: String,
+    pub limit_millihz: u32,
+    pub preset: String,
+    pub always_show_graph: bool,
+    pub limiter_method: String,
+    pub smooth_motion: bool,
+    pub smooth_motion_graphics_queue: bool,
+    pub hdr: bool,
+    pub wayland_hdr_compatibility: bool,
+    pub proton_dualsense_compatibility: bool,
+    pub playstation_controller_attached: bool,
 }
 
 fn is_valid_session_launch_policy(p: &SessionLaunchPolicy) -> bool {
@@ -1556,8 +1566,7 @@ pub fn get_game_launch_command(game: &Game) -> String {
     }
 }
 
-/// The installed games as JSON with their launch commands, for the launch paths in C++ and
-/// the session helpers
+/// The installed games as JSON with their launch commands, for the session helpers
 pub fn describe_games(games: &[Game]) -> Value {
     games
         .iter()

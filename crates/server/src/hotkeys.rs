@@ -103,8 +103,7 @@ fn run_restore_hotkey(ready: &mpsc::Sender<u32>) {
 }
 
 /// The key is a virtual-key code, 0 for none
-#[unsafe(no_mangle)]
-extern "C" fn rust_hotkeys_set_restore(key: i32, modifiers: u32) {
+pub fn set_restore(key: i32, modifiers: u32) {
     static THREAD: Mutex<Option<u32>> = Mutex::new(None);
     static WARN: Once = Once::new();
     if win::is_running_as_system() {
@@ -559,8 +558,7 @@ fn supervise(terminate_streams: TerminateStreams) {
 }
 
 /// The key is a virtual-key code, 0 for none
-#[unsafe(no_mangle)]
-extern "C" fn rust_hotkeys_set_end_stream(key: i32, modifiers: u32) {
+pub fn set_end_stream(key: i32, modifiers: u32) {
     let mut binding = Binding {
         key: key as u32,
         modifiers,

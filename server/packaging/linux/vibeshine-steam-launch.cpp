@@ -9,7 +9,6 @@
 #ifndef _GNU_SOURCE
   #define _GNU_SOURCE
 #endif
-#include "src/platform/linux/mangohud_policy.h"
 #include "src/rust_games.h"
 
 #include <nlohmann/json.hpp>
@@ -562,16 +561,14 @@ namespace {
     if (policy.provider == "disabled") {
       rust_mangohud_remove_session_state(app_id);
     } else {
-      const auto id = std::to_string(app_id);
-      const auto limit = platf::mangohud::format_limit(policy.limit_millihz);
       const rust_mangohud_limit_t state {
         .provider = {policy.provider.data(), policy.provider.size()},
-        .limit = {limit.data(), limit.size()},
+        .limit_millihz = policy.limit_millihz,
         .preset = {policy.preset.data(), policy.preset.size()},
         .always_show_graph = policy.always_show_graph,
         .early = policy.limiter_method == "early",
       };
-      if (!rust_mangohud_write_state({id.data(), id.size()}, &state, true)) {
+      if (!rust_mangohud_write_session_state(app_id, &state)) {
         report(LOG_ERR, "could not create limiter state");
         return 1;
       }

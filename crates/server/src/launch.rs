@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use crate::apps::App;
 use crate::apps_api::write_bytes;
 use crate::config::Vars;
+use crate::frame_limiter::{rounded_fps_from_millihz, saturating_refresh_millihz};
 use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
@@ -40,20 +41,9 @@ pub struct RawMonitorState {
 /// The C++ launch and resume use; called on the route worker with the stream lifecycle gate held
 #[repr(C)]
 pub struct Platform {
-    /// The stream's side of an app launch: the frame limiter's warmup, and on Linux the launch
-    /// environment. Takes {app: {steam_id, cmd, working_dir, frame_generation_enabled,
-    /// frame_generation_provider, lossless_scaling_framegen}, env: [[name, value]], lossless_warmup}
-    /// and writes {status, cmd, working_dir, env: [[name, value]], stream_keys}
-    prepare_app_launch: unsafe extern "C" fn(
-        session: *const RawLaunchSession,
-        request: RawStr,
-        context: *mut c_void,
-        write: WriteBytes,
-    ),
     /// {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
     /// hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect,
-    /// terminate_on_first_request, confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz,
-    /// vrr_fixed_refresh_millihz, rtx_hdr, windows_build}
+    /// terminate_on_first_request, confirm_app_replacement, rtx_hdr, windows_build}
     get_config: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     has_stream_activity: extern "C" fn(expire_pending: bool) -> bool,
     disconnect_game_sessions: extern "C" fn() -> bool,
@@ -189,9 +179,6 @@ pub struct Config {
     config_revert_on_disconnect: bool,
     terminate_on_first_request: bool,
     confirm_app_replacement: bool,
-    refresh_multiplier: i32,
-    fixed_refresh_millihz: u32,
-    vrr_fixed_refresh_millihz: u32,
     pub rtx_hdr: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     windows_build: Option<u32>,
@@ -226,19 +213,6 @@ fn resolve_app(id: &str, uuid: &str) -> Option<App> {
 
 fn resolve_app_id(id: i32) -> Option<App> {
     (id > 0).then(|| resolve_app(&id.to_string(), "")).flatten()
-}
-
-/// The frame limiter's warmup and, on Linux, the app's launch environment
-pub fn prepare_app(s: &LaunchSession, request: &Value) -> Value {
-    let request = request.to_string();
-    read_string(|context, write| {
-        unsafe {
-            (platform().prepare_app_launch)(&s.to_raw(), request.as_str().into(), context, write)
-        };
-        true
-    })
-    .and_then(|reply| serde_json::from_str(&reply).ok())
-    .unwrap_or_default()
 }
 
 /// Raw config values; the app catalog's are strings already
@@ -445,21 +419,40 @@ pub struct LaunchSession {
     holds: Holds,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
-fn saturating_refresh_millihz(millihz: u32, multiplier: i32) -> u32 {
-    if millihz == 0 || multiplier <= 1 {
-        return millihz;
-    }
-    millihz.saturating_mul(multiplier as u32)
-}
-
-fn rounded_fps_from_millihz(millihz: u32) -> i32 {
-    ((u64::from(millihz) + 500) / 1000).min(i32::MAX as u64) as i32
-}
-
 impl LaunchSession {
     pub fn is_hdr_requested(&self) -> bool {
         self.enable_hdr && !self.prefer_sdr_10bit && !self.force_sdr
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    pub fn get_limiter_request(
+        &self,
+        lossless_rtss_limit: Option<i32>,
+    ) -> crate::frame_limiter::Request<'_> {
+        crate::frame_limiter::Request {
+            fps: self.fps,
+            display_refresh_millihz: self.client_display_refresh_millihz,
+            frame_generation_enabled: self.frame_generation_enabled,
+            lossless_scaling_framegen: self.lossless_scaling_framegen,
+            frame_generation_provider: &self.frame_generation_provider,
+            lossless_rtss_limit,
+            uses_virtual_display: self.virtual_display,
+        }
+    }
+
+    /// Whether the stream is HDR, whether it prefers 10-bit SDR and whether it must be SDR
+    #[cfg(target_os = "linux")]
+    pub fn get_color_request(&self) -> (bool, bool, bool) {
+        (
+            self.is_hdr_requested(),
+            self.prefer_sdr_10bit,
+            self.force_sdr,
+        )
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn has_playstation_gamepad(&self) -> bool {
+        self.playstation_gamepad_mask != 0
     }
 
     /// RTX HDR needs an SDR source for an HDR stream
@@ -519,20 +512,16 @@ impl LaunchSession {
     fn get_framegen_refresh(
         &self,
         uses_virtual_display: bool,
-        config: &Config,
     ) -> (Option<i32>, Option<u32>, i32, bool) {
         if !uses_virtual_display {
             return (None, None, 1, false);
         }
-        let fixed = if self.client_vrr_requested {
-            config.vrr_fixed_refresh_millihz
-        } else {
-            config.fixed_refresh_millihz
-        };
+        let limiter = settings::get().frame_limiter;
+        let fixed = limiter.get_virtual_display_fixed_refresh(self.client_vrr_requested);
         if fixed > 0 {
             return (Some(rounded_fps_from_millihz(fixed)), Some(fixed), 1, true);
         }
-        let multiplier = config.refresh_multiplier.max(1);
+        let multiplier = limiter.get_virtual_display_refresh_multiplier();
         if multiplier > 1 && self.fps > 0 {
             let base = if self.client_display_refresh_millihz > 0 {
                 self.client_display_refresh_millihz
@@ -595,7 +584,7 @@ impl LaunchSession {
     }
 }
 
-fn is_virtual_display_selection(output: &str, accept_sudovda_alias: bool) -> bool {
+pub fn is_virtual_display_selection(output: &str, accept_sudovda_alias: bool) -> bool {
     output.eq_ignore_ascii_case("sunshine:virtual_display")
         || (accept_sudovda_alias && output.eq_ignore_ascii_case("sunshine:sudovda_virtual_display"))
 }
@@ -3381,7 +3370,7 @@ mod win {
             s.framegen_refresh_millihz,
             s.framegen_refresh_multiplier,
             s.framegen_fixed_refresh,
-        ) = s.get_framegen_refresh(uses_virtual_display, config);
+        ) = s.get_framegen_refresh(uses_virtual_display);
         // Only the virtual display's own rate changes when an override or the OS limit changes it;
         // the stream's FPS and game limiter stay
         if uses_virtual_display
@@ -3456,7 +3445,6 @@ mod win {
             _ if s.fps > 0 => saturating_refresh_millihz(s.fps as u32, 1000),
             _ => 0,
         };
-        // rtsp_stream::effective_display_refresh_millihz
         let mut fps = match (framegen_millihz, framegen_rate) {
             (Some(millihz), _) => millihz,
             _ if s.client_display_refresh_millihz > 0 => s.client_display_refresh_millihz,
@@ -3743,7 +3731,7 @@ mod win {
             session.framegen_refresh_millihz,
             session.framegen_refresh_multiplier,
             session.framegen_fixed_refresh,
-        ) = s.get_framegen_refresh(true, config);
+        ) = s.get_framegen_refresh(true);
         let label = get_client_label(&session, false, config);
         let mut params = get_params(&session, guid, owner.into(), label, config);
         params.display = Created {

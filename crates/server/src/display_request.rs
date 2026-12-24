@@ -532,7 +532,6 @@ mod request {
             Some(config)
         }
 
-        /// rtsp_stream::effective_display_refresh_millihz
         fn get_display_refresh_millihz(&self) -> u32 {
             let mode = &self.mode;
             match (mode.framegen_refresh_millihz, mode.framegen_refresh_rate) {

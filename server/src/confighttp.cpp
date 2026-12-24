@@ -35,7 +35,6 @@
 
 #ifdef _WIN32
   #include "platform/windows/display_restore_task.h"
-  #include "platform/windows/frame_limiter.h"
   #include "platform/windows/image_convert.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/service_startup.h"
@@ -564,17 +563,6 @@ namespace confighttp {
       return describe_service_startup(service_ctrl::set_service_startup(body["automatic"].get<bool>()));
     }
 
-    nlohmann::json get_frame_limiter_state(const std::string &) {
-      const auto status = platf::frame_limiter_get_status();
-      return {
-        {"enabled", status.enabled},
-        {"configured_provider", platf::frame_limiter_provider_to_string(status.configured_provider)},
-        {"active_provider", platf::frame_limiter_provider_to_string(status.active_provider)},
-        {"nvidia_available", status.nvidia_available},
-        {"nvcp_ready", status.nvcp_ready},
-        {"disable_vsync", status.disable_vsync},
-      };
-    }
 #endif
   }  // namespace
 
@@ -644,11 +632,6 @@ namespace confighttp {
 #else
       .update_rtx_hdr_live = nullptr,
       .terminate_virtual_display = nullptr,
-#endif
-#ifdef _WIN32
-      .get_frame_limiter_state = run<get_frame_limiter_state>,
-#else
-      .get_frame_limiter_state = nullptr,
 #endif
 #ifdef _WIN32
       .get_folders = run<get_folders>,

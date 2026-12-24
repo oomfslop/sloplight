@@ -571,7 +571,11 @@ pub extern "C" fn rust_nvcp_restore_left_overrides() {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn rust_nvcp_is_available() -> bool {
+extern "C" fn rust_nvcp_is_available() -> bool {
+    is_available()
+}
+
+pub fn is_available() -> bool {
     let state = lock_state();
     restore_left_overrides(&state);
     state.active.is_some()
@@ -582,8 +586,7 @@ pub extern "C" fn rust_nvcp_is_available() -> bool {
 }
 
 /// Whether any of the requested overrides is in effect
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_nvcp_streaming_start(
+pub fn start_streaming(
     fps: i32,
     apply_frame_limit: bool,
     disable_frame_limit: bool,
@@ -660,8 +663,7 @@ pub extern "C" fn rust_nvcp_streaming_start(
     applied || already_enabled
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_nvcp_streaming_stop() {
+pub fn stop_streaming() {
     let mut state = lock_state();
     let active = state.active.take();
     let overrides = state.overrides.take();

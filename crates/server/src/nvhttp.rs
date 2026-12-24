@@ -14,7 +14,7 @@ use crate::http::{Callback, HttpRequest, RawHeader, RawRequest, RawStr};
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
-use crate::{WriteBytes, config, pairing, streams, webui};
+use crate::{WriteBytes, config, frame_limiter, pairing, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -268,13 +268,10 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     }
     root.insert("ExternalPort".into(), port.into());
     root.insert("KeepAppOnCancel".into(), 1.into());
+    root.append(&mut frame_limiter::get_server_info());
     copy(
         &mut root,
         &[
-            "FrameLimiterSupported",
-            "FrameLimiterEnabled",
-            "VirtualDisplayFrameLimiterEnabled",
-            "FrameLimiterFpsLimitMilliHz",
             "VirtualDisplayCapable",
             "VirtualDisplayDriverReady",
             "VirtualDisplayHDRCapable",
@@ -525,7 +522,7 @@ pub struct Platform {
     pub desk: webui::Query,
     /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    /// The serverinfo fields of the host's identity, frame limiter and virtual displays
+    /// The serverinfo fields of the host's identity and virtual displays
     get_host_state: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
     /// The outbound physical link to the peer, 0 if unknown, wireless or virtual

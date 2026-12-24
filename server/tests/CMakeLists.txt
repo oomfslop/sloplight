@@ -301,18 +301,6 @@ sunshine_add_test_target(
     LINK_LIBRARIES GTest::gtest Threads::Threads
 )
 
-sunshine_add_test_target(
-    NAME test_fast_framegen_policy
-    CATEGORY fast
-    TEST_SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_framegen_policy.cpp"
-    PRODUCT_SOURCES
-    DEFINITIONS
-    LINK_LIBRARIES GTest::gtest
-    DEPENDENCIES
-)
-
 # rswrapper.c includes the vendored nanors Reed-Solomon implementation directly,
 # so no separate library or server source is required by this target.
 set_source_files_properties(
@@ -426,15 +414,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             INCLUDE_DIRECTORIES "${TEST_PYROWAVE_IMPORT_VULKAN_HEADERS}"
             LINK_LIBRARIES PkgConfig::TEST_PYROWAVE_IMPORT_DRM)
     endif()
-    sunshine_register_component(NAME test_component_linux_wayland_hdr_compatibility TEST_SOURCE unit/platform/linux/test_wayland_hdr_compatibility.cpp)
-    sunshine_register_component(NAME test_component_linux_mangohud_policy TEST_SOURCE unit/platform/linux/test_mangohud_policy.cpp)
     add_test(
         NAME test_component_linux_mangohud_wrapper
         COMMAND sh
             "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_mangohud_wrapper.sh"
             "${SUNSHINE_TEST_REPOSITORY_ROOT}/src_assets/linux/misc/vibeshine-mangohud")
     set_tests_properties(test_component_linux_mangohud_wrapper PROPERTIES LABELS "component")
-    sunshine_register_component(NAME test_component_linux_smooth_motion_policy TEST_SOURCE unit/platform/linux/test_smooth_motion_policy.cpp)
     sunshine_register_component(NAME test_component_linux_capture_fallback TEST_SOURCE unit/platform/linux/test_capture_fallback.cpp)
     add_test(NAME test_component_linux_steamos_install
         COMMAND bash "${SUNSHINE_TEST_REPOSITORY_ROOT}/packaging/linux/steamos/tests/test-user-install.sh")

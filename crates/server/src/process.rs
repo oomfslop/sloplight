@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 
 use crate::apps::{self, App, Env};
 use crate::config::{self, Vars};
+#[cfg(any(windows, target_os = "linux"))]
+use crate::frame_limiter;
 use crate::http::RawStr;
 use crate::launch::{self, LaunchSession};
 #[cfg(target_os = "linux")]
@@ -49,13 +51,7 @@ pub struct Platform {
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
     show_stopped: unsafe extern "C" fn(name: RawStr),
-    /// The app no longer owns the Linux frame limiter's Proton hook
-    stop_frame_limiter: extern "C" fn(),
     get_session_count: extern "C" fn() -> c_int,
-    /// Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix,
-    /// gen2_framegen_fix, lossless_scaling_framegen, frame_generation_provider, virtual_screen,
-    /// virtual_display_mode_override, output_name_override}; true to wait for RTSS
-    prepare_deferred_launch: unsafe extern "C" fn(app: RawStr, rtss_limit: c_int) -> bool,
 }
 
 const RUNNING: c_int = 0;
@@ -1029,7 +1025,7 @@ pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
     }
     DEFERRED.store(false, Relaxed);
 
-    let Some(mut app) = resolve_app_id(app_id) else {
+    let Some(app) = resolve_app_id(app_id) else {
         error!("Couldn't find app with ID [{app_id}]");
         return 404;
     };
@@ -1062,41 +1058,22 @@ pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
         && app
             .frame_generation_provider
             .eq_ignore_ascii_case("lossless-scaling");
-    let launch = launch::prepare_app(
-        s,
-        &json!({
-            "app": {
-                "steam_id": app.steam_id,
-                "cmd": app.cmd,
-                "working_dir": app.working_dir,
-                "frame_generation_enabled": app.frame_generation_enabled,
-                "frame_generation_provider": app.frame_generation_provider,
-                "lossless_scaling_framegen": app.lossless_scaling_framegen,
-            },
-            "env": env.0,
-            "lossless_warmup": lossless_enabled && lossless_provider,
-        }),
-    );
-    if let Some(cmd) = launch["cmd"].as_str() {
-        app.cmd = cmd.to_owned();
+    #[cfg(windows)]
+    if lossless_provider {
+        frame_limiter::prepare_launch(s);
     }
-    if let Some(working_dir) = launch["working_dir"].as_str() {
-        app.working_dir = working_dir.to_owned();
-    }
-    let mut stream_keys = HashSet::new();
-    for pair in launch["env"].as_array().into_iter().flatten() {
-        if let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_str()) {
-            *env.get_mut(name) = value.to_owned();
-        }
-    }
-    for key in launch["stream_keys"].as_array().into_iter().flatten() {
-        stream_keys.extend(key.as_str().map(str::to_owned));
-    }
-    if let Some(status) = launch["status"].as_i64().filter(|status| *status != 0) {
+    #[cfg(target_os = "linux")]
+    let mut app = app;
+    #[cfg(target_os = "linux")]
+    {
+        let mut keys = HashSet::new();
+        let result = frame_limiter::prepare_app(s, &mut app, &mut env, &mut keys);
         let mut state = lock_state();
-        state.env = env;
-        state.stream_keys.extend(stream_keys);
-        return status as i32;
+        state.stream_keys.extend(keys);
+        if let Err(status) = result {
+            state.env = env;
+            return status;
+        }
     }
 
     let mut set = |name: &str, value: String| *env.get_mut(name) = value;
@@ -1229,7 +1206,6 @@ pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
     {
         let mut state = lock_state();
         state.env = env.clone();
-        state.stream_keys.extend(stream_keys);
         state.app = Some(app.clone());
     }
     {
@@ -1276,7 +1252,8 @@ pub fn terminate(
         return;
     };
     // The app's Steam handoff owns this: a later SDR launch mustn't keep its HDR policy
-    (platform.stop_frame_limiter)();
+    #[cfg(target_os = "linux")]
+    frame_limiter::stop_application();
     let _lifecycle = (!lifecycle_held).then(Lifecycle::lock);
     (platform.stop_focus)();
     // Before teardown, so a concurrent final audio owner restores directly
@@ -1413,21 +1390,11 @@ fn observe(paused_only: bool) -> i32 {
             let session = lock_session();
             let rtss_limit = session.lossless["rtss_limit"]
                 .as_i64()
-                .filter(|limit| *limit > 0);
-            (session.app.clone(), rtss_limit.unwrap_or(0) as c_int)
+                .filter(|limit| *limit > 0)
+                .map(|limit| limit as i32);
+            (session.app.clone(), rtss_limit)
         };
-        let request = json!({
-            "frame_generation_enabled": app.frame_generation_enabled,
-            "gen1_framegen_fix": app.gen1_framegen_fix,
-            "gen2_framegen_fix": app.gen2_framegen_fix,
-            "lossless_scaling_framegen": app.lossless_scaling_framegen,
-            "frame_generation_provider": app.frame_generation_provider,
-            "virtual_screen": app.virtual_screen,
-            "virtual_display_mode_override": app.virtual_display_mode_override,
-            "output_name_override": app.output_name_override,
-        })
-        .to_string();
-        if unsafe { (platform.prepare_deferred_launch)(request.as_str().into(), rtss_limit) } {
+        if frame_limiter::prepare_deferred_launch(&app, rtss_limit) {
             let deadline = Instant::now() + Duration::from_secs(3);
             let mut running = false;
             while Instant::now() < deadline {
