@@ -575,8 +575,7 @@ impl Drop for Refinement {
 }
 
 /// How many nanoseconds to add to the time of a frame composed that long ago
-#[unsafe(no_mangle)]
-extern "C" fn rust_present_timing_refine(age_ns: i64) -> i64 {
+pub fn refine(age_ns: i64) -> i64 {
     let Some(stamper) = lock(&ACTIVE).clone() else {
         return 0;
     };

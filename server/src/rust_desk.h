@@ -11,8 +11,6 @@ struct _GUID;
 
 extern "C" {
   struct rust_desk_platform_t {
-    std::uint32_t (*get_video_clock)();  ///< now on the frames' RTP clock
-    int (*resize_streams)(rust_str_t client, int w, int h);  ///< retunes the client's running desk streams, returns how many
     bool (*sudovda_ready)();
     bool (*supports_any_resolution)();  ///< the Sunshine driver makes displays of any size
     bool (*ensure_driver_ready)();
@@ -36,9 +34,6 @@ extern "C" {
   bool rust_desk_get_input_origin(rust_str_t client, int *x, int *y);
   // The client's desk is open with no windows on it: its stream sends nothing while nothing changes
   bool rust_desk_is_standing_by(rust_str_t client);
-  // A desk closes when its last stream ended and none started again for a while
-  void rust_desk_start_session(rust_str_t client);
-  void rust_desk_end_session(rust_str_t client);
   // Brings windows a previous run left on a desk display that is gone back onto the primary one
   void rust_desk_rescue_windows();
   // On shutdown, once no request can open a desk

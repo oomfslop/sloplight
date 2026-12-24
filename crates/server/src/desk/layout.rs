@@ -40,7 +40,7 @@ use super::window::{
     Monitor, ROUNDS_CORNERS, Window, get_height, get_process_name, get_width, intersects, is_empty,
     to_bounds,
 };
-use super::{paint, platform};
+use super::paint;
 use crate::lossless::enum_windows;
 
 /// A desk's window as clients get it. Rects are x, y, w, h.
@@ -1169,7 +1169,7 @@ pub fn get(client: &str) -> Option<Layout> {
     out.etag = hash.finish().max(1);
     out.hold = hold::get_stats();
     // After the atlas took its slots
-    out.ts = unsafe { (platform().get_video_clock)() };
+    out.ts = crate::session::get_video_clock();
     if let Some(desk) = DESKS.lock().get_mut(client) {
         desk.occupied = !out.windows.is_empty();
     }

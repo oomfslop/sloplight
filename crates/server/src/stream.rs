@@ -1,9 +1,9 @@
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::io::{self, IoSlice};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, Weak};
 use std::time::{Duration, Instant};
 use std::{mem, ptr, thread};
 
@@ -17,13 +17,15 @@ use log::{debug, error, info, trace, warn};
 use socket2::{Domain, MsgHdr, Protocol, SockAddr, Socket, Type};
 use tokio::sync::Notify;
 
-use crate::http::RawStr;
 use crate::network::{AUDIO_PORT, CONTROL_PORT, VIDEO_PORT, get_bind_address, map_port};
+use crate::session;
 
+pub mod qos;
+pub mod route;
 mod video;
 
-use video::{Pacer, RawVideoConfig, Sender, Video, VideoStats};
-pub use video::{RawFrame, RawVideoStats};
+use video::{Pacer, Sender, Video};
+pub use video::{Frame, VideoConfig, VideoStats};
 
 const VIDEO: usize = 0;
 const AUDIO: usize = 1;
@@ -42,7 +44,7 @@ const FRAME_FEC_STATUS: u16 = 0x5502;
 
 const ML_FF_SESSION_ID_V1: c_int = 0x02;
 const SS_ENC_CONTROL_V2: u32 = 0x01;
-const SS_ENC_VIDEO: u32 = 0x02;
+pub const SS_ENC_VIDEO: u32 = 0x02;
 const SS_ENC_AUDIO: u32 = 0x04;
 const HAPTICS_CHANNEL: u8 = 0x08;
 
@@ -68,61 +70,41 @@ unsafe extern "C" {
         Option<unsafe extern "C" fn(*mut ReedSolomon, *mut *mut u8, c_int, c_int) -> c_int>;
 }
 
-#[repr(C)]
-pub struct Event {
-    kind: EventKind,
-    first: i64,
-    last: i64,
-    data: RawStr,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-enum EventKind {
+pub enum Event<'a> {
     Connected,
     Disconnected,
     Stop,
     RequestIdr,
-    InvalidateRefFrames,
-    Loss,
-    Input,
+    InvalidateRefFrames(i64, i64),
+    Loss(i64),
+    Input(&'a [u8]),
+    /// The session left the stream after it was asked to stop
     Ended,
+    /// The session left because the stream ended
     Shutdown,
 }
 
-#[repr(C)]
-pub struct Callbacks {
-    context: *mut c_void,
-    tick: unsafe extern "C" fn(context: *mut c_void, peers_disconnecting: bool) -> c_int,
-    event: unsafe extern "C" fn(context: *mut c_void, session: *mut c_void, event: *const Event),
+/// Called on the control thread
+pub trait Handler {
+    /// How many milliseconds to wait for the clients at most, None to end the stream
+    fn tick(&mut self) -> Option<u32>;
+    fn handle(&mut self, session: &Session, event: Event);
 }
 
-impl Callbacks {
-    fn emit(&self, session: &Session, kind: EventKind, first: i64, last: i64, data: &[u8]) {
-        let event = Event {
-            kind,
-            first,
-            last,
-            data: data.into(),
-        };
-        unsafe { (self.event)(self.context, session.context, &event) };
-    }
-}
-
-#[repr(C)]
-pub struct RawSessionConfig {
-    key: *const [u8; 16],
-    iv: *const [u8; 16],
-    ping_payload: RawStr,
-    peer_address: RawStr,
-    connect_data: u32,
-    control_protocol_type: c_int,
-    encryption_flags: u32,
-    ml_feature_flags: c_int,
-    audio_packet_duration: u32,
-    ping_timeout_ms: u32,
-    peer_timeout_ms: u32,
-    video: RawVideoConfig,
+pub struct SessionConfig<'a> {
+    pub key: [u8; 16],
+    pub iv: [u8; 16],
+    pub ping_payload: &'a str,
+    pub peer_address: &'a str,
+    pub connect_data: u32,
+    pub control_protocol_type: c_int,
+    pub encryption_flags: u32,
+    pub ml_feature_flags: c_int,
+    pub audio_packet_duration: u32,
+    pub ping_timeout: Duration,
+    pub peer_timeout_ms: u32,
+    pub bitrate_kbps: c_int,
+    pub video: VideoConfig,
 }
 
 pub struct Stream {
@@ -135,6 +117,8 @@ pub struct Stream {
     stop_receiving: Notify,
     stopping: AtomicBool,
     sender: Mutex<Sender>,
+    /// When the video RTP timestamps are 0
+    epoch: Instant,
 }
 
 // The ENet host is only used by the control thread, and dropped after it ended
@@ -150,8 +134,12 @@ impl Drop for Stream {
     }
 }
 
+static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+
 pub struct Session {
-    context: *mut c_void,
+    /// Never reused, so late frames can't reach another session
+    pub id: usize,
+    owner: Weak<session::Session>,
     stream: Arc<Stream>,
     key: [u8; 16],
     ping_payload: Vec<u8>,
@@ -170,12 +158,13 @@ pub struct Session {
     pinged: Condvar,
     control: Mutex<Control>,
     audio: Mutex<Audio>,
-    video_config: RawVideoConfig,
+    video_config: VideoConfig,
     video: Mutex<Video>,
     pacer: Mutex<Option<Pacer>>,
-    video_stats: VideoStats,
+    pub video_stats: VideoStats,
 }
 
+// The peer, the RTP and the Reed-Solomon state are behind locks
 unsafe impl Send for Session {}
 unsafe impl Sync for Session {}
 
@@ -236,6 +225,19 @@ fn read<const N: usize>(data: &[u8], offset: usize) -> Option<[u8; N]> {
     data.get(offset..offset + N)?.try_into().ok()
 }
 
+/// The epoch of the last stream's video RTP timestamps
+static VIDEO_EPOCH: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Now on the clock of the video frames' RTP timestamps, which lets a client match window layouts to
+/// the frames that show them
+#[cfg(windows)]
+pub fn get_video_clock() -> u32 {
+    VIDEO_EPOCH
+        .lock()
+        .unwrap()
+        .map_or(0, |epoch| video::round_to_rtp(epoch.elapsed().as_nanos() as i128))
+}
+
 pub fn bind() -> Result<Arc<Stream>, String> {
     let address = get_bind_address();
     let [control_port, video_port, audio_port] =
@@ -245,6 +247,8 @@ pub fn bind() -> Result<Arc<Stream>, String> {
         enet_initialize();
     });
 
+    let epoch = Instant::now();
+    *VIDEO_EPOCH.lock().unwrap() = Some(epoch);
     let ip: IpAddr = address
         .parse()
         .map_err(|_| format!("Invalid bind address: {address}"))?;
@@ -309,6 +313,7 @@ pub fn bind() -> Result<Arc<Stream>, String> {
         stop_receiving: Notify::new(),
         stopping: AtomicBool::new(false),
         sender: Mutex::new(Sender::new()),
+        epoch,
     }))
 }
 
@@ -319,27 +324,25 @@ impl Stream {
 
     pub fn add_session(
         self: &Arc<Self>,
-        config: &RawSessionConfig,
-        context: *mut c_void,
+        config: SessionConfig,
+        owner: Weak<session::Session>,
     ) -> Arc<Session> {
-        let key = unsafe { *config.key };
-        let iv = unsafe { *config.iv };
-        let peer_address =
-            String::from_utf8_lossy(unsafe { config.peer_address.as_bytes() }).into_owned();
+        let SessionConfig { key, iv, .. } = config;
         let audio_encrypted = config.encryption_flags & SS_ENC_AUDIO != 0;
         let session = Arc::new(Session {
-            context,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            owner,
             stream: self.clone(),
             key,
-            ping_payload: unsafe { config.ping_payload.as_bytes() }.to_vec(),
-            peer_ip: peer_address.parse().ok(),
-            peer_address,
+            ping_payload: config.ping_payload.into(),
+            peer_ip: config.peer_address.parse().ok(),
+            peer_address: config.peer_address.into(),
             connect_data: config.connect_data,
             session_id_v1: config.ml_feature_flags & ML_FF_SESSION_ID_V1 != 0,
             encrypted: config.control_protocol_type == 13,
             control_v2: config.encryption_flags & SS_ENC_CONTROL_V2 != 0,
             audio_encrypted,
-            ping_timeout: Duration::from_millis(config.ping_timeout_ms.into()),
+            ping_timeout: config.ping_timeout,
             peer_timeout_ms: config.peer_timeout_ms,
             stop: AtomicU8::new(0),
             waiting: Default::default(),
@@ -347,7 +350,7 @@ impl Stream {
             pinged: Condvar::new(),
             control: Mutex::new(Control {
                 peer: ptr::null_mut(),
-                deadline: Instant::now() + Duration::from_millis(config.ping_timeout_ms.into()),
+                deadline: Instant::now() + config.ping_timeout,
                 received_baseline: None,
                 sequence: 0,
                 legacy_input_iv: iv,
@@ -379,12 +382,12 @@ impl Stream {
                     rs
                 },
             }),
-            video_config: config.video,
             video: Mutex::new(Video::new(
                 (config.encryption_flags & SS_ENC_VIDEO != 0).then(|| Aes128Gcm::new(&key.into())),
             )),
             pacer: Mutex::new(config.video.adaptive_pacing.then(Pacer::new)),
-            video_stats: VideoStats::default(),
+            video_stats: VideoStats::new(config.bitrate_kbps),
+            video_config: config.video,
         });
         debug!(
             "Expecting incoming session connections from {}",
@@ -394,7 +397,16 @@ impl Stream {
         session
     }
 
-    pub fn remove_session(&self, session: &Arc<Session>) {
+    pub fn get_sessions(&self) -> Vec<Arc<Session>> {
+        self.sessions.lock().unwrap().clone()
+    }
+
+    pub fn find_session(&self, id: usize) -> Option<Arc<Session>> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.iter().find(|session| session.id == id).cloned()
+    }
+
+    fn remove_session(&self, session: &Arc<Session>) {
         self.sessions
             .lock()
             .unwrap()
@@ -465,7 +477,7 @@ impl Stream {
         }
     }
 
-    pub fn run_control(&self, callbacks: &Callbacks) {
+    pub fn run_control(&self, handler: &mut dyn Handler) {
         let mut peers: HashMap<usize, Arc<Session>> = HashMap::new();
         let mut draining: Vec<usize> = Vec::new();
         let mut sessions: Vec<Arc<Session>> = Vec::new();
@@ -487,7 +499,7 @@ impl Stream {
                     timed_out
                 };
                 if timed_out {
-                    callbacks.emit(session, EventKind::Disconnected, 0, 0, &[]);
+                    handler.handle(session, Event::Disconnected);
                 }
                 if !session.control.lock().unwrap().peer.is_null() {
                     session.tick_pacing(now);
@@ -512,7 +524,7 @@ impl Stream {
                         }
                         session.control.lock().unwrap().peer = ptr::null_mut();
                     }
-                    callbacks.emit(session, EventKind::Ended, 0, 0, &[]);
+                    handler.handle(session, Event::Ended);
                 }
             }
 
@@ -521,12 +533,10 @@ impl Stream {
                     .contains(&unsafe { (*(peer as *mut ENetPeer)).state })
             };
             draining.retain(disconnecting);
-            let disconnecting = !draining.is_empty() || peers.keys().any(disconnecting);
-            let timeout = unsafe { (callbacks.tick)(callbacks.context, disconnecting) };
-            if timeout < 0 {
+            let Some(timeout) = handler.tick() else {
                 break;
-            }
-            self.service(callbacks, &mut peers, timeout as u32);
+            };
+            self.service(handler, &mut peers, timeout);
         }
 
         sessions.clear();
@@ -537,7 +547,7 @@ impl Stream {
                 send_termination(session, peer);
             }
             session.request_stop(false);
-            callbacks.emit(session, EventKind::Shutdown, 0, 0, &[]);
+            handler.handle(session, Event::Shutdown);
         }
         unsafe { enet_host_flush(self.host) };
         *self.leftover_peers.lock().unwrap() = peers.into_keys().chain(draining).collect();
@@ -570,7 +580,7 @@ impl Stream {
 
     fn service(
         &self,
-        callbacks: &Callbacks,
+        handler: &mut dyn Handler,
         peers: &mut HashMap<usize, Arc<Session>>,
         timeout: u32,
     ) {
@@ -610,7 +620,7 @@ impl Stream {
                 let data = unsafe {
                     std::slice::from_raw_parts((*event.packet).data, (*event.packet).data_length)
                 };
-                session.receive(callbacks, data);
+                session.receive(handler, data);
                 unsafe { enet_packet_destroy(event.packet) };
             }
             ENET_EVENT_TYPE_CONNECT => {
@@ -628,13 +638,15 @@ impl Stream {
                 }
                 let local = to_socket_address(unsafe { &(*peer).local_address }).map(|a| a.ip());
                 session.addresses.lock().unwrap().local = local;
-                let local = local.map_or_else(String::new, |ip| ip.to_string());
-                debug!("Control local address [{local}]");
-                callbacks.emit(&session, EventKind::Connected, 0, 0, local.as_bytes());
+                debug!(
+                    "Control local address [{}]",
+                    local.map_or_else(String::new, |ip| ip.to_string())
+                );
+                handler.handle(&session, Event::Connected);
             }
             ENET_EVENT_TYPE_DISCONNECT => {
                 info!("CLIENT DISCONNECTED");
-                callbacks.emit(&session, EventKind::Disconnected, 0, 0, &[]);
+                handler.handle(&session, Event::Disconnected);
             }
             _ => {}
         }
@@ -686,6 +698,10 @@ impl Session {
         &self.stream
     }
 
+    pub fn owner(&self) -> Option<Arc<session::Session>> {
+        self.owner.upgrade()
+    }
+
     pub fn request_stop(&self, graceful: bool) {
         let _ = self.stop.compare_exchange(
             0,
@@ -704,13 +720,13 @@ impl Session {
         }
     }
 
-    pub fn wait_ping(&self, video: bool, timeout: Duration) -> Option<SocketAddr> {
+    pub fn wait_ping(&self, video: bool) -> Option<SocketAddr> {
         let kind = if video { VIDEO } else { AUDIO };
         let baseline = self.stream.received[kind].load(Ordering::Relaxed);
         self.waiting[kind].store(true, Ordering::Release);
         let (addresses, _) = self
             .pinged
-            .wait_timeout_while(self.addresses.lock().unwrap(), timeout, |a| {
+            .wait_timeout_while(self.addresses.lock().unwrap(), self.ping_timeout, |a| {
                 a.peers[kind].is_none()
             })
             .unwrap();
@@ -803,7 +819,7 @@ impl Session {
         true
     }
 
-    fn receive(&self, callbacks: &Callbacks, data: &[u8]) {
+    fn receive(&self, handler: &mut dyn Handler, data: &[u8]) {
         let Some(packet_type) = read(data, 0).map(u16::from_le_bytes) else {
             warn!("Ignoring runt control packet ({} bytes)", data.len());
             return;
@@ -813,7 +829,7 @@ impl Session {
             return;
         }
         if packet_type != ENCRYPTED {
-            self.dispatch(callbacks, packet_type, &data[2..]);
+            self.dispatch(handler, packet_type, &data[2..]);
             return;
         }
 
@@ -862,7 +878,7 @@ impl Session {
                 control.buffer = plaintext;
                 drop(control);
                 error!("Failed to verify tag");
-                callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+                handler.handle(self, Event::Stop);
                 return;
             }
             plaintext
@@ -871,24 +887,24 @@ impl Session {
         match read(&plaintext, 0).map(u16::from_le_bytes) {
             Some(_) if plaintext.len() < 4 => {
                 warn!("Control: malformed decrypted control packet");
-                callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+                handler.handle(self, Event::Stop);
             }
             None => {
                 warn!("Control: malformed decrypted control packet");
-                callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+                handler.handle(self, Event::Stop);
             }
             Some(ENCRYPTED) => {
                 error!("Bad packet type [IDX_ENCRYPTED] found");
-                callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+                handler.handle(self, Event::Stop);
             }
-            Some(INPUT_DATA) => callbacks.emit(self, EventKind::Input, 0, 0, &plaintext[4..]),
-            Some(inner) => self.dispatch(callbacks, inner, &plaintext[4..]),
+            Some(INPUT_DATA) => handler.handle(self, Event::Input(&plaintext[4..])),
+            Some(inner) => self.dispatch(handler, inner, &plaintext[4..]),
         }
         plaintext.clear();
         self.control.lock().unwrap().buffer = mem::take(&mut plaintext);
     }
 
-    fn dispatch(&self, callbacks: &Callbacks, packet_type: u16, payload: &[u8]) {
+    fn dispatch(&self, handler: &mut dyn Handler, packet_type: u16, payload: &[u8]) {
         let i32_le = |offset| read(payload, offset).map(i32::from_le_bytes);
         let i64_le = |offset| read(payload, offset).map(i64::from_le_bytes);
         match packet_type {
@@ -911,7 +927,7 @@ impl Session {
                         payload.len()
                     );
                 }
-                callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+                handler.handle(self, Event::Stop);
             }
             LOSS_STATS => {
                 let (Some(count), Some(elapsed_ms), Some(last_good_frame)) =
@@ -927,11 +943,11 @@ impl Session {
                 trace!(
                     "type [IDX_LOSS_STATS]\n---begin stats---\nloss count since last report [{count}]\ntime in milli since last report [{elapsed_ms}]\nlast good frame [{last_good_frame}]\n---end stats---"
                 );
-                callbacks.emit(self, EventKind::Loss, count.into(), 0, &[]);
+                handler.handle(self, Event::Loss(count.into()));
             }
             REQUEST_IDR_FRAME => {
                 debug!("type [IDX_REQUEST_IDR_FRAME]");
-                callbacks.emit(self, EventKind::RequestIdr, 0, 0, &[]);
+                handler.handle(self, Event::RequestIdr);
             }
             INVALIDATE_REF_FRAMES => {
                 let (Some(first), Some(last)) = (i64_le(0), i64_le(8)) else {
@@ -950,11 +966,11 @@ impl Session {
                 debug!(
                     "type [IDX_INVALIDATE_REF_FRAMES]\nfirstFrame [{first}]\nlastFrame [{last}]"
                 );
-                callbacks.emit(self, EventKind::InvalidateRefFrames, first, last, &[]);
+                handler.handle(self, Event::InvalidateRefFrames(first, last));
             }
             INPUT_DATA => {
                 debug!("type [IDX_INPUT_DATA]");
-                self.decrypt_legacy_input(callbacks, payload);
+                self.decrypt_legacy_input(handler, payload);
             }
             _ => debug!(
                 "type [Unknown] {{ {packet_type:04x} }}\n---data---\n{payload:02x?}\n---end data---"
@@ -962,7 +978,7 @@ impl Session {
         }
     }
 
-    fn decrypt_legacy_input(&self, callbacks: &Callbacks, payload: &[u8]) {
+    fn decrypt_legacy_input(&self, handler: &mut dyn Handler, payload: &[u8]) {
         let tagged = read(payload, 0)
             .map(i32::from_be_bytes)
             .and_then(|length| usize::try_from(length).ok())
@@ -972,7 +988,7 @@ impl Session {
                 "Ignoring malformed IDX_INPUT_DATA payload ({} bytes)",
                 payload.len()
             );
-            callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+            handler.handle(self, Event::Stop);
             return;
         };
         let (tag, ciphertext) = tagged.split_at(16);
@@ -986,7 +1002,7 @@ impl Session {
         {
             drop(control);
             error!("Failed to verify tag");
-            callbacks.emit(self, EventKind::Stop, 0, 0, &[]);
+            handler.handle(self, Event::Stop);
             return;
         }
         if tagged.len() >= 16 + iv.len() {
@@ -995,7 +1011,7 @@ impl Session {
                 .copy_from_slice(&payload[payload.len() - 16..]);
         }
         drop(control);
-        callbacks.emit(self, EventKind::Input, 0, 0, &plaintext);
+        handler.handle(self, Event::Input(&plaintext));
     }
 
     pub fn send_audio(&self, data: &[u8]) -> bool {
@@ -1201,6 +1217,20 @@ fn write_control(
     }
 }
 
+fn create_message<'a>(
+    to: &'a SockAddr,
+    buffers: &'a [IoSlice<'a>],
+    control: &'a [u8],
+) -> MsgHdr<'a, 'a, 'a> {
+    let message = MsgHdr::new().with_addr(to).with_buffers(buffers);
+    // WSASendMsg fails with WSAEFAULT on an empty control buffer that isn't null
+    if control.is_empty() {
+        message
+    } else {
+        message.with_control(control)
+    }
+}
+
 fn send_from(
     socket: &Socket,
     to: &SockAddr,
@@ -1211,10 +1241,7 @@ fn send_from(
     let buffers = [IoSlice::new(header), IoSlice::new(payload)];
     let mut control = ControlBuffer([0; 64]);
     let length = write_control(&mut control, source, None);
-    let message = MsgHdr::new()
-        .with_addr(to)
-        .with_buffers(&buffers)
-        .with_control(&control.0[..length]);
+    let message = create_message(to, &buffers, &control.0[..length]);
     #[cfg(unix)]
     const ENOBUFS: i32 = libc::ENOBUFS;
     #[cfg(windows)]

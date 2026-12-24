@@ -9,13 +9,17 @@ use std::time::Instant;
 use log::{debug, error, info, warn};
 use serde_json::{Map, Value, json};
 
+use crate::admission;
 use crate::apps::App;
-use crate::apps_api::write_bytes;
 use crate::config::Vars;
 use crate::frame_limiter::{rounded_fps_from_millihz, saturating_refresh_millihz};
-use crate::http::{HttpRequest, RawRequest, RawStr};
+#[cfg(windows)]
+use crate::http::RawStr;
+use crate::http::{HttpRequest, RawRequest};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
+use crate::rtsp::launches;
+use crate::session::runtime;
 use crate::settings::{self, Text};
 use crate::{WriteBytes, audio, clients, monitor, network, nvhttp, topology, video};
 
@@ -28,25 +32,9 @@ const VERIFY_ONLY: u8 = 1;
 const ENSURE_ACTIVE: u8 = 2;
 const ENCRYPTION_MODE_MANDATORY: i32 = 2;
 
-/// The C++ launch and resume use; called on the route worker with the stream lifecycle gate held
+/// Called on the route worker with the stream lifecycle gate held
 #[repr(C)]
 pub struct Platform {
-    has_stream_activity: extern "C" fn(expire_pending: bool) -> bool,
-    disconnect_game_sessions: extern "C" fn() -> bool,
-    release_terminated_game_displays: extern "C" fn(),
-    disconnect_role: unsafe extern "C" fn(client: RawStr, role: u8, generation: u64) -> bool,
-    /// Copies the session and takes the holds; false when the pending admission rejects it
-    raise: unsafe extern "C" fn(
-        session: *const RawLaunchSession,
-        audio: *mut Hold,
-        power: *mut Hold,
-    ) -> bool,
-    arm_shared_runtime_cleanup: unsafe extern "C" fn(guid: *const [u8; 16]),
-    set_vulkan_hdr_pending: extern "C" fn(active: bool),
-    /// stream::session::finalize_shared_runtime_if_idle; restore forces the display revert
-    finalize_shared_runtime: unsafe extern "C" fn(reason: RawStr, restore: bool) -> bool,
-    /// Why plaintext RTSP can't route a launch, empty when it can
-    get_plaintext_warning: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     /// platf::display_names(), one write each
     get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     #[cfg(windows)]
@@ -57,7 +45,6 @@ pub struct Platform {
 #[cfg(windows)]
 struct WindowsPlatform {
     is_virtual_display_ready: extern "C" fn() -> bool,
-    cancel_paused_display_cleanup: extern "C" fn(),
     /// display_device::output_state_e
     get_output_state: unsafe extern "C" fn(output: RawStr) -> u8,
     /// Opens the virtual display driver unless it's ready; VDISPLAY::DRIVER_STATUS
@@ -108,11 +95,6 @@ pub fn init(platform: Platform) {
 
 fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_launch_init wasn't called")
-}
-
-fn read_string(read: impl FnOnce(*mut c_void, WriteBytes) -> bool) -> Option<String> {
-    let mut bytes = Vec::new();
-    read((&raw mut bytes).cast(), write_bytes).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn read_list(read: impl FnOnce(*mut c_void, WriteBytes)) -> Vec<String> {
@@ -185,19 +167,6 @@ pub fn cleanup_idle_display() {
     monitor::cleanup_idle_displays();
 }
 
-/// Finishes the shared runtime's teardown once nothing streams, false when it still can't
-pub fn finalize_shared_runtime(reason: &str, restore: bool) -> bool {
-    unsafe { (platform().finalize_shared_runtime)(reason.into(), restore) }
-}
-
-pub fn get_plaintext_warning() -> String {
-    read_string(|context, write| {
-        unsafe { (platform().get_plaintext_warning)(context, write) };
-        true
-    })
-    .unwrap_or_default()
-}
-
 /// The names capture opens the outputs with
 pub fn get_capture_outputs() -> Vec<String> {
     read_list(|context, write| unsafe { (platform().get_capture_outputs)(context, write) })
@@ -209,7 +178,7 @@ pub fn is_virtual_display_ready() -> bool {
 }
 
 pub fn has_stream_activity() -> bool {
-    (platform().has_stream_activity)(true)
+    launches::has_activity(true)
 }
 
 fn resolve_app(id: &str, uuid: &str) -> Option<App> {
@@ -264,10 +233,6 @@ fn get_active_output() -> String {
     settings::get_active_output().to_str()
 }
 
-fn disconnect_role(client: &str, role: Role, generation: u64) -> bool {
-    unsafe { (platform().disconnect_role)(client.into(), role as u8, generation) }
-}
-
 fn is_client_enabled(uuid: &str) -> bool {
     !uuid.is_empty()
         && clients::list()
@@ -317,10 +282,20 @@ pub fn apply_config(hold: Option<&mut AudioHold>) {
 
 /// What a pending launch keeps alive until its capture takes it over
 #[derive(Default)]
-struct Holds {
-    audio: Option<Arc<audio::Hold>>,
+pub struct Holds {
+    pub audio: Option<Arc<audio::Hold>>,
     #[cfg(target_os = "linux")]
-    power: Option<Arc<crate::display_power::Hold>>,
+    pub power: Option<Arc<crate::display_power::Hold>>,
+}
+
+impl Holds {
+    pub fn share(&self) -> Self {
+        Holds {
+            audio: self.audio.clone(),
+            #[cfg(target_os = "linux")]
+            power: self.power.clone(),
+        }
+    }
 }
 
 /// Recovery's session copies never keep the runtime alive
@@ -332,62 +307,63 @@ impl Clone for Holds {
 
 #[derive(Clone, Default)]
 pub struct LaunchSession {
-    id: u32,
-    role: Role,
-    role_generation: u64,
+    pub id: u32,
+    pub role: Role,
+    pub role_generation: u64,
     monitor_profile_uuid: String,
     /// The exact capture target of a Remote Monitor
-    remote_capture_output: Option<String>,
-    rtsp_source_address: String,
-    gcm_key: Vec<u8>,
-    iv: [u8; 16],
-    av_ping_payload: String,
-    control_connect_data: u32,
+    pub remote_capture_output: Option<String>,
+    pub rtsp_source_address: String,
+    pub gcm_key: Vec<u8>,
+    pub iv: [u8; 16],
+    pub av_ping_payload: String,
+    pub control_connect_data: u32,
     pub host_audio: bool,
     unique_id: String,
     pub client_uuid: String,
     client_name: String,
-    device_name: String,
+    pub device_name: String,
     hdr_profile: Option<String>,
     pub width: i32,
     pub height: i32,
     pub fps: i32,
     pub gcmap: i32,
-    gcpersist: bool,
-    guide_button: (i32, i32),
+    pub gcpersist: bool,
+    pub guide_button: (i32, i32),
     playstation_gamepad_mask: i32,
     appid: i32,
     /// The app's virtual_screen, none without an app
     app_virtual_screen: Option<bool>,
     pub surround_info: i32,
     pub surround_params: String,
-    continuous_audio: bool,
-    enable_hdr: bool,
-    prefer_sdr_10bit: bool,
-    force_sdr: bool,
+    pub continuous_audio: bool,
+    pub enable_hdr: bool,
+    pub prefer_sdr_10bit: bool,
+    pub force_sdr: bool,
     pub enable_sops: bool,
-    client_vrr_requested: bool,
+    pub client_vrr_requested: bool,
     requested_resolution_only: bool,
-    hide_cursor: bool,
-    efficient_encoding: bool,
+    pub hide_cursor: bool,
+    pub efficient_encoding: bool,
     display_scale_percent: i32,
-    quiet_idle: bool,
-    desk_display: String,
-    desk_audio: bool,
+    pub quiet_idle: bool,
+    pub desk_display: String,
+    pub desk_audio: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     virtual_display_catalog_error: String,
     client_display_mode_override: bool,
-    client_display_refresh_millihz: u32,
+    pub client_display_refresh_millihz: u32,
     exact_requested_refresh_millihz: u32,
     client_requests_virtual_display: bool,
-    secondary_game_client: bool,
+    pub secondary_game_client: bool,
     client_virtual_display_override: Option<bool>,
     client_display_warning_requested: bool,
-    virtual_display: bool,
+    pub virtual_display: bool,
     normal_vdd_capacity_rejected: bool,
     normal_vdd_identity_newly_reserved: bool,
     pub normal_vdd_identity_token: u64,
-    normal_vdd_owner_uuid: String,
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub normal_vdd_owner_uuid: String,
     pub resolution_override: Option<(i32, i32)>,
     virtual_display_failed: bool,
     virtual_display_mode_override: Option<u8>,
@@ -397,7 +373,7 @@ pub struct LaunchSession {
     output_name_override: Option<String>,
     pub display_config_preapplied: bool,
     pub display_config_preapply_attempted: bool,
-    virtual_display_guid_bytes: [u8; 16],
+    pub virtual_display_guid_bytes: [u8; 16],
     virtual_display_device_id: String,
     virtual_display_ready_since: Option<Instant>,
     virtual_display_hdr_enabled: Option<bool>,
@@ -409,20 +385,29 @@ pub struct LaunchSession {
     pre_virtual_display_refresh_rates: Option<BTreeMap<String, (u32, u32)>>,
     gen1_framegen_fix: bool,
     gen2_framegen_fix: bool,
-    frame_generation_enabled: bool,
-    lossless_scaling_framegen: bool,
+    pub frame_generation_enabled: bool,
+    pub lossless_scaling_framegen: bool,
     framegen_refresh_rate: Option<i32>,
     framegen_refresh_millihz: Option<u32>,
     framegen_refresh_multiplier: i32,
     framegen_fixed_refresh: bool,
-    frame_generation_provider: String,
+    pub frame_generation_provider: String,
     pub lossless_scaling_target_fps: Option<i32>,
     pub lossless_scaling_rtss_limit: Option<i32>,
-    rtsp_encrypted: bool,
+    pub rtsp_encrypted: bool,
     holds: Holds,
 }
 
 impl LaunchSession {
+    /// The client's, or its unique ID without one
+    pub fn get_device_uuid(&self) -> &str {
+        if self.client_uuid.is_empty() {
+            &self.unique_id
+        } else {
+            &self.client_uuid
+        }
+    }
+
     pub fn is_hdr_requested(&self) -> bool {
         self.enable_hdr && !self.prefer_sdr_10bit && !self.force_sdr
     }
@@ -590,146 +575,6 @@ impl LaunchSession {
 pub fn is_virtual_display_selection(output: &str, accept_sudovda_alias: bool) -> bool {
     output.eq_ignore_ascii_case("sunshine:virtual_display")
         || (accept_sudovda_alias && output.eq_ignore_ascii_case("sunshine:sudovda_virtual_display"))
-}
-
-/// The launch session as C++ copies it; strings borrow the session
-#[repr(C)]
-pub struct RawLaunchSession {
-    id: u32,
-    role: u8,
-    role_generation: u64,
-    unique_id: RawStr,
-    client_uuid: RawStr,
-    client_name: RawStr,
-    device_name: RawStr,
-    monitor_profile_uuid: RawStr,
-    /// null data without one
-    remote_capture_output: RawStr,
-    rtsp_encrypted: bool,
-    rtsp_source_address: RawStr,
-    gcm_key: RawStr,
-    iv: [u8; 16],
-    av_ping_payload: RawStr,
-    control_connect_data: u32,
-    host_audio: bool,
-    continuous_audio: bool,
-    surround_info: i32,
-    surround_params: RawStr,
-    width: i32,
-    height: i32,
-    fps: i32,
-    /// 0 without a resolution override
-    override_width: i32,
-    override_height: i32,
-    client_display_mode_override: bool,
-    client_display_refresh_millihz: u32,
-    gcmap: i32,
-    gcpersist: bool,
-    guide_button_key: i32,
-    guide_button_controller: i32,
-    playstation_gamepad_mask: i32,
-    enable_hdr: bool,
-    prefer_sdr_10bit: bool,
-    force_sdr: bool,
-    enable_sops: bool,
-    client_vrr_requested: bool,
-    hide_cursor: bool,
-    efficient_encoding: bool,
-    quiet_idle: bool,
-    desk_display: RawStr,
-    desk_audio: bool,
-    secondary_game_client: bool,
-    virtual_display: bool,
-    virtual_display_guid_bytes: [u8; 16],
-    normal_vdd_identity_token: u64,
-    normal_vdd_owner_uuid: RawStr,
-    display_config_preapplied: bool,
-    display_config_preapply_attempted: bool,
-    frame_generation_enabled: bool,
-    lossless_scaling_framegen: bool,
-    frame_generation_provider: RawStr,
-    /// 0 without one
-    lossless_scaling_target_fps: i32,
-    lossless_scaling_rtss_limit: i32,
-    framegen_refresh_rate: i32,
-    framegen_refresh_millihz: u32,
-    framegen_refresh_multiplier: i32,
-    framegen_fixed_refresh: bool,
-}
-
-/// A hold the capture keeps, boxed for C++
-pub enum Hold {
-    Audio(#[allow(dead_code)] Arc<audio::Hold>),
-    #[cfg(target_os = "linux")]
-    Power(#[allow(dead_code)] Arc<crate::display_power::Hold>),
-}
-
-impl LaunchSession {
-    fn to_raw(&self) -> RawLaunchSession {
-        let positive = |value: Option<i32>| value.filter(|value| *value > 0).unwrap_or(0);
-        RawLaunchSession {
-            id: self.id,
-            role: self.role as u8,
-            role_generation: self.role_generation,
-            unique_id: self.unique_id.as_str().into(),
-            client_uuid: self.client_uuid.as_str().into(),
-            client_name: self.client_name.as_str().into(),
-            device_name: self.device_name.as_str().into(),
-            monitor_profile_uuid: self.monitor_profile_uuid.as_str().into(),
-            remote_capture_output: self
-                .remote_capture_output
-                .as_deref()
-                .map_or(RawStr::from(&[][..]), Into::into),
-            rtsp_encrypted: self.rtsp_encrypted,
-            rtsp_source_address: self.rtsp_source_address.as_str().into(),
-            gcm_key: self.gcm_key.as_slice().into(),
-            iv: self.iv,
-            av_ping_payload: self.av_ping_payload.as_str().into(),
-            control_connect_data: self.control_connect_data,
-            host_audio: self.host_audio,
-            continuous_audio: self.continuous_audio,
-            surround_info: self.surround_info,
-            surround_params: self.surround_params.as_str().into(),
-            width: self.width,
-            height: self.height,
-            fps: self.fps,
-            override_width: self.resolution_override.map_or(0, |(width, _)| width),
-            override_height: self.resolution_override.map_or(0, |(_, height)| height),
-            client_display_mode_override: self.client_display_mode_override,
-            client_display_refresh_millihz: self.client_display_refresh_millihz,
-            gcmap: self.gcmap,
-            gcpersist: self.gcpersist,
-            guide_button_key: self.guide_button.0,
-            guide_button_controller: self.guide_button.1,
-            playstation_gamepad_mask: self.playstation_gamepad_mask,
-            enable_hdr: self.enable_hdr,
-            prefer_sdr_10bit: self.prefer_sdr_10bit,
-            force_sdr: self.force_sdr,
-            enable_sops: self.enable_sops,
-            client_vrr_requested: self.client_vrr_requested,
-            hide_cursor: self.hide_cursor,
-            efficient_encoding: self.efficient_encoding,
-            quiet_idle: self.quiet_idle,
-            desk_display: self.desk_display.as_str().into(),
-            desk_audio: self.desk_audio,
-            secondary_game_client: self.secondary_game_client,
-            virtual_display: self.virtual_display,
-            virtual_display_guid_bytes: self.virtual_display_guid_bytes,
-            normal_vdd_identity_token: self.normal_vdd_identity_token,
-            normal_vdd_owner_uuid: self.normal_vdd_owner_uuid.as_str().into(),
-            display_config_preapplied: self.display_config_preapplied,
-            display_config_preapply_attempted: self.display_config_preapply_attempted,
-            frame_generation_enabled: self.frame_generation_enabled,
-            lossless_scaling_framegen: self.lossless_scaling_framegen,
-            frame_generation_provider: self.frame_generation_provider.as_str().into(),
-            lossless_scaling_target_fps: positive(self.lossless_scaling_target_fps),
-            lossless_scaling_rtss_limit: positive(self.lossless_scaling_rtss_limit),
-            framegen_refresh_rate: self.framegen_refresh_rate.unwrap_or(0),
-            framegen_refresh_millihz: self.framegen_refresh_millihz.unwrap_or(0),
-            framegen_refresh_multiplier: self.framegen_refresh_multiplier,
-            framegen_fixed_refresh: self.framegen_fixed_refresh,
-        }
-    }
 }
 
 /// What the C++ route passes of its request
@@ -1204,7 +1049,7 @@ static INPUT_CLEANUP: Mutex<()> = Mutex::new(());
 
 /// The Input transport of the generation is gone
 pub fn notify_input_lost(client: &str, generation: u64) {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return;
     };
     {
@@ -1217,7 +1062,7 @@ pub fn notify_input_lost(client: &str, generation: u64) {
         }
         // Do not expire other pending launches while holding the cleanup gate:
         // their callbacks reenter here. A paused game still owns its overrides.
-        if (platform().has_stream_activity)(false)
+        if launches::has_activity(false)
             || process::get_app_id() > 0
             || !topology::get_managed_client_ids().is_empty()
         {
@@ -1411,20 +1256,12 @@ fn try_launch_window_session(
 
 /// Publishes the session to the pending RTSP admission, which shares its holds
 fn raise(s: &LaunchSession) -> bool {
-    let to_raw = |hold: Option<Hold>| {
-        hold.map_or(std::ptr::null_mut(), |hold| Box::into_raw(Box::new(hold)))
-    };
-    let audio = to_raw(s.holds.audio.clone().map(Hold::Audio));
-    #[cfg(target_os = "linux")]
-    let power = to_raw(s.holds.power.clone().map(Hold::Power));
-    #[cfg(not(target_os = "linux"))]
-    let power = std::ptr::null_mut();
-    unsafe { (platform().raise)(&s.to_raw(), audio, power) }
+    launches::raise(s.clone(), s.holds.share())
 }
 
 fn launch(http: &mut HttpRequest, request: &mut Request, current_appid: i32, trace_id: u64) {
     #[cfg(windows)]
-    let _cleanup = process::reserve_cleanup();
+    let _cleanup = runtime::reserve_cleanup();
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     let mut audio = AudioHold::default();
@@ -1651,8 +1488,8 @@ fn launch_control(
             remote_session::clear(&remote_session::TERMINATIONS, uuid);
             info!("NVHTTP launch trace #{trace_id} first-request termination accepted.");
         }
-        let disconnected = (platform().disconnect_game_sessions)();
-        (platform().release_terminated_game_displays)();
+        let disconnected = launches::disconnect_role(Role::Game, None);
+        runtime::release_terminated_game_displays();
         // Role-scoped transport teardown deliberately preserves Remote Monitor
         // and Remote Input, but it does not end the configured application.
         process::terminate(false, true, false, false);
@@ -1688,7 +1525,7 @@ fn launch_control(
             );
             return true;
         };
-        disconnect_role(uuid, role, generation);
+        launches::disconnect_role(role, Some((uuid, generation)));
         // Stop exact-output capture before removing its owned VDD. The join
         // publishes transport loss first; this explicit generation-matched
         // release then removes only the caller's display.
@@ -1745,7 +1582,7 @@ fn launch_control(
             generation
         };
         if let Some(generation) = generation {
-            disconnect_role(uuid, Role::Input, generation);
+            launches::disconnect_role(Role::Input, Some((uuid, generation)));
         }
     }
     let no_active_sessions = !has_stream_activity() && process::get_app_id() <= 0;
@@ -1901,7 +1738,7 @@ fn admit_control(
         s.remote_capture_output = Some(output);
         info!("NVHTTP launch trace #{trace_id} Remote Monitor capture target selected.");
     }
-    unsafe { (platform().arm_shared_runtime_cleanup)(&s.virtual_display_guid_bytes) };
+    runtime::arm_cleanup(s.virtual_display_guid_bytes);
     let (role, generation) = (s.role, s.role_generation);
     let release = |reason: &str| {
         if role == Role::Monitor {
@@ -1954,7 +1791,7 @@ impl Rollback {
     fn run(&mut self, s: &LaunchSession, action: &str) {
         #[cfg(windows)]
         if self.vulkan_pending {
-            (platform().set_vulkan_hdr_pending)(false);
+            launches::set_hdr_pending(false);
         }
         if self.display {
             rollback_identity(s);
@@ -1995,7 +1832,7 @@ fn rollback_identity(s: &LaunchSession) {
 fn teardown_display(s: &LaunchSession, action: &str) {
     #[cfg(windows)]
     {
-        let _cleanup = process::reserve_cleanup();
+        let _cleanup = runtime::reserve_cleanup();
         if has_stream_activity()
             || !s.virtual_display_catalog_error.is_empty()
             || !s.virtual_display
@@ -2257,7 +2094,7 @@ fn launch_app(
             remote_session::clear(&remote_session::APP_REPLACEMENTS, uuid);
         }
         info!("NVHTTP launch trace #{trace_id} app replacement requested.");
-        (platform().disconnect_game_sessions)();
+        launches::disconnect_role(Role::Game, None);
         process::terminate(false, true, false, false);
     }
 
@@ -2361,7 +2198,7 @@ fn admit_app(
     if no_active_sessions {
         set_output_override(None);
         #[cfg(windows)]
-        (platform().windows.cancel_paused_display_cleanup)();
+        runtime::cancel_paused_cleanup();
     }
     prepare_display(
         s,
@@ -2406,7 +2243,7 @@ fn admit_app(
     }
     if appid > 0 {
         #[cfg(windows)]
-        (platform().set_vulkan_hdr_pending)(s.is_hdr_requested());
+        launches::set_hdr_pending(s.is_hdr_requested());
         if s.lossless_scaling_target_fps.is_none_or(|fps| fps <= 0) && s.fps > 0 {
             s.lossless_scaling_target_fps = Some(s.fps);
         }
@@ -2433,7 +2270,7 @@ fn admit_app(
     reply.put_session_url(request, s.rtsp_encrypted);
     reply.put("gamesession", 1);
     reply.put_driver_ready();
-    unsafe { (platform().arm_shared_runtime_cleanup)(&s.virtual_display_guid_bytes) };
+    runtime::arm_cleanup(s.virtual_display_guid_bytes);
     let admitted = is_client_enabled(&s.client_uuid);
     if !admitted || !raise(s) {
         if appid > 0 {
@@ -2468,7 +2305,7 @@ fn run_resume(
 ) {
     // The reply can restore through the helper after the virtual-display teardown has completed
     #[cfg(windows)]
-    let _cleanup = process::reserve_cleanup();
+    let _cleanup = runtime::reserve_cleanup();
     // Lazy until the authorized normal stream reaches a display boundary.
     // Keep this copy through response/config rollback after metadata unwinds.
     let mut audio = AudioHold::default();
@@ -2518,7 +2355,7 @@ fn resume(
     // A client runs one normal game stream, so one it still has is a dead transport (e.g. its
     // network path changed) that would otherwise hold the capture until the peer times out.
     // Desk sessions carry a nonzero generation and are kept.
-    if disconnect_role(uuid, Role::Game, 0) {
+    if launches::disconnect_role(Role::Game, Some((uuid, 0))) {
         info!("Resume replaced this client's previous game stream.");
     }
     let no_active_sessions = !has_stream_activity();
@@ -2619,7 +2456,7 @@ fn resume(
     }
     #[cfg(windows)]
     if no_active_sessions {
-        (platform().windows.cancel_paused_display_cleanup)();
+        runtime::cancel_paused_cleanup();
     }
     {
         // Prevent interleaving with hot-apply while we prep/resume a session
@@ -2860,7 +2697,7 @@ fn admit_resume(
         1,
     );
     reply.put_driver_ready();
-    unsafe { (platform().arm_shared_runtime_cleanup)(&s.virtual_display_guid_bytes) };
+    runtime::arm_cleanup(s.virtual_display_guid_bytes);
     if !is_client_enabled(&s.client_uuid) {
         reply.fail(
             403,
@@ -3130,7 +2967,7 @@ pub use win::{
 };
 
 #[cfg(windows)]
-mod win {
+pub mod win {
     use std::time::Duration;
 
     use windows::core::GUID;
@@ -3761,7 +3598,7 @@ mod win {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn prepare(
+    pub(super) fn prepare(
         s: &mut LaunchSession,
         audio: &mut AudioHold,
         no_active_sessions: bool,
@@ -4131,7 +3968,11 @@ mod win {
     }
 
     pub fn remove_virtual_display(client: &str) -> bool {
-        let guid = to_guid(get_stable_guid(client));
+        remove_display(get_stable_guid(client))
+    }
+
+    pub fn remove_display(guid: [u8; 16]) -> bool {
+        let guid = to_guid(guid);
         vdisplay::enter_mutation().is_some_and(|_scope| {
             if uses_sunshine_driver() {
                 sunshine_vd::remove(guid)

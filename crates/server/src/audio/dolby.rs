@@ -15,8 +15,8 @@ fn find_codec(is_eac3: bool) -> *const sys::AVCodec {
     unsafe { sys::avcodec_find_encoder_by_name(name.as_ptr()) }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_audio_has_dolby(is_eac3: bool) -> bool {
+/// Whether FFmpeg has the encoder
+pub fn has_dolby(is_eac3: bool) -> bool {
     !find_codec(is_eac3).is_null()
 }
 

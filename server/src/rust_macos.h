@@ -19,10 +19,6 @@ extern "C" {
   // An atexit handler
   void rust_macos_restart();
 
-  struct rust_macos_qos_t;
-  rust_macos_qos_t *rust_macos_enable_socket_qos(int socket, bool is_ipv6, bool is_video, bool dscp_tagging);
-  void rust_macos_disable_socket_qos(rust_macos_qos_t *qos);
-
   struct rust_macos_focus_t;
   // Null if there is nothing to do
   rust_macos_focus_t *rust_macos_focus_start(const rust_str_t *dirs, std::size_t count, int attempts, int timeout_secs, bool exit_on_first);

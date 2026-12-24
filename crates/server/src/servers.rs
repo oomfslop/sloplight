@@ -227,11 +227,6 @@ extern "C" fn rust_webui_get_port() -> u16 {
     map_port(network::WEB_UI_PORT)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_net_get_encryption_mode(address: *const c_char) -> i32 {
-    network::get_encryption_mode(&to_str(address))
-}
-
 /// Announces the host over mDNS
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_publish_service(host_name: *const c_char) -> *mut Service {

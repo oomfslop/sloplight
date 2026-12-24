@@ -69,13 +69,6 @@ endif ()
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/libva_compat.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/routed_link.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/display.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/display.cpp")
-endif()
-
 list(APPEND PLATFORM_LIBRARIES
         dl)
 

@@ -536,8 +536,6 @@ pub struct Platform {
     pub appdata: RawStr,
     /// Version, commit, prerelease, branch and release date
     pub build: [RawStr; 5],
-    /// The RTSP sessions, after cleaning up the stopped ones
-    pub count_sessions: extern "C" fn() -> i32,
     pub has_encoder_probe_failed: extern "C" fn() -> bool,
     pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool) -> bool>,
     pub get_metadata: Query,

@@ -232,14 +232,13 @@ namespace input {
 #endif
   }
 
-  input_t alloc(safe::mail_t mail, guide_button_config_t guide_button, bool persist_gamepads) {
-    auto context = new context_t {
+  void *open_context(const safe::mail_t &mail) {
+    return new context_t {
       mail->event<touch_port_t>(mail::touch_port),
       mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback, platf::GAMEPAD_FEEDBACK_QUEUE_CAPACITY, false),
 #ifdef __APPLE__
       platf::allocate_client_input_context(platf_input),
 #endif
     };
-    return input_t {rust_input_new(context, guide_button.key, guide_button.controller, persist_gamepads)};
   }
 }  // namespace input

@@ -127,7 +127,7 @@ fn show(update: Update) {
     }
 }
 
-fn show_playing(app: &str) {
+pub fn show_playing(app: &str) {
     let text = format!("Streaming started for {app}");
     show(Update {
         icon: Icon::Playing,
@@ -141,7 +141,7 @@ fn show_playing(app: &str) {
     });
 }
 
-fn show_pausing(app: &str) {
+pub fn show_pausing(app: &str) {
     let text = format!("Streaming paused for {app}");
     show(Update {
         icon: Icon::Pausing,
@@ -227,18 +227,8 @@ extern "C" fn rust_tray_stop() {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_tray_show_playing(app: *const c_char) {
-    show_playing(&to_str(app));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_tray_show_pausing(app: *const c_char) {
-    show_pausing(&to_str(app));
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_tray_show_vigem_missing() {
+#[cfg(windows)]
+pub fn show_vigem_missing() {
     show(Update {
         icon: Icon::Idle,
         tooltip: NAME.into(),

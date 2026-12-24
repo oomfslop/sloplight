@@ -60,16 +60,6 @@ namespace platf {
     lifetime::exit_sunshine(0, true);
   }
 
-  std::unique_ptr<deinit_t> enable_socket_qos(uintptr_t native_socket, boost::asio::ip::address &address, uint16_t, qos_data_type_e data_type, bool dscp_tagging) {
-    struct qos_t: deinit_t {
-      util::safe_ptr<rust_macos_qos_t, rust_macos_disable_socket_qos> qos;
-    };
-
-    auto result = std::make_unique<qos_t>();
-    result->qos.reset(rust_macos_enable_socket_qos(static_cast<int>(native_socket), address.is_v6(), data_type == qos_data_type_e::video, dscp_tagging));
-    return result;
-  }
-
   std::unique_ptr<deinit_t> watch_host_cursor(std::function<void(host_cursor_t)>) {
     return nullptr;
   }

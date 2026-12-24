@@ -10,11 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::monitor::{PLATFORM, Platform};
-use crate::{clients, launch};
+use crate::rtsp::launches;
+use crate::clients;
 
 const LAYOUT_VERSION: u64 = 1;
 const DEFAULT_CLIENTS: usize = 4;
-const MAX_CLIENTS: usize = 8;
+pub const MAX_CLIENTS: usize = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1111,12 +1112,14 @@ pub fn get_managed_client_ids() -> Vec<String> {
     lock().get_client_ids(Client::is_managed)
 }
 
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn get_protected_monitor_ids() -> Vec<String> {
     lock().get_client_ids(|state| state.remote_monitor)
 }
 
 /// Recovery belongs to live capture: at its final boundary, the drained normal games without a
 /// Remote Monitor
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn get_idle_recovery_client_ids(capture_runtime_owned: bool) -> Vec<String> {
     if capture_runtime_owned {
         return Vec::new();
@@ -1136,6 +1139,7 @@ pub fn has_live_managed_client() -> bool {
 }
 
 /// A pending release without capture references is a failed platform apply
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn is_normal_capture_draining() -> bool {
     lock()
         .clients
@@ -1151,6 +1155,7 @@ pub fn is_generic_cleanup_allowed() -> bool {
 
 /// A physical REVERT may keep a paused game's output but can't disturb a Remote Monitor or an
 /// output capture still references
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_physical_restore_allowed() -> bool {
     let coordinator = lock();
     !are_mutations_fenced()
@@ -1269,6 +1274,7 @@ pub fn release_normal_game_identity(client: &str, token: u64) {
 
 /// A capture's reference to its game's output, released after joining the capture under the
 /// stream lifecycle gate so that releasing it never changes the topology
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub struct CaptureReference {
     client: String,
     token: u64,
@@ -1288,6 +1294,7 @@ impl Drop for CaptureReference {
     }
 }
 
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn retain_normal_game_capture(client: &str, token: u64) -> Option<CaptureReference> {
     let mut coordinator = lock();
     let state = coordinator.clients.get_mut(client).filter(|s| {
@@ -1309,6 +1316,7 @@ pub fn release_all_normal_game_identities() {
 }
 
 /// Under the stream lifecycle gate: a desktop launch without an app ends once every transport drained
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn release_idle_normal_game_identities(app_running: bool, capture_runtime_owned: bool) {
     let mut coordinator = lock();
     if !app_running && !capture_runtime_owned {
@@ -1477,6 +1485,7 @@ pub fn unpair_client(client: &str) {
 }
 
 /// Distinguishes no owners from a failed, still pending shutdown
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_shutdown_complete() -> bool {
     let coordinator = lock();
     !coordinator.shutdown_pending
@@ -1547,7 +1556,7 @@ pub fn describe() -> Value {
         "warnings": warnings,
     });
     if !coordinator.clients.is_empty() {
-        let warning = platform().map_or_else(String::new, |_| launch::get_plaintext_warning());
+        let warning = platform().map_or_else(String::new, |_| launches::get_plaintext_warning());
         let runtime: Map<String, Value> = coordinator
             .clients
             .iter()

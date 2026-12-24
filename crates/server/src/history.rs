@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_int};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -16,8 +16,9 @@ use serde_json::{Value, json};
 
 use crate::apps::parse_int_prefix;
 use crate::host_stats::{self, Stats};
-use crate::http::{RawRequest, RawStr};
-use crate::webui::{Query, Reply, authenticate, reply_error, reply_json, reply_not_found_with};
+use crate::http::RawRequest;
+use crate::rtsp::launches;
+use crate::webui::{Reply, authenticate, reply_error, reply_json, reply_not_found_with};
 use crate::{settings, to_str};
 
 const SUMMARY_COLUMNS: &str = "uuid, protocol, client_name, device_name, app_name, width, height, \
@@ -1158,33 +1159,15 @@ impl Active {
 }
 
 static ACTIVE: LazyLock<Mutex<HashMap<String, Active>>> = LazyLock::new(Mutex::default);
-static LIST_SESSIONS: OnceLock<Query> = OnceLock::new();
 
 fn lock_active() -> MutexGuard<'static, HashMap<String, Active>> {
     ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The RTSP sessions
-fn read_sessions() -> Vec<Value> {
-    let Some(query) = LIST_SESSIONS.get() else {
-        return Vec::new();
-    };
-    match crate::api::call_json(*query, &json!({})) {
-        Ok(mut list) => match list["sessions"].take() {
-            Value::Array(sessions) => sessions,
-            _ => Vec::new(),
-        },
-        Err(e) => {
-            error!("session_history: couldn't list the sessions: {e}");
-            Vec::new()
-        }
-    }
-}
-
 fn sample_sessions() {
     let timestamp = get_now();
     let host = host_stats::get_latest();
-    for session in read_sessions() {
+    for session in launches::list_sessions() {
         let uuid = session["uuid"].as_str().unwrap_or_default();
         let unsigned = |key: &str| session[key].as_u64().unwrap_or(0);
         let (frames, bytes) = (unsigned("frames_sent"), unsigned("bytes_sent"));
@@ -1247,7 +1230,7 @@ pub fn list_streams(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let mut sessions = read_sessions();
+    let mut sessions = launches::list_sessions();
     for session in &mut sessions {
         round_session(
             session,
@@ -1261,7 +1244,7 @@ pub fn list_active(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let streams = read_sessions();
+    let streams = launches::list_sessions();
     let active = lock_active();
     let sessions: Vec<Value> = streams
         .into_iter()
@@ -1392,8 +1375,7 @@ impl Lifecycle {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_init(path: *const c_char, list_sessions: Query) {
-    let _ = LIST_SESSIONS.set(list_sessions);
+unsafe extern "C" fn rust_history_init(path: *const c_char) {
     let mut lifecycle = Lifecycle::lock();
     lifecycle.path = PathBuf::from(&*to_str(path));
     lock_writer().settings = Settings::read();
@@ -1421,24 +1403,6 @@ pub fn reload_settings() {
     }
 }
 
-#[repr(C)]
-struct RawSession {
-    uuid: RawStr,
-    device_name: RawStr,
-    app_name: RawStr,
-    width: c_int,
-    height: c_int,
-    target_fps: c_int,
-    encoder_bitrate_kbps: c_int,
-    requested_bitrate_kbps: c_int,
-    codec: RawStr,
-    hdr: bool,
-    yuv444: bool,
-    audio_channels: c_int,
-    server_version: RawStr,
-    stream_gpu_model: RawStr,
-}
-
 fn enqueue_lifecycle_event(uuid: &str, event_type: &'static str) {
     if !enqueue(Command::Event(Event {
         session_uuid: uuid.into(),
@@ -1450,38 +1414,51 @@ fn enqueue_lifecycle_event(uuid: &str, event_type: &'static str) {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_history_is_available() -> bool {
+pub fn is_available() -> bool {
     lock_writer().is_available()
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_begin_session(session: *const RawSession) {
+pub struct Session {
+    pub uuid: String,
+    pub device_name: String,
+    pub app_name: String,
+    pub width: i32,
+    pub height: i32,
+    pub target_fps: i32,
+    pub encoder_bitrate_kbps: i32,
+    pub requested_bitrate_kbps: i32,
+    pub codec: String,
+    pub hdr: bool,
+    pub yuv444: bool,
+    pub audio_channels: i32,
+    pub server_version: String,
+    pub stream_gpu_model: String,
+}
+
+pub fn begin_session(session: Session) {
     if !lock_writer().is_available() {
         return;
     }
-    let session = unsafe { &*session };
-    let text = |text: &RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).into_owned();
-    let uuid = text(&session.uuid);
+    let uuid = session.uuid.clone();
     info!("session_history: begin_session uuid={uuid} protocol=rtsp");
     let host = host_stats::get_info();
     let metadata = Metadata {
-        uuid: uuid.clone(),
-        device_name: text(&session.device_name),
-        app_name: text(&session.app_name),
+        uuid: session.uuid,
+        device_name: session.device_name,
+        app_name: session.app_name,
         width: session.width,
         height: session.height,
         target_fps: session.target_fps,
         encoder_bitrate_kbps: session.encoder_bitrate_kbps,
         requested_bitrate_kbps: session.requested_bitrate_kbps,
-        codec: text(&session.codec),
+        codec: session.codec,
         hdr: session.hdr,
         yuv444: session.yuv444,
         audio_channels: session.audio_channels,
-        server_version: text(&session.server_version),
+        server_version: session.server_version,
         host_cpu_model: host.cpu_model,
         host_gpu_model: host.gpu_model,
-        stream_gpu_model: text(&session.stream_gpu_model),
+        stream_gpu_model: session.stream_gpu_model,
     };
     lock_active().insert(
         uuid.clone(),
@@ -1497,21 +1474,16 @@ unsafe extern "C" fn rust_history_begin_session(session: *const RawSession) {
     enqueue_lifecycle_event(&uuid, "stream_started");
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_end_session(
-    uuid: *const c_char,
-    stream_gpu_model: *const c_char,
-) {
-    let uuid = to_str(uuid);
-    lock_active().remove(&*uuid);
+pub fn end_session(uuid: &str, stream_gpu_model: &str) {
+    lock_active().remove(uuid);
     if !lock_writer().is_available() {
         return;
     }
     info!("session_history: end_session uuid={uuid}");
-    enqueue_lifecycle_event(&uuid, "stream_ended");
+    enqueue_lifecycle_event(uuid, "stream_ended");
     if !enqueue(Command::End {
-        uuid: uuid.clone().into_owned(),
-        stream_gpu_model: to_str(stream_gpu_model).into_owned(),
+        uuid: uuid.into(),
+        stream_gpu_model: stream_gpu_model.into(),
     }) {
         error!("session_history: failed to queue end_session for uuid={uuid}");
     }

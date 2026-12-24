@@ -22,11 +22,13 @@ use log::{debug, error, info, warn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::admission::Lifecycle;
 use crate::topology::{self, Mutation, fence_mutations};
 use crate::video::backend::Memory;
 use crate::{config, state, video};
 use crate::display_request::{Mode, Parsed, parse_configuration};
 use crate::display_power::{self, Dpms, Hold, Observation};
+use crate::session::runtime;
 
 const OUTPUT_PUBLICATION_TIMEOUT: Duration = Duration::from_secs(3);
 const OUTPUT_VERIFICATION_TIMEOUT: Duration = Duration::from_secs(3);
@@ -35,49 +37,6 @@ const RESTORE_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTROL_SOCKET: &str = "/run/vibeshine/vkms-control.sock";
 const DRM_CLASS: &str = "/sys/class/drm";
 const MANAGED_DEVICE: &str = "/devices/faux/vibeshine/";
-
-#[repr(C)]
-pub struct Host {
-    has_capture_owner: extern "C" fn() -> bool,
-    /// Capture, a running app, a managed client identity or a remote role
-    has_recovery_owner: extern "C" fn() -> bool,
-    try_lock_lifecycle: extern "C" fn() -> bool,
-    unlock_lifecycle: extern "C" fn(),
-    reserve_cleanup: extern "C" fn() -> *mut c_void,
-    release_cleanup: extern "C" fn(reservation: *mut c_void),
-}
-
-static HOST: OnceLock<Host> = OnceLock::new();
-
-pub fn init(host: Host) {
-    let _ = HOST.set(host);
-}
-
-fn host() -> &'static Host {
-    HOST.get().expect("linux_display::init wasn't called")
-}
-
-struct CleanupReservation(*mut c_void);
-
-impl CleanupReservation {
-    fn new() -> Self {
-        Self((host().reserve_cleanup)())
-    }
-}
-
-impl Drop for CleanupReservation {
-    fn drop(&mut self) {
-        (host().release_cleanup)(self.0);
-    }
-}
-
-struct LifecycleLock;
-
-impl Drop for LifecycleLock {
-    fn drop(&mut self) {
-        (host().unlock_lifecycle)();
-    }
-}
 
 pub fn is_hyprland_kms_session() -> bool {
     std::env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1")
@@ -3786,10 +3745,6 @@ enum Outcome {
     Failed,
 }
 
-fn try_lock_lifecycle() -> Option<LifecycleLock> {
-    (host().try_lock_lifecycle)().then_some(LifecycleLock)
-}
-
 /// Ownership is sampled under the lifecycle gate before the display lock, the order
 /// coordinator callbacks use. New reservations cancel the old generation under the display
 /// lock, so a restore already waiting for it can't retire them.
@@ -3813,7 +3768,7 @@ fn run_delayed_restore(
         }
     };
     let lifecycle = loop {
-        if let Some(lock) = try_lock_lifecycle() {
+        if let Some(lock) = Lifecycle::try_lock() {
             break lock;
         }
         if is_cancelled() {
@@ -3862,7 +3817,7 @@ fn run_delayed_restore(
             // Logical owners drop only after verified removal, so compositor callbacks can't
             // recreate a terminated output
             topology::shutdown(true);
-        } else if !is_preserving_for_shutdown() && !(host().has_capture_owner)() {
+        } else if !is_preserving_for_shutdown() && !runtime::has_capture_owner(false) {
             // Only a verified restore retires ended logical roles; live capture and retained
             // Remote Monitors stay protected
             topology::complete_restored_normal_game_cleanup();
@@ -4022,7 +3977,7 @@ fn check_incident(incident: &Incident) -> IncidentCheck {
 /// The one-shot guarded recovery of an incident: the restore with the failed connector
 /// retirements retried while the verified physical layout holds
 fn recover_incident(incident: Incident, dpms_wake_observed: bool, stop: &AtomicBool) {
-    let _cleanup = CleanupReservation::new();
+    let _cleanup = runtime::reserve_cleanup();
     let stop_flag = Arc::new(AtomicBool::new(false));
     let generation = incident.cleanup_generation;
     let result = run_restore_with_retries(
@@ -4140,13 +4095,17 @@ fn retire_failed_connectors(
 }
 
 fn has_recovery_owner() -> bool {
-    (host().has_recovery_owner)() || !topology::get_protected_monitor_ids().is_empty()
+    runtime::has_capture_owner(false)
+        || crate::process::get_app_id() > 0
+        || topology::has_live_managed_client()
+        || crate::remote_session::has_owners()
+        || !topology::get_protected_monitor_ids().is_empty()
 }
 
 /// Queues the incident's recovery: the lifecycle gate is taken before the display lock, as
 /// teardown does, so a later launch acquires the gate before applying its display plan
 fn enqueue_recovery(incident: &Incident, dpms_wake_observed: bool) -> IncidentCheck {
-    let Some(_lifecycle) = try_lock_lifecycle() else {
+    let Some(_lifecycle) = Lifecycle::try_lock() else {
         return IncidentCheck::Busy;
     };
     if has_recovery_owner() {
@@ -4307,7 +4266,7 @@ fn dispatch_restore(delay: Duration, reason: String, reset: bool) -> bool {
     let accepted = DISPLAY.dispatcher.submit(
         generation,
         Box::new(move |stop| {
-            let _cleanup = CleanupReservation::new();
+            let _cleanup = runtime::reserve_cleanup();
             let stop_flag = Arc::new(AtomicBool::new(false));
             let mut attempt = 0;
             let mut incident = None;
@@ -4317,7 +4276,7 @@ fn dispatch_restore(delay: Duration, reason: String, reset: bool) -> bool {
                 generation,
                 // Paused apps may reach their display timeout; retained Remote Monitors stay
                 // owners without an active transport
-                || (host().has_capture_owner)() || !topology::get_protected_monitor_ids().is_empty(),
+                || runtime::has_capture_owner(false) || !topology::get_protected_monitor_ids().is_empty(),
                 |state, claimed, deadline| {
                     attempt += 1;
                     last_claimed = claimed;
@@ -4525,7 +4484,7 @@ pub fn terminate_all() -> Termination {
     if is_hyprland_kms_session() {
         return Termination::default();
     }
-    let _cleanup = CleanupReservation::new();
+    let _cleanup = runtime::reserve_cleanup();
     let generation = advance_cleanup_generation();
     DISPLAY.dispatcher.cancel(generation);
     let mut result = Termination::default();

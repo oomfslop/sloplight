@@ -38,23 +38,16 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
+use crate::admission::Lifecycle;
 use crate::dhclient::{self, Deadline};
+use crate::rtsp::launches;
+use crate::session::runtime::RUNNING;
 use crate::vdbackend::{self, Driver};
 use crate::win::{self, borrow, own};
 use crate::{config, displays, process, state, sudovda, sunshine_vd, vdisplay};
 
 #[repr(C)]
 pub struct Host {
-    /// No stream, launch, startup, teardown, capture, app, remote role or managed client owns a
-    /// display; called under the stream lifecycle lock
-    are_owners_clear: extern "C" fn() -> bool,
-    /// nvhttp::stream_lifecycle_mutex
-    try_lock_lifecycle: extern "C" fn() -> bool,
-    unlock_lifecycle: extern "C" fn(),
-    /// stream::session::running_sessions != 0
-    is_streaming: extern "C" fn() -> bool,
-    /// RTSP sessions, without reaping the stopping ones
-    has_sessions: extern "C" fn() -> bool,
     is_lock_screen_active: extern "C" fn() -> bool,
 }
 
@@ -239,7 +232,7 @@ pub fn is_virtual_display_output(id: &str) -> bool {
     }
 }
 
-fn set_feeding(enable: bool) {
+pub fn set_feeding(enable: bool) {
     let Some(_scope) = vdisplay::enter_mutation() else {
         return;
     };
@@ -251,7 +244,7 @@ fn set_feeding(enable: bool) {
 }
 
 /// A retained display may come from either driver after a configuration change
-fn cancel_recovery_monitors(guid: Option<GUID>) {
+pub fn cancel_recovery_monitors(guid: Option<GUID>) {
     match guid {
         Some(guid) => {
             sunshine_vd::cancel_recovery_monitor(guid);
@@ -1780,7 +1773,7 @@ pub fn apply_pending(cancel: Cancel) -> bool {
         }
         // The RTSP join path decrements its live-session count before it clears deferred work:
         // leave an orphaned request to teardown rather than publish stale display state
-        if !(host().is_streaming)() {
+        if !is_streaming() {
             return false;
         }
         slot.take().unwrap()
@@ -1827,7 +1820,7 @@ pub fn apply_pending(cancel: Cancel) -> bool {
             // screen deferred APPLY): bind the live stream to its generation before teardown
             // drops the liveness count to zero
             adopt_watchdog_generation(generation);
-            check_idle_stop = !(host().is_streaming)();
+            check_idle_stop = !is_streaming();
         }
     }
     if !ok {
@@ -1854,7 +1847,7 @@ pub fn apply_pending(cancel: Cancel) -> bool {
     if check_idle_stop {
         // The watchdog's worker may observe session teardown: don't join it holding the gate
         drop(execution);
-        if !(host().is_streaming)() && process::get_app_id() <= 0 {
+        if !is_streaming() && process::get_app_id() <= 0 {
             stop_watchdog(false);
         }
     }
@@ -1944,22 +1937,18 @@ fn pause_incident(revision: u64) {
     });
 }
 
-struct Lifecycle;
-
-impl Lifecycle {
-    fn try_lock() -> Option<Self> {
-        (host().try_lock_lifecycle)().then_some(Self)
-    }
+fn is_streaming() -> bool {
+    RUNNING.load(Ordering::Acquire) != 0
 }
 
-impl Drop for Lifecycle {
-    fn drop(&mut self) {
-        (host().unlock_lifecycle)();
-    }
-}
-
+/// No stream, launch, app, remote role or managed client owns a display; the caller holds the
+/// lifecycle gate
 fn are_owners_clear() -> bool {
-    (host().are_owners_clear)() && CLEANUPS.load(Ordering::Acquire) == 0 && !has_pending_apply()
+    !launches::has_activity(true)
+        && process::get_app_id() <= 0
+        && !crate::remote_session::has_owners()
+        && !crate::topology::has_live_managed_client()
+        && CLEANUPS.load(Ordering::Acquire) == 0 && !has_pending_apply()
 }
 
 fn run_incident(incident: &Incident, revision: u64) {
@@ -2488,7 +2477,7 @@ fn run_watchdog(stop: &AtomicBool) {
             dhclient::send_ping();
         }
         // RTSP's session count reaps stopping sessions, whose join may stop this watchdog
-        let suspended = !(host().has_sessions)() && process::get_app_id() > 0;
+        let suspended = launches::count_sessions() == 0 && process::get_app_id() > 0;
         sleep_interruptible(if suspended {
             Duration::from_secs(20)
         } else {
@@ -2594,7 +2583,7 @@ pub fn stop_watchdog(force: bool) {
             return;
         }
         // A newer stream may have started between the caller's last-session check and this stop
-        if !force && (host().is_streaming)() {
+        if !force && is_streaming() {
             debug!("Display helper: deferring watchdog stop while a stream is active or pending.");
             return;
         }

@@ -20,7 +20,8 @@ use crate::WriteBytes;
 use crate::config::{self, Vars};
 #[cfg(windows)]
 use crate::hotkeys;
-use crate::{history, host_stats, process, state};
+use crate::rtsp::launches;
+use crate::{history, host_stats, state};
 
 /// Never freed, so C++ can keep a pointer across applies
 #[repr(transparent)]
@@ -529,8 +530,6 @@ pub struct Platform {
     get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
     /// Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
     apply: extern "C" fn() -> *const c_char,
-    /// A pending launch, an RTSP session, or a stream session running or tearing down
-    has_stream_sessions: extern "C" fn() -> bool,
     #[cfg(windows)]
     set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
     /// A virtual output while the lock screen is up and a physical display can be captured instead
@@ -853,7 +852,7 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
 
     let new = get().sunshine;
     if new.session_history_enabled != old.session_history_enabled
-        && (platform().has_stream_sessions)()
+        && launches::has_activity(true)
     {
         info!("Hot-apply: deferring session history enablement change until active sessions end.");
         let _write = WRITE.lock().unwrap();
@@ -896,11 +895,11 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
     ]
     .iter()
     .any(|key| old_dd[key] != new_dd[key]);
-    if dd_changed && !(platform().has_stream_sessions)() && overrides.is_empty() {
+    if dd_changed && !launches::has_activity(true) && overrides.is_empty() {
         if let Some(capture) = capture {
             capture();
         }
-        let _cleanup = process::reserve_cleanup();
+        let _cleanup = crate::session::runtime::reserve_cleanup();
         info!(
             "Hot-apply: DD configuration changed with no active sessions; reverting cached display state."
         );
@@ -927,7 +926,7 @@ pub fn mark_deferred_reload() {
 
 /// Applies a deferred reload once nothing streams
 pub fn apply_deferred() {
-    if !(platform().has_stream_sessions)() && DEFERRED.swap(false, Ordering::AcqRel) {
+    if !launches::has_activity(true) && DEFERRED.swap(false, Ordering::AcqRel) {
         apply_now(None);
     }
 }
@@ -1172,6 +1171,7 @@ pub fn get_overrides() -> Vars {
     OVERRIDES.lock().unwrap().clone()
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn has_override(key: &str) -> bool {
     normalize_key(key).is_some_and(|key| OVERRIDES.lock().unwrap().contains_key(key))
 }
@@ -1411,43 +1411,8 @@ unsafe extern "C" fn rust_config_init(
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_config_apply_now() {
-    apply_now(None);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_apply_deferred() {
-    apply_deferred();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_lock_read_gate() {
-    std::mem::forget(enter_read_gate());
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_unlock_read_gate() {
-    unsafe { leave_read_gate() };
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_clear_overrides() {
-    set_overrides(&Vars::new());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_has_override(key: *const c_char) -> bool {
-    has_override(&crate::to_str(key))
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_config_is_override_enabled(key: *const c_char) -> bool {
     is_override_enabled(&crate::to_str(key))
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_get_control_peer_timeout() -> u32 {
-    get_control_peer_timeout()
 }
 
 #[unsafe(no_mangle)]
@@ -1468,15 +1433,6 @@ extern "C" fn rust_config_get_active_output() -> *const c_char {
 #[unsafe(no_mangle)]
 extern "C" fn rust_config_get_output_override() -> *const c_char {
     get_output_override().map_or(ptr::null(), Text::as_ptr)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_set_output_override(output: *const c_char) {
-    set_output_override(
-        (!output.is_null())
-            .then(|| crate::to_str(output))
-            .as_deref(),
-    );
 }
 
 #[cfg(windows)]

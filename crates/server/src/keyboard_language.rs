@@ -155,7 +155,6 @@ pub fn set(language: &str) -> Result<(), String> {
 }
 
 /// The host's own choice holds again
-#[unsafe(no_mangle)]
-extern "C" fn rust_keyboard_language_clear() {
+pub fn clear() {
     WANTED.lock().unwrap().layout = None;
 }

@@ -2,15 +2,15 @@
 
 use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
-use std::mem::ManuallyDrop;
-use std::sync::Arc;
-use std::time::Duration;
-use std::{panic, ptr, slice};
+#[cfg(windows)]
+use std::{slice, sync::Arc};
+use std::{panic, ptr};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
 
 #[cfg(windows)]
 mod activity;
+mod admission;
 #[cfg(windows)]
 mod amf;
 mod api;
@@ -97,8 +97,6 @@ mod providers;
 mod pyrowave;
 mod recovery;
 mod remote_session;
-#[cfg(target_os = "linux")]
-mod routed_link;
 mod rtsp;
 #[cfg(windows)]
 mod rtss;
@@ -107,6 +105,7 @@ mod rtx_hdr;
 #[cfg(target_os = "linux")]
 mod secure_open;
 mod servers;
+mod session;
 mod settings;
 mod spawn;
 mod state;
@@ -204,80 +203,15 @@ extern "C" fn rust_nvhttp_join() {
     streams::join();
 }
 
-/// Runs the host end-stream shortcut's terminal action, excluding /cancel
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_run_exclusive(
-    context: *mut c_void,
-    run: unsafe extern "C" fn(context: *mut c_void),
-) {
-    streams::run_exclusive(|| unsafe { run(context) });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_rtsp_serve(callbacks: rtsp::Callbacks) -> *mut Service {
-    let port = network::map_port(network::RTSP_PORT);
-    match rtsp::serve(port, callbacks) {
-        Ok(server) => into_handle(server),
-        Err(e) => {
-            error!("Couldn't listen on port {port}: {e}");
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_rtsp_reply(
-    reply: *mut rtsp::Reply,
-    status: u16,
-    audio_codec: *const c_char,
-) {
-    let audio_codec = (!audio_codec.is_null()).then(|| to_str(audio_codec).into_owned());
-    unsafe { &mut *reply }.send(status, audio_codec);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_rtsp_reply_free(reply: *mut rtsp::Reply) {
-    drop(unsafe { Box::from_raw(reply) });
-}
-
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_launch_init(platform: *const launch::Platform) {
     launch::init(unsafe { ptr::read(platform) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_launch_hold_free(hold: *mut launch::Hold) {
-    drop(unsafe { Box::from_raw(hold) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_launch_notify_input_lost(client: *const c_char, generation: u64) {
-    launch::notify_input_lost(&to_str(client), generation);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_remote_has_owners() -> bool {
-    remote_session::has_owners()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_forget_owner(
-    client: *const c_char,
-    role: u8,
-    generation: u64,
-) -> bool {
-    remote_session::forget_owner(&to_str(client), role.into(), generation)
 }
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_state_repair_permissions(config_file: *const c_char) {
     state::repair_permissions(&to_str(config_file));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_mark_seen(uuid: *const c_char) {
-    clients::mark_seen(&to_str(uuid));
 }
 
 #[unsafe(no_mangle)]
@@ -288,123 +222,6 @@ extern "C" fn rust_config_log_settings() {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_apps_init(assets: *const c_char) {
     apps::set_assets(to_str(assets).into_owned());
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_stream_bind() -> *const stream::Stream {
-    match stream::bind() {
-        Ok(stream) => Arc::into_raw(stream),
-        Err(e) => {
-            error!("{e}");
-            ptr::null()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_free(stream: *const stream::Stream) {
-    drop(unsafe { Arc::from_raw(stream) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_socket(stream: *const stream::Stream, video: bool) -> usize {
-    let socket = unsafe { &*stream }.socket(video);
-    #[cfg(unix)]
-    return std::os::fd::AsRawFd::as_raw_fd(socket) as usize;
-    #[cfg(windows)]
-    return std::os::windows::io::AsRawSocket::as_raw_socket(socket) as usize;
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_run_control(
-    stream: *const stream::Stream,
-    callbacks: stream::Callbacks,
-) {
-    unsafe { &*stream }.run_control(&callbacks);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_receive(stream: *const stream::Stream) {
-    unsafe { &*stream }.receive();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_stop_receiving(stream: *const stream::Stream) {
-    unsafe { &*stream }.stop_receiving();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_session_new(
-    stream: *const stream::Stream,
-    config: *const stream::RawSessionConfig,
-    context: *mut c_void,
-) -> *const stream::Session {
-    let stream = ManuallyDrop::new(unsafe { Arc::from_raw(stream) });
-    Arc::into_raw(stream.add_session(unsafe { &*config }, context))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_session_free(session: *const stream::Session) {
-    let session = unsafe { Arc::from_raw(session) };
-    session.stream().remove_session(&session);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_session_stop(session: *const stream::Session, graceful: bool) {
-    unsafe { &*session }.request_stop(graceful);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_wait_ping(
-    session: *const stream::Session,
-    video: bool,
-    timeout_ms: u32,
-    context: *mut c_void,
-    write_address: WriteBytes,
-    port: *mut u16,
-) -> bool {
-    let Some(peer) =
-        unsafe { &*session }.wait_ping(video, Duration::from_millis(timeout_ms.into()))
-    else {
-        return false;
-    };
-    let address = peer.ip().to_string();
-    unsafe {
-        write_address(context, address.as_ptr(), address.len());
-        *port = peer.port();
-    }
-    true
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_control_send(
-    session: *const stream::Session,
-    data: *const u8,
-    length: usize,
-    haptics: bool,
-) -> bool {
-    unsafe { &*session }.send_control(unsafe { slice::from_raw_parts(data, length) }, haptics)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_control_rtt(session: *const stream::Session) -> u32 {
-    unsafe { &*session }.round_trip_time()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_send_video(
-    session: *const stream::Session,
-    frame: *const stream::RawFrame,
-) {
-    unsafe { &*session }.send_video(unsafe { &*frame });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_video_stats(
-    session: *const stream::Session,
-    stats: *mut stream::RawVideoStats,
-) {
-    unsafe { *stats = (*session).video_stats() };
 }
 
 #[unsafe(no_mangle)]
@@ -430,33 +247,6 @@ extern "C" fn rust_process_refresh() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_process_get_app_id() -> c_int {
     process::get_app_id()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_poll_app() -> c_int {
-    process::poll_app()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_terminate_app(keep_app_running: bool) {
-    process::terminate(false, false, false, keep_app_running);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_get_active_game(
-    vdd_token: *mut u64,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let game = process::get_active_game();
-    unsafe { *vdd_token = game.vdd_token };
-    write_text(context, write, &game.client_uuid);
-    game.has_active_app
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_get_app_name(context: *mut c_void, write: WriteBytes) {
-    write_text(context, write, &process::get_last_app_name());
 }
 
 fn write_text(context: *mut c_void, write: WriteBytes, text: &str) {
@@ -568,64 +358,14 @@ unsafe extern "C" fn rust_provider_scan(argc: c_int, argv: *const *const c_char)
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_init(host: linux_display::Host) {
-    linux_display::init(host);
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_initialize() -> bool {
     linux_display::initialize()
 }
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_revert() -> bool {
-    linux_display::revert()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_schedule_revert(delay_ms: u64, reason: *const c_char) {
-    linux_display::schedule_revert(Duration::from_millis(delay_ms), to_str(reason).into_owned());
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_cancel_revert() {
-    linux_display::cancel_scheduled_revert();
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_shutdown_restore(drain: bool) {
     linux_display::shutdown_restore_worker(drain);
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_enumerate(
-    full: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    linux_display::enumerate_devices(full)
-        .map(|devices| write_text(context, write, &devices.to_string()))
-        .is_some()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_get_capture_target(
-    requested: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    write_text(
-        context,
-        write,
-        &linux_display::get_capture_target(&to_str(requested)),
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -644,18 +384,6 @@ unsafe extern "C" fn rust_linux_display_is_kernel_output(output: *const c_char) 
 #[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_is_kernel_pool_available() -> bool {
     linux_display::is_kernel_pool_available()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_get_client_output(
-    client: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    linux_display::get_client_output(&to_str(client))
-        .map(|output| write_text(context, write, &output))
-        .is_some()
 }
 
 #[cfg(target_os = "linux")]
@@ -1266,44 +994,6 @@ unsafe extern "C" fn rust_input_init(platform: *const input::Platform) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_input_new(
-    context: *mut c_void,
-    guide_key: c_int,
-    guide_controller: c_int,
-    persist_gamepads: bool,
-) -> *const input::Input {
-    Arc::into_raw(input::Input::new(
-        context,
-        guide_key,
-        guide_controller,
-        persist_gamepads,
-    ))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_input_queue(input: *const input::Input, data: *const u8, length: usize) {
-    ManuallyDrop::new(unsafe { Arc::from_raw(input) })
-        .queue(unsafe { slice::from_raw_parts(data, length) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_input_reset(input: *const input::Input) {
-    if !input.is_null() {
-        ManuallyDrop::new(unsafe { Arc::from_raw(input) }).reset();
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_input_has_gamepad(input: *const input::Input) -> bool {
-    unsafe { input.as_ref() }.is_some_and(input::Input::has_gamepad)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_input_free(input: *const input::Input) {
-    unsafe { Arc::from_raw(input) }.reset();
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_webui_init(platform: *const webui::Platform) {
     webui::init(unsafe { ptr::read(platform) });
 }
@@ -1323,20 +1013,6 @@ extern "C" fn rust_display_helper_init(shutdown_requested: extern "C" fn() -> bo
     dhclient::init(shutdown_requested);
 }
 
-/// The cancel as dhhost takes it: none when it never cancels
-#[cfg(windows)]
-fn with_cancel<R>(
-    cancel: vdriver::Cancel,
-    function: impl FnOnce(Option<&dyn Fn() -> bool>) -> R,
-) -> R {
-    let cancelled = || cancel.is_cancelled();
-    function(
-        cancel
-            .is_possible()
-            .then_some(&cancelled as &dyn Fn() -> bool),
-    )
-}
-
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_host_init(host: dhhost::Host) {
@@ -1347,48 +1023,6 @@ extern "C" fn rust_display_host_init(host: dhhost::Host) {
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_request_init(host: display_request::Host) {
     display_request::init(host);
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_revert(
-    prefer_golden: bool,
-    override_owners: bool,
-    allow_disabled: bool,
-    retain_paused_game: bool,
-    remove_after_restore: bool,
-) -> bool {
-    dhhost::revert(
-        prefer_golden,
-        override_owners,
-        allow_disabled,
-        retain_paused_game,
-        remove_after_restore,
-    )
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_apply_pending(cancel: vdriver::Cancel) -> bool {
-    with_cancel(cancel, dhhost::apply_pending)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_has_pending_apply() -> bool {
-    dhhost::has_pending_apply()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_clear_pending_apply() {
-    dhhost::clear_pending_apply();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_cancel_final_restore_removal() {
-    dhhost::cancel_final_restore_removal();
 }
 
 #[cfg(windows)]
@@ -1423,44 +1057,6 @@ extern "C" fn rust_display_stop_watchdog(force: bool) {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_cleanup(
-    reason: *const c_char,
-    enforce_restore: bool,
-    guid: *const windows::core::GUID,
-    disengage: bool,
-) -> dhhost::CleanupResult {
-    let guid = (!guid.is_null()).then(|| to_guid(guid));
-    dhhost::run_cleanup(&to_str(reason), enforce_restore, guid, disengage, false)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_terminate_all(reason: *const c_char) -> dhhost::CleanupResult {
-    dhhost::terminate_all(&to_str(reason))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_is_cleanup_in_progress() -> bool {
-    dhhost::is_cleanup_in_progress()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_get_physical_topology(context: *mut c_void, write: WriteBytes) {
-    let topology = serde_json::to_string(&dhhost::get_physical_topology()).ok();
-    unsafe { write_string(topology, context, write) };
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_apply_remote_topology(topology: *const c_char) -> bool {
-    serde_json::from_str(&to_str(topology))
-        .is_ok_and(|topology| dhhost::apply_remote_topology(&topology))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_display_enumerate(
     full: bool,
     skip_recovery: bool,
@@ -1489,16 +1085,6 @@ unsafe extern "C" fn rust_display_is_sdr_only(device_id: *const c_char) -> bool 
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_apply_hdr_state(
-    device_id: *const c_char,
-    enabled: bool,
-    allow_mutation: bool,
-) -> bool {
-    displays::apply_hdr_state(&to_str(device_id), enabled, allow_mutation)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_vdisplay_is_managed_output(output: *const c_char) -> c_int {
     displays::is_managed_output(&to_str(output)).map_or(-1, c_int::from)
 }
@@ -1520,91 +1106,20 @@ unsafe extern "C" fn rust_display_mutation_leave(scope: *mut c_void) {
     drop(unsafe { Box::from_raw(scope.cast::<display::protocol::GateScope>()) });
 }
 
+#[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_get_clients(
-    managed: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    let clients = if managed {
-        topology::get_managed_client_ids()
-    } else {
-        topology::get_protected_monitor_ids()
-    };
-    for client in clients {
-        unsafe { write(context, client.as_ptr(), client.len()) };
-    }
+unsafe extern "C" fn rust_display_cleanup(
+    reason: *const c_char,
+    enforce_restore: bool,
+    guid: *const windows::core::GUID,
+    disengage: bool,
+) -> dhhost::CleanupResult {
+    let guid = (!guid.is_null()).then(|| to_guid(guid));
+    dhhost::run_cleanup(&to_str(reason), enforce_restore, guid, disengage, false)
 }
 
+#[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_topology_has_owner() -> bool {
-    !topology::get_managed_client_ids().is_empty()
+extern "C" fn rust_linux_display_revert() -> bool {
+    linux_display::revert()
 }
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_has_live_owner() -> bool {
-    topology::has_live_managed_client()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_is_capture_draining() -> bool {
-    topology::is_normal_capture_draining()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_is_restore_allowed() -> bool {
-    topology::is_physical_restore_allowed()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_get_recovery_clients(
-    capture_runtime_owned: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    for client in topology::get_idle_recovery_client_ids(capture_runtime_owned) {
-        unsafe { write(context, client.as_ptr(), client.len()) };
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_retain_capture(
-    client: *const c_char,
-    token: u64,
-) -> *mut topology::CaptureReference {
-    topology::retain_normal_game_capture(&to_str(client), token)
-        .map_or(ptr::null_mut(), |reference| {
-            Box::into_raw(Box::new(reference))
-        })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_release_capture(reference: *mut topology::CaptureReference) {
-    drop(unsafe { Box::from_raw(reference) });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_release_drained() {
-    topology::release_drained_normal_game_identities();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_release_games() {
-    topology::release_all_normal_game_identities();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_release_idle(app_running: bool, capture_runtime_owned: bool) {
-    topology::release_idle_normal_game_identities(app_running, capture_runtime_owned);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_is_shutdown_complete() -> bool {
-    topology::is_shutdown_complete()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_notify_transport_lost(client: *const c_char, generation: u64) {
-    topology::notify_transport_lost(&to_str(client), generation);
-}
-

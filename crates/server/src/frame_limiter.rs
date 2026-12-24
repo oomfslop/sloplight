@@ -14,12 +14,12 @@ use std::ffi::c_int;
 use serde_json::{Map, Value};
 
 #[cfg(windows)]
-pub use platform::{get_status, prepare_deferred_launch, prepare_launch};
+pub use platform::{
+    get_status, prepare_deferred_launch, prepare_launch, set_stream, start_stream, stop_stream,
+};
 #[cfg(target_os = "linux")]
-pub use platform::{prepare_app, stop_application};
+pub use platform::{prepare_app, set_stream, start_stream, stop_application, stop_stream};
 
-#[cfg(any(windows, target_os = "linux"))]
-use crate::http::RawStr;
 use crate::settings;
 
 pub fn normalize_framegen_provider(value: &str) -> &'static str {
@@ -77,33 +77,28 @@ impl Request<'_> {
     }
 }
 
-/// A stream as C++ knows it
 #[cfg(any(windows, target_os = "linux"))]
-#[repr(C)]
-struct RawRequest {
-    fps: c_int,
-    display_refresh_millihz: u32,
-    lossless_rtss_limit: c_int,
-    lossless_target_fps: c_int,
-    frame_generation_provider: RawStr,
-    frame_generation_enabled: bool,
-    lossless_scaling_framegen: bool,
-    uses_virtual_display: bool,
+pub struct Stream {
+    pub fps: c_int,
+    pub display_refresh_millihz: u32,
+    pub lossless_rtss_limit: c_int,
+    pub lossless_target_fps: c_int,
+    pub frame_generation_provider: String,
+    pub frame_generation_enabled: bool,
+    pub lossless_scaling_framegen: bool,
+    pub uses_virtual_display: bool,
     #[cfg(target_os = "linux")]
-    is_10_bit: bool,
+    pub is_10_bit: bool,
     #[cfg(target_os = "linux")]
-    prefers_sdr_10bit: bool,
+    pub prefers_sdr_10bit: bool,
     #[cfg(target_os = "linux")]
-    forces_sdr: bool,
+    pub forces_sdr: bool,
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-impl RawRequest {
-    fn get_provider(&self) -> String {
-        String::from_utf8_lossy(unsafe { self.frame_generation_provider.as_bytes() }).into_owned()
-    }
-
-    fn to_request<'a>(&self, provider: &'a str) -> Request<'a> {
+impl Stream {
+    fn to_request(&self) -> Request<'_> {
+        let provider = &self.frame_generation_provider;
         let uses_lossless =
             self.lossless_scaling_framegen && provider.eq_ignore_ascii_case("lossless-scaling");
         // Without its own limit, Lossless Scaling doubles the game's rate
@@ -122,24 +117,6 @@ impl RawRequest {
             uses_virtual_display: self.uses_virtual_display,
         }
     }
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_limiter_set_stream(request: *const RawRequest) {
-    platform::set_stream(unsafe { &*request });
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[unsafe(no_mangle)]
-extern "C" fn rust_frame_limiter_start() {
-    platform::start_stream();
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[unsafe(no_mangle)]
-extern "C" fn rust_frame_limiter_stop(keeps_rtss: bool) {
-    platform::stop_stream(keeps_rtss);
 }
 
 /// The Linux limiters a provider setting selects

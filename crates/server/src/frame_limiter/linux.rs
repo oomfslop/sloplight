@@ -11,7 +11,7 @@ use std::{env, fs};
 
 use log::{debug, error, info, warn};
 
-use super::{RawRequest, Request, normalize_framegen_provider, parse_linux_provider};
+use super::{Request, Stream, normalize_framegen_provider, parse_linux_provider};
 use crate::apps::{App, Env};
 use crate::launch::LaunchSession;
 use crate::mangohud::{self, Limit, format_limit};
@@ -293,21 +293,20 @@ fn reconcile(state: &mut State) {
     }
 }
 
-pub fn set_stream(raw: &RawRequest) {
+pub fn set_stream(stream: &Stream) {
     let settings = settings::get();
-    let color_mode = match (raw.is_10_bit && !raw.forces_sdr, raw.prefers_sdr_10bit) {
+    let color_mode = match (stream.is_10_bit && !stream.forces_sdr, stream.prefers_sdr_10bit) {
         (false, _) => ColorMode::Sdr,
         (true, true) => ColorMode::Sdr10,
         (true, false) => ColorMode::Hdr,
     };
-    let provider = raw.get_provider();
     let policy = Policy {
-        limit_millihz: raw
-            .to_request(&provider)
+        limit_millihz: stream
+            .to_request()
             .get_limit(settings.frame_limiter.fps_limit_millihz),
-        uses_virtual_display: raw.uses_virtual_display,
+        uses_virtual_display: stream.uses_virtual_display,
         color_mode,
-        has_wayland_hdr: resolve_wayland_hdr(&settings, color_mode, raw.forces_sdr),
+        has_wayland_hdr: resolve_wayland_hdr(&settings, color_mode, stream.forces_sdr),
     };
     lock_state().pending = Some(policy);
 }

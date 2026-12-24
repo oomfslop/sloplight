@@ -221,29 +221,6 @@ sunshine_add_test_target(
     DEPENDENCIES
 )
 
-if(SUNSHINE_TEST_ENABLE_COMPONENT)
-    find_package(Threads REQUIRED)
-    sunshine_add_test_target(
-        NAME test_component_broadcast_runtime
-        CATEGORY component
-        TEST_SOURCES
-            "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_broadcast_runtime.cpp"
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/stream_broadcast_runtime.cpp"
-        LINK_LIBRARIES GTest::gtest Threads::Threads
-    )
-    set_tests_properties(test_component_broadcast_runtime PROPERTIES TIMEOUT 30)
-endif()
-
-sunshine_add_test_target(
-    NAME test_fast_host_stream_control
-    CATEGORY fast
-    TEST_SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_host_stream_control.cpp"
-    LINK_LIBRARIES GTest::gtest Threads::Threads
-)
-
 # rswrapper.c includes the vendored nanors Reed-Solomon implementation directly,
 # so no separate library or server source is required by this target.
 set_source_files_properties(
@@ -286,9 +263,6 @@ endfunction()
 
 find_package(Threads REQUIRED)
 
-sunshine_register_component(NAME test_component_stream_protocol TEST_SOURCE unit/test_stream.cpp)
-sunshine_register_component(NAME test_component_rtsp_pending_policy TEST_SOURCE unit/test_rtsp_pending_policy.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/rtsp_pending_policy.cpp")
 sunshine_register_component(NAME test_component_pyrowave_policy TEST_SOURCE unit/test_pyrowave_policy.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/pyrowave_policy.cpp")
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
@@ -344,21 +318,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(test_component_linux_steamos_replace_sunshine PROPERTIES LABELS "component")
     find_program(SUNSHINE_TEST_PYTHON_EXECUTABLE NAMES python3)
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-        add_test(NAME test_component_host_app_start_composition
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/scripts/test_host_app_start_composition.py"
-                --source "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-                --build-dir "${CMAKE_CURRENT_BINARY_DIR}/host-app-start-composition"
-                --compiler "${CMAKE_CXX_COMPILER}"
-                --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>"
-                --boost-include "$<TARGET_PROPERTY:Boost::property_tree,INTERFACE_INCLUDE_DIRECTORIES>")
-        set_tests_properties(test_component_host_app_start_composition PROPERTIES LABELS "component" TIMEOUT 60)
-        add_test(NAME test_component_paused_display_restore
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_paused_display_restore.py"
-                --compiler "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_paused_display_restore PROPERTIES LABELS "component")
-
         add_test(NAME test_component_nvprefs_shutdown
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvprefs_shutdown.py"
@@ -727,13 +686,6 @@ if(Python3_Interpreter_FOUND)
             endif()
         endforeach()
     endif()
-endif()
-find_program(SUNSHINE_TEST_GXX NAMES g++)
-if(Python3_Interpreter_FOUND AND SUNSHINE_TEST_GXX)
-    add_test(NAME regression_stream_disconnect_lifecycle
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_stream_disconnect_lifecycle.py"
-            --compiler "${SUNSHINE_TEST_GXX}")
-    set_tests_properties(regression_stream_disconnect_lifecycle PROPERTIES LABELS "component" TIMEOUT 45)
 endif()
 if(Python3_Interpreter_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_program(SUNSHINE_TEST_FOCUS_NODE NAMES node nodejs)

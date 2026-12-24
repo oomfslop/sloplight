@@ -13,6 +13,7 @@ use crate::apps_api::{get_str, write_bytes};
 use crate::config;
 use crate::frame_limiter::{self, LinuxProvider};
 use crate::http::RawRequest;
+use crate::rtsp::launches;
 use crate::webui::{
     COOKIE_SAFE, JSON, Query, Reply, authenticate, check_content_type, dump, get_origin,
     parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json,
@@ -391,7 +392,7 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
     let (applied_now, deferred) = if restart_required {
         (false, false)
     } else {
-        let applied = can_hot_apply(&keys) || (platform().count_sessions)() == 0;
+        let applied = can_hot_apply(&keys) || !launches::has_sessions();
         if applied {
             crate::settings::apply_now(None);
         } else {
@@ -779,7 +780,7 @@ pub fn get_golden_status(info: &RawRequest, _: &str) -> Option<Reply> {
     );
     #[cfg(not(windows))]
     let (maintenance_available, restore_task_state) = (false, "unavailable");
-    let streaming = (platform().count_sessions)() > 0;
+    let streaming = launches::has_sessions();
     let mut out = json!({
         "exists": false,
         "snapshot_version": null,

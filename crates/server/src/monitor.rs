@@ -4,17 +4,18 @@
 #[cfg(windows)]
 use std::collections::BTreeMap;
 
-use std::ffi::c_char;
-
 use log::{info, warn};
 use serde_json::Value;
 
-use crate::process::Lifecycle;
+use crate::admission;
 use crate::remote_session::{self, Role};
+use crate::session::runtime;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::settings;
 use crate::topology::{self, Mode, MonitorState, Node};
-use crate::{launch, process, to_str};
+use crate::launch;
+#[cfg(windows)]
+use crate::process;
 
 /// The displays as libdisplaydevice's JSON, none if they can't be queried
 fn list_devices(full: bool) -> Option<Vec<Value>> {
@@ -171,7 +172,7 @@ pub fn refresh_baseline(extend_active_stream: bool) {
                 crate::linux_display::get_client_output(client)
             })
             .collect();
-        let active_client = process::get_active_game().client_uuid;
+        let active_client = crate::process::get_active_game().client_uuid;
         let owner_already_managed = managed_clients.contains(&active_client);
         let mut baseline = Vec::new();
         for device in &devices {
@@ -290,7 +291,7 @@ pub fn cleanup_idle_displays() {
     if !cfg!(any(windows, target_os = "linux")) {
         return;
     }
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return;
     };
     topology::release_drained_normal_game_identities();
@@ -319,7 +320,7 @@ pub fn cleanup_idle_displays() {
     // Re-run it after each owner release so the final release consumes a
     // queued app REVERT exactly once. If no shared finalization is armed,
     // fall back to the bounded cancel cleanup path.
-    if launch::finalize_shared_runtime("managed_display_owner_release", false) {
+    if runtime::finalize("managed_display_owner_release", Default::default()) {
         return;
     }
     #[cfg(windows)]
@@ -332,7 +333,7 @@ pub fn cleanup_idle_displays() {
             return;
         }
         let force_restore = process::consume_deferred_display_revert();
-        let _cleanup = process::reserve_cleanup();
+        let _cleanup = runtime::reserve_cleanup();
         if dhhost::enumerate_virtual_displays()
             .iter()
             .any(|display| display.is_active)
@@ -358,41 +359,6 @@ pub fn cleanup_idle_displays() {
         }
         crate::linux_display::revert();
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_monitor_release(
-    client: *const c_char,
-    generation: u64,
-    reason: *const c_char,
-) -> bool {
-    release(&to_str(client), generation, &to_str(reason))
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_monitor_reconcile_owners() {
-    reconcile_owners();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_monitor_shutdown() {
-    shutdown();
-}
-
-/// Takes the lifecycle gate itself
-#[unsafe(no_mangle)]
-extern "C" fn rust_monitor_cleanup_idle() {
-    let Some(_activity) = process::enter_activity() else {
-        return;
-    };
-    let _lifecycle = Lifecycle::lock();
-    cleanup_idle_displays();
-}
-
-/// Whether an earlier display change may still be running, which keeps the outputs as they are
-#[unsafe(no_mangle)]
-extern "C" fn rust_monitor_are_changes_fenced() -> bool {
-    topology::are_mutations_fenced()
 }
 
 /// How the coordinator changes the displays; each is none where the platform lacks it

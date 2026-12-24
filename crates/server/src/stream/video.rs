@@ -1,4 +1,4 @@
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::fmt::Write as _;
 #[cfg(unix)]
 use std::io;
@@ -6,17 +6,16 @@ use std::io::IoSlice;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
-use std::{mem, ptr, slice, thread};
+use std::{mem, slice, thread};
 
 use aes_gcm::{AeadInPlace, Aes128Gcm};
 use log::{debug, error, info, trace, warn};
 use socket2::{MsgHdr, SockAddr, Socket};
 
 use super::{
-    ControlBuffer, Session, VIDEO, reed_solomon_encode_fn, reed_solomon_new_fn,
-    reed_solomon_release_fn, write_control,
+    ControlBuffer, Session, VIDEO, create_message, reed_solomon_encode_fn, reed_solomon_new_fn,
+    reed_solomon_release_fn, route, write_control,
 };
-use crate::WriteBytes;
 use crate::http::RawStr;
 use crate::value_tracker::Tracker;
 
@@ -42,7 +41,8 @@ pub struct RawReplacement {
 }
 
 #[repr(C)]
-pub struct RawFrame {
+/// Times are on C++'s steady clock, 0 if unknown
+pub struct Frame {
     data: *const u8,
     length: usize,
     replacements: *const RawReplacement,
@@ -50,49 +50,30 @@ pub struct RawFrame {
     index: i64,
     idr: bool,
     after_ref_frame_invalidation: bool,
-    bitrate_kbps: c_int,
     pyrowave_critical_bytes: usize,
     pyrowave_detail_fec_percentage: c_int,
     pyrowave_frame_wire_budget: usize,
-    now: i64,
-    epoch: i64,
+    pub now: i64,
     enqueued: i64,
-    captured: i64,
+    pub captured: i64,
     processed: i64,
 }
 
-type Route = unsafe extern "C" fn(
-    session: *mut c_void,
-    interface_id: *mut u64,
-    context: *mut c_void,
-    write_alias: WriteBytes,
-) -> u64;
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct RawVideoConfig {
-    packet_size: c_int,
-    min_required_fec_packets: c_int,
-    framerate: c_int,
-    pyrowave: bool,
-    fec_percentage: c_int,
-    pyrowave_critical_fec_percentage: c_int,
-    max_batch_size_kb: c_int,
-    pacing_batch_demand_limit: bool,
-    pub(super) adaptive_pacing: bool,
-    pyrowave_peer_link_bps: u64,
-    pyrowave_peer_pace_bps: u64,
-    route: Option<Route>,
-    trace: Option<unsafe extern "C" fn(record: *const u8, length: usize)>,
-}
-
-#[repr(C)]
-pub struct RawVideoStats {
-    frames_sent: u64,
-    packets_sent: u64,
-    bytes_sent: u64,
-    encode_latency_us10: u32,
-    last_frame_index: i64,
+pub struct VideoConfig {
+    pub packet_size: c_int,
+    pub min_required_fec_packets: c_int,
+    pub framerate: c_int,
+    pub pyrowave: bool,
+    pub fec_percentage: c_int,
+    pub pyrowave_critical_fec_percentage: c_int,
+    pub max_batch_size_kb: c_int,
+    pub pacing_batch_demand_limit: bool,
+    pub adaptive_pacing: bool,
+    pub pyrowave_peer_link_bps: u64,
+    pub pyrowave_peer_pace_bps: u64,
+    /// Takes a record of each frame's timestamps
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub trace: Option<fn(record: &str)>,
 }
 
 pub struct Video {
@@ -143,18 +124,19 @@ struct WireFrame {
 }
 
 pub struct VideoStats {
-    frames_sent: AtomicU64,
-    packets_sent: AtomicU64,
-    bytes_sent: AtomicU64,
-    encode_latency_us10: AtomicU32,
-    last_frame_index: AtomicI64,
+    pub frames_sent: AtomicU64,
+    pub packets_sent: AtomicU64,
+    pub bytes_sent: AtomicU64,
+    pub encode_latency_us10: AtomicU32,
+    pub last_frame_index: AtomicI64,
     wire_frame_index: AtomicI64,
     send_failures: AtomicU64,
-    bitrate_kbps: AtomicI32,
+    /// What the frames are paced for
+    pub bitrate_kbps: AtomicI32,
 }
 
-impl Default for VideoStats {
-    fn default() -> Self {
+impl VideoStats {
+    pub fn new(bitrate_kbps: c_int) -> Self {
         VideoStats {
             frames_sent: AtomicU64::new(0),
             packets_sent: AtomicU64::new(0),
@@ -163,7 +145,7 @@ impl Default for VideoStats {
             last_frame_index: AtomicI64::new(0),
             wire_frame_index: AtomicI64::new(-1),
             send_failures: AtomicU64::new(0),
-            bitrate_kbps: AtomicI32::new(0),
+            bitrate_kbps: AtomicI32::new(bitrate_kbps),
         }
     }
 }
@@ -198,6 +180,8 @@ pub struct Sender {
     plan: Vec<(usize, i32)>,
     record_starts: Vec<bool>,
     trace: String,
+    /// The stream's epoch on the frames' clock
+    epoch_ns: Option<i128>,
 }
 
 impl Sender {
@@ -231,6 +215,7 @@ impl Sender {
             plan: Vec::new(),
             record_starts: Vec::new(),
             trace: String::new(),
+            epoch_ns: None,
         }
     }
 }
@@ -517,7 +502,7 @@ fn find_record_starts(frame: &[u8], shard_payload: usize, starts: &mut Vec<bool>
     }
 }
 
-fn round_to_rtp(duration_ns: i128) -> u32 {
+pub fn round_to_rtp(duration_ns: i128) -> u32 {
     let numerator = duration_ns * 9;
     let floor = numerator.div_euclid(100_000);
     let remainder = numerator.rem_euclid(100_000);
@@ -536,17 +521,6 @@ struct Failure {
 }
 
 impl Session {
-    pub fn video_stats(&self) -> RawVideoStats {
-        let stats = &self.video_stats;
-        RawVideoStats {
-            frames_sent: stats.frames_sent.load(Ordering::Relaxed),
-            packets_sent: stats.packets_sent.load(Ordering::Relaxed),
-            bytes_sent: stats.bytes_sent.load(Ordering::Relaxed),
-            encode_latency_us10: stats.encode_latency_us10.load(Ordering::Relaxed),
-            last_frame_index: stats.last_frame_index.load(Ordering::Relaxed),
-        }
-    }
-
     fn last_sent_frame(&self) -> Option<u32> {
         let index = self.video_stats.wire_frame_index.load(Ordering::Relaxed);
         (index >= 0).then_some(index as u32)
@@ -610,7 +584,7 @@ impl Session {
         log_pacing(&events, pacer, change.map_or(0, |(old, _)| old));
     }
 
-    pub fn send_video(&self, frame: &RawFrame) {
+    pub fn send_video(&self, frame: &Frame) {
         let addresses = *self.addresses.lock().unwrap();
         let Some(peer) = addresses.peers[VIDEO] else {
             return;
@@ -618,7 +592,6 @@ impl Session {
         let now = Instant::now();
         let at = |ns: i64| (ns != 0).then(|| shift(now, ns - frame.now));
         let enqueued = shift(now, frame.enqueued - frame.now);
-        let epoch = shift(now, frame.epoch - frame.now);
         let captured = at(frame.captured);
         let processed = at(frame.processed);
         let mut sender = self.stream.sender.lock().unwrap();
@@ -627,9 +600,12 @@ impl Session {
         let video = &mut *video;
         let config = &self.video_config;
         let stats = &self.video_stats;
-        stats
-            .bitrate_kbps
-            .store(frame.bitrate_kbps, Ordering::Relaxed);
+        let bitrate = stats.bitrate_kbps.load(Ordering::Relaxed);
+        let epoch = self.stream.epoch;
+        // Once, as the clocks can't be read together: the error may not vary between frames
+        let epoch_ns = *sender.epoch_ns.get_or_insert_with(|| {
+            i128::from(frame.now) - now.duration_since(epoch).as_nanos() as i128
+        });
 
         sender
             .trackers
@@ -818,7 +794,6 @@ impl Session {
             }
         }
 
-        let bitrate = frame.bitrate_kbps;
         let framerate = config.framerate;
         let mut packets_in_1ms = 800_000 / blocksize / 8;
         let mut adaptive = None;
@@ -929,7 +904,7 @@ impl Session {
         let rtp = round_to_rtp(if duplicate {
             captured.saturating_duration_since(epoch).as_nanos() as i128
         } else {
-            i128::from(frame.captured) - i128::from(frame.epoch)
+            i128::from(frame.captured) - epoch_ns
         });
 
         if critical_shards != 0 {
@@ -1063,7 +1038,7 @@ impl Session {
                 )
             };
             let _ = write!(line, " send_ns={} wall_ns={wall_ns}", to_ns(sent));
-            unsafe { write(line.as_ptr(), line.len()) };
+            write(line);
         }
 
         if !duplicate {
@@ -1151,21 +1126,13 @@ impl Session {
         video.link_bps = 0;
         video.interface_id = 0;
         video.link_alias.clear();
-        if let Some(route) = self.video_config.route {
-            unsafe extern "C" fn write_alias(context: *mut c_void, data: *const u8, length: usize) {
-                let alias = unsafe { &mut *context.cast::<String>() };
-                alias.push_str(&String::from_utf8_lossy(unsafe {
-                    slice::from_raw_parts(data, length)
-                }));
-            }
-            video.link_bps = unsafe {
-                route(
-                    self.context,
-                    &mut video.interface_id,
-                    ptr::from_mut(&mut video.link_alias).cast(),
-                    write_alias,
-                )
-            };
+        let addresses = *self.addresses.lock().unwrap();
+        if let (Some(local), Some(peer)) = (addresses.local, addresses.peers[VIDEO])
+            && let Some(route) = route::find(local, peer.ip())
+        {
+            video.link_bps = route.bps;
+            video.interface_id = route.interface;
+            video.link_alias = route.description;
         }
         if video.link_alias.is_empty() {
             video.link_alias.push_str("unavailable");
@@ -1176,7 +1143,7 @@ impl Session {
         &self,
         sender: &mut Sender,
         video: &mut Video,
-        frame: &RawFrame,
+        frame: &Frame,
         payload: &[u8],
         layout: &Layout,
         accepted: &mut usize,
@@ -1479,10 +1446,7 @@ impl Link {
             let mut control = ControlBuffer([0; 64]);
             let length = write_control(&mut control, source, (segments > 1).then_some(size as u16));
             let buffers = [IoSlice::new(&data[sent * size..(sent + segments) * size])];
-            let message = MsgHdr::new()
-                .with_addr(to)
-                .with_buffers(&buffers)
-                .with_control(&control.0[..length]);
+            let message = create_message(to, &buffers, &control.0[..length]);
             match send_blocking(socket, &message) {
                 Ok(bytes) => sent += bytes / size,
                 Err(e) => {
@@ -1549,10 +1513,7 @@ impl Link {
                 break;
             }
             let buffers = [IoSlice::new(datagram)];
-            let message = MsgHdr::new()
-                .with_addr(to)
-                .with_buffers(&buffers)
-                .with_control(&control.0[..length]);
+            let message = create_message(to, &buffers, &control.0[..length]);
             if let Err(e) = send_blocking(socket, &message) {
                 warn!("sendmsg() failed: {e}");
                 break;
@@ -1582,10 +1543,7 @@ impl Link {
         let mut control = ControlBuffer([0; 64]);
         let length = write_control(&mut control, source, (count > 1).then_some(size as u16));
         let buffers = [IoSlice::new(data)];
-        let message = MsgHdr::new()
-            .with_addr(to)
-            .with_buffers(&buffers)
-            .with_control(&control.0[..length]);
+        let message = create_message(to, &buffers, &control.0[..length]);
         let error = match self.send_retrying(socket, &message, cancelled) {
             Ok(()) => {
                 return Batch {
@@ -1637,10 +1595,7 @@ impl Link {
         let mut accepted = 0;
         for datagram in data.chunks_exact(size) {
             let buffers = [IoSlice::new(datagram)];
-            let message = MsgHdr::new()
-                .with_addr(to)
-                .with_buffers(&buffers)
-                .with_control(&control.0[..length]);
+            let message = create_message(to, &buffers, &control.0[..length]);
             match self.send_retrying(socket, &message, cancelled) {
                 Ok(()) => accepted += 1,
                 Err(error) => {

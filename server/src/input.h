@@ -9,19 +9,17 @@
 #include <memory>
 
 // local includes
-#include "input_session_config.h"
 #include "platform/common.h"
 #include "rust.h"
 #include "thread_safe.h"
 
 namespace input {
-  using input_t = std::unique_ptr<rust_input_t, rust_input_deleter_t>;
-
   [[nodiscard]] std::unique_ptr<platf::deinit_t> init();
 
   bool probe_gamepads();
 
-  input_t alloc(safe::mail_t mail, guide_button_config_t guide_button, bool persist_gamepads = false);
+  // The context of one session for Rust, which frees it
+  void *open_context(const safe::mail_t &mail);
 
   struct touch_port_t: public platf::touch_port_t {
     int env_width;

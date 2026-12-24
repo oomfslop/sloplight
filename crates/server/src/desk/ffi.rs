@@ -18,10 +18,6 @@ type TakeCreated = unsafe extern "C" fn(
 
 #[repr(C)]
 pub struct Platform {
-    /// Now on the frames' RTP clock
-    pub get_video_clock: unsafe extern "C" fn() -> u32,
-    /// Retunes the client's running desk streams, returns how many
-    pub resize_streams: unsafe extern "C" fn(client: RawStr, w: c_int, h: c_int) -> c_int,
     pub sudovda_ready: unsafe extern "C" fn() -> bool,
     /// Whether the Sunshine driver makes displays of any size
     pub supports_any_resolution: unsafe extern "C" fn() -> bool,
@@ -93,16 +89,6 @@ unsafe extern "C" fn rust_desk_get_input_origin(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_desk_is_standing_by(client: RawStr) -> bool {
     layout::is_standing_by(&to_client(&client))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_desk_start_session(client: RawStr) {
-    state::start_session(&to_client(&client));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_desk_end_session(client: RawStr) {
-    state::end_session(to_client(&client));
 }
 
 #[unsafe(no_mangle)]

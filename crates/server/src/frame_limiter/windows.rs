@@ -6,7 +6,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use log::{debug, info, warn};
 use serde_json::{Value, json};
 
-use super::{RawRequest, Request, normalize_framegen_provider, rounded_fps_from_millihz};
+use super::{Request, Stream, normalize_framegen_provider, rounded_fps_from_millihz};
 use crate::apps::App;
 use crate::http::RawStr;
 use crate::launch::{LaunchSession, is_virtual_display_selection};
@@ -445,9 +445,8 @@ pub fn get_status() -> Value {
     })
 }
 
-pub fn set_stream(raw: &RawRequest) {
-    let provider = raw.get_provider();
-    let policy = Policy::new(&raw.to_request(&provider), &settings::get());
+pub fn set_stream(stream: &Stream) {
+    let policy = Policy::new(&stream.to_request(), &settings::get());
     lock_state().policy = Some(policy);
 }
 

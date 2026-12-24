@@ -28,7 +28,6 @@
 #endif
 
 // lib includes
-#include <boost/asio/ip/address.hpp>
 #include <boost/asio/ip/host_name.hpp>
 #include <boost/asio/system_executor.hpp>
 #include <boost/program_options/parsers.hpp>
@@ -45,9 +44,6 @@
 #include "src/rust.h"
 #include "src/rust_games.h"
 #include "src/rust_input.h"
-#ifdef __linux__
-  #include "src/platform/linux/display.h"
-#endif
 #ifdef SUNSHINE_BUILD_STEAMOS
   #include "private_vaapi_environment.h"
 #endif
@@ -437,111 +433,6 @@ namespace platf {
 
   int unset_env(const std::string &name) {
     return services::process_environment().unset(name);
-  }
-
-  // We can't track QoS state separately for each destination on this OS,
-  // so we keep a ref count to only disable QoS options when all clients
-  // are disconnected.
-  static std::atomic<int> qos_ref_count = 0;
-
-  class qos_t: public deinit_t {
-  public:
-    qos_t(int sockfd, std::vector<std::tuple<int, int, int>> options):
-        sockfd(sockfd),
-        options(options) {
-      qos_ref_count++;
-    }
-
-    virtual ~qos_t() {
-      if (--qos_ref_count == 0) {
-        for (const auto &tuple : options) {
-          auto reset_val = std::get<2>(tuple);
-          if (setsockopt(sockfd, std::get<0>(tuple), std::get<1>(tuple), &reset_val, sizeof(reset_val)) < 0) {
-            BOOST_LOG(warning) << "Failed to reset option: "sv << errno;
-          }
-        }
-      }
-    }
-
-  private:
-    int sockfd;
-    std::vector<std::tuple<int, int, int>> options;
-  };
-
-  /**
-   * @brief Enables QoS on the given socket for traffic to the specified destination.
-   * @param native_socket The native socket handle.
-   * @param address The destination address for traffic sent on this socket.
-   * @param port The destination port for traffic sent on this socket.
-   * @param data_type The type of traffic sent on this socket.
-   * @param dscp_tagging Specifies whether to enable DSCP tagging on outgoing traffic.
-   */
-  std::unique_ptr<deinit_t> enable_socket_qos(uintptr_t native_socket, boost::asio::ip::address &address, uint16_t port, qos_data_type_e data_type, bool dscp_tagging) {
-    int sockfd = (int) native_socket;
-    std::vector<std::tuple<int, int, int>> reset_options;
-
-    if (dscp_tagging) {
-      int level;
-      int option;
-
-      // With dual-stack sockets, Linux uses IPV6_TCLASS for IPv6 traffic
-      // and IP_TOS for IPv4 traffic.
-      if (address.is_v6() && !address.to_v6().is_v4_mapped()) {
-        level = SOL_IPV6;
-        option = IPV6_TCLASS;
-      } else {
-        level = SOL_IP;
-        option = IP_TOS;
-      }
-
-      // The specific DSCP values here are chosen to be consistent with Windows,
-      // except that we use CS6 instead of CS7 for audio traffic.
-      int dscp = 0;
-      switch (data_type) {
-        case qos_data_type_e::video:
-          dscp = 40;
-          break;
-        case qos_data_type_e::audio:
-          dscp = 48;
-          break;
-        default:
-          BOOST_LOG(error) << "Unknown traffic type: "sv << (int) data_type;
-          break;
-      }
-
-      if (dscp) {
-        // Shift to put the DSCP value in the correct position in the TOS field
-        dscp <<= 2;
-
-        if (setsockopt(sockfd, level, option, &dscp, sizeof(dscp)) == 0) {
-          // Reset TOS to -1 when QoS is disabled
-          reset_options.emplace_back(std::make_tuple(level, option, -1));
-        } else {
-          BOOST_LOG(error) << "Failed to set TOS/TCLASS: "sv << errno;
-        }
-      }
-    }
-
-    // We can use SO_PRIORITY to set outgoing traffic priority without DSCP tagging.
-    //
-    // NB: We set this after IP_TOS/IPV6_TCLASS since setting TOS value seems to
-    // reset SO_PRIORITY back to 0.
-    //
-    // 6 is the highest priority that can be used without SYS_CAP_ADMIN.
-#ifndef SO_PRIORITY
-    // FreeBSD doesn't support SO_PRIORITY, so we skip this
-    BOOST_LOG(debug) << "SO_PRIORITY not supported on this platform, skipping traffic priority setting";
-#else
-    int priority = data_type == qos_data_type_e::audio ? 6 : 5;
-    if (setsockopt(sockfd, SOL_SOCKET, SO_PRIORITY, &priority, sizeof(priority)) == 0) {
-      // Reset SO_PRIORITY to 0 when QoS is disabled
-      reset_options.emplace_back(std::make_tuple(SOL_SOCKET, SO_PRIORITY, 0));
-    } else {
-      BOOST_LOG(error) << "Failed to set SO_PRIORITY: "sv << errno;
-    }
-#endif
-
-    return std::make_unique<qos_t>(sockfd, reset_options);
   }
 
   std::string get_host_name() {

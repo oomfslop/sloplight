@@ -18,34 +18,9 @@ extern "C" {
   // Starts the sampler, which reads counters only while something streams or the web UI asks
   void rust_host_stats_start();
   void rust_host_stats_stop();
-  void rust_host_stats_session_started();
-  void rust_host_stats_session_ended();
   // Ends the paired clients' hardware metrics sampler
   void rust_hardware_metrics_stop();
 
-  // list_sessions passes the RTSP sessions, {sessions}
-  void rust_history_init(const char *path, rust_webui_query_t list_sessions);
+  void rust_history_init(const char *path);
   void rust_history_shutdown();
-
-  struct rust_history_session_t {
-    rust_str_t uuid;
-    rust_str_t device_name;
-    rust_str_t app_name;
-    int width;
-    int height;
-    int target_fps;
-    int encoder_bitrate_kbps;
-    int requested_bitrate_kbps;
-    rust_str_t codec;
-    bool hdr;
-    bool yuv444;
-    int audio_channels;
-    rust_str_t server_version;
-    rust_str_t stream_gpu_model;
-  };
-
-  bool rust_history_is_available();
-  void rust_history_begin_session(const rust_history_session_t *session);
-  // An empty stream_gpu_model keeps the one from the start
-  void rust_history_end_session(const char *uuid, const char *stream_gpu_model);
 }

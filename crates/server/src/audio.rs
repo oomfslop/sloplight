@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_int};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -12,7 +12,6 @@ use opusic_sys::{
     opus_multistream_encoder_ctl, opus_multistream_encoder_destroy, opus_strerror,
 };
 
-use crate::http::RawStr;
 use crate::process;
 use crate::stream::Session;
 use crate::video;
@@ -28,6 +27,7 @@ mod session;
 mod timeline;
 
 use dolby::Dolby;
+pub use dolby::has_dolby;
 use imp::Control;
 
 const SAMPLE_RATE: c_int = 48000;
@@ -125,19 +125,47 @@ fn is_app_active() -> bool {
     process::get_app_id() > 0
 }
 
-#[repr(C)]
-pub struct RawConfig {
-    channels: c_int,
-    packet_duration: c_int,
-    high_quality: bool,
-    host_audio: bool,
-    continuous: bool,
-    custom_streams: c_int,
-    custom_coupled_streams: c_int,
-    custom_mapping: [u8; 8],
+#[derive(Default)]
+pub struct Config {
+    pub channels: c_int,
+    pub packet_duration: c_int,
+    pub high_quality: bool,
+    pub host_audio: bool,
+    pub continuous: bool,
+    pub custom_streams: c_int,
+    pub custom_coupled_streams: c_int,
+    pub custom_mapping: [u8; 8],
     /// 0 Opus, 1 AC-3, 2 E-AC-3
-    codec: c_int,
-    dolby_bitrate_kbps: c_int,
+    pub codec: c_int,
+    pub dolby_bitrate_kbps: c_int,
+}
+
+impl Config {
+    /// Encodes with the Dolby codec the client accepted, or Opus without one. Returns the codec's
+    /// name for the RTSP response.
+    pub fn set_codec(&mut self, accepted: &str, high_quality: bool) -> &'static str {
+        let (codec, name) = match accepted {
+            "AC3" => (1, "AC3"),
+            "EAC3" => (2, "EAC3"),
+            _ => (0, "Opus"),
+        };
+        self.codec = codec;
+        self.dolby_bitrate_kbps = 0;
+        if codec != 0 {
+            self.packet_duration = 32;
+            self.high_quality = true;
+            self.custom_streams = 0;
+            self.dolby_bitrate_kbps = match (self.channels, codec, high_quality) {
+                (2, _, true) => 192,
+                (2, _, false) => 128,
+                (_, 1, true) => 640,
+                (_, 1, false) => 384,
+                (_, _, true) => 384,
+                (_, _, false) => 192,
+            };
+        }
+        name
+    }
 }
 
 struct Context {
@@ -361,7 +389,7 @@ struct Layout {
     frame_size: usize,
 }
 
-fn open_encoder(config: &RawConfig, layout: &Layout) -> Option<Encoder> {
+fn open_encoder(config: &Config, layout: &Layout) -> Option<Encoder> {
     if config.codec != 0 {
         let eac3 = config.codec == 2;
         let name = if eac3 { "E-AC-3" } else { "AC-3" };
@@ -409,7 +437,7 @@ fn open_encoder(config: &RawConfig, layout: &Layout) -> Option<Encoder> {
     Some(Encoder::Opus(encoder))
 }
 
-fn encode(session: &Session, config: &RawConfig, layout: &Layout, frames: &Frames) {
+fn encode(session: &Session, config: &Config, layout: &Layout, frames: &Frames) {
     video::set_thread_priority(false);
     let Some(mut encoder) = open_encoder(config, layout) else {
         frames.stop();
@@ -430,7 +458,7 @@ fn encode(session: &Session, config: &RawConfig, layout: &Layout, frames: &Frame
     }
 }
 
-fn capture(session: &Session, config: &RawConfig, wait_shutdown: impl Fn(i64) -> bool) {
+pub fn capture(session: &Session, config: &Config, wait_shutdown: impl Fn(i64) -> bool) {
     let settings = get_settings();
     if !settings.stream {
         wait_shutdown(-1);
@@ -535,7 +563,7 @@ fn capture(session: &Session, config: &RawConfig, wait_shutdown: impl Fn(i64) ->
 fn assign_sink(
     control: &Control,
     context: &Context,
-    config: &RawConfig,
+    config: &Config,
     settings: &Settings,
     channels: c_int,
 ) -> bool {
@@ -580,54 +608,6 @@ fn assign_sink(
     let restore = if host.is_empty() { configured } else { host };
     let _ = context.restore.set(restore.to_owned());
     control.set_sink(sink, false)
-}
-
-/// Captures, encodes and sends the session's audio until `wait_shutdown`, which waits up to
-/// `timeout_ms` (-1 for ever) for the session to shut down, returns true
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_audio_capture(
-    session: *const Session,
-    config: *const RawConfig,
-    context: *mut c_void,
-    wait_shutdown: unsafe extern "C" fn(context: *mut c_void, timeout_ms: i64) -> bool,
-) {
-    capture(
-        unsafe { &*session },
-        unsafe { &*config },
-        |timeout_ms| unsafe { wait_shutdown(context, timeout_ms) },
-    );
-}
-
-/// Encodes with the Dolby codec the client accepted, or Opus without one. Returns the codec's
-/// name for the RTSP response.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_audio_configure_codec(
-    config: *mut RawConfig,
-    accepted: RawStr,
-    high_quality: bool,
-) -> *const c_char {
-    let config = unsafe { &mut *config };
-    let (codec, name) = match unsafe { accepted.as_bytes() } {
-        b"AC3" => (1, c"AC3"),
-        b"EAC3" => (2, c"EAC3"),
-        _ => (0, c"Opus"),
-    };
-    config.codec = codec;
-    config.dolby_bitrate_kbps = 0;
-    if codec != 0 {
-        config.packet_duration = 32;
-        config.high_quality = true;
-        config.custom_streams = 0;
-        config.dolby_bitrate_kbps = match (config.channels, codec, high_quality) {
-            (2, _, true) => 192,
-            (2, _, false) => 128,
-            (_, 1, true) => 640,
-            (_, 1, false) => 384,
-            (_, _, true) => 384,
-            (_, _, false) => 192,
-        };
-    }
-    name.as_ptr()
 }
 
 /// Moves the default off the virtual speakers an interrupted session left it on

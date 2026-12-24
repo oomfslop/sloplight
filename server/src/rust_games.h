@@ -51,8 +51,6 @@ extern "C" {
   // Refines send timestamps for frames captured from the GDI device until stopped
   void *rust_present_timing_start(const wchar_t *device_name);
   void rust_present_timing_stop(void *stamper);
-  // How many nanoseconds to add to the time of a frame composed that long ago
-  std::int64_t rust_present_timing_refine(std::int64_t age_ns);
 
   // Calls apply from its own thread, until stopped, when the display starts or stops showing a game
   void *rust_activity_start(const char *display_name, const RECT *display, std::uint32_t desktop_fps, std::uint32_t game_fps, void *context, bool (*apply)(void *context, std::uint32_t fps));
@@ -71,7 +69,7 @@ extern "C" {
   bool rust_focus_activate(std::uint64_t window, void *context, bool (*is_cancelled)(void *context));
 
   // Ending the streams must recheck is_authorized once it has waited for anything
-  void rust_hotkeys_start_end_stream(void (*terminate_streams)(const void *context, bool (*is_authorized)(const void *context)));
+  void rust_hotkeys_start_end_stream();
   void rust_hotkeys_stop_end_stream();
 #endif
 
@@ -87,25 +85,5 @@ extern "C" {
 
 #if defined(_WIN32) || defined(__linux__)
 
-  struct rust_frame_limiter_stream_t {
-    int fps;
-    std::uint32_t display_refresh_millihz;  ///< the client's exact display refresh, 0 to use the fps
-    int lossless_rtss_limit;  ///< 0 for none
-    int lossless_target_fps;  ///< 0 for none
-    rust_str_t frame_generation_provider;
-    bool frame_generation_enabled;
-    bool lossless_scaling_framegen;
-    bool uses_virtual_display;
-  #ifdef __linux__
-    bool is_10_bit;
-    bool prefers_sdr_10bit;
-    bool forces_sdr;
-  #endif
-  };
-
-  // Resolves how the stream is limited once rust_frame_limiter_start is called
-  void rust_frame_limiter_set_stream(const rust_frame_limiter_stream_t *stream);
-  void rust_frame_limiter_start();
-  void rust_frame_limiter_stop(bool keep_rtss_running);
 #endif
 }

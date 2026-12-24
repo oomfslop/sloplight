@@ -6,7 +6,6 @@
 
 #include "rust.h"
 
-#include <array>
 
 extern "C" {
   // Finds how to capture, false if there is no way
@@ -22,11 +21,4 @@ extern "C" {
   // Critical for a capture, else high
   void rust_linux_set_thread_priority(bool critical);
 
-  // IPv4 addresses are mapped to IPv6
-  struct rust_address_t {
-    std::array<std::uint8_t, 16> bytes;
-    std::uint32_t scope;
-  };
-  // The outbound speed for a route, zero if it isn't an active full-duplex wired link
-  std::uint64_t rust_get_routed_link(rust_address_t source, rust_address_t target, std::uint32_t *interface, void *context, rust_write_bytes_t write_name);
 }

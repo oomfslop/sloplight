@@ -26,7 +26,6 @@
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
-#include "rtsp.h"
 #include "video.h"
 #include "shutdown_phase.h"
 #include "rust.h"
@@ -35,7 +34,8 @@
 #include "rust_stats.h"
 #include "rust_video.h"
 #include "rust_web.h"
-#include "stream.h"
+#include "rust_stream.h"
+#include "stream_platform.h"
 
 #include <nlohmann/json.hpp>
 #ifdef _WIN32
@@ -48,7 +48,6 @@
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
-  #include "src/stream.h"
 
   #include <boost/algorithm/string/predicate.hpp>
 #elif defined(__linux__)
@@ -405,20 +404,6 @@ int main(int argc, char *argv[]) {
 #endif
       });
     },
-    .has_stream_sessions = [] {
-      // Runs under the configuration write gate: no side effects and no lifecycle gate, which
-      // stream startup takes before the configuration read gate
-      bool active = true;
-      if (const auto failure = catch_exception([&] {
-            active = rtsp_stream::has_pending_launch_or_startup() ||
-                     rtsp_stream::session_count_no_cleanup() > 0 ||
-                     stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
-                     stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
-          })) {
-        BOOST_LOG(error) << "Couldn't check for stream sessions: " << failure;
-      }
-      return active;
-    },
 #ifdef _WIN32
     .set_ffmpeg_log_level = logging::setup_av_logging,
     .should_defer_output = [](const char *output) {
@@ -569,28 +554,6 @@ int main(int argc, char *argv[]) {
     }
   });
   rust_display_host_init({
-    .are_owners_clear = [] {
-      return rtsp_stream::session_count_no_cleanup() == 0 &&
-             !rtsp_stream::has_pending_launch_or_startup() &&
-             stream::session::running_sessions.load(std::memory_order_acquire) == 0 &&
-             stream::session::teardown_sessions.load(std::memory_order_acquire) == 0 &&
-             !stream::session::has_capture_runtime_owner() &&
-             rust_process_get_app_id() <= 0 &&
-             !rust_remote_has_owners() &&
-             !rust_topology_has_live_owner();
-    },
-    .try_lock_lifecycle = [] {
-      return nvhttp::stream_lifecycle_mutex().try_lock();
-    },
-    .unlock_lifecycle = [] {
-      nvhttp::stream_lifecycle_mutex().unlock();
-    },
-    .is_streaming = [] {
-      return stream::session::running_sessions.load(std::memory_order_acquire) != 0;
-    },
-    .has_sessions = [] {
-      return rtsp_stream::session_count_no_cleanup() != 0;
-    },
     .is_lock_screen_active = platf::is_lock_screen_active,
   });
   rust_display_request_init({
@@ -974,6 +937,7 @@ int main(int argc, char *argv[]) {
 
   confighttp::init();
   nvhttp::init_process();
+  stream::init();
   rust_process_refresh();
 
   // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
@@ -1054,8 +1018,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef _WIN32
   const auto has_startup_stream_activity = [] {
-    return rtsp_stream::has_pending_launch_or_startup() ||
-           rtsp_stream::session_count() != 0;
+    return rust_stream_has_activity();
   };
 #endif
 
@@ -1222,7 +1185,7 @@ int main(int argc, char *argv[]) {
       move_if_needed(legacy_history_db.string() + "-shm", history_db.string() + "-shm");
     }
 
-    rust_history_init(history_db.string().c_str(), rust_run_query<confighttp::list_rtsp_sessions>);
+    rust_history_init(history_db.string().c_str());
   }
   auto session_history_shutdown_guard = util::fail_guard(rust_history_shutdown);
 
@@ -1268,7 +1231,10 @@ int main(int argc, char *argv[]) {
   std::thread(rust_desk_rescue_windows).detach();
 #endif
   std::thread httpThread {nvhttp::start};
-  std::thread rtspThread {rtsp_stream::start};
+  std::thread rtspThread {[shutdown_event] {
+    platf::set_thread_name("rtsp");
+    if (!rust_rtsp_run()) shutdown_event->raise(true);
+  }};
 
 #ifdef _WIN32
   // Stale-display cleanup is separate from encoder validation and therefore

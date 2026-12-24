@@ -16,7 +16,6 @@ pub struct Mode {
     pub height: i32,
     pub fps: i32,
     pub resolution_override: Option<(i32, i32)>,
-    /// rtsp_stream::effective_hdr_requested
     pub hdr_requested: bool,
     pub client_display_mode_override: bool,
     pub client_display_refresh_millihz: u32,

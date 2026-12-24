@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 #[cfg(windows)]
 pub use platform::*;
 
+use crate::rtsp::launches;
 use crate::webui::platform;
 use crate::{monitor, process};
 
@@ -16,7 +17,7 @@ pub fn close_app(_: &[u8]) -> Result<Value, String> {
 /// Status polling mustn't clean up sessions: that can join capture threads or end an exited app,
 /// blocking every request while a stream's teardown waits. The RTSP and control loops do it.
 pub fn get_session_status(_: &[u8]) -> Result<Value, String> {
-    let active = process::get_session_count();
+    let active = launches::count_sessions();
     let app_running = process::get_app_id() > 0;
     let app_name = if app_running {
         process::get_last_app_name()
@@ -274,12 +275,20 @@ mod platform {
             .is_none_or(|is_available| !is_available())
     }
 
-    pub fn get_vigem_health(_: &[u8]) -> Result<Value, String> {
+    fn find_vigem_driver() -> Option<std::fs::Metadata> {
         let mut directory = [0u16; MAX_PATH as usize];
         let length = unsafe { GetSystemDirectoryW(Some(&mut directory)) };
-        let driver = (length > 0 && length < MAX_PATH)
+        (length > 0 && length < MAX_PATH)
             .then(|| Path::new(&from_wide(&directory)).join("drivers\\ViGEmBus.sys"))
-            .and_then(|path| std::fs::metadata(path).ok());
+            .and_then(|path| std::fs::metadata(path).ok())
+    }
+
+    pub fn is_vigem_installed() -> bool {
+        find_vigem_driver().is_some()
+    }
+
+    pub fn get_vigem_health(_: &[u8]) -> Result<Value, String> {
+        let driver = find_vigem_driver();
         let mut output = json!({
             "installed": driver.is_some(),
             // ViGEmBus is only a requirement when nothing else can provide a virtual controller.

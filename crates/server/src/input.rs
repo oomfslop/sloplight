@@ -57,6 +57,9 @@ mod vigem;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(windows)]
+pub use windows::has_gamepad_driver;
+
 const KEY_DOWN: u32 = 0x03;
 const KEY_UP: u32 = 0x04;
 const MOUSE_MOVE_ABS: u32 = 0x05;

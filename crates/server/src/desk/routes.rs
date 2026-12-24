@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::state::{self, Options};
 use super::window::Window;
-use super::{check_access, get_text, host, layout, platform};
+use super::{check_access, get_text, host, layout};
 use crate::apps::parse_int_prefix;
 use crate::http::{HttpRequest, RawRequest};
 use crate::nvhttp::{log_request, send_json, send_status};
@@ -199,7 +199,7 @@ pub fn update_desk(info: &RawRequest, mut request: Box<HttpRequest>) {
             if op == "resize" {
                 // The stream is the client's size (the display's mode may be larger)
                 let (w, h) = (w & !1, h & !1);
-                let resized = unsafe { (platform().resize_streams)(uuid.as_str().into(), w, h) };
+                let resized = crate::rtsp::launches::resize_desks(&uuid, w, h);
                 let followed = if resized == 0 {
                     " (none running: the client reconnects)"
                 } else {

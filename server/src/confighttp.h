@@ -13,7 +13,4 @@ namespace confighttp {
   void init();
   // Runs the web UI until shutdown
   void start();
-
-  // Takes no input; {sessions}
-  nlohmann::json list_rtsp_sessions(const std::string &input);
 }  // namespace confighttp

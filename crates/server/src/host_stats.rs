@@ -300,16 +300,14 @@ extern "C" fn rust_host_stats_stop() {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_host_stats_session_started() {
+pub fn add_stream() {
     let mut sampler = lock_sampler();
     sampler.fresh_pending |= !sampler.is_wanted();
     sampler.streams += 1;
     SAMPLER_CHANGED.notify_all();
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_host_stats_session_ended() {
+pub fn remove_stream() {
     let mut sampler = lock_sampler();
     sampler.streams = sampler.streams.saturating_sub(1);
     SAMPLER_CHANGED.notify_all();

@@ -8,7 +8,8 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::state::{self, Error, Load, MAX_CLIENTS, MAX_NAME_LENGTH, Paths, get_children, text};
-use crate::{launch, nvhttp};
+use crate::launch;
+use crate::rtsp::launches;
 
 const DEFAULT_LAYOUT: &str = r#"{"version":1,"placements":{}}"#;
 
@@ -567,7 +568,7 @@ pub fn describe_all() -> Value {
     #[cfg(windows)]
     let catalog_supported = launch::supports_resolution_catalog();
     let clients = list().into_iter().map(|client| {
-        let connected = nvhttp::has_session(&client.uuid);
+        let connected = launches::has_session(&client.uuid);
         let node_overrides = client.config_overrides.clone();
         let mut node = json!({
             "name": client.name,

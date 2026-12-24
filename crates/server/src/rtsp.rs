@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::fmt::Write;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -12,11 +12,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::oneshot;
 
-use crate::audio;
-use crate::http::{self, RawStr};
+use crate::http;
 use crate::network::{
-    AUDIO_PORT, CONTROL_PORT, VIDEO_PORT, get_bind_address, get_encryption_mode, map_port,
+    AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT, get_bind_address, get_encryption_mode, map_port,
 };
+use crate::{audio, session};
+
+pub mod launches;
+
+use launches::Launch;
 
 const MAX_MESSAGE: usize = 2048;
 const ENCRYPTED_HEADER: usize = 24;
@@ -29,139 +33,57 @@ const SS_ENC_AUDIO: u32 = 0x04;
 const ENCRYPTION_MODE_NEVER: c_int = 0;
 const ENCRYPTION_MODE_MANDATORY: c_int = 2;
 
-const PYROWAVE_BITSTREAM_FORMAT: c_int = 3;
 /// First eight hex digits of the vendored pyrowave commit (server/third-party/pyrowave/VENDOR.txt).
 /// The PyroWave bitstream carries no version field, so both ends must match.
 const PYROWAVE_BITSTREAM_ID: &str = "186f0393";
 
-#[repr(C)]
-pub struct RawLaunch {
-    handle: *mut c_void,
-    key: *const [u8; 16],
-    ping_payload: RawStr,
-    connect_data: u32,
+pub struct Announce {
+    pub audio_channels: c_int,
+    pub audio_packet_duration: c_int,
+    pub audio_high_quality: bool,
+    pub control_protocol_type: c_int,
+    pub packet_size: c_int,
+    pub min_required_fec_packets: c_int,
+    pub ml_feature_flags: c_int,
+    pub audio_qos_type: c_int,
+    pub video_qos_type: c_int,
+    pub encryption_flags: u32,
+    pub width: c_int,
+    pub height: c_int,
+    pub framerate: c_int,
+    pub encoding_framerate: c_int,
+    pub framerate_x100: c_int,
+    pub bitrate: c_int,
+    pub slices_per_frame: c_int,
+    pub num_ref_frames: c_int,
+    pub encoder_csc_mode: c_int,
+    pub video_format: c_int,
+    pub dynamic_range: c_int,
+    pub chroma_sampling_type: c_int,
+    pub enable_intra_refresh: c_int,
+    pub configured_bitrate_kbps: i64,
+    pub audio_codec_accept: String,
+    pub pyrowave_features: Option<u32>,
+    pub pyrowave_adaptive_fec: bool,
+    pub pyrowave_peer_link_bps: u64,
+    pub pyrowave_peer_pace_bps: u64,
 }
 
-#[repr(C)]
-pub struct RawDescription {
-    audio_codec_offer: RawStr,
-    feature_flags: u32,
-    ref_frame_invalidation: bool,
-    hevc_mode: c_int,
-    av1_mode: c_int,
-    pyrowave_mode: c_int,
-    surround_params: RawStr,
-}
-
-#[repr(C)]
-pub struct RawAnnounce {
-    audio_channels: c_int,
-    audio_mask: c_int,
-    audio_packet_duration: c_int,
-    audio_high_quality: bool,
-    control_protocol_type: c_int,
-    packet_size: c_int,
-    min_required_fec_packets: c_int,
-    ml_feature_flags: c_int,
-    audio_qos_type: c_int,
-    video_qos_type: c_int,
-    encryption_flags_enabled: u32,
-    width: c_int,
-    height: c_int,
-    framerate: c_int,
-    encoding_framerate: c_int,
-    framerate_x100: c_int,
-    bitrate: c_int,
-    slices_per_frame: c_int,
-    num_ref_frames: c_int,
-    encoder_csc_mode: c_int,
-    video_format: c_int,
-    dynamic_range: c_int,
-    chroma_sampling_type: c_int,
-    enable_intra_refresh: c_int,
-    configured_bitrate_kbps: i64,
-    audio_codec_accept: RawStr,
-    pyrowave_has_features: bool,
-    pyrowave_features: u32,
-    pyrowave_adaptive_fec: bool,
-    pyrowave_peer_link_bps: u64,
-    pyrowave_peer_pace_bps: u64,
-}
-
-pub type AddLaunch = unsafe extern "C" fn(candidates: *mut c_void, launch: *const RawLaunch);
-
-#[repr(C)]
-pub struct Callbacks {
-    context: *mut c_void,
-    route: unsafe extern "C" fn(
-        context: *mut c_void,
-        address: RawStr,
-        candidates: *mut c_void,
-        add: AddLaunch,
-    ),
-    release: unsafe extern "C" fn(context: *mut c_void, launch: *mut c_void),
-    describe: unsafe extern "C" fn(context: *mut c_void, launch: *mut c_void) -> RawDescription,
-    announce: unsafe extern "C" fn(
-        context: *mut c_void,
-        launch: *mut c_void,
-        request: *const RawAnnounce,
-        remote_address: RawStr,
-        local_address: RawStr,
-        reply: *mut Reply,
-    ),
-}
-
-unsafe impl Send for Callbacks {}
-unsafe impl Sync for Callbacks {}
-
-pub struct Reply(Option<oneshot::Sender<(u16, Option<String>)>>);
-
-impl Reply {
-    pub fn send(&mut self, status: u16, audio_codec: Option<String>) {
-        if let Some(sender) = self.0.take() {
-            let _ = sender.send((status, audio_codec));
-        }
-    }
-}
+/// The status of an ANNOUNCE and the audio codec it selected; the connection closes without one
+pub type Reply = oneshot::Sender<(u16, Option<&'static str>)>;
 
 struct Server {
-    callbacks: Callbacks,
     video_port: u16,
     audio_port: u16,
     control_port: u16,
     iv_counter: AtomicU32,
 }
 
-struct Launch {
+/// A pending launch the connection may belong to
+struct Candidate {
     server: Arc<Server>,
-    handle: *mut c_void,
+    launch: Arc<Launch>,
     key: Option<LessSafeKey>,
-    ping_payload: String,
-    connect_data: u32,
-}
-
-unsafe impl Send for Launch {}
-unsafe impl Sync for Launch {}
-
-impl Drop for Launch {
-    fn drop(&mut self) {
-        let callbacks = &self.server.callbacks;
-        unsafe { (callbacks.release)(callbacks.context, self.handle) };
-    }
-}
-
-unsafe extern "C" fn add_launch(candidates: *mut c_void, launch: *const RawLaunch) {
-    let (server, launches) = unsafe { &mut *candidates.cast::<(Arc<Server>, Vec<Launch>)>() };
-    let launch = unsafe { &*launch };
-    launches.push(Launch {
-        server: server.clone(),
-        handle: launch.handle,
-        key: unsafe { launch.key.as_ref() }
-            .map(|key| LessSafeKey::new(UnboundKey::new(&AES_128_GCM, key).unwrap())),
-        ping_payload: String::from_utf8_lossy(unsafe { launch.ping_payload.as_bytes() })
-            .into_owned(),
-        connect_data: launch.connect_data,
-    });
 }
 
 struct Request {
@@ -247,32 +169,37 @@ fn create_iv(sequence: u32, origin: u8) -> Nonce {
     Nonce::assume_unique_for_key(iv)
 }
 
-pub fn serve(port: u16, callbacks: Callbacks) -> io::Result<http::Server> {
+pub fn serve() -> io::Result<http::Server> {
     let server = Arc::new(Server {
-        callbacks,
         video_port: map_port(VIDEO_PORT),
         audio_port: map_port(AUDIO_PORT),
         control_port: map_port(CONTROL_PORT),
         iv_counter: AtomicU32::new(0),
     });
-    http::listen(&get_bind_address(), port, "rtsp".into(), move |stream, remote| {
+    http::listen(&get_bind_address(), map_port(RTSP_PORT), "rtsp".into(), move |stream, remote| {
         tokio::spawn(serve_connection(stream, remote, server.clone()));
     })
 }
 
 async fn serve_connection(mut stream: TcpStream, remote: SocketAddr, server: Arc<Server>) {
     let address = remote.ip().to_string();
-    let mut candidates: (_, Vec<Launch>) = (server.clone(), Vec::new());
-    let callbacks = &server.callbacks;
-    unsafe {
-        (callbacks.route)(
-            callbacks.context,
-            address.as_str().into(),
-            (&raw mut candidates).cast(),
-            add_launch,
-        )
-    };
-    let launches = candidates.1;
+    let launches: Vec<_> = launches::find_candidates(&address)
+        .into_iter()
+        .filter_map(|launch| {
+            let session = &launch.session;
+            let key = if session.rtsp_encrypted {
+                let key = UnboundKey::new(&AES_128_GCM, &session.gcm_key).ok()?;
+                Some(LessSafeKey::new(key))
+            } else {
+                None
+            };
+            Some(Candidate {
+                server: server.clone(),
+                launch,
+                key,
+            })
+        })
+        .collect();
     if launches.is_empty() {
         debug!("No pending session for incoming RTSP connection from {address}");
         return;
@@ -315,8 +242,8 @@ async fn serve_connection(mut stream: TcpStream, remote: SocketAddr, server: Arc
 async fn read_encrypted(
     stream: &mut TcpStream,
     mut message: Vec<u8>,
-    launches: Vec<Launch>,
-) -> Option<(Launch, Vec<u8>)> {
+    launches: Vec<Candidate>,
+) -> Option<(Candidate, Vec<u8>)> {
     message.resize(ENCRYPTED_HEADER, 0);
     stream.read_exact(&mut message[4..]).await.ok()?;
     let length =
@@ -387,16 +314,16 @@ async fn read_plaintext(stream: &mut TcpStream, mut message: Vec<u8>) -> Option<
     }
 }
 
-async fn handle_request(stream: &mut TcpStream, launch: &Launch, request: &Request, address: &str) {
+async fn handle_request(stream: &mut TcpStream, candidate: &Candidate, request: &Request, address: &str) {
     let sequence = Some(request.sequence);
     match request.command.as_str() {
-        "OPTIONS" | "PLAY" => respond(stream, launch, 200, sequence, &[], b"").await,
+        "OPTIONS" | "PLAY" => respond(stream, candidate, 200, sequence, &[], b"").await,
         "DESCRIBE" => {
-            let sdp = create_description(launch, address);
-            respond(stream, launch, 200, sequence, &[], sdp.as_bytes()).await;
+            let sdp = create_description(&candidate.launch, address);
+            respond(stream, candidate, 200, sequence, &[], sdp.as_bytes()).await;
         }
         "SETUP" => {
-            let server = &launch.server;
+            let server = &candidate.server;
             let kind = request
                 .target
                 .split_once('=')
@@ -405,57 +332,56 @@ async fn handle_request(stream: &mut TcpStream, launch: &Launch, request: &Reque
                 Some("audio") => server.audio_port,
                 Some("video") => server.video_port,
                 Some("control") => server.control_port,
-                _ => return respond(stream, launch, 404, None, &[], b"").await,
+                _ => return respond(stream, candidate, 404, None, &[], b"").await,
             };
             let transport = format!("server_port={port}");
-            let connect_data = launch.connect_data.to_string();
+            let connect_data = candidate.launch.session.control_connect_data.to_string();
             let identifier = if kind == Some("control") {
                 ("X-SS-Connect-Data", connect_data.as_str())
             } else {
-                ("X-SS-Ping-Payload", launch.ping_payload.as_str())
+                ("X-SS-Ping-Payload", candidate.launch.session.av_ping_payload.as_str())
             };
             let headers = [
                 ("Session", "DEADBEEFCAFE;timeout = 90"),
                 ("Transport", transport.as_str()),
                 identifier,
             ];
-            respond(stream, launch, 200, sequence, &headers, b"").await;
+            respond(stream, candidate, 200, sequence, &headers, b"").await;
         }
         "ANNOUNCE" => {
             let payload = String::from_utf8_lossy(&request.payload).into_owned();
             let Ok(local) = stream.local_addr() else {
-                return respond(stream, launch, 500, sequence, &[], b"").await;
+                return respond(stream, candidate, 500, sequence, &[], b"").await;
             };
-            let local = local.ip().to_string();
+            let local = local.ip();
             let (sender, reply) = oneshot::channel();
-            if !announce(launch, &payload, request, address, &local, sender) {
-                return respond(stream, launch, 400, sequence, &[], b"").await;
+            if !announce(&candidate.launch, &payload, request, address, local, sender) {
+                return respond(stream, candidate, 400, sequence, &[], b"").await;
             }
             let Ok((status, audio_codec)) = reply.await else {
                 return;
             };
             let headers: Vec<_> = audio_codec
                 .iter()
-                .map(|codec| ("X-SS-Audio-Codec", codec.as_str()))
+                .map(|codec| ("X-SS-Audio-Codec", *codec))
                 .collect();
-            respond(stream, launch, status, sequence, &headers, b"").await;
+            respond(stream, candidate, status, sequence, &headers, b"").await;
         }
-        _ => respond(stream, launch, 404, None, &[], b"").await,
+        _ => respond(stream, candidate, 404, None, &[], b"").await,
     }
 }
 
 fn create_description(launch: &Launch, address: &str) -> String {
-    let callbacks = &launch.server.callbacks;
-    let description = unsafe { (callbacks.describe)(callbacks.context, launch.handle) };
+    let caps = (session::platform().get_video_caps)();
     let mut sdp = String::new();
-    let offer = String::from_utf8_lossy(unsafe { description.audio_codec_offer.as_bytes() });
+    let offer = launch.offer_audio_codec();
     if !offer.is_empty() {
         writeln!(sdp, "a=x-ss-audio-codec-offer:{offer}").unwrap();
     }
     writeln!(
         sdp,
         "a=x-ss-general.featureFlags:{}",
-        description.feature_flags
+        caps.features
     )
     .unwrap();
 
@@ -471,22 +397,21 @@ fn create_description(launch: &Launch, address: &str) -> String {
     writeln!(sdp, "a=x-ss-general.encryptionSupported:{supported}").unwrap();
     writeln!(sdp, "a=x-ss-general.encryptionRequested:{requested}").unwrap();
 
-    if description.ref_frame_invalidation {
+    if caps.ref_frame_invalidation {
         sdp.push_str("a=x-nv-video[0].refPicInvalidation:1\n");
     }
-    if description.hevc_mode != 1 {
+    if caps.hevc_mode != 1 {
         sdp.push_str("sprop-parameter-sets=AAAAAU\n");
     }
-    if description.av1_mode != 1 {
+    if caps.av1_mode != 1 {
         sdp.push_str("a=rtpmap:98 AV1/90000\n");
     }
-    if description.pyrowave_mode >= 2 {
+    if caps.pyrowave_mode >= 2 {
         sdp.push_str("a=rtpmap:99 PYROWAVE/90000\n");
         writeln!(sdp, "a=x-ss-pyrowave.bitstream:{PYROWAVE_BITSTREAM_ID}").unwrap();
     }
 
-    let surround_params =
-        String::from_utf8_lossy(unsafe { description.surround_params.as_bytes() });
+    let surround_params = &launch.session.surround_params;
     if !surround_params.is_empty() {
         for _ in 0..2 {
             writeln!(sdp, "a=fmtp:97 surround-params={surround_params}").unwrap();
@@ -513,31 +438,21 @@ fn create_description(launch: &Launch, address: &str) -> String {
 }
 
 fn announce(
-    launch: &Launch,
+    launch: &Arc<Launch>,
     payload: &str,
     request: &Request,
     remote_address: &str,
-    local_address: &str,
-    reply: oneshot::Sender<(u16, Option<String>)>,
+    local_address: IpAddr,
+    reply: Reply,
 ) -> bool {
     let Some(announce) = parse_announce(payload, request) else {
         return false;
     };
-    let callbacks = &launch.server.callbacks;
-    unsafe {
-        (callbacks.announce)(
-            callbacks.context,
-            launch.handle,
-            &announce,
-            remote_address.into(),
-            local_address.into(),
-            Box::into_raw(Box::new(Reply(Some(reply)))),
-        )
-    };
+    launches::announce(launch, announce, remote_address, local_address, reply);
     true
 }
 
-fn parse_announce(payload: &str, request: &Request) -> Option<RawAnnounce> {
+fn parse_announce(payload: &str, request: &Request) -> Option<Announce> {
     let mut lines: Vec<_> = payload.split(['\r', '\n']).collect();
     lines.pop();
     let mut args = HashMap::new();
@@ -579,9 +494,8 @@ fn parse_announce(payload: &str, request: &Request) -> Option<RawAnnounce> {
         return None;
     };
 
-    let mut announce = RawAnnounce {
+    let mut announce = Announce {
         audio_channels: get("x-nv-audio.surround.numChannels")? as c_int,
-        audio_mask: get("x-nv-audio.surround.channelMask")? as c_int,
         audio_packet_duration: get("x-nv-aqos.packetDuration")? as c_int,
         audio_high_quality: get("x-nv-audio.surround.AudioQuality")? != 0,
         control_protocol_type: get("x-nv-general.useReliableUdp")? as c_int,
@@ -590,7 +504,7 @@ fn parse_announce(payload: &str, request: &Request) -> Option<RawAnnounce> {
         ml_feature_flags: get("x-ml-general.featureFlags")? as c_int,
         audio_qos_type: get("x-nv-aqos.qosTrafficType")? as c_int,
         video_qos_type: get("x-nv-vqos[0].qosTrafficType")? as c_int,
-        encryption_flags_enabled: get("x-ss-general.encryptionEnabled")? as u32,
+        encryption_flags: get("x-ss-general.encryptionEnabled")? as u32,
         height: get("x-nv-video[0].clientViewportHt")? as c_int,
         width: get("x-nv-video[0].clientViewportWd")? as c_int,
         framerate,
@@ -610,15 +524,14 @@ fn parse_announce(payload: &str, request: &Request) -> Option<RawAnnounce> {
             .copied()
             .unwrap_or_default()
             .into(),
-        pyrowave_has_features: false,
-        pyrowave_features: 0,
+        pyrowave_features: None,
         pyrowave_adaptive_fec: false,
         pyrowave_peer_link_bps: 0,
         pyrowave_peer_pace_bps: 0,
     };
     // Legacy clients use nvFeatureFlags to indicate support for audio encryption
     if get("x-nv-general.featureFlags")? & 0x20 != 0 {
-        announce.encryption_flags_enabled |= SS_ENC_AUDIO;
+        announce.encryption_flags |= SS_ENC_AUDIO;
     }
 
     // Some clients send a stale clientRefreshRateX100 with a higher maxFPS, and it overrides capture pacing
@@ -641,11 +554,9 @@ fn parse_announce(payload: &str, request: &Request) -> Option<RawAnnounce> {
         announce.audio_high_quality = !host.contains("0.0.0.0");
     }
 
-    if announce.video_format == PYROWAVE_BITSTREAM_FORMAT {
-        if let Some(features) = get("x-ss-video[0].pyrowaveFeatures") {
-            announce.pyrowave_has_features = true;
-            announce.pyrowave_features = features as u32;
-        }
+    if announce.video_format == session::PYROWAVE {
+        announce.pyrowave_features =
+            get("x-ss-video[0].pyrowaveFeatures").map(|features| features as u32);
         announce.pyrowave_adaptive_fec = args.contains_key("x-ss-video[0].pyrowaveAdaptiveFec");
         let get_bps = |name: &str| match get(name) {
             None => Some(0),
@@ -690,7 +601,7 @@ fn normalize_framerate(requested: i64) -> Option<(c_int, c_int)> {
 
 async fn respond(
     stream: &mut TcpStream,
-    launch: &Launch,
+    candidate: &Candidate,
     status: u16,
     sequence: Option<i32>,
     headers: &[(&str, &str)],
@@ -724,8 +635,8 @@ async fn respond(
     let mut message = head.into_bytes();
     message.extend_from_slice(payload);
 
-    if let Some(key) = &launch.key {
-        let sequence = launch
+    if let Some(key) = &candidate.key {
+        let sequence = candidate
             .server
             .iv_counter
             .fetch_add(1, Ordering::Relaxed)

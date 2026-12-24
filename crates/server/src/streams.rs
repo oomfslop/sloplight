@@ -11,12 +11,15 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info};
 use serde_json::{Map, json};
 
+use crate::admission::{self, Lifecycle};
 use crate::http::{Callback, HttpRequest, OwnedRequest, RawRequest};
 use crate::nvhttp::{
-    get_identity, log_request, platform, put_status, reply_unavailable, send_json, send_xml,
+    get_identity, log_request, put_status, reply_unavailable, send_json, send_xml,
 };
-use crate::process::{self, Lifecycle};
+use crate::process;
 use crate::remote_session::{self, Role};
+use crate::rtsp::launches;
+use crate::session::runtime;
 use crate::{config, host_stats, launch, monitor, topology};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -102,7 +105,7 @@ impl Job {
         let task_started = Instant::now();
         Trace::log(trace, "worker-started", task_started - started);
         let completed = panic::catch_unwind(AssertUnwindSafe(|| {
-            let admission = ticket.map(process::enter_start);
+            let admission = ticket.map(admission::enter_start);
             if let Some(None) = admission {
                 reply_unavailable(
                     &mut request,
@@ -217,7 +220,7 @@ pub fn submit(
         handler,
         started: Instant::now(),
         trace,
-        ticket: fenced.then(process::get_start_ticket),
+        ticket: fenced.then(admission::get_ticket),
     };
     let mut guard = lock_admission();
     let admission = guard.get_or_insert_with(Admission::default);
@@ -395,7 +398,7 @@ pub fn lock_for_start() -> Lifecycle {
     let mut waited = false;
     loop {
         let lifecycle = Lifecycle::lock();
-        if !(platform().is_tearing_down)() {
+        if !runtime::is_tearing_down() {
             if waited {
                 debug!("Stream start: prior RTSP teardown completed; lifecycle gate acquired.");
             }
@@ -451,8 +454,8 @@ pub fn start_stream(resume: bool) -> Handler {
     })
 }
 
-fn cleanup_idle_display() {
-    let Some(_activity) = process::enter_activity() else {
+pub fn cleanup_idle_display() {
+    let Some(_activity) = admission::enter() else {
         return;
     };
     let _lifecycle = Lifecycle::lock();
@@ -464,7 +467,7 @@ pub fn cancel(info: &RawRequest, mut request: Box<HttpRequest>) {
     log_request(info);
     // Reserved before sampling the session state, through teardown and the final display cleanup
     #[cfg(windows)]
-    let _cleanup = process::reserve_cleanup();
+    let _cleanup = runtime::reserve_cleanup();
     let mut root = Map::new();
     let mut answer = |canceled: bool, code: u16, message: Option<&str>| {
         root.insert("cancel".into(), (canceled as i32).into());
@@ -474,7 +477,7 @@ pub fn cancel(info: &RawRequest, mut request: Box<HttpRequest>) {
         answer(false, 403, Some("A paired TLS client identity is required"));
         return send_xml(&mut request, root, true);
     };
-    let Some(activity) = process::enter_activity() else {
+    let Some(activity) = admission::enter() else {
         answer(
             false,
             503,
@@ -503,13 +506,13 @@ pub fn cancel(info: &RawRequest, mut request: Box<HttpRequest>) {
     remote_session::clear(&remote_session::APP_REPLACEMENTS, &client.uuid);
     answer(true, 200, None);
     let preserve_deferred_launch =
-        cfg!(windows) && process::is_launch_deferred() && process::get_session_count() == 0;
+        cfg!(windows) && process::is_launch_deferred() && launches::count_sessions() == 0;
     if preserve_deferred_launch {
         info!(
             "Cancel requested while app launch is deferred; preserving deferred app and virtual display state."
         );
     }
-    (platform().terminate_sessions)(preserve_deferred_launch);
+    launches::terminate_all(preserve_deferred_launch);
     if !preserve_deferred_launch {
         process::terminate(
             false,
@@ -526,6 +529,7 @@ pub fn cancel(info: &RawRequest, mut request: Box<HttpRequest>) {
 }
 
 /// The host end-stream shortcut's terminal action, under the cancel lock
+#[cfg(windows)]
 pub fn run_exclusive(run: impl FnOnce()) {
     let _cancel = CANCEL.lock().unwrap_or_else(PoisonError::into_inner);
     run();
@@ -546,7 +550,7 @@ fn check_metrics_access(info: &RawRequest) -> Result<u64, (u16, &'static str)> {
     let Some(client) = get_identity(info) else {
         return Err((403, "An authenticated viewer is required"));
     };
-    if !unsafe { (platform().has_running_video)(client.uuid.as_str().into()) } {
+    if !launches::has_running_video(&client.uuid) {
         return Err((409, "An active video stream is required"));
     }
     Ok(interval)
@@ -590,18 +594,18 @@ fn cross_start_gate() {
 
 /// Ends the sessions and Remote Monitor of a client whose pairing was disabled or removed
 fn revoke(uuid: &str) {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return;
     };
     cross_start_gate();
-    unsafe { (platform().disconnect_sessions)(uuid.into(), false, std::ptr::null_mut(), None) };
+    launches::disconnect_client(uuid, false);
     topology::unpair_client(uuid);
     remote_session::forget_client(uuid);
     cleanup_idle_display();
 }
 
 pub fn unpair_client(uuid: &str) -> bool {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return false;
     };
     if !topology::remove_client(uuid) {
@@ -613,7 +617,7 @@ pub fn unpair_client(uuid: &str) -> bool {
 
 /// True only when the cleared pairing state was persisted
 pub fn unpair_all_clients() -> bool {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return false;
     };
     let Some(uuids) = topology::clear_clients() else {
@@ -621,14 +625,7 @@ pub fn unpair_all_clients() -> bool {
     };
     cross_start_gate();
     for uuid in &uuids {
-        unsafe {
-            (platform().disconnect_sessions)(
-                uuid.as_str().into(),
-                false,
-                std::ptr::null_mut(),
-                None,
-            )
-        };
+        launches::disconnect_client(uuid, false);
         topology::unpair_client(uuid);
         remote_session::forget_client(uuid);
     }
@@ -638,7 +635,7 @@ pub fn unpair_all_clients() -> bool {
 
 /// Whether it was saved
 pub fn set_client_enabled(uuid: &str, enabled: bool) -> bool {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return false;
     };
     let Some((previously_enabled, saved)) = crate::clients::set(uuid, "enabled", enabled) else {
@@ -652,7 +649,7 @@ pub fn set_client_enabled(uuid: &str, enabled: bool) -> bool {
 
 /// Whether any of the client's sessions or its Remote Monitor ended
 pub fn disconnect_client(uuid: &str) -> bool {
-    let Some(_activity) = process::enter_activity() else {
+    let Some(_activity) = admission::enter() else {
         return false;
     };
     // Taken before the transports stop: joining may retain it for Resume, and a launch admitted
@@ -663,18 +660,10 @@ pub fn disconnect_client(uuid: &str) -> bool {
             .unwrap_or(false)
             .then(|| remote_session::get_owner_generation(uuid, Role::Monitor))
             .flatten();
-    let mut input_generations = Vec::<u8>::new();
-    let disconnected = unsafe {
-        (platform().disconnect_sessions)(
-            uuid.into(),
-            true,
-            (&raw mut input_generations).cast(),
-            Some(crate::apps_api::write_bytes),
-        )
-    };
+    let (disconnected, input_generations) = launches::disconnect_client(uuid, true);
     // The pending launches the disconnect removed, never a newer Input owner admitted since
-    for generation in input_generations.as_chunks::<8>().0 {
-        remote_session::forget_owner(uuid, Role::Input, u64::from_ne_bytes(*generation));
+    for generation in input_generations {
+        remote_session::forget_owner(uuid, Role::Input, generation);
     }
     let Some(generation) = monitor_generation else {
         return disconnected;

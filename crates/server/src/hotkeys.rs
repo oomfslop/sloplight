@@ -152,11 +152,6 @@ impl Binding {
     }
 }
 
-type TerminateStreams = unsafe extern "C" fn(
-    context: *const c_void,
-    is_authorized: unsafe extern "C" fn(context: *const c_void) -> bool,
-);
-
 struct Shortcut {
     binding: Binding,
     generation: u64,
@@ -419,15 +414,10 @@ impl Scope {
     }
 }
 
-unsafe extern "C" fn is_scope_current(scope: *const c_void) -> bool {
-    unsafe { *scope.cast::<Scope>() }.is_current()
-}
-
 /// Runs a helper until the shortcut or the session changes. Whether it registered the shortcut.
 fn run_helper(
     binding: Binding,
     scope: Scope,
-    terminate_streams: TerminateStreams,
 ) -> io::Result<bool> {
     const READY: u8 = 1;
     const TERMINATE: u8 = 2;
@@ -520,9 +510,7 @@ fn run_helper(
                 );
                 break;
             }
-            TERMINATE if is_ready => unsafe {
-                terminate_streams((&raw const scope).cast(), is_scope_current);
-            },
+            TERMINATE if is_ready => crate::session::terminate_from_host(&|| scope.is_current()),
             HEARTBEAT => {}
             _ => break,
         }
@@ -530,7 +518,7 @@ fn run_helper(
     Ok(is_ready)
 }
 
-fn supervise(terminate_streams: TerminateStreams) {
+fn supervise() {
     let mut shortcut = lock_shortcut();
     while !shortcut.is_stopping {
         let binding = shortcut.binding;
@@ -541,7 +529,7 @@ fn supervise(terminate_streams: TerminateStreams) {
         let mut delay = Duration::from_millis(500);
         if binding.is_valid() && scope.session != 0 && scope.session != u32::MAX {
             drop(shortcut);
-            let is_registered = run_helper(binding, scope, terminate_streams).unwrap_or(false);
+            let is_registered = run_helper(binding, scope).unwrap_or(false);
             if !is_registered && scope.is_current() {
                 warn!("End-stream hotkey unavailable; retrying the interactive helper.");
             }
@@ -578,12 +566,11 @@ pub fn set_end_stream(key: i32, modifiers: u32) {
 }
 
 /// Registers the end-stream shortcut through a helper in the console session until stopped.
-/// Ending the streams must recheck is_authorized once it has waited for anything.
 #[unsafe(no_mangle)]
-extern "C" fn rust_hotkeys_start_end_stream(terminate_streams: TerminateStreams) {
+extern "C" fn rust_hotkeys_start_end_stream() {
     let mut shortcut = lock_shortcut();
     shortcut.is_stopping = false;
-    shortcut.worker = Some(thread::spawn(move || supervise(terminate_streams)));
+    shortcut.worker = Some(thread::spawn(supervise));
 }
 
 #[unsafe(no_mangle)]

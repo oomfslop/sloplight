@@ -77,7 +77,7 @@ namespace pyrowave::policy {
    *
    * 1. The sequence header.
    * 2. The coarsest wavelet level, which a receiver cannot do without: its shards
-   *    (`critical_bytes`) are the ones stream.cpp protects with parity.
+   *    (`critical_bytes`) are the ones the stream protects with parity.
    * 3. Every other record.
    *
    * Within groups 2 and 3, oversized records (too large to share a shard with a

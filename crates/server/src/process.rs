@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, warn};
 use serde_json::{Map, Value, json};
 
+use crate::admission::{self, Lifecycle};
 use crate::apps::{self, App, Env};
 use crate::apps_api::FileLock;
 use crate::config::{self, Vars};
@@ -19,6 +20,9 @@ use crate::http::RawStr;
 use crate::launch::{self, LaunchSession};
 #[cfg(target_os = "linux")]
 use crate::mangohud;
+#[cfg(windows)]
+use crate::rtsp::launches;
+use crate::session::runtime;
 use crate::spawn::{self, Child, Group};
 use crate::tracker::{Outcome, Tracker, is_path_within};
 use crate::{audio, nvhttp, settings, state, tray};
@@ -33,22 +37,6 @@ pub struct Platform {
     shutdown_requested: extern "C" fn() -> bool,
     /// Collects the C++ side's detached children that exited
     reap_detached: extern "C" fn(),
-    /// host_stream_control's epoch a start is admitted for, taken when it's requested
-    get_start_ticket: extern "C" fn() -> u64,
-    /// host_stream_control's admission of a new start, null when refused
-    enter_start: extern "C" fn(ticket: u64) -> *mut c_void,
-    leave_start: unsafe extern "C" fn(admission: *mut c_void),
-    /// null while host end-stream cleanup runs
-    enter_activity: extern "C" fn() -> *mut c_void,
-    leave_activity: unsafe extern "C" fn(activity: *mut c_void),
-    lock_lifecycle: extern "C" fn(),
-    try_lock_lifecycle: extern "C" fn() -> bool,
-    unlock_lifecycle: extern "C" fn(),
-    has_capture_owner: extern "C" fn() -> bool,
-    has_shared_owner: extern "C" fn() -> bool,
-    reserve_cleanup: extern "C" fn() -> *mut c_void,
-    release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
-    get_session_count: extern "C" fn() -> c_int,
 }
 
 const RUNNING: c_int = 0;
@@ -65,71 +53,8 @@ pub fn init(platform: Platform) {
     LazyLock::force(&EPOCH);
 }
 
-/// A C++ guard held until dropped
-pub struct Guard(*mut c_void, unsafe extern "C" fn(*mut c_void));
-
-unsafe impl Send for Guard {}
-
-impl Guard {
-    fn new(guard: *mut c_void, leave: unsafe extern "C" fn(*mut c_void)) -> Option<Guard> {
-        (!guard.is_null()).then_some(Guard(guard, leave))
-    }
-
-    fn enter(
-        enter: extern "C" fn() -> *mut c_void,
-        leave: unsafe extern "C" fn(*mut c_void),
-    ) -> Option<Guard> {
-        Self::new(enter(), leave)
-    }
-}
-
-pub fn get_start_ticket() -> u64 {
-    (platform().get_start_ticket)()
-}
-
-/// host_stream_control's admission of a start requested at the ticket, none once the host
-/// end-stream shortcut dropped it
-pub fn enter_start(ticket: u64) -> Option<Guard> {
-    Guard::new((platform().enter_start)(ticket), platform().leave_start)
-}
-
-/// None while host end-stream cleanup runs
-pub fn enter_activity() -> Option<Guard> {
-    Guard::enter(platform().enter_activity, platform().leave_activity)
-}
-
-pub fn reserve_cleanup() -> Guard {
-    Guard((platform().reserve_cleanup)(), platform().release_cleanup)
-}
-
-pub fn get_session_count() -> c_int {
-    (platform().get_session_count)()
-}
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        unsafe { (self.1)(self.0) };
-    }
-}
-
-/// The stream lifecycle gate
-pub struct Lifecycle;
-
-impl Lifecycle {
-    pub fn lock() -> Lifecycle {
-        (platform().lock_lifecycle)();
-        Lifecycle
-    }
-
-    pub fn try_lock() -> Option<Lifecycle> {
-        (platform().try_lock_lifecycle)().then_some(Lifecycle)
-    }
-}
-
-impl Drop for Lifecycle {
-    fn drop(&mut self) {
-        (platform().unlock_lifecycle)();
-    }
+pub fn is_shutdown_requested() -> bool {
+    (platform().shutdown_requested)()
 }
 
 #[derive(Default)]
@@ -183,12 +108,7 @@ pub fn consume_deferred_display_revert() -> bool {
     DEFERRED_REVERT.swap(false, Relaxed)
 }
 
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_consume_deferred_revert() -> bool {
-    consume_deferred_display_revert()
-}
-
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct ActiveGame {
     pub has_active_app: bool,
     /// The launch start in nanoseconds, 0 without an app or before it started
@@ -834,7 +754,6 @@ impl Session {
             // Undo commands still run during shutdown, but their normal app-stop
             // timeout can outlast the process shutdown watchdog. Leave a running
             // command independent so display/audio teardown can finish in time.
-            let is_shutdown_requested = platform().shutdown_requested;
             while child.is_running() && !is_shutdown_requested() && Instant::now() < deadline {
                 sleep(Duration::from_millis(100));
             }
@@ -988,7 +907,7 @@ fn to_env_value(value: Option<&Value>) -> String {
 /// 0 or an HTTP status. Called with the stream lifecycle gate and the
 /// config read gate held.
 pub fn execute(app_id: i32, s: &LaunchSession) -> i32 {
-    let Some(_admission) = enter_start(get_start_ticket()) else {
+    let Some(_admission) = admission::enter_start(admission::get_ticket()) else {
         return 503;
     };
     if let Some(app) = resolve_app_id(app_id) {
@@ -1253,19 +1172,18 @@ pub fn terminate(
     config_gate_held: bool,
     keep_app_running: bool,
 ) {
-    let platform = platform();
-    let Some(_activity) = Guard::enter(platform.enter_activity, platform.leave_activity) else {
+    let Some(_activity) = admission::enter() else {
         return;
     };
     // The app's Steam handoff owns this: a later SDR launch mustn't keep its HDR policy
     #[cfg(target_os = "linux")]
     frame_limiter::stop_application();
     let _lifecycle = (!lifecycle_held).then(Lifecycle::lock);
-    (platform.stop_focus)();
+    (platform().stop_focus)();
     // Before teardown, so a concurrent final audio owner restores directly
     audio::handle_app_termination();
     // App termination can remove a display and keeps encoder probing out of its whole tail
-    let _cleanup = Guard::enter(platform.reserve_cleanup, platform.release_cleanup);
+    let _cleanup = runtime::reserve_cleanup();
 
     let had_active_app = get_app_id() > 0;
     let name = get_last_app_name();
@@ -1297,7 +1215,7 @@ pub fn terminate(
         crate::topology::release_normal_game_identity(&client_uuid, vdd_token);
     }
     // A draining capture or retained Remote Monitor keeps the revert pending until it's released
-    let other_streaming_session_active = (platform.has_shared_owner)();
+    let other_streaming_session_active = runtime::has_shared_owner(false);
     if should_dispatch_revert {
         tray::show_stopped(&name);
     }
@@ -1314,7 +1232,7 @@ pub fn terminate(
         {
             clear_deferred_display_revert();
             if dhhost::revert(true, false, false, false, false)
-                && (platform.get_session_count)() == 0
+                && launches::count_sessions() == 0
             {
                 debug!("Display helper: stopping watchdog after app termination.");
                 dhhost::stop_watchdog(false);
@@ -1371,21 +1289,20 @@ pub fn poll_app() -> i32 {
 /// Background observation never advances a deferred launch or polls a session with live,
 /// pending or draining capture owners
 fn observe(paused_only: bool) -> i32 {
-    let platform = platform();
-    let Some(_activity) = Guard::enter(platform.enter_activity, platform.leave_activity) else {
+    let Some(_activity) = admission::enter() else {
         return get_app_id();
     };
     let Some(_lifecycle) = Lifecycle::try_lock() else {
         return get_app_id();
     };
     // Never start a login or controller deferred app without a client
-    if paused_only && (get_app_id() <= 0 || is_launch_deferred() || (platform.has_capture_owner)())
+    if paused_only && (get_app_id() <= 0 || is_launch_deferred() || runtime::has_capture_owner(false))
     {
         return get_app_id();
     }
     // Detached launchers need collecting, other children keep their own wait status
     spawn::reap_detached();
-    (platform.reap_detached)();
+    (platform().reap_detached)();
     let app_id = get_app_id();
     #[cfg(windows)]
     if DEFERRED.load(Relaxed) {

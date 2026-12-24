@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ use crate::http::{Callback, HttpRequest, RawHeader, RawRequest, RawStr};
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
+use crate::rtsp::launches;
+use crate::stream::route;
 use crate::{WriteBytes, config, frame_limiter, pairing, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
@@ -341,7 +343,11 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     );
     if paired && caps["pyrowave_mode"].as_i64().unwrap_or(0) >= 2 {
         let remote = info.get_peer_address();
-        let link_bps = unsafe { (platform.get_link_bps)(local.into(), remote.into()) };
+        let link_bps = local_address
+            .ok()
+            .zip(remote.parse().ok())
+            .and_then(|(local, remote)| route::find(local, remote))
+            .map_or(0, |route| route.bps);
         root.insert("PyroWaveHostLinkMbps".into(), (link_bps / 1_000_000).into());
         root.insert("PyroWaveBandwidthProbeBytes".into(), (32u32 << 20).into());
         for name in [
@@ -522,23 +528,6 @@ fn appasset(info: &RawRequest, mut request: Box<HttpRequest>) {
 /// Called on the route threads
 #[repr(C)]
 pub struct Platform {
-    /// RTSP teardown runs, which a start yields the stream lifecycle gate to
-    pub is_tearing_down: extern "C" fn() -> bool,
-    /// Ends the RTSP sessions, keeping a deferred launch's
-    pub terminate_sessions: extern "C" fn(preserve_deferred_launch: bool),
-    /// Ends the client's RTSP sessions, gracefully for a paired-client request; writes the
-    /// generations of the pending Remote Input launches it removed, 8 bytes each
-    pub disconnect_sessions: unsafe extern "C" fn(
-        client: RawStr,
-        graceful: bool,
-        context: *mut c_void,
-        write: Option<WriteBytes>,
-    ) -> bool,
-    pub has_running_video: unsafe extern "C" fn(client: RawStr) -> bool,
-    /// Whether the client has an RTSP session
-    has_session: unsafe extern "C" fn(client: RawStr) -> bool,
-    /// Returns how many of the client's sessions now stream at the bitrate
-    set_bitrate: unsafe extern "C" fn(client: RawStr, kbps: c_int) -> c_int,
     pub sleep_supported: unsafe extern "C" fn() -> bool,
     pub sleep: unsafe extern "C" fn() -> bool,
     /// UTF-8 text, else every format as platf::get_clipboard_formats encodes them
@@ -549,8 +538,6 @@ pub struct Platform {
     /// yuv444 is [8 bit, 10 bit].
     get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
-    /// The outbound physical link to the peer, 0 if unknown, wireless or virtual
-    get_link_bps: unsafe extern "C" fn(local: RawStr, remote: RawStr) -> u64,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -567,13 +554,6 @@ pub fn set_credentials(cert_pem: String, key_pem: String) {
 
 pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_nvhttp_start wasn't called")
-}
-
-/// Whether the client has an RTSP session, none before the servers start
-pub fn has_session(client: &str) -> bool {
-    PLATFORM
-        .get()
-        .is_some_and(|platform| unsafe { (platform.has_session)(client.into()) })
 }
 
 pub fn get_cert_pem() -> &'static str {
@@ -847,8 +827,7 @@ fn set_bitrate(info: &RawRequest, mut request: Box<HttpRequest>) {
     if applied != requested {
         info!("Clamped requested bitrate {requested} kbps to {applied} kbps");
     }
-    let set_bitrate = platform().set_bitrate;
-    let updated = unsafe { set_bitrate(client.uuid.as_str().into(), applied) };
+    let updated = launches::set_bitrate(&client.uuid, applied);
     if updated <= 0 {
         warn!(
             "Bitrate change requested by [{}] but no matching active session was found",
@@ -899,7 +878,7 @@ fn check_clipboard(info: &RawRequest, request: &mut HttpRequest, action: &str) -
             return None;
         }
     };
-    if !unsafe { (platform().has_session)(client.uuid.as_str().into()) } {
+    if !launches::has_session(&client.uuid) {
         debug!(
             "Client [{}] asked for clipboard {action} without an active stream",
             client.name

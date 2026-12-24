@@ -15,6 +15,7 @@ extern "C" {
     std::size_t length;
   };
 
+#ifndef __APPLE__
   enum rust_feedback_admission_e {
     // raise_gamepad_feedback
     RUST_FEEDBACK_COALESCE,
@@ -24,7 +25,7 @@ extern "C" {
     RUST_FEEDBACK_APPEND,
   };
 
-  // Called on the task pool thread, except run and the feedback functions. context is the one given to rust_input_new.
+  // Called on the task pool thread, except run and the feedback functions. context is the session's, from rust_stream_platform_t::open_input.
   struct rust_input_host_t {
     void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);
     void (*switch_display)(int index);
@@ -54,6 +55,5 @@ extern "C" {
   std::uint32_t rust_input_get_capabilities();
   // Whether Vibeshine's own virtual gamepad driver works
   bool rust_input_has_gamepad_driver();
-  // Streams ended: the host's own keyboard language holds again
-  void rust_keyboard_language_clear();
+#endif
 }

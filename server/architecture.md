@@ -15,7 +15,7 @@ Sunshine is a single host-side daemon (one process) that:
 - Captures audio samples (`crates/server/src/audio.rs` + `crates/server/src/audio/`).
 - Injects input events (mouse/keyboard/gamepad/touch) into the host (`src/input.cpp` + `moonlight-common-c` packet formats).
 - Exposes multiple “front doors”:
-  - The legacy Moonlight/GameStream-compatible stack (`src/nvhttp.cpp`, `src/stream.cpp`, `src/rtsp.cpp`).
+  - The legacy Moonlight/GameStream-compatible stack (`src/nvhttp.cpp`, `crates/server/src/session.rs`, `crates/server/src/rtsp.rs`).
   - The built-in HTTPS Web UI + REST API (`src/confighttp.cpp`).
 
 At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP servers, discovery) plus per-stream capture/encode threads. Cross-thread coordination is done primarily via a shared “mailbox” abstraction (`safe::mail_raw_t`, created in `src/main.cpp`) and per-stream mailboxes.
@@ -29,7 +29,7 @@ At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP 
 - `src/main.cpp`: process entrypoint; initializes subsystems; starts server threads.
 - `src/confighttp.cpp`: HTTPS server for the Web UI + REST API.
 - `src/nvhttp.cpp`: NVIDIA GameStream-compatible HTTP control plane.
-- `src/stream.cpp`, `src/rtsp.cpp`: session management and media/control plane for the “classic” streaming stack.
+- `crates/server/src/session.rs`, `stream.rs`, `rtsp.rs`: session management and media/control plane for the “classic” streaming stack.
 - `src/video.cpp`: display capture, colorspace, encode (NVENC/FFmpeg/…); produces encoded packets.
 - `src/audio.cpp`: FFmpeg Dolby encode for the audio pipeline in `crates/server/src/audio.rs`.
 - `src/input.cpp`: input injection and gamepad handling; consumes Moonlight-format input packets.
@@ -58,7 +58,7 @@ The main entry (`src/main.cpp`) performs:
 5. Starts long-lived service threads:
    - `std::thread httpThread {nvhttp::start};` (GameStream HTTP control)
    - `std::thread configThread {confighttp::start};` (Web UI + REST)
-   - `std::thread rtspThread {rtsp_stream::start};` (classic streaming media/control plane)
+   - `rtspThread` runs `rust_rtsp_run()` (classic streaming media/control plane)
 
 ### Mailbox-based coordination
 

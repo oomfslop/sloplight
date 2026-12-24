@@ -65,8 +65,6 @@ display_power = (linux / "vibeshine-display-power.h").read_text()
 display_borrow = (linux / "vibeshine-display-borrow.h").read_text()
 display_borrow_relay = (linux / "vibeshine-display-borrow-relay.h").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
-rtsp = (root / "src/rtsp.cpp").read_text()
-stream = (root / "src/stream.cpp").read_text()
 kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs").read_text()
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
@@ -417,11 +415,6 @@ if prepare.index("display_power::acquire()") > prepare.index("session.clear_virt
     raise AssertionError("power recovery must precede display topology preparation")
 if prepare.index("could not be woken for streaming") > prepare.index("cancel_scheduled_revert()"):
     raise AssertionError("failed power admission must preserve scheduled display cleanup")
-pending_handoff = rtsp.split("bool retain_pending_runtime_holds(", 1)[1].split("\n    void session_clear", 1)[0]
-require(pending_handoff, "it->second.session->unique_id != snapshot->unique_id", "pending-to-startup power handoff identity guard")
-require(pending_handoff, "snapshot->display_power_guard = it->second.session->display_power_guard", "pending-to-startup power handoff")
-require(stream, "session->display_power_guard = launch_session.display_power_guard", "active capture power ownership")
-require(stream, "session.display_power_guard.reset()", "capture teardown releases display power")
 forbid(linux_misc, "display_power::acquire()", "retained shared runtime must not inhibit sleep")
 # Idle screen-off of a private-only topology wedged NVIDIA GSP with no client
 # left. Its hold blocks only screen changes and ends with the restore.

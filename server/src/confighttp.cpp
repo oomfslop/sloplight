@@ -15,10 +15,8 @@
 #include "globals.h"
 #include "logging.h"
 #include "platform/common.h"
-#include "rtsp.h"
 #include "rust_video.h"
 #include "rust_web.h"
-#include "stream.h"
 #include "utility.h"
 #include "video.h"
 #include "web_ui.h"
@@ -35,38 +33,6 @@
 using namespace std::literals;
 
 namespace confighttp {
-  nlohmann::json list_rtsp_sessions(const std::string &) {
-    nlohmann::json sessions = nlohmann::json::array();
-    for (const auto &info : stream::get_all_session_info()) {
-      sessions.push_back({
-        {"uuid", info.uuid},
-        {"device_name", info.device_name},
-        {"width", info.width},
-        {"height", info.height},
-        {"fps", info.fps},
-        {"encoder_bitrate_kbps", info.encoder_bitrate_kbps},
-        {"requested_bitrate_kbps", info.requested_bitrate_kbps},
-        {"video_format", info.video_format},
-        {"codec", stream::canonical_codec_name(stream::video_format_name(info.video_format))},
-        {"hdr", info.hdr},
-        {"yuv444", info.yuv444},
-        {"audio_channels", info.audio_channels},
-        {"stream_gpu_model", info.stream_gpu_model},
-        {"state", info.state},
-        {"frames_sent", info.frames_sent},
-        {"packets_sent", info.packets_sent},
-        {"bytes_sent", info.bytes_sent},
-        {"idr_requests", info.idr_requests},
-        {"invalidate_ref_count", info.invalidate_ref_count},
-        {"client_reported_losses", info.client_reported_losses},
-        {"encode_latency_ms", info.encode_latency_ms},
-        {"last_frame_index", info.last_frame_index},
-        {"uptime_seconds", info.uptime_seconds},
-      });
-    }
-    return {{"sessions", std::move(sessions)}};
-  }
-
   namespace {
 
     nlohmann::json get_metadata(const std::string &) {
@@ -205,7 +171,6 @@ namespace confighttp {
 #endif
         {PROJECT_RELEASE_DATE, sizeof(PROJECT_RELEASE_DATE) - 1},
       },
-      .count_sessions = rtsp_stream::session_count,
       .has_encoder_probe_failed = rust_video_has_failed_probe,
 #ifdef _WIN32
       .set_vulkan_hdr_layer = platf::set_vulkan_hdr_layer_enabled,

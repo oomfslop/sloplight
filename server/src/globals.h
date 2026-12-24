@@ -29,7 +29,6 @@ namespace mail {
 
   // Global mail
   MAIL(shutdown);
-  MAIL(broadcast_shutdown);
   MAIL(video_packets);
 
   // Local mail

@@ -34,10 +34,3 @@ headers are needed (`AUDIT_JSON_INCLUDE` can override the include directory).
 policy: stop-key coalescing behind an older effect, per-side stops surviving a
 full queue, and every controller's state keys surviving a sustained haptic burst
 with a bounded event backlog.
-
-`python3 tests/input/test_vhf_feedback_drain.py` runs the control thread's
-feedback drain from `stream.cpp` against the production queue with a barrier
-between its readiness check and its dequeue: the drain must finish when a
-controller (including the last one) retires its only queued message in that
-window, when the queue stops, and it must still deliver the surviving
-controller's messages in order. `--baseline` compiles `HEAD`.

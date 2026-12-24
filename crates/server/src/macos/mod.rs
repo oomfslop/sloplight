@@ -3,8 +3,8 @@ use std::net::IpAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::{io, iter, mem, ptr};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::{io, iter, ptr};
 
 use log::{error, info, warn};
 use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess};
@@ -166,89 +166,4 @@ extern "C" fn rust_macos_restart() {
         command.arg0(name);
     }
     error!("execv() failed: {}", command.args(args).exec());
-}
-
-pub struct SocketQos {
-    socket: c_int,
-    /// Level, option and value to restore
-    reset_options: Vec<(c_int, c_int, c_int)>,
-}
-
-// We can't track QoS state separately for each destination on this OS,
-// so we keep a ref count to only disable QoS options when all clients
-// are disconnected.
-static QOS_COUNT: AtomicUsize = AtomicUsize::new(0);
-
-fn set_socket_option(socket: c_int, level: c_int, option: c_int, value: c_int) -> io::Result<()> {
-    let result = unsafe {
-        libc::setsockopt(
-            socket,
-            level,
-            option,
-            (&raw const value).cast(),
-            mem::size_of::<c_int>() as libc::socklen_t,
-        )
-    };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-impl Drop for SocketQos {
-    fn drop(&mut self) {
-        if QOS_COUNT.fetch_sub(1, Ordering::Relaxed) == 1 {
-            for &(level, option, value) in &self.reset_options {
-                if let Err(e) = set_socket_option(self.socket, level, option, value) {
-                    warn!("Failed to reset option: {e}");
-                }
-            }
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_macos_enable_socket_qos(
-    socket: c_int,
-    is_ipv6: bool,
-    is_video: bool,
-    dscp_tagging: bool,
-) -> *mut SocketQos {
-    let mut reset_options = Vec::new();
-    const SO_NET_SERVICE_TYPE: c_int = 0x1116;
-    // NET_SERVICE_TYPE_VI and _VO
-    let service_type = if is_video { 3 } else { 4 };
-    // We can use SO_NET_SERVICE_TYPE to set link-layer prioritization without DSCP tagging
-    match set_socket_option(socket, libc::SOL_SOCKET, SO_NET_SERVICE_TYPE, service_type) {
-        // Reset SO_NET_SERVICE_TYPE to best-effort when QoS is disabled
-        Ok(()) => reset_options.push((libc::SOL_SOCKET, SO_NET_SERVICE_TYPE, 0)),
-        Err(e) => error!("Failed to set SO_NET_SERVICE_TYPE: {e}"),
-    }
-    if dscp_tagging {
-        let (level, option) = if is_ipv6 {
-            (libc::IPPROTO_IPV6, libc::IPV6_TCLASS)
-        } else {
-            (libc::IPPROTO_IP, libc::IP_TOS)
-        };
-        // The specific DSCP values here are chosen to be consistent with Windows,
-        // except that we use CS6 instead of CS7 for audio traffic.
-        let dscp = if is_video { 40 } else { 48 };
-        // Shift to put the DSCP value in the correct position in the TOS field
-        match set_socket_option(socket, level, option, dscp << 2) {
-            // Reset TOS to -1 when QoS is disabled
-            Ok(()) => reset_options.push((level, option, -1)),
-            Err(e) => error!("Failed to set TOS/TCLASS: {e}"),
-        }
-    }
-    QOS_COUNT.fetch_add(1, Ordering::Relaxed);
-    Box::into_raw(Box::new(SocketQos {
-        socket,
-        reset_options,
-    }))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_disable_socket_qos(qos: *mut SocketQos) {
-    drop(unsafe { Box::from_raw(qos) });
 }

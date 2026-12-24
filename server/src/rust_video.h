@@ -189,6 +189,11 @@ extern "C" {
 
   struct rust_video_packet_handle_t;
 
+  struct rust_video_replacement_t {
+    rust_str_t old;
+    rust_str_t replacement;
+  };
+
   // The ages are how long ago, -1 for unknown
   struct rust_video_packet_t {
     rust_video_packet_handle_t *handle;  ///< freed by rust_video_free_packet

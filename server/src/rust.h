@@ -35,15 +35,6 @@ extern "C" {
 
   // Called on the route threads
   struct rust_nvhttp_platform_t {
-    bool (*is_tearing_down)();  ///< RTSP teardown runs, which a start yields the lifecycle gate to
-    void (*terminate_sessions)(bool preserve_deferred_launch);
-    // Ends the client's RTSP sessions, gracefully for a paired-client request; writes the
-    // generations of the pending Remote Input launches it removed, 8 bytes each, unless write is null
-    bool (*disconnect_sessions)(rust_str_t client, bool graceful, void *context, rust_write_bytes_t write);
-    bool (*has_running_video)(rust_str_t client);
-    bool (*has_session)(rust_str_t client);  ///< an RTSP session
-    // Returns how many of the client's sessions now stream at the bitrate
-    int (*set_bitrate)(rust_str_t client, int kbps);
     bool (*sleep_supported)();
     bool (*sleep)();
     // UTF-8 text, else every format as platf::get_clipboard_formats encodes them
@@ -53,103 +44,21 @@ extern "C" {
     // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
     void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
-    // The outbound physical link to the peer, 0 if unknown, wireless or virtual
-    std::uint64_t (*get_link_bps)(rust_str_t local, rust_str_t remote);
   };
 
   // Refuses new stream mutations and ends a start waiting behind a cancel
   void rust_nvhttp_stop_admission();
   // After the servers stopped: waits for the running stream mutation and hardware metrics sample
   void rust_nvhttp_join();
-  // Runs the host end-stream shortcut's terminal action, excluding /cancel
-  void rust_nvhttp_run_exclusive(void *context, void (*run)(void *context));
-
-  // The launch session Rust built; strings borrow it for the call
-  struct rust_launch_session_t {
-    std::uint32_t id;
-    std::uint8_t role;
-    std::uint64_t role_generation;
-    rust_str_t unique_id;
-    rust_str_t client_uuid;
-    rust_str_t client_name;
-    rust_str_t device_name;
-    rust_str_t monitor_profile_uuid;
-    rust_str_t remote_capture_output;  ///< null data without one
-    bool rtsp_encrypted;
-    rust_str_t rtsp_source_address;
-    rust_str_t gcm_key;
-    std::uint8_t iv[16];
-    rust_str_t av_ping_payload;
-    std::uint32_t control_connect_data;
-    bool host_audio;
-    bool continuous_audio;
-    int surround_info;
-    rust_str_t surround_params;
-    int width;
-    int height;
-    int fps;
-    int override_width;  ///< 0 without a resolution override
-    int override_height;
-    bool client_display_mode_override;
-    std::uint32_t client_display_refresh_millihz;
-    int gcmap;
-    bool gcpersist;
-    int guide_button_key;
-    int guide_button_controller;
-    int playstation_gamepad_mask;
-    bool enable_hdr;
-    bool prefer_sdr_10bit;
-    bool force_sdr;
-    bool enable_sops;
-    bool client_vrr_requested;
-    bool hide_cursor;
-    bool efficient_encoding;
-    bool quiet_idle;
-    rust_str_t desk_display;
-    bool desk_audio;
-    bool secondary_game_client;
-    bool virtual_display;
-    std::uint8_t virtual_display_guid_bytes[16];
-    std::uint64_t normal_vdd_identity_token;
-    rust_str_t normal_vdd_owner_uuid;
-    bool display_config_preapplied;
-    bool display_config_preapply_attempted;
-    bool frame_generation_enabled;
-    bool lossless_scaling_framegen;
-    rust_str_t frame_generation_provider;
-    int lossless_scaling_target_fps;  ///< 0 without one
-    int lossless_scaling_rtss_limit;
-    int framegen_refresh_rate;
-    std::uint32_t framegen_refresh_millihz;
-    int framegen_refresh_multiplier;
-    bool framegen_fixed_refresh;
-  };
-
-  // A hold a pending launch passes on to its capture
-  struct rust_launch_hold_t;
-  void rust_launch_hold_free(rust_launch_hold_t *hold);
 
   // Called on the route worker with the stream lifecycle gate held. JSON objects of config
   // overrides map raw config keys to values.
   struct rust_launch_platform_t {
-    bool (*has_stream_activity)(bool expire_pending);
-    bool (*disconnect_game_sessions)();
-    void (*release_terminated_game_displays)();
-    bool (*disconnect_role)(rust_str_t client, std::uint8_t role, std::uint64_t generation);
-    // Copies the session and takes the holds (null without one); false when the pending admission rejects it
-    bool (*raise)(const rust_launch_session_t *session, rust_launch_hold_t *audio, rust_launch_hold_t *power);
-    void (*arm_shared_runtime_cleanup)(const std::uint8_t *guid);
-    void (*set_vulkan_hdr_pending)(bool active);
-    // stream::session::finalize_shared_runtime_if_idle; restore forces the display revert
-    bool (*finalize_shared_runtime)(rust_str_t reason, bool restore);
-    // Why plaintext RTSP can't route a launch, empty when it can
-    void (*get_plaintext_warning)(void *context, rust_write_bytes_t write);
     // platf::display_names(), one write each
     void (*get_capture_outputs)(void *context, rust_write_bytes_t write);
 #ifdef _WIN32
     struct {
       bool (*is_virtual_display_ready)();
-      void (*cancel_paused_display_cleanup)();
       std::uint8_t (*get_output_state)(rust_str_t output);  ///< display_device::output_state_e
       int (*ensure_driver)();  ///< VDISPLAY::DRIVER_STATUS after opening the driver unless it's ready
       bool (*does_render_adapter_match)(const std::uint8_t *guid, rust_str_t context);
@@ -161,115 +70,13 @@ extern "C" {
   };
 
   void rust_launch_init(const rust_launch_platform_t *platform);
-  // The Remote Input transport of the generation is gone
-  void rust_launch_notify_input_lost(const char *client, std::uint64_t generation);
 
-  // Whether Remote Input or Remote Monitor is in use. Automatic display recovery calls it under
-  // the stream lifecycle gate, so a fresh launch can't enter before its display change.
-  bool rust_remote_has_owners();
-  bool rust_remote_forget_owner(const char *client, std::uint8_t role, std::uint64_t generation);
-
-  // The virtual displays paired clients own, one stable identity each shared by their normal game
-  // and Remote Monitor
-  // Managed clients, else the protected Remote Monitor clients, one write each
-  void rust_topology_get_clients(bool managed, void *context, rust_write_bytes_t write);
-  bool rust_topology_has_owner();
-  // Drained normal games awaiting a failed restore don't count
-  bool rust_topology_has_live_owner();
-  // A pending game release still referenced by capture
-  bool rust_topology_is_capture_draining();
-  // A physical REVERT may keep a paused game's output, but not a Remote Monitor's or one capture references
-  bool rust_topology_is_restore_allowed();
-  // Drained normal games without a Remote Monitor, none while capture runs; one write each
-  void rust_topology_get_recovery_clients(bool capture_runtime_owned, void *context, rust_write_bytes_t write);
-  // A capture's reference to its game's output, null if the game no longer owns it. Release it
-  // after joining the capture, under the stream lifecycle gate.
-  struct rust_topology_capture_t;
-  rust_topology_capture_t *rust_topology_retain_capture(const char *client, std::uint64_t token);
-  void rust_topology_release_capture(rust_topology_capture_t *reference);
-  void rust_topology_release_drained();
-  void rust_topology_release_games();
-  // Under the stream lifecycle gate
-  void rust_topology_release_idle(bool app_running, bool capture_runtime_owned);
-  bool rust_topology_is_shutdown_complete();
-  void rust_topology_notify_transport_lost(const char *client, std::uint64_t generation);
-
-  struct rust_rtsp_launch_t {
-    void *handle;  ///< passed back to the callbacks until released
-    const std::uint8_t *key;  ///< 16 bytes, null for plaintext RTSP
-    rust_str_t ping_payload;
-    std::uint32_t connect_data;
-  };
-
-  struct rust_rtsp_description_t {
-    rust_str_t audio_codec_offer;
-    std::uint32_t feature_flags;
-    bool ref_frame_invalidation;
-    int hevc_mode;
-    int av1_mode;
-    int pyrowave_mode;
-    rust_str_t surround_params;
-  };
-
-  struct rust_rtsp_announce_t {
-    int audio_channels;
-    int audio_mask;
-    int audio_packet_duration;
-    bool audio_high_quality;
-    int control_protocol_type;
-    int packet_size;
-    int min_required_fec_packets;
-    int ml_feature_flags;
-    int audio_qos_type;
-    int video_qos_type;
-    std::uint32_t encryption_flags_enabled;
-    int width;
-    int height;
-    int framerate;
-    int encoding_framerate;
-    int framerate_x100;
-    int bitrate;
-    int slices_per_frame;
-    int num_ref_frames;
-    int encoder_csc_mode;
-    int video_format;
-    int dynamic_range;
-    int chroma_sampling_type;
-    int enable_intra_refresh;
-    std::int64_t configured_bitrate_kbps;
-    rust_str_t audio_codec_accept;
-    bool pyrowave_has_features;
-    std::uint32_t pyrowave_features;
-    bool pyrowave_adaptive_fec;
-    std::uint64_t pyrowave_peer_link_bps;
-    std::uint64_t pyrowave_peer_pace_bps;
-  };
-
-  struct rust_rtsp_reply_t;
-
-  // Called on the RTSP thread. Strings passed in are valid during the call, the ones passed
-  // back must stay valid until the launch is released.
-  struct rust_rtsp_callbacks_t {
-    void *context;
-    // Passes the pending launches a connection from address may belong to
-    void (*route)(void *context, rust_str_t address, void *candidates, void (*add)(void *candidates, const rust_rtsp_launch_t *launch));
-    void (*release)(void *context, void *launch);
-    rust_rtsp_description_t (*describe)(void *context, void *launch);
-    // Takes reply and answers it from any thread
-    void (*announce)(void *context, void *launch, const rust_rtsp_announce_t *request, rust_str_t remote_address, rust_str_t local_address, rust_rtsp_reply_t *reply);
-  };
-
-  // Only the first reply is sent. audio_codec is the X-SS-Audio-Codec header, or null for none.
-  void rust_rtsp_reply(rust_rtsp_reply_t *reply, std::uint16_t status, const char *audio_codec);
-  // Closes the connection if it wasn't answered
-  void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
 
 #ifdef _WIN32
   // Restores ACL inheritance on the config files, then re-hardens their credential directories
   void rust_state_repair_permissions(const char *config_file);
 #endif
 
-  void rust_clients_mark_seen(const char *uuid);
 
 
   struct rust_web_file_t {
@@ -284,7 +91,6 @@ extern "C" {
     rust_str_t config_file;
     rust_str_t appdata;
     rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
-    int (*count_sessions)();  ///< RTSP sessions, after cleaning up the stopped ones
     bool (*has_encoder_probe_failed)();
     bool (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
     rust_webui_query_t get_metadata;
@@ -323,8 +129,6 @@ extern "C" {
     const char *(*get_context)(void *context, rust_write_bytes_t write);
     // Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
     const char *(*apply)();
-    // A pending launch, an RTSP session, or a stream session running or tearing down
-    bool (*has_stream_sessions)();
 #ifdef _WIN32
     void (*set_ffmpeg_log_level)(int min_log_level);
     // A virtual output while the lock screen is up and a physical display can be captured instead
@@ -338,144 +142,18 @@ extern "C" {
   int rust_config_init(std::size_t settings_size, const rust_config_platform_t *platform, int argc, char **argv, void *error, rust_write_bytes_t write);
   // Logs the settings of the last apply again
   void rust_config_log_settings();
-  void rust_config_apply_now();
-  // Applies a reload deferred while sessions streamed once none do
-  void rust_config_apply_deferred();
-  // Session start and resume hold it while they read the settings; an apply waits for it
-  void rust_config_lock_read_gate();
-  void rust_config_unlock_read_gate();
-  // The app and client overrides of the settings
-  void rust_config_clear_overrides();
-  bool rust_config_has_override(const char *key);
   bool rust_config_is_override_enabled(const char *key);
-  // Milliseconds, 0 for ENet's default
-  std::uint32_t rust_config_get_control_peer_timeout();
   // Never freed
   const char *rust_config_intern(const char *text, std::size_t length);
   // The output override, else the configured output
   const char *rust_config_get_active_output();
   const char *rust_config_get_output_override();  ///< null without one
-  void rust_config_set_output_override(const char *output);  ///< null clears it
 #ifdef _WIN32
   // The lock-screen virtual output worker; main stops it, then joins it before the configuration,
   // display helper and mail teardown
   void rust_config_stop_output_worker();
   void rust_config_join_output_worker();
 #endif
-
-  struct rust_stream_t;
-  struct rust_stream_session_t;
-
-  enum class rust_stream_event_e : int {
-    connected,  ///< data: the local address of the control connection
-    disconnected,
-    stop,
-    request_idr,
-    invalidate_ref_frames,  ///< first, last
-    loss,  ///< first: the frames lost
-    input,  ///< data: the decrypted input packet
-    ended,  ///< the stopped session left the control stream
-    shutdown,  ///< the control stream ended with the session still on it
-  };
-
-  struct rust_stream_event_t {
-    rust_stream_event_e type;
-    std::int64_t first;
-    std::int64_t last;
-    rust_str_t data;
-  };
-
-  // Called on the control thread, which alone may call rust_stream_control_*.
-  struct rust_stream_callbacks_t {
-    void *context;
-    // Returns how long to wait for control traffic in ms, or -1 to end the control stream
-    int (*tick)(void *context, bool peers_disconnecting);
-    void (*event)(void *context, void *session, const rust_stream_event_t *event);
-  };
-
-  struct rust_stream_video_config_t {
-    int packet_size;
-    int min_required_fec_packets;
-    int framerate;
-    bool pyrowave;
-    int fec_percentage;
-    int pyrowave_critical_fec_percentage;
-    int max_batch_size_kb;
-    bool pacing_batch_demand_limit;
-    bool adaptive_pacing;
-    std::uint64_t pyrowave_peer_link_bps;
-    std::uint64_t pyrowave_peer_pace_bps;
-    // Called on the video broadcast thread: the speed of the wired link the video goes out on, or 0
-    std::uint64_t (*route)(void *session, std::uint64_t *interface_id, void *context, rust_write_bytes_t write_alias);
-    // Writes a record to the DRM timing trace, null for none
-    void (*trace)(const char *record, std::size_t length);
-  };
-
-  struct rust_stream_session_config_t {
-    const std::uint8_t *key;  ///< 16 bytes
-    const std::uint8_t *iv;  ///< 16 bytes
-    rust_str_t ping_payload;
-    rust_str_t peer_address;
-    std::uint32_t connect_data;
-    int control_protocol_type;
-    std::uint32_t encryption_flags;
-    int ml_feature_flags;
-    std::uint32_t audio_packet_duration;
-    std::uint32_t ping_timeout_ms;
-    std::uint32_t peer_timeout_ms;
-    rust_stream_video_config_t video;
-  };
-
-  struct rust_video_replacement_t {
-    rust_str_t old;
-    rust_str_t replacement;
-  };
-
-  // Times are steady_clock nanoseconds since its epoch, 0 for none
-  struct rust_video_frame_t {
-    const std::uint8_t *data;
-    std::size_t length;
-    const rust_video_replacement_t *replacements;  ///< applied to IDR frames
-    std::size_t replacement_count;
-    std::int64_t index;
-    bool idr;
-    bool after_ref_frame_invalidation;
-    int bitrate_kbps;
-    std::size_t pyrowave_critical_bytes;
-    int pyrowave_detail_fec_percentage;
-    std::size_t pyrowave_frame_wire_budget;
-    std::int64_t now;
-    std::int64_t epoch;  ///< RTP timestamp 0
-    std::int64_t enqueued;
-    std::int64_t captured;
-    std::int64_t processed;
-  };
-
-  struct rust_stream_video_stats_t {
-    std::uint64_t frames_sent;
-    std::uint64_t packets_sent;
-    std::uint64_t bytes_sent;
-    std::uint32_t encode_latency_us10;
-    std::int64_t last_frame_index;
-  };
-
-  void rust_stream_free(rust_stream_t *stream);
-  std::uintptr_t rust_stream_socket(const rust_stream_t *stream, bool video);
-  void rust_stream_run_control(const rust_stream_t *stream, rust_stream_callbacks_t callbacks);
-  // Matches video and audio pings to sessions until rust_stream_stop_receiving
-  void rust_stream_receive(const rust_stream_t *stream);
-  void rust_stream_stop_receiving(const rust_stream_t *stream);
-  rust_stream_session_t *rust_stream_session_new(const rust_stream_t *stream, const rust_stream_session_config_t *config, void *session);
-  void rust_stream_session_free(rust_stream_session_t *session);
-  // The control thread sends graceful stops a termination before it disconnects
-  void rust_stream_session_stop(const rust_stream_session_t *session, bool graceful);
-  // Passes the address the first ping came from
-  bool rust_stream_wait_ping(const rust_stream_session_t *session, bool video, std::uint32_t timeout_ms, void *context, rust_write_bytes_t write_address, std::uint16_t *port);
-  bool rust_stream_control_send(const rust_stream_session_t *session, const std::uint8_t *plaintext, std::size_t length, bool haptics);
-  std::uint32_t rust_stream_control_rtt(const rust_stream_session_t *session);
-  // Packetizes, protects, encrypts and paces the frame out; data is borrowed for the call only
-  void rust_stream_send_video(const rust_stream_session_t *session, const rust_video_frame_t *frame);
-  void rust_stream_video_stats(const rust_stream_session_t *session, rust_stream_video_stats_t *stats);
 
   // What the app's processes need
   struct rust_process_platform_t {
@@ -484,20 +162,6 @@ extern "C" {
     bool (*shutdown_requested)();
     // Collects the C++ side's detached children that exited
     void (*reap_detached)();
-    std::uint64_t (*get_start_ticket)();  ///< host_stream_control's epoch, taken when a start is requested
-    // host_stream_control's admission of a start requested at the ticket, null when refused
-    void *(*enter_start)(std::uint64_t ticket);
-    void (*leave_start)(void *admission);
-    void *(*enter_activity)();  ///< null while host end-stream cleanup runs
-    void (*leave_activity)(void *activity);
-    void (*lock_lifecycle)();
-    bool (*try_lock_lifecycle)();
-    void (*unlock_lifecycle)();
-    bool (*has_capture_owner)();
-    bool (*has_shared_owner)();
-    void *(*reserve_cleanup)();
-    void (*release_cleanup)(void *reservation);
-    int (*get_session_count)();
   };
   void rust_process_init(const rust_process_platform_t *platform);
   // Starts checking whether a paused app still runs
@@ -508,14 +172,6 @@ extern "C" {
   void rust_process_refresh();
   // The running app's ID, 0 before any and -1 after one ended
   int rust_process_get_app_id();
-  // The running app's ID, 0 if none, ending the session of an app that exited
-  int rust_process_poll_app();
-  // Ends the running app and its session, keeping its processes if asked
-  void rust_process_terminate_app(bool keep_app_running);
-  // Whether an app runs; writes its client's UUID
-  bool rust_process_get_active_game(std::uint64_t *vdd_token, void *context, rust_write_bytes_t write);
-  // The app last launched
-  void rust_process_get_app_name(void *context, rust_write_bytes_t write);
   // An observed exact display target's mode
   struct rust_display_mode_t {
     int width;
@@ -544,48 +200,10 @@ extern "C" {
   void rust_display_helper_init(bool (*shutdown_requested)());
 
   struct rust_display_host_t {
-    // No stream, launch, startup, teardown, capture, app, remote role or managed client owns a
-    // display; called under the stream lifecycle lock
-    bool (*are_owners_clear)();
-    // nvhttp::stream_lifecycle_mutex
-    bool (*try_lock_lifecycle)();
-    void (*unlock_lifecycle)();
-    // stream::session::running_sessions != 0
-    bool (*is_streaming)();
-    // RTSP sessions, without reaping the stopping ones
-    bool (*has_sessions)();
     bool (*is_lock_screen_active)();
   };
 
   void rust_display_host_init(rust_display_host_t host);
-  struct rust_display_request_host_t {
-    // VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId without the generic fallback
-    bool (*resolve_stable_device_id)(const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write);
-    // V-Sync is disabled without NVIDIA Control Panel frame limiting
-    bool (*is_best_effort_refresh)();
-  };
-
-  void rust_display_request_init(rust_display_request_host_t host);
-  // True if the helper accepted the REVERT. Ordinary ones wait until every managed owner released
-  // its display; terminal user actions override them. retain_paused_game is only for an idle
-  // paused app restoring on disconnect, remove_after_restore for a final ended-app restore.
-  bool rust_display_revert(bool prefer_golden, bool override_owners, bool allow_disabled, bool retain_paused_game, bool remove_after_restore);
-  // Retries a deferred APPLY once a user session is available; a cancel marks an owned shutdown worker
-  bool rust_display_apply_pending(rust_cancel_t cancel);
-  bool rust_display_has_pending_apply();
-  void rust_display_clear_pending_apply();
-  // At launch and resume ingress
-  void rust_display_cancel_final_restore_removal();
-  // The failed-restore observer, idle until a tracked REVERT
-  void rust_display_start_restore_observer();
-  void rust_display_stop_restore_observer();
-  // INT64_MAX before the first APPLY
-  std::int64_t rust_display_get_ms_since_apply();
-  // Pings the helper during streams and restarts it when it crashed
-  void rust_display_start_watchdog();
-  // Forced only for process shutdown or an explicit user-requested restore
-  void rust_display_stop_watchdog(bool force);
-
   struct rust_display_cleanup_t {
     bool virtual_displays_removed;
     // REVERT is asynchronous: dispatch doesn't mean the helper restored the desktop
@@ -599,14 +217,23 @@ extern "C" {
   // Removes the virtual displays (guid's too, if not null), then restores the display
   // configuration if enforced. disengage cancels recovery before ownership admission.
   rust_display_cleanup_t rust_display_cleanup(const char *reason, bool enforce_restore, const struct _GUID *guid, bool disengage);
-  // The user's killswitch over every managed owner, the watchdogs' shutdown included
-  rust_display_cleanup_t rust_display_terminate_all(const char *reason);
-  // Whether a cleanup is removing a virtual display or restoring the topology
-  bool rust_display_is_cleanup_in_progress();
-  // The active topology without our virtual displays, as JSON groups of device IDs
-  void rust_display_get_physical_topology(void *context, rust_write_bytes_t write);
-  // {topology, monitor_positions: {id: {x, y}}, primary_device}, primary_device empty if none
-  bool rust_display_apply_remote_topology(const char *topology);
+  struct rust_display_request_host_t {
+    // VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId without the generic fallback
+    bool (*resolve_stable_device_id)(const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write);
+    // V-Sync is disabled without NVIDIA Control Panel frame limiting
+    bool (*is_best_effort_refresh)();
+  };
+
+  void rust_display_request_init(rust_display_request_host_t host);
+  // The failed-restore observer, idle until a tracked REVERT
+  void rust_display_start_restore_observer();
+  void rust_display_stop_restore_observer();
+  // INT64_MAX before the first APPLY
+  std::int64_t rust_display_get_ms_since_apply();
+  // Pings the helper during streams and restarts it when it crashed
+  void rust_display_start_watchdog();
+  // Forced only for process shutdown or an explicit user-requested restore
+  void rust_display_stop_watchdog(bool force);
 
   // The devices as libdisplaydevice JSON; false, writing nothing, if the display config query failed
   bool rust_display_enumerate(bool full, bool skip_recovery, void *context, rust_write_bytes_t write);
@@ -614,8 +241,6 @@ extern "C" {
   bool rust_display_get_display_name(const char *device_id, void *context, rust_write_bytes_t write);
   // Whether the device's active path positively lacks advanced color
   bool rust_display_is_sdr_only(const char *device_id);
-  // SDR-only displays count as SDR
-  bool rust_display_apply_hdr_state(const char *device_id, bool enabled, bool allow_mutation);
   // Whether the output is one of our or SudoVDA's virtual displays; -1 when unknown
   int rust_vdisplay_is_managed_output(const char *output);
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
@@ -771,38 +396,20 @@ extern "C" {
   bool rust_sunshine_resolve_stable_device_id(const struct _GUID *guid, const char *stable_id, const char *preferred_output, const char *client_name, bool allow_any, void *context, rust_write_bytes_t write);
 #endif
 #ifdef __linux__
-  struct rust_linux_display_host_t {
-    bool (*has_capture_owner)();
-    // Capture, a running app, a managed client identity or a remote role
-    bool (*has_recovery_owner)();
-    bool (*try_lock_lifecycle)();
-    void (*unlock_lifecycle)();
-    void *(*reserve_cleanup)();
-    void (*release_cleanup)(void *reservation);
-  };
-
   // The display backend (Hyprland KMS, Gamescope, else private KScreen outputs) is selected from
   // the capture backend. Restores are queued to a worker: true means accepted.
-  void rust_linux_display_init(rust_linux_display_host_t host);
   // Disables private outputs left enabled after a crash, or queues a saved topology's recovery
   bool rust_linux_display_initialize();
-  bool rust_linux_display_revert();
-  void rust_linux_display_schedule_revert(std::uint64_t delay_ms, const char *reason);
-  void rust_linux_display_cancel_revert();
   // drain: standalone shutdown waits for queued restoration
   void rust_linux_display_shutdown_restore(bool drain);
-  // display_device JSON; false if KScreen can't be queried
-  bool rust_linux_display_enumerate(bool full, void *context, rust_write_bytes_t write);
-  void rust_linux_display_get_capture_target(const char *requested, void *context, rust_write_bytes_t write);
   bool rust_linux_display_is_private_output(const char *output);
   // Backed by our VKMS driver
   bool rust_linux_display_is_kernel_output(const char *output);
   bool rust_linux_display_is_kernel_pool_available();
-  bool rust_linux_display_get_client_output(const char *client, void *context, rust_write_bytes_t write);
+  bool rust_linux_display_revert();
   // Fences compositor and connector mutations for shutdown; safe from the signal wait path
   void rust_linux_display_preserve_for_shutdown();
 #endif
-  struct rust_input_t;
 
   struct rust_input_viewport_t {
     int offset_x;
@@ -886,7 +493,7 @@ extern "C" {
   };
 
 #ifdef __APPLE__
-  // Called on the task pool thread, except run. context is the one given to rust_input_new.
+  // Called on the task pool thread, except run. context is the session's, from rust_stream_platform_t::open_input.
   struct rust_input_platform_t {
     void (*run)(void (*task)(void *), void *task_context, std::int64_t delay_us);
     void (*move_mouse)(int delta_x, int delta_y);
@@ -915,14 +522,6 @@ extern "C" {
 
   void rust_input_init(const rust_input_platform_t *platform);
 #endif
-  // Takes context and frees it on the task pool thread once reset
-  rust_input_t *rust_input_new(void *context, int guide_key, int guide_controller, bool persist_gamepads);
-  // Called on the control thread with a decrypted input packet
-  void rust_input_queue(const rust_input_t *input, const std::uint8_t *data, std::size_t length);
-  // Stops taking packets and releases the session's keys, buttons, controllers and contacts
-  void rust_input_reset(const rust_input_t *input);
-  bool rust_input_has_gamepad(const rust_input_t *input);
-  void rust_input_free(rust_input_t *input);
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {
@@ -961,18 +560,6 @@ struct rust_service_deleter_t {
 };
 
 using rust_service_t = std::unique_ptr<void, rust_service_deleter_t>;
-
-struct rust_stream_session_deleter_t {
-  void operator()(rust_stream_session_t *session) const {
-    rust_stream_session_free(session);
-  }
-};
-
-struct rust_input_deleter_t {
-  void operator()(rust_input_t *input) const {
-    rust_input_free(input);
-  }
-};
 
 // A string of the settings, interned by Rust and never freed
 struct rust_config_str_t {
