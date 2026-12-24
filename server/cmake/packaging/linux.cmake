@@ -457,22 +457,6 @@ list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         x11/libX11
 )
 
-if(NOT BOOST_USE_STATIC)
-    set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
-                ${CPACK_DEBIAN_PACKAGE_DEPENDS}, \
-                libboost-filesystem${Boost_VERSION}, \
-                libboost-locale${Boost_VERSION}, \
-                libboost-program-options${Boost_VERSION}")
-    set(CPACK_RPM_PACKAGE_REQUIRES "\
-                ${CPACK_RPM_PACKAGE_REQUIRES}, \
-                boost-filesystem >= ${Boost_VERSION}, \
-                boost-locale >= ${Boost_VERSION}, \
-                boost-program-options >= ${Boost_VERSION}")
-    list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
-            devel/boost-libs
-    )
-endif()
-
 # This should automatically figure out dependencies on packages
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)

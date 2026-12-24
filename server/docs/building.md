@@ -115,11 +115,9 @@ You can either use [Homebrew](https://brew.sh) or [MacPorts](https://www.macport
 ##### Homebrew
 ```bash
 dependencies=(
-  "boost"  # Optional
   "cmake"
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
-  "icu4c"  # Optional, if boost is not installed
   "ninja"
   "opus"
   "pkg-config"
@@ -169,7 +167,6 @@ export TOOLCHAIN="clang-aarch64"
 ```bash
 dependencies=(
   "git"
-  "mingw-w64-${TOOLCHAIN}-boost"  # Optional
   "mingw-w64-${TOOLCHAIN}-cmake"
   "mingw-w64-${TOOLCHAIN}-cppwinrt"
   "mingw-w64-${TOOLCHAIN}-doxygen"  # Optional, for docs... better to install official Doxygen

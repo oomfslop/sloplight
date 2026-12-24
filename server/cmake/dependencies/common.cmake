@@ -1,8 +1,6 @@
 # load common dependencies
 # this file will also load platform specific dependencies
 
-include(dependencies/Boost_Sunshine)
-
 # submodules
 include(dependencies/libvirtualdisplay_source)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

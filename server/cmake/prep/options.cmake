@@ -22,12 +22,6 @@ else()
     option(SUNSHINE_ENABLE_PYROWAVE "Enable the PyroWave video codec." OFF)
 endif()
 
-if(APPLE)
-    option(BOOST_USE_STATIC "Use static boost libraries." OFF)
-else()
-    option(BOOST_USE_STATIC "Use static boost libraries." ON)
-endif()
-
 option(CUDA_FAIL_ON_MISSING "Fail the build if CUDA is not found." ON)
 option(SUNSHINE_REQUIRE_CUDA_PASCAL "Require Pascal-compatible CUDA for release packages" OFF)
 if(UNIX)

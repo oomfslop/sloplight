@@ -60,7 +60,6 @@ jobs:
           install: >-
             git
             mingw-w64-ucrt-x86_64-ccache
-            mingw-w64-ucrt-x86_64-boost
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-cppwinrt
             mingw-w64-ucrt-x86_64-curl-winssl
@@ -139,7 +138,6 @@ jobs:
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DBUILD_VERSION="$BUILD_VERSION" \
-            -DBUILD_WERROR=OFF \
             -DBUILD_TESTS=OFF \
             -DBUILD_DOCS=OFF \
             -DBUILD_SUNSHINE_VIRTUAL_DISPLAY_DRIVER=OFF \

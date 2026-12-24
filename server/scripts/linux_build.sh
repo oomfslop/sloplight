@@ -642,7 +642,6 @@ function run_step_cmake() {
     "-G=Ninja"
     "-S=."
     "-DBUILD_TESTS=${SUNSHINE_BUILD_TESTS:-ON}"
-    "-DBUILD_WERROR=ON"
     "-DCMAKE_BUILD_TYPE=Release"
     "-DCMAKE_INSTALL_PREFIX=/usr"
     "-DSUNSHINE_ASSETS_DIR=share/vibeshine"

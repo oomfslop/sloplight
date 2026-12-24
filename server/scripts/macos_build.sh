@@ -24,13 +24,11 @@ export BUILD_VERSION
 export BRANCH
 export COMMIT
 
-# boost could be included here but cmake will build the right version we need
 required_formulas=(
   "cmake"
   "doxygen"
   "graphviz"
   "pkgconf"
-  "icu4c@78"
   "opus"
   "rust"
   "llvm"
@@ -92,9 +90,7 @@ function run_step_cmake() {
     "-S=."
     "-DBUILD_DOCS=${build_docs}"
     "-DBUILD_TESTS=ON"
-    "-DBUILD_WERROR=ON"
     "-DCMAKE_BUILD_TYPE=${build_type}"
-    "-DICU_ROOT=$(brew --prefix icu4c@78 2>/dev/null)"
     "-DOpus_ROOT_DIR=$(brew --prefix opus 2>/dev/null)"
     "-DSUNSHINE_ENABLE_TRAY=ON"
   )

@@ -130,51 +130,10 @@ add_subdirectory("${GTEST_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/googletest")
 include("${SUNSHINE_TEST_REPOSITORY_ROOT}/cmake/dependencies/nlohmann_json.cmake")
 
 find_package(PkgConfig REQUIRED)
-pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
-set(_sunshine_test_boost_components
-    algorithm
-    asio
-    crc
-    format
-    function
-    property_tree
-    regex
-    system
-    uuid)
-if(SUNSHINE_TEST_ENABLE_COMPONENT)
-    list(APPEND _sunshine_test_boost_components process)
-    if(UNIX)
-        list(APPEND _sunshine_test_boost_components filesystem program_options)
-    endif()
-endif()
-set(_sunshine_test_missing_boost_target FALSE)
-foreach(_sunshine_test_boost_component IN LISTS _sunshine_test_boost_components)
-    if(NOT TARGET "Boost::${_sunshine_test_boost_component}")
-        set(_sunshine_test_missing_boost_target TRUE)
-        break()
-    endif()
-endforeach()
-if(_sunshine_test_missing_boost_target)
-    find_package(Boost CONFIG REQUIRED COMPONENTS
-        ${_sunshine_test_boost_components})
-endif()
-
-set(SUNSHINE_TEST_SOCKET_LIBRARIES "")
-if(WIN32)
-    set(SUNSHINE_TEST_SOCKET_LIBRARIES ws2_32 mswsock)
-endif()
 
 # Header-only SDK boundaries are named targets rather than process-wide include
 # paths.  A component explicitly opts in to the one external surface it uses;
 # this keeps edits in a vendored SDK from rebuilding unrelated test targets.
-add_library(sunshine_test_moonlight_headers INTERFACE)
-target_include_directories(sunshine_test_moonlight_headers SYSTEM INTERFACE
-    "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
-
-add_library(sunshine_test_enet_headers INTERFACE)
-target_include_directories(sunshine_test_enet_headers SYSTEM INTERFACE
-    "${SUNSHINE_TEST_REPOSITORY_ROOT}/../moonlight-common-c/enet/include")
-
 add_library(sunshine_test_nanors_headers INTERFACE)
 target_include_directories(sunshine_test_nanors_headers SYSTEM INTERFACE
     "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/nanors"
@@ -320,7 +279,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     endif()
 endif()
 
-find_package(ZLIB REQUIRED)
 sunshine_register_component(NAME test_component_resource_locale_catalog TEST_SOURCE integration/test_locale_consistency.cpp
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 if(TARGET test_component_resource_locale_catalog)
@@ -586,10 +544,6 @@ if(Python3_Interpreter_FOUND AND UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
     set_tests_properties(regression_macos_link_dependencies PROPERTIES LABELS "component" TIMEOUT 60)
 endif()
 if(Python3_Interpreter_FOUND)
-    add_test(NAME regression_boost_locale_source_group
-        COMMAND "${CMAKE_COMMAND}" -E env "CMAKE_COMMAND=${CMAKE_COMMAND}"
-            "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/test_boost_locale_patch.py")
-    set_tests_properties(regression_boost_locale_source_group PROPERTIES LABELS "component" TIMEOUT 30)
     if(UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
         find_program(SUNSHINE_TEST_WEB_MAKE NAMES gmake make)
         find_program(SUNSHINE_TEST_WEB_NINJA NAMES ninja ninja-build)
