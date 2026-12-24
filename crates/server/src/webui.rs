@@ -20,8 +20,10 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
+use crate::network::Scope;
 use crate::{
-    WriteBytes, api, clients, history, host_stats, logs, lutris, steam, streams, topology,
+    WriteBytes, api, clients, history, host_api, host_stats, logs, lutris, monitor, settings,
+    steam, streams, topology,
 };
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
@@ -78,7 +80,7 @@ const WINDOWS: bool = cfg!(windows);
 const LINUX: bool = cfg!(target_os = "linux");
 
 /// Method, pattern, whether this platform has it, lane, handler
-const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
+const ROUTES: &[(&str, &str, bool, Lane, Handler)] = &[
     ("GET", "/api/csrf-token", true, Lane::Inline, get_csrf_token),
     ("POST", "/api/auth/login", true, Lane::Inline, login),
     ("POST", "/api/auth/refresh", true, Lane::Inline, refresh),
@@ -171,26 +173,28 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         Lane::Metadata,
         api::get_metadata,
     ),
+    #[cfg(windows)]
     (
         "GET",
         "/api/service/startup",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_service_startup, "", None),
+        |info, _| api::answer_json(info, "", host_api::get_service_startup),
     ),
+    #[cfg(windows)]
     (
         "POST",
         "/api/service/startup",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().set_service_startup, JSON, None),
+        |info, _| api::answer_json(info, JSON, host_api::set_service_startup),
     ),
     (
         "POST",
         "/api/reset-display-device-persistence",
         true,
         Lane::Display,
-        |info, _| api::forward(info, Some(platform().reset_display_persistence), JSON, None),
+        |info, _| api::answer_json(info, JSON, host_api::reset_display_persistence),
     ),
     (
         "POST",
@@ -198,20 +202,18 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         WINDOWS || LINUX,
         Lane::Display,
         |info, _| {
-            api::forward(
-                info,
-                platform().terminate_virtual_display,
-                JSON,
-                Some("no-store"),
-            )
+            api::answer(info, JSON, Some("no-store"), |_| {
+                Some(Ok(dump(&host_api::terminate_virtual_display())))
+            })
         },
     ),
+    #[cfg(windows)]
     (
         "POST",
         "/api/display/export_golden",
         WINDOWS,
         Lane::Display,
-        |info, _| api::forward(info, platform().export_golden, JSON, None),
+        |info, _| api::answer_json(info, JSON, host_api::export_golden),
     ),
     (
         "GET",
@@ -232,35 +234,39 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         "/api/display-devices",
         true,
         Lane::Display,
-        |info, _| api::forward(info, Some(platform().list_display_devices), "", None),
+        |info, _| api::answer_json(info, "", host_api::list_display_devices),
     ),
+    #[cfg(windows)]
     (
         "GET",
         "/api/framegen/edid-refresh",
         WINDOWS,
         Lane::Display,
-        |info, _| api::forward(info, platform().get_edid_refresh, "", None),
+        |info, _| api::answer_json(info, "", host_api::get_edid_refresh),
     ),
+    #[cfg(windows)]
     (
         "GET",
         "/api/health/vigem",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_vigem_health, "", None),
+        |info, _| api::answer_json(info, "", host_api::get_vigem_health),
     ),
+    #[cfg(windows)]
     (
         "GET",
         "/api/health/vulkan-hdr-layer",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().get_vulkan_hdr_layer, "", None),
+        |info, _| api::answer_json(info, "", host_api::get_vulkan_hdr_layer),
     ),
+    #[cfg(windows)]
     (
         "POST",
         "/api/health/vulkan-hdr-layer/register",
         WINDOWS,
         Lane::Inline,
-        |info, _| api::forward(info, platform().register_vulkan_hdr_layer, "", None),
+        |info, _| api::answer_json(info, "", host_api::register_vulkan_hdr_layer),
     ),
     (
         "GET",
@@ -283,7 +289,7 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         Lane::Display,
         |info, _| {
             api::answer(info, "", Some("no-store"), |_| {
-                (platform().refresh_display_baseline)();
+                monitor::refresh_idle_baseline();
                 Some(Ok(serde_json::to_vec(&topology::describe()).unwrap()))
             })
         },
@@ -295,7 +301,7 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         Lane::Display,
         |info, _| {
             api::answer(info, JSON, Some("no-store"), |input| {
-                (platform().refresh_display_baseline)();
+                monitor::refresh_idle_baseline();
                 let layout = serde_json::from_slice(input).map_err(|e| e.to_string());
                 Some(layout.and_then(|layout| {
                     topology::save_layout(&layout)?;
@@ -323,14 +329,14 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         api::update_client,
     ),
     ("POST", "/api/apps/close", true, Lane::Inline, |info, _| {
-        api::forward(info, Some(platform().close_app), JSON, None)
+        api::answer_json(info, JSON, host_api::close_app)
     }),
     (
         "GET",
         "/api/session/status",
         true,
         Lane::Inline,
-        |info, _| api::forward(info, Some(platform().get_session_status), "", None),
+        |info, _| api::answer_json(info, "", host_api::get_session_status),
     ),
     (
         "GET",
@@ -525,41 +531,20 @@ pub struct Platform {
     /// The built web UI, sorted by path
     files: *const WebFile,
     file_count: usize,
-    /// Whether the web UI may be used from the address
-    remote_allowed: unsafe extern "C" fn(address: RawStr) -> bool,
     restart: unsafe extern "C" fn(),
     pub config_file: RawStr,
     pub appdata: RawStr,
     /// Version, commit, prerelease, branch and release date
     pub build: [RawStr; 5],
-    /// Applies the saved settings now if `hot` or nothing streams, else once the streams end.
-    /// Returns whether they were applied now.
-    pub apply_config: unsafe extern "C" fn(hot: bool) -> bool,
-    pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool)>,
+    /// The RTSP sessions, after cleaning up the stopped ones
+    pub count_sessions: extern "C" fn() -> i32,
+    pub has_encoder_probe_failed: extern "C" fn() -> bool,
+    pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool) -> bool>,
     pub get_metadata: Query,
-    pub get_session_status: Query,
-    pub close_app: Query,
-    pub list_display_devices: Query,
-    pub reset_display_persistence: Query,
-    /// Reads the physical monitors into the display layout unless managed displays own it
-    pub refresh_display_baseline: extern "C" fn(),
-    /// Takes {uuid, overrides}
-    pub update_rtx_hdr_live: Option<Query>,
-    pub terminate_virtual_display: Option<Query>,
-    /// {user_roaming, user_local}: the active user's app data, {appdata, local_appdata,
-    /// common_appdata}: this process's, {temp, system, windows}: its directories, and drives
-    pub get_folders: Option<Query>,
-    /// {maintenance_available, restore_task_state, streaming}
-    pub get_golden_display: Option<Query>,
-    pub export_golden: Option<Query>,
-    pub get_edid_refresh: Option<Query>,
-    pub get_vigem_health: Option<Query>,
-    pub get_vulkan_hdr_layer: Option<Query>,
-    pub register_vulkan_hdr_layer: Option<Query>,
-    pub get_vigembus: Option<Query>,
-    pub install_vigembus: Option<Query>,
-    pub get_service_startup: Option<Query>,
-    pub set_service_startup: Option<Query>,
+    pub is_vulkan_hdr_layer_registered: Option<extern "C" fn() -> bool>,
+    /// Whether our own driver provides virtual controllers
+    pub is_gamepad_driver_available: Option<extern "C" fn() -> bool>,
+    pub vigembus_version: RawStr,
     /// Converts an image file to a 96 DPI PNG
     pub convert_to_png: Option<unsafe extern "C" fn(source: RawStr, destination: RawStr) -> bool>,
 }
@@ -586,6 +571,11 @@ pub fn init(platform: Platform) {
 
 pub fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_webui_init wasn't called")
+}
+
+/// The version, commit, prerelease, branch or release date
+pub fn get_build_string(index: usize) -> String {
+    String::from_utf8_lossy(unsafe { platform().build[index].as_bytes() }).into_owned()
 }
 
 pub struct Reply {
@@ -782,7 +772,8 @@ fn get_user_agent(info: &RawRequest) -> String {
 }
 
 fn is_remote_allowed(address: &str) -> bool {
-    unsafe { (platform().remote_allowed)(address.into()) }
+    let allowed = settings::get().nvhttp.origin_web_ui_allowed.to_str();
+    Scope::of(address) <= Scope::parse(&allowed)
 }
 
 /// The Authorization header, else "Session <cookie>"

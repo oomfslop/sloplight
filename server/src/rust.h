@@ -18,28 +18,19 @@
 
 
 extern "C" {
-  struct rust_port_mapping_t {
-    const char *description;
-    std::uint16_t port;
-    bool tcp;
-  };
-
   void rust_set_logger();
   void rust_set_log_level(int min_log_level);
-  void *rust_publish_service(const char *name, const char *host_name, std::uint16_t port);
-  void *rust_map_ports(const rust_port_mapping_t *mappings, std::size_t count, bool open_ipv6);
   void rust_stop_service(void *service);
 
   using rust_write_bytes_t = void (*)(void *context, const std::uint8_t *data, std::size_t length);
-  bool rust_create_credentials(const char *common_name, void *certificate, void *key, rust_write_bytes_t write);
 
   struct rust_str_t {
     const char *data;
     std::size_t length;
   };
 
-  // Takes the query parameters of a GET as a JSON object, else the body (the nvhttp desk: {call, ...}),
-  // and passes JSON. On failure it passes an error message and returns false.
+  // Takes the query parameters of a GET as a JSON object, else the body, and
+  // passes JSON. On failure it passes an error message and returns false.
   using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
 
   // Called on the route threads
@@ -49,7 +40,6 @@ extern "C" {
     // Ends the client's RTSP sessions, gracefully for a paired-client request; writes the
     // generations of the pending Remote Input launches it removed, 8 bytes each, unless write is null
     bool (*disconnect_sessions)(rust_str_t client, bool graceful, void *context, rust_write_bytes_t write);
-    void (*notify_monitor_unpair)(rust_str_t client);
     bool (*has_running_video)(rust_str_t client);
     bool (*has_session)(rust_str_t client);  ///< an RTSP session
     // Returns how many of the client's sessions now stream at the bitrate
@@ -60,21 +50,13 @@ extern "C" {
     void (*get_clipboard)(bool formats, void *context, rust_write_bytes_t write);
     std::uint32_t (*get_clipboard_sequence)();
     bool (*set_clipboard)(bool formats, rust_str_t content);
-    bool (*get_launchable_icon)(rust_str_t key, void *context, rust_write_bytes_t write);
-    rust_webui_query_t desk;  ///< the launcher and the keyboard language
     // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
-    // The serverinfo fields of the host's identity and virtual displays
-    void (*get_host_state)(void *context, rust_write_bytes_t write);
     void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
     // The outbound physical link to the peer, 0 if unknown, wireless or virtual
     std::uint64_t (*get_link_bps)(rust_str_t local, rust_str_t remote);
   };
 
-  // Before the servers start; cert_pem and key_pem are the server's identity
-  void rust_nvhttp_init(const rust_nvhttp_platform_t *platform, const char *cert_pem, const char *key_pem);
-  // The GameStream HTTP and HTTPS servers, null if either can't start; stopped by rust_stop_service
-  void *rust_nvhttp_serve(const char *address, std::uint16_t http_port, std::uint16_t https_port);
   // Refuses new stream mutations and ends a start waiting behind a cancel
   void rust_nvhttp_stop_admission();
   // After the servers stopped: waits for the running stream mutation and hardware metrics sample
@@ -132,8 +114,6 @@ extern "C" {
     rust_str_t normal_vdd_owner_uuid;
     bool display_config_preapplied;
     bool display_config_preapply_attempted;
-    bool gen1_framegen_fix;
-    bool gen2_framegen_fix;
     bool frame_generation_enabled;
     bool lossless_scaling_framegen;
     rust_str_t frame_generation_provider;
@@ -149,20 +129,9 @@ extern "C" {
   struct rust_launch_hold_t;
   void rust_launch_hold_free(rust_launch_hold_t *hold);
 
-  struct rust_launch_monitor_state_t {
-    bool accepted;
-    bool ready;
-    bool retryable;
-    bool hdr_enabled;
-  };
-
   // Called on the route worker with the stream lifecycle gate held. JSON objects of config
   // overrides map raw config keys to values.
   struct rust_launch_platform_t {
-    // Writes {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
-    // hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect, terminate_on_first_request,
-    // confirm_app_replacement, rtx_hdr, windows_build?}
-    void (*get_config)(void *context, rust_write_bytes_t write);
     bool (*has_stream_activity)(bool expire_pending);
     bool (*disconnect_game_sessions)();
     void (*release_terminated_game_displays)();
@@ -171,38 +140,28 @@ extern "C" {
     bool (*raise)(const rust_launch_session_t *session, rust_launch_hold_t *audio, rust_launch_hold_t *power);
     void (*arm_shared_runtime_cleanup)(const std::uint8_t *guid);
     void (*set_vulkan_hdr_pending)(bool active);
-    // remote_session::activate_or_resume_monitor: writes the output, then the error
-    void (*activate_monitor)(rust_str_t client, rust_str_t label, rust_str_t mode, bool hdr, std::uint64_t generation, rust_launch_monitor_state_t *state, void *context, rust_write_bytes_t write);
-    bool (*release_monitor)(rust_str_t client, std::uint64_t generation, rust_str_t reason);
-    void (*cleanup_idle_display)();
-    int (*get_encryption_mode)(rust_str_t address);
-    // address:port of the RTSP setup on the local address
-    void (*get_rtsp_address)(rust_str_t local, void *context, rust_write_bytes_t write);
+    // stream::session::finalize_shared_runtime_if_idle; restore forces the display revert
+    bool (*finalize_shared_runtime)(rust_str_t reason, bool restore);
+    // Why plaintext RTSP can't route a launch, empty when it can
+    void (*get_plaintext_warning)(void *context, rust_write_bytes_t write);
     // platf::display_names(), one write each
     void (*get_capture_outputs)(void *context, rust_write_bytes_t write);
     bool (*probe_encoders)();  ///< true if it failed
     bool (*has_successful_encoder_probe)();
-    bool (*is_virtual_display_ready)();
-    void (*refresh_monitor_baseline)(bool extend_active_stream);
 #ifdef _WIN32
     struct {
+      bool (*is_virtual_display_ready)();
       void (*cancel_paused_display_cleanup)();
-      bool (*get_active_display_name)(rust_str_t device_id, void *context, rust_write_bytes_t write);
       std::uint8_t (*get_output_state)(rust_str_t output);  ///< display_device::output_state_e
-      // Writes {device_id: [numerator, denominator]} of the physical outputs, nothing without them
-      void (*get_refresh_rates)(void *context, rust_write_bytes_t write);
-      bool (*is_helper_session_available)();
       std::uint64_t (*set_adapter_hint)();  ///< 0 when the adapter couldn't be resolved
       void (*mark_adapter_hint_ready)(std::uint64_t lease);
       void (*clear_adapter_hint)(std::uint64_t lease);
       int (*ensure_driver)();  ///< VDISPLAY::DRIVER_STATUS after opening the driver unless it's ready
-      void (*get_shared_guid)(void *context, rust_write_bytes_t write);
-      bool (*supports_resolution_catalog)();  ///< VDISPLAY::supportsRequestedResolutionCatalog
-      void (*set_shared_guid)(rust_str_t guid);  ///< persisted
       bool (*does_render_adapter_match)(const std::uint8_t *guid, rust_str_t context);
       bool (*should_auto_enable_virtual_display)();
       void (*set_client_scale_percent)(int percent);
       void (*request_capture_reinit)();
+      int (*get_capture_output_hdr_state)(rust_str_t output);  ///< 1 HDR, 0 SDR, -1 unknown
     } windows;
 #endif
   };
@@ -211,59 +170,20 @@ extern "C" {
   // The Remote Input transport of the generation is gone
   void rust_launch_notify_input_lost(const char *client, std::uint64_t generation);
 
+  // Whether Remote Input or Remote Monitor is in use. Automatic display recovery calls it under
+  // the stream lifecycle gate, so a fresh launch can't enter before its display change.
   bool rust_remote_has_owners();
   bool rust_remote_forget_owner(const char *client, std::uint8_t role, std::uint64_t generation);
-  // Forgets the monitor owners whose display isn't accepted
-  void rust_remote_reconcile_monitor_owners(bool (*accepted)(rust_str_t client, std::uint64_t generation));
 
   // The virtual displays paired clients own, one stable identity each shared by their normal game
-  // and Remote Monitor, and the desktop composed of them and the physical monitors
-  struct rust_topology_mode_t {
-    int width;
-    int height;
-    int refresh_hz;
-    bool hdr;
-  };
-
-  // The platform's display runtime; each is null where the platform lacks it
-  struct rust_topology_platform_t {
-    bool (*create_or_reclaim)(rust_str_t client, rust_str_t label, const rust_topology_mode_t *mode);
-    // May downgrade the requested state, like HDR, once the output was reclaimed
-    void (*resolve_mode)(rust_str_t client, rust_topology_mode_t *mode);
-    bool (*apply_composed_topology)(rust_str_t nodes);  ///< a JSON array of nodes
-    // The exact shared output's actual geometry, without changing it
-    bool (*observe_shared_mode)(rust_str_t client, rust_topology_mode_t *mode);
-    // The effective color state once the output is active in the composed topology
-    bool (*finalize_mode)(rust_str_t client, rust_topology_mode_t *mode, bool allow_mutation);
-    // Writes the exact target's capture output once it has the mode
-    bool (*get_exact_output)(rust_str_t client, const rust_topology_mode_t *mode, void *context, rust_write_bytes_t write);
-    bool (*remove_owned_display)(rust_str_t client);
-    std::size_t (*get_capacity)();
-    // Removes the caller's output even when the remaining topology can't apply
-    bool (*terminate_owned_display)(rust_str_t client);
-    void (*get_plaintext_warning)(void *context, rust_write_bytes_t write);
-  };
-
-  // display_target's leases of borrowed exact outputs
-  struct rust_target_leases_t {
-    void *(*enter_mutation)();  ///< null while a borrow or another thread's mutation holds the outputs
-    void (*leave_mutation)(void *mutation);
-    bool (*is_protected)();
-  };
-
-  void rust_topology_init(const rust_topology_platform_t *platform);
-  void rust_topology_init_leases(rust_target_leases_t leases);
-  // The physical baseline as a JSON array of nodes; an idle refresh is ignored while managed displays own it
-  void rust_topology_set_baseline(const char *nodes, bool idle);
+  // and Remote Monitor
   // Managed clients, else the protected Remote Monitor clients, one write each
   void rust_topology_get_clients(bool managed, void *context, rust_write_bytes_t write);
   bool rust_topology_has_owner();
-  bool rust_topology_has_monitor_owner();
   // Drained normal games awaiting a failed restore don't count
   bool rust_topology_has_live_owner();
   // A pending game release still referenced by capture
   bool rust_topology_is_capture_draining();
-  bool rust_topology_is_cleanup_allowed();
   // A physical REVERT may keep a paused game's output, but not a Remote Monitor's or one capture references
   bool rust_topology_is_restore_allowed();
   // Drained normal games without a Remote Monitor, none while capture runs; one write each
@@ -277,17 +197,8 @@ extern "C" {
   void rust_topology_release_games();
   // Under the stream lifecycle gate
   void rust_topology_release_idle(bool app_running, bool capture_runtime_owned);
-  // After a guarded physical restoration succeeded, under the stream lifecycle gate
-  void rust_topology_complete_restored_cleanup();
-  // Preserving hands every display untouched to a successor host
-  void rust_topology_shutdown(bool preserve_owned_displays);
   bool rust_topology_is_shutdown_complete();
-  // Remote Monitor: these write the output, then the error
-  void rust_topology_activate(const char *client, const char *label, rust_topology_mode_t mode, std::uint64_t generation, rust_launch_monitor_state_t *state, void *context, rust_write_bytes_t write);
-  void rust_topology_snapshot(const char *client, std::uint64_t generation, rust_launch_monitor_state_t *state, void *context, rust_write_bytes_t write);
-  bool rust_topology_release_monitor(const char *client, std::uint64_t generation, const char *reason);
   void rust_topology_notify_transport_lost(const char *client, std::uint64_t generation);
-  void rust_topology_unpair(const char *client);
 
   struct rust_rtsp_launch_t {
     void *handle;  ///< passed back to the callbacks until released
@@ -299,7 +210,6 @@ extern "C" {
   struct rust_rtsp_description_t {
     rust_str_t audio_codec_offer;
     std::uint32_t feature_flags;
-    int encryption_mode;
     bool ref_frame_invalidation;
     int hevc_mode;
     int av1_mode;
@@ -350,45 +260,23 @@ extern "C" {
     // Passes the pending launches a connection from address may belong to
     void (*route)(void *context, rust_str_t address, void *candidates, void (*add)(void *candidates, const rust_rtsp_launch_t *launch));
     void (*release)(void *context, void *launch);
-    rust_rtsp_description_t (*describe)(void *context, void *launch, rust_str_t address);
+    rust_rtsp_description_t (*describe)(void *context, void *launch);
     // Takes reply and answers it from any thread
     void (*announce)(void *context, void *launch, const rust_rtsp_announce_t *request, rust_str_t remote_address, rust_str_t local_address, rust_rtsp_reply_t *reply);
   };
 
-  void *rust_rtsp_serve(const char *address, std::uint16_t port, std::uint16_t video_port, std::uint16_t audio_port, std::uint16_t control_port, rust_rtsp_callbacks_t callbacks);
   // Only the first reply is sent. audio_codec is the X-SS-Audio-Codec header, or null for none.
   void rust_rtsp_reply(rust_rtsp_reply_t *reply, std::uint16_t status, const char *audio_codec);
   // Closes the connection if it wasn't answered
   void rust_rtsp_reply_free(rust_rtsp_reply_t *reply);
 
-  struct rust_apps_platform_t {
-    // Locks or unlocks the apps file for this thread, recursively
-    void (*lock_file)(bool lock);
-  };
-
-  // Restores the credential file from its backup before startup inspects it
-  bool rust_state_recover_credentials();
-  bool rust_state_check_primary(const char *json);
-  // Persists the configured snapshot exclusions and restore preference for the display helper
-  void rust_state_save_display_settings();
-  // Hardens a directory holding private key material, true without doing anything off Windows
-  bool rust_state_secure_private_directory(const char *path);
 #ifdef _WIN32
   // Restores ACL inheritance on the config files, then re-hardens their credential directories
   void rust_state_repair_permissions(const char *config_file);
 #endif
 
-  // 0 if the state is unavailable, 1 if loaded, 2 if a new profile got a new host identity.
-  // shared_guid is the shared virtual display's on Windows, else empty.
-  int rust_clients_load(bool credentials_created, void *unique_id, void *shared_guid, rust_write_bytes_t write);
-  // Saves nothing under FRESH_STATE, as the rest of these.
-  bool rust_clients_save_state();
   void rust_clients_mark_seen(const char *uuid);
-  // Passes the clients as the web UI lists them
-  void rust_clients_list(void *context, rust_write_bytes_t write);
 
-  // assets is SUNSHINE_ASSETS_DIR
-  void rust_apps_init(const rust_apps_platform_t *platform, const char *assets);
 
   struct rust_web_file_t {
     rust_str_t path;
@@ -398,38 +286,18 @@ extern "C" {
   struct rust_webui_platform_t {
     const rust_web_file_t *files;  ///< the built web UI, sorted by path
     std::size_t file_count;
-    bool (*remote_allowed)(rust_str_t address);
     void (*restart)();
     rust_str_t config_file;
     rust_str_t appdata;
     rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
-    // Applies the saved settings now if hot or nothing streams, else once the streams end.
-    // Returns whether they were applied now.
-    bool (*apply_config)(bool hot);
-    void (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
+    int (*count_sessions)();  ///< RTSP sessions, after cleaning up the stopped ones
+    bool (*has_encoder_probe_failed)();
+    bool (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
     rust_webui_query_t get_metadata;
-    rust_webui_query_t get_session_status;
-    rust_webui_query_t close_app;
-    rust_webui_query_t list_display_devices;
-    rust_webui_query_t reset_display_persistence;
-    // Reads the physical monitors into the display layout unless managed displays own it
-    void (*refresh_display_baseline)();
-    // The rest are null where the platform lacks them
-    rust_webui_query_t update_rtx_hdr_live;  ///< {uuid, overrides}
-    rust_webui_query_t terminate_virtual_display;
-    // {user_roaming, user_local}: the active user's app data, {appdata, local_appdata, common_appdata}:
-    // this process's, {temp, system, windows}: its directories, and drives
-    rust_webui_query_t get_folders;
-    rust_webui_query_t get_golden_display;  ///< {maintenance_available, restore_task_state, streaming}
-    rust_webui_query_t export_golden;
-    rust_webui_query_t get_edid_refresh;
-    rust_webui_query_t get_vigem_health;
-    rust_webui_query_t get_vulkan_hdr_layer;
-    rust_webui_query_t register_vulkan_hdr_layer;
-    rust_webui_query_t get_vigembus;
-    rust_webui_query_t install_vigembus;
-    rust_webui_query_t get_service_startup;
-    rust_webui_query_t set_service_startup;
+    // Null off Windows
+    bool (*is_vulkan_hdr_layer_registered)();
+    bool (*is_gamepad_driver_available)();  ///< our own driver's virtual controllers
+    rust_str_t vigembus_version;
     // Converts an image file to a 96 DPI PNG
     bool (*convert_to_png)(rust_str_t source, rust_str_t destination);
   };
@@ -455,13 +323,7 @@ extern "C" {
   void rust_provider_get_directory(const char *provider, std::uint64_t id, void *context, rust_write_bytes_t write);
   // The session's catalog scanner: provider [id]
   int rust_provider_scan(int argc, const char *const *argv);
-  // Loads the web UI tokens and serves the web UI until stopped, null if it can't
-  void *rust_webui_start(const char *address, std::uint16_t port, const char *cert_pem, const char *key_pem);
-  // False if the credentials file can't be used.
-  bool rust_webui_load_credentials();
   bool rust_webui_save_credentials(const char *username, const char *password);
-  // Passes a session for a paired client relaying to the web UI, false without credentials
-  bool rust_webui_get_relay_token(const char *client_uuid, const char *client_name, void *context, rust_write_bytes_t write);
 
   // The hooks returning a string return the message of an exception they caught, else null
   struct rust_config_platform_t {
@@ -484,12 +346,9 @@ extern "C" {
   int rust_config_init(std::size_t settings_size, const rust_config_platform_t *platform, int argc, char **argv, void *error, rust_write_bytes_t write);
   // Logs the settings of the last apply again
   void rust_config_log_settings();
-  // body is a JSON object; a patch merges into the file instead of replacing it
-  const char *rust_config_save(const char *path, const char *body, bool patch);
   void rust_config_apply_now();
   // Applies a reload deferred while sessions streamed once none do
   void rust_config_apply_deferred();
-  void rust_config_mark_deferred_reload();
   // Session start and resume hold it while they read the settings; an apply waits for it
   void rust_config_lock_read_gate();
   void rust_config_unlock_read_gate();
@@ -608,8 +467,6 @@ extern "C" {
     std::int64_t last_frame_index;
   };
 
-  // Binds the control, video and audio ports; null on failure
-  rust_stream_t *rust_stream_bind(const char *address, std::uint16_t control_port, std::uint16_t video_port, std::uint16_t audio_port);
   void rust_stream_free(rust_stream_t *stream);
   std::uintptr_t rust_stream_socket(const rust_stream_t *stream, bool video);
   void rust_stream_run_control(const rust_stream_t *stream, rust_stream_callbacks_t callbacks);
@@ -644,8 +501,6 @@ extern "C" {
     void (*lock_lifecycle)();
     bool (*try_lock_lifecycle)();
     void (*unlock_lifecycle)();
-    void *(*enter_refresh)();  ///< the lifecycle and apps file gates, null when one is busy
-    void (*leave_refresh)(void *gates);
     bool (*has_capture_owner)();
     bool (*has_shared_owner)();
     void *(*reserve_cleanup)();
@@ -665,14 +520,10 @@ extern "C" {
   int rust_process_poll_app();
   // Ends the running app and its session, keeping its processes if asked
   void rust_process_terminate_app(bool keep_app_running);
-  // An app-triggered display revert waiting for the final stream to end, once
-  bool rust_process_consume_deferred_revert();
   // Whether an app runs; writes its client's UUID
   bool rust_process_get_active_game(std::uint64_t *vdd_token, void *context, rust_write_bytes_t write);
   // The app last launched
   void rust_process_get_app_name(void *context, rust_write_bytes_t write);
-  // Applies the app's RTX HDR overrides (a JSON object) to the session running it
-  bool rust_process_update_live_overrides(const char *uuid, const char *overrides);
 #ifdef __linux__
   // Writes [provider, identity] of the running app, false while its state is busy
   bool rust_process_get_focus_identity(void *context, rust_write_bytes_t write);
@@ -727,9 +578,6 @@ extern "C" {
   };
 
   void rust_display_request_init(rust_display_request_host_t host);
-  // An existing output a Remote Monitor can borrow, held until rust_display_borrow_release; writes
-  // its capture output. get_capture_outputs writes each DXGI output name.
-  const void *rust_display_observe_target(bool shared_virtual, const char *device_id, const char *shared_guid, rust_display_mode_t *mode, void (*get_capture_outputs)(void *context, rust_write_bytes_t write), void (*fence_unknown_release)(), void *output, rust_write_bytes_t write);
   // True if the helper accepted the REVERT. Ordinary ones wait until every managed owner released
   // its display; terminal user actions override them. retain_paused_game is only for an idle
   // paused app restoring on disconnect, remove_after_restore for a final ended-app restore.
@@ -743,9 +591,6 @@ extern "C" {
   // The failed-restore observer, idle until a tracked REVERT
   void rust_display_start_restore_observer();
   void rust_display_stop_restore_observer();
-  bool rust_display_export_golden();
-  bool rust_display_is_maintenance_available();
-  bool rust_display_reset_persistence();
   // INT64_MAX before the first APPLY
   std::int64_t rust_display_get_ms_since_apply();
   // Pings the helper during streams and restarts it when it crashed
@@ -774,12 +619,7 @@ extern "C" {
   void rust_display_get_physical_topology(void *context, rust_write_bytes_t write);
   // {topology, monitor_positions: {id: {x, y}}, primary_device}, primary_device empty if none
   bool rust_display_apply_remote_topology(const char *topology);
-  // The EDID refresh validation of the JSON array of target rates; false if no device matches
-  bool rust_display_get_framegen_support(const char *device_hint, const char *targets, void *context, rust_write_bytes_t write);
 
-  // Borrows the display helper, or reuses the live borrow, and runs observe under it; null unless
-  // observe succeeded. fence_unknown closes the target leases for good.
-  void rust_display_borrow_release(const void *hold);
   // The devices as libdisplaydevice JSON; false, writing nothing, if the display config query failed
   bool rust_display_enumerate(bool full, bool skip_recovery, void *context, rust_write_bytes_t write);
   // Writes nothing unless the device is active
@@ -966,39 +806,17 @@ extern "C" {
 #endif
 #ifdef __linux__
   struct rust_linux_display_host_t {
-    // A display_target lease mutation, null when borrowers hold the outputs
-    void *(*begin_mutation)();
-    void (*end_mutation)(void *mutation);
-    void (*set_mutation_unknown)(void *mutation);
-    void (*fence_unknown_release)();
     // Writes each output platf::display_names_for_restore finds within the timeout
     void (*get_capture_outputs)(std::uint64_t timeout_ms, bool (*allowed)(), void *context, rust_write_bytes_t write);
     void (*get_display_names)(void *context, rust_write_bytes_t write);
     bool (*has_capture_owner)();
-    bool (*has_remote_monitor)();
-    // Capture, a running app, a managed client identity, a Remote Monitor or a remote role
+    // Capture, a running app, a managed client identity or a remote role
     bool (*has_recovery_owner)();
     bool (*try_lock_lifecycle)();
     void (*unlock_lifecycle)();
     void *(*reserve_cleanup)();
     void (*release_cleanup)(void *reservation);
-    void (*complete_restored_cleanup)();
-    void (*shutdown_topology)();
     bool (*is_gamescope_selected)();
-  };
-
-  struct rust_linux_display_capabilities_t {
-    const char *backend_name;
-    // Independent monitors, separate from capture HDR support
-    bool independent_outputs;
-    bool independent_outputs_ready;
-    bool independent_outputs_hdr;
-  };
-
-  struct rust_linux_display_termination_t {
-    bool topology_restored;
-    bool virtual_displays_removed;
-    bool physical_display_recovered;
   };
 
   // The display backend (Hyprland KMS, Gamescope, else private KScreen outputs) is selected from
@@ -1007,14 +825,10 @@ extern "C" {
   // Disables private outputs left enabled after a crash, or queues a saved topology's recovery
   bool rust_linux_display_initialize();
   bool rust_linux_display_revert();
-  bool rust_linux_display_reset_persistence();
   void rust_linux_display_schedule_revert(std::uint64_t delay_ms, const char *reason);
   void rust_linux_display_cancel_revert();
   // drain: standalone shutdown waits for queued restoration
   void rust_linux_display_shutdown_restore(bool drain);
-  // Restores when possible and disconnects every managed output, overriding owners
-  rust_linux_display_termination_t rust_linux_display_terminate_all();
-  rust_linux_display_capabilities_t rust_linux_display_get_capabilities();
   // display_device JSON; false if KScreen can't be queried
   bool rust_linux_display_enumerate(bool full, void *context, rust_write_bytes_t write);
   void rust_linux_display_get_capture_target(const char *requested, void *context, rust_write_bytes_t write);
@@ -1022,23 +836,9 @@ extern "C" {
   // Backed by our VKMS driver
   bool rust_linux_display_is_kernel_output(const char *output);
   bool rust_linux_display_is_kernel_pool_available();
-  std::size_t rust_linux_display_get_client_capacity();
   bool rust_linux_display_get_client_output(const char *client, void *context, rust_write_bytes_t write);
-  // Remote Monitor: reserves or reclaims the client's connector
-  bool rust_linux_display_remote_reserve(const char *client);
-  // policy: 0 off (RTX HDR), 1 on (dummy plug HDR10), 2 keep the output's (dd_hdr_option disabled), 3 requested
-  bool rust_linux_display_remote_resolve_hdr(const char *client, bool requested, std::uint8_t policy);
-  // nodes: the topology nodes as JSON
-  bool rust_linux_display_remote_apply(const char *nodes);
-  bool rust_linux_display_remote_get_capture_output(const char *client, int width, int height, int refresh_hz, bool hdr, void *context, rust_write_bytes_t write);
-  // Releases the client's reservation only; topology apply does the disable
-  bool rust_linux_display_remote_remove(const char *client);
-  // An exact existing output: its mode and capture output, and a hold for rust_display_power_release
-  void *rust_linux_display_observe_target(bool shared_virtual, const char *exact_id, rust_display_mode_t *mode, void *context, rust_write_bytes_t write);
   // Fences compositor and connector mutations for shutdown; safe from the signal wait path
   void rust_linux_display_preserve_for_shutdown();
-  bool rust_linux_display_is_preserving_for_shutdown();
-  void rust_display_power_release(void *hold);
 #endif
   struct rust_input_t;
 

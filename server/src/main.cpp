@@ -23,16 +23,13 @@
 #include "audio.h"
 #include "capture_recovery.h"
 #include "confighttp.h"
-#include "discovery.h"
 #include "entry_handler.h"
 #include "globals.h"
-#include "httpcommon.h"
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
 #include "pyrowave_host.h"
 #include "rtsp.h"
-#include "version_compare.h"
 #include "video.h"
 #include "shutdown_phase.h"
 #include "rust.h"
@@ -396,7 +393,7 @@ int main(int argc, char *argv[]) {
           {"default_gamepad", gamepads.front()},
 #endif
           {"gamepads", gamepads},
-          {"min_log_level", version_compare::is_prerelease_channel(PROJECT_VERSION) ? 1 : 2},
+          {"min_log_level", rust_is_prerelease(PROJECT_VERSION) ? 1 : 2},
 #ifdef _WIN32
           {"windows_11", platf::is_windows_11_or_later()},
 #endif
@@ -406,7 +403,6 @@ int main(int argc, char *argv[]) {
     },
     .apply = [] {
       return catch_exception([] {
-        http::refresh_origin_acl();
 #ifdef __linux__
         platf::rtx_hdr::notify_live_settings_changed();
 #endif
@@ -546,7 +542,7 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(warning) << "Windows 10 detected; HDR will not work on the Sunshine Virtual Display.";
   }
 #endif
-  if (version_compare::is_prerelease_channel(PROJECT_VERSION)) {
+  if (rust_is_prerelease(PROJECT_VERSION)) {
     BOOST_LOG(info) << "Prerelease build detected; default min_log_level is debug unless overridden.";
   }
   BOOST_LOG(info) << "Effective min_log_level=" << config::sunshine.min_log_level;
@@ -581,7 +577,7 @@ int main(int argc, char *argv[]) {
              stream::session::teardown_sessions.load(std::memory_order_acquire) == 0 &&
              !stream::session::has_capture_runtime_owner() &&
              rust_process_get_app_id() <= 0 &&
-             !nvhttp::has_remote_role_owner() &&
+             !rust_remote_has_owners() &&
              !rust_topology_has_live_owner();
     },
     .try_lock_lifecycle = [] {
@@ -1251,11 +1247,11 @@ int main(int argc, char *argv[]) {
       move_if_needed(legacy_history_db.string() + "-shm", history_db.string() + "-shm");
     }
 
-    rust_history_init(history_db.string().c_str(), confighttp::run<confighttp::list_rtsp_sessions>);
+    rust_history_init(history_db.string().c_str(), rust_run_query<confighttp::list_rtsp_sessions>);
   }
   auto session_history_shutdown_guard = util::fail_guard(rust_history_shutdown);
 
-  if (http::init()) {
+  if (!rust_servers_init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
 
 #ifdef _WIN32
@@ -1279,12 +1275,12 @@ int main(int argc, char *argv[]) {
 
   rust_service_t mDNS;
   auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
-    mDNS = discovery::publish_service();
+    mDNS.reset(rust_publish_service(platf::get_host_name().c_str()));
   });
 
   rust_service_t upnp_unmap;
   auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
-    upnp_unmap = discovery::map_ports();
+    upnp_unmap.reset(rust_map_ports());
   });
 
   if (shutdown_event->peek()) {

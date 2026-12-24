@@ -1,10 +1,6 @@
 # load common dependencies
 # this file will also load platform specific dependencies
 
-# Resolve OpenSSL before subprojects run their own find_package(OpenSSL) calls.
-# This ensures a user-provided OPENSSL_ROOT_DIR is honored consistently.
-find_package(OpenSSL REQUIRED)
-
 include(dependencies/Boost_Sunshine)
 
 # submodules
@@ -17,7 +13,6 @@ endif()
 include("${CMAKE_MODULE_PATH}/dependencies/nlohmann_json.cmake")
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
-pkg_check_modules(CURL REQUIRED libcurl)
 
 # SQLite3 (session history persistence)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)

@@ -63,12 +63,10 @@ pkg install -y \
   devel/libevdev \
   devel/ninja \
   devel/pkgconf \
-  ftp/curl \
   graphics/libdrm \
   graphics/wayland \
   multimedia/libva \
   ports-mgmt/pkg \
-  security/openssl \
   shells/bash \
   x11/libX11 \
   x11/libxcb \
@@ -124,30 +122,16 @@ dependencies=(
   "graphviz"  # Optional, for docs
   "icu4c"  # Optional, if boost is not installed
   "ninja"
-  "openssl@3"
   "opus"
   "pkg-config"
 )
 brew install "${dependencies[@]}"
 ```
 
-If there are issues with an SSL header that is not found:
-
-@tabs{
-  @tab{ Intel | ```bash
-    ln -s /usr/local/opt/openssl/include/openssl /usr/local/include/openssl
-    ```}
-  @tab{ Apple Silicon | ```bash
-    ln -s /opt/homebrew/opt/openssl/include/openssl /opt/homebrew/include/openssl
-    ```
-  }
-}
-
 ##### MacPorts
 ```bash
 dependencies=(
   "cmake"
-  "curl"
   "doxygen"  # Optional, for docs
   "graphviz"  # Optional, for docs
   "libopus"
@@ -189,14 +173,12 @@ dependencies=(
   "mingw-w64-${TOOLCHAIN}-boost"  # Optional
   "mingw-w64-${TOOLCHAIN}-cmake"
   "mingw-w64-${TOOLCHAIN}-cppwinrt"
-  "mingw-w64-${TOOLCHAIN}-curl-winssl"
   "mingw-w64-${TOOLCHAIN}-doxygen"  # Optional, for docs... better to install official Doxygen
   "mingw-w64-${TOOLCHAIN}-graphviz"  # Optional, for docs
   "mingw-w64-${TOOLCHAIN}-libjpeg-turbo"
   "mingw-w64-${TOOLCHAIN}-libpng"
   "mingw-w64-${TOOLCHAIN}-libwebp"
   "mingw-w64-${TOOLCHAIN}-onevpl"
-  "mingw-w64-${TOOLCHAIN}-openssl"
   "mingw-w64-${TOOLCHAIN}-opus"
   "mingw-w64-${TOOLCHAIN}-toolchain"
 )

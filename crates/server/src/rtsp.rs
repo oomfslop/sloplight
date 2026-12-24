@@ -14,6 +14,9 @@ use tokio::sync::oneshot;
 
 use crate::audio;
 use crate::http::{self, RawStr};
+use crate::network::{
+    AUDIO_PORT, CONTROL_PORT, VIDEO_PORT, get_bind_address, get_encryption_mode, map_port,
+};
 
 const MAX_MESSAGE: usize = 2048;
 const ENCRYPTED_HEADER: usize = 24;
@@ -43,7 +46,6 @@ pub struct RawLaunch {
 pub struct RawDescription {
     audio_codec_offer: RawStr,
     feature_flags: u32,
-    encryption_mode: c_int,
     ref_frame_invalidation: bool,
     hevc_mode: c_int,
     av1_mode: c_int,
@@ -98,11 +100,7 @@ pub struct Callbacks {
         add: AddLaunch,
     ),
     release: unsafe extern "C" fn(context: *mut c_void, launch: *mut c_void),
-    describe: unsafe extern "C" fn(
-        context: *mut c_void,
-        launch: *mut c_void,
-        address: RawStr,
-    ) -> RawDescription,
+    describe: unsafe extern "C" fn(context: *mut c_void, launch: *mut c_void) -> RawDescription,
     announce: unsafe extern "C" fn(
         context: *mut c_void,
         launch: *mut c_void,
@@ -249,22 +247,15 @@ fn create_iv(sequence: u32, origin: u8) -> Nonce {
     Nonce::assume_unique_for_key(iv)
 }
 
-pub fn serve(
-    address: &str,
-    port: u16,
-    video_port: u16,
-    audio_port: u16,
-    control_port: u16,
-    callbacks: Callbacks,
-) -> io::Result<http::Server> {
+pub fn serve(port: u16, callbacks: Callbacks) -> io::Result<http::Server> {
     let server = Arc::new(Server {
         callbacks,
-        video_port,
-        audio_port,
-        control_port,
+        video_port: map_port(VIDEO_PORT),
+        audio_port: map_port(AUDIO_PORT),
+        control_port: map_port(CONTROL_PORT),
         iv_counter: AtomicU32::new(0),
     });
-    http::listen(address, port, "rtsp".into(), move |stream, remote| {
+    http::listen(&get_bind_address(), port, "rtsp".into(), move |stream, remote| {
         tokio::spawn(serve_connection(stream, remote, server.clone()));
     })
 }
@@ -455,8 +446,7 @@ async fn handle_request(stream: &mut TcpStream, launch: &Launch, request: &Reque
 
 fn create_description(launch: &Launch, address: &str) -> String {
     let callbacks = &launch.server.callbacks;
-    let description =
-        unsafe { (callbacks.describe)(callbacks.context, launch.handle, address.into()) };
+    let description = unsafe { (callbacks.describe)(callbacks.context, launch.handle) };
     let mut sdp = String::new();
     let offer = String::from_utf8_lossy(unsafe { description.audio_codec_offer.as_bytes() });
     if !offer.is_empty() {
@@ -469,11 +459,12 @@ fn create_description(launch: &Launch, address: &str) -> String {
     )
     .unwrap();
 
+    let encryption_mode = get_encryption_mode(address);
     let mut supported = SS_ENC_CONTROL_V2 | SS_ENC_AUDIO;
     let mut requested = SS_ENC_CONTROL_V2;
-    if description.encryption_mode != ENCRYPTION_MODE_NEVER {
+    if encryption_mode != ENCRYPTION_MODE_NEVER {
         supported |= SS_ENC_VIDEO;
-        if description.encryption_mode == ENCRYPTION_MODE_MANDATORY {
+        if encryption_mode == ENCRYPTION_MODE_MANDATORY {
             requested |= SS_ENC_VIDEO | SS_ENC_AUDIO;
         }
     }

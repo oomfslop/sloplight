@@ -55,8 +55,6 @@ list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
 set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Input.h"
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Video.h"
-        "${CMAKE_SOURCE_DIR}/src/discovery.cpp"
-        "${CMAKE_SOURCE_DIR}/src/discovery.h"
         "${CMAKE_SOURCE_DIR}/src/rust.h"
         "${CMAKE_SOURCE_DIR}/src/rust_desk.h"
         "${CMAKE_SOURCE_DIR}/src/rust_nvenc.h"
@@ -70,31 +68,20 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/entry_handler.h"
         "${CMAKE_SOURCE_DIR}/src/entry_metadata.cpp"
         "${CMAKE_SOURCE_DIR}/src/entry_metadata.h"
-        "${CMAKE_SOURCE_DIR}/src/file_handler.cpp"
-        "${CMAKE_SOURCE_DIR}/src/file_handler_core.cpp"
-        "${CMAKE_SOURCE_DIR}/src/file_handler.h"
         "${CMAKE_SOURCE_DIR}/src/globals.cpp"
         "${CMAKE_SOURCE_DIR}/src/globals.h"
         "${CMAKE_SOURCE_DIR}/src/logging.cpp"
         "${CMAKE_SOURCE_DIR}/src/logging.h"
         "${CMAKE_SOURCE_DIR}/src/main.cpp"
         "${CMAKE_SOURCE_DIR}/src/main.h"
-        "${CMAKE_SOURCE_DIR}/src/crypto.cpp"
-        "${CMAKE_SOURCE_DIR}/src/crypto.h"
-        "${CMAKE_SOURCE_DIR}/src/remote_session.cpp"
         "${CMAKE_SOURCE_DIR}/src/remote_session.h"
         "${CMAKE_SOURCE_DIR}/src/rtsp_pending_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/rtsp_pending_policy.h"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.h"
-        "${CMAKE_SOURCE_DIR}/src/app_launcher.cpp"
         "${CMAKE_SOURCE_DIR}/src/power_action.h"
         "${CMAKE_SOURCE_DIR}/src/power_action_native.cpp"
-        "${CMAKE_SOURCE_DIR}/src/httpcommon.cpp"
-        "${CMAKE_SOURCE_DIR}/src/http_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/httpcommon.h"
         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
-        "${CMAKE_SOURCE_DIR}/src/config_http_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.h"
         "${CMAKE_SOURCE_DIR}/src/rtsp.cpp"
         "${CMAKE_SOURCE_DIR}/src/rtsp.h"
@@ -124,10 +111,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/common_services.h"
         "${CMAKE_SOURCE_DIR}/src/steam_controller_protocol.h"
         "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
-        "${CMAKE_SOURCE_DIR}/src/network.cpp"
-        "${CMAKE_SOURCE_DIR}/src/network.h"
-        "${CMAKE_SOURCE_DIR}/src/network_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/network_policy.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_pool.h"
@@ -175,7 +158,6 @@ include_directories(
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/enet/include"
         ${SQLITE3_INCLUDE_DIRS}
         ${SUNSHINE_FFMPEG_INCLUDE_DIRS}
-        ${OPENSSL_INCLUDE_DIR}
         ${Opus_INCLUDE_DIR}
         ${Boost_INCLUDE_DIRS}  # has to be the last, or we get runtime error on macOS ffmpeg encoder
 )
@@ -193,5 +175,4 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${Opus_LIBRARY}
         ${FFMPEG_LIBRARIES}
         ${Boost_LIBRARIES}
-        ${OPENSSL_LIBRARIES}
         ${PLATFORM_LIBRARIES})

@@ -18,11 +18,6 @@ endif()
 # see gcc bug 98723
 add_definitions(-DUSE_BOOST_REGEX)
 
-# curl
-add_definitions(-DCURL_STATICLIB)
-include_directories(SYSTEM ${CURL_STATIC_INCLUDE_DIRS})
-link_directories(${CURL_STATIC_LIBRARY_DIRS})
-
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
 
 set(SUNSHINE_WINDOWS_VDISPLAY_SOURCES
@@ -151,12 +146,7 @@ if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)
             "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_capture_policy.h")
 endif()
 
-set(OPENSSL_LIBRARIES
-        libssl.a
-        libcrypto.a)
-
 list(PREPEND PLATFORM_LIBRARIES
-        ${CURL_STATIC_LIBRARIES}
         advapi32
         cfgmgr32
         d3d11

@@ -5,13 +5,14 @@
 // standard includes
 #include <atomic>
 #include <fcntl.h>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <mutex>
 
 // local includes
 #include "graphics.h"
 #include "dmabuf_egl.h"
-#include "src/file_handler.h"
 #include "src/logging.h"
 #include "src/video.h"
 #if !defined(__FreeBSD__)
@@ -1097,7 +1098,8 @@ namespace egl {
       bool error_flag = false;
       for (int x = 0; x < count; ++x) {
         auto &compiled_source = compiled_sources[x];
-        auto shader_source = file_handler::read_file(sources[x]);
+        std::ifstream shader_file {sources[x], std::ios::binary};
+        const std::string shader_source {std::istreambuf_iterator<char> {shader_file}, {}};
 
         if (shader_source.empty()) {
           BOOST_LOG(error) << "OpenGL shader source is missing, unreadable, or empty: ["sv << sources[x] << ']';

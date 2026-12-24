@@ -26,15 +26,18 @@ mod tweaks;
 #[cfg(windows)]
 mod window;
 
+#[cfg(windows)]
 use base64::Engine;
-use log::{error, info};
-use serde_json::{Map, Value, json};
+use log::info;
+#[cfg(windows)]
+use serde_json::Map;
+use serde_json::{Value, json};
 
-use crate::api::call_json;
-use crate::apps_api::write_bytes;
 use crate::clients::Client;
 use crate::http::{HttpRequest, RawRequest};
-use crate::nvhttp::{self, get_identity, log_request, send_json, send_status};
+#[cfg(windows)]
+use crate::launcher;
+use crate::nvhttp::{get_identity, log_request, send_json, send_status};
 
 #[cfg(windows)]
 pub use ffi::platform;
@@ -65,16 +68,9 @@ pub fn get_displays(client: &str) -> Option<(String, String)> {
     }
 }
 
+#[cfg(windows)]
 fn get_text(info: &RawRequest, name: &str) -> String {
     String::from_utf8_lossy(info.get_query(name).unwrap_or_default()).into_owned()
-}
-
-/// A query of the launcher and keyboard language platform; on failure the request goes unanswered
-fn call(name: &str, mut input: Value) -> Option<Value> {
-    input["call"] = name.into();
-    call_json(nvhttp::platform().desk, &input)
-        .inspect_err(|e| error!("Blocking NVHTTP handler failed: {e}"))
-        .ok()
 }
 
 /// The client if it may use app windows here, else the refusal
@@ -99,52 +95,52 @@ fn check_access(info: &RawRequest, request: &mut HttpRequest, what: &str) -> Opt
 }
 
 /// What can be launched: Start menu apps and PATH programs
+#[cfg(windows)]
 pub fn list_launchables(info: &RawRequest, mut request: Box<HttpRequest>) {
     log_request(info);
     if check_access(info, &mut request, "launcher").is_none() {
         return;
     }
-    let refresh = info.get_query("refresh") == Some(b"1");
-    let Some(list) = call("list_launchables", json!({ "refresh": refresh })) else {
-        return;
-    };
+    let list = launcher::list(info.get_query("refresh") == Some(b"1"));
     let status = if list["status"] == true { 200 } else { 503 };
     send_json(&mut request, status, &list);
 }
 
 /// Icons of the launcher's apps, keys=k1,k2,..: {"key": "<PNG, base64>"}
+#[cfg(windows)]
 pub fn get_launchable_icons(info: &RawRequest, mut request: Box<HttpRequest>) {
     log_request(info);
     if check_access(info, &mut request, "launcher icons").is_none() {
         return;
     }
-    let keys = get_text(info, "keys");
-    let mut icons = Map::new();
-    if !keys.is_empty() {
-        for key in keys.strip_suffix(',').unwrap_or(&keys).split(',') {
-            let mut png = Vec::new();
-            let get = nvhttp::platform().get_launchable_icon;
-            if unsafe { get(key.into(), (&raw mut png).cast(), write_bytes) } {
-                let encoded = base64::engine::general_purpose::STANDARD.encode(png);
-                icons.insert(key.into(), encoded.into());
-            }
-        }
-    }
+    let icons: Map<String, Value> = get_text(info, "keys")
+        .split(',')
+        .filter_map(|key| {
+            let png = launcher::get_icon(key)?;
+            let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+            Some((key.into(), encoded.into()))
+        })
+        .collect();
     send_json(&mut request, 200, &Value::Object(icons));
 }
 
+fn describe_result(result: Result<(), String>) -> Value {
+    match result {
+        Ok(()) => json!({ "status": true }),
+        Err(error) => json!({ "status": false, "error": error }),
+    }
+}
+
 /// Launches an app of the list (id=) or a command line (command=) as the user
+#[cfg(windows)]
 pub fn launch(info: &RawRequest, mut request: Box<HttpRequest>) {
     log_request(info);
     if check_access(info, &mut request, "launch").is_none() {
         return;
     }
-    let input = json!({ "id": get_text(info, "id"), "command": get_text(info, "command") });
-    let Some(result) = call("launch", input) else {
-        return;
-    };
-    let status = if result["status"] == true { 200 } else { 400 };
-    send_json(&mut request, status, &result);
+    let result = launcher::launch(&get_text(info, "id"), &get_text(info, "command"));
+    let status = if result.is_ok() { 200 } else { 400 };
+    send_json(&mut request, status, &describe_result(result));
 }
 
 /// A language the host has no layout for is no failure of the request
@@ -156,12 +152,8 @@ pub fn set_keyboard_language(info: &RawRequest, mut request: Box<HttpRequest>) {
     #[cfg(windows)]
     let result = crate::keyboard_language::set(&get_text(info, "lang"));
     #[cfg(not(windows))]
-    let result: Result<(), _> = Err("not supported on this platform");
-    let result = match result {
-        Ok(()) => json!({ "status": true }),
-        Err(e) => json!({ "error": e, "status": false }),
-    };
-    send_json(&mut request, 200, &result);
+    let result = Err("not supported on this platform".to_owned());
+    send_json(&mut request, 200, &describe_result(result));
 }
 
 #[cfg(not(windows))]

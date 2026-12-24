@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 use log::{debug, error, info, warn};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::apps::App;
@@ -18,7 +17,7 @@ use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
 use crate::settings::{self, Text};
-use crate::{WriteBytes, audio, clients, nvhttp, topology};
+use crate::{WriteBytes, audio, clients, monitor, network, nvhttp, topology};
 
 const DISABLED: u8 = 0;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -29,22 +28,9 @@ const VERIFY_ONLY: u8 = 1;
 const ENSURE_ACTIVE: u8 = 2;
 const ENCRYPTION_MODE_MANDATORY: i32 = 2;
 
-#[repr(C)]
-#[derive(Default)]
-pub struct RawMonitorState {
-    pub accepted: bool,
-    pub ready: bool,
-    pub retryable: bool,
-    pub hdr_enabled: bool,
-}
-
 /// The C++ launch and resume use; called on the route worker with the stream lifecycle gate held
 #[repr(C)]
 pub struct Platform {
-    /// {sunshine_name, output_name, virtual_display_mode, virtual_display_layout, configuration_option,
-    /// hdr_request_override, virtual_display_scale_percent, config_revert_on_disconnect,
-    /// terminate_on_first_request, confirm_app_replacement, rtx_hdr, windows_build}
-    get_config: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     has_stream_activity: extern "C" fn(expire_pending: bool) -> bool,
     disconnect_game_sessions: extern "C" fn() -> bool,
     release_terminated_game_displays: extern "C" fn(),
@@ -57,30 +43,15 @@ pub struct Platform {
     ) -> bool,
     arm_shared_runtime_cleanup: unsafe extern "C" fn(guid: *const [u8; 16]),
     set_vulkan_hdr_pending: extern "C" fn(active: bool),
-    /// Writes the output, then the error
-    activate_monitor: unsafe extern "C" fn(
-        client: RawStr,
-        label: RawStr,
-        mode: RawStr,
-        hdr: bool,
-        generation: u64,
-        state: *mut RawMonitorState,
-        context: *mut c_void,
-        write: WriteBytes,
-    ),
-    release_monitor: unsafe extern "C" fn(client: RawStr, generation: u64, reason: RawStr) -> bool,
-    /// cleanup_virtual_display_if_idle_locked
-    cleanup_idle_display: extern "C" fn(),
-    get_encryption_mode: unsafe extern "C" fn(address: RawStr) -> i32,
-    /// The RTSP address of the local address, `address:port`
-    get_rtsp_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
+    /// stream::session::finalize_shared_runtime_if_idle; restore forces the display revert
+    finalize_shared_runtime: unsafe extern "C" fn(reason: RawStr, restore: bool) -> bool,
+    /// Why plaintext RTSP can't route a launch, empty when it can
+    get_plaintext_warning: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     /// platf::display_names(), one write each
     get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     /// True if it failed
     probe_encoders: extern "C" fn() -> bool,
     has_successful_encoder_probe: extern "C" fn() -> bool,
-    is_virtual_display_ready: extern "C" fn() -> bool,
-    refresh_monitor_baseline: extern "C" fn(extend_active_stream: bool),
     #[cfg(windows)]
     windows: WindowsPlatform,
 }
@@ -88,45 +59,51 @@ pub struct Platform {
 #[repr(C)]
 #[cfg(windows)]
 struct WindowsPlatform {
+    is_virtual_display_ready: extern "C" fn() -> bool,
     cancel_paused_display_cleanup: extern "C" fn(),
-    get_active_display_name:
-        unsafe extern "C" fn(device_id: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
     /// display_device::output_state_e
     get_output_state: unsafe extern "C" fn(output: RawStr) -> u8,
-    /// {device_id: [numerator, denominator]} of the physical outputs, writes nothing without devices
-    get_refresh_rates: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    is_helper_session_available: extern "C" fn() -> bool,
     /// A lease of the pending virtual display's adapter, 0 when it couldn't be resolved
     set_adapter_hint: extern "C" fn() -> u64,
     mark_adapter_hint_ready: extern "C" fn(lease: u64),
     clear_adapter_hint: extern "C" fn(lease: u64),
     /// Opens the virtual display driver unless it's ready; VDISPLAY::DRIVER_STATUS
     ensure_driver: extern "C" fn() -> i32,
-    get_shared_guid: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    supports_resolution_catalog: extern "C" fn() -> bool,
-    /// Persists the shared virtual display GUID
-    set_shared_guid: unsafe extern "C" fn(guid: RawStr),
     /// VDISPLAY::configuredRenderAdapterMatchesVirtualDisplay
     does_render_adapter_match: unsafe extern "C" fn(guid: *const [u8; 16], context: RawStr) -> bool,
     should_auto_enable_virtual_display: extern "C" fn() -> bool,
     set_client_scale_percent: extern "C" fn(percent: i32),
     request_capture_reinit: extern "C" fn(),
+    /// 1 HDR, 0 SDR, -1 when the output's effective color state is unknown
+    get_capture_output_hdr_state: unsafe extern "C" fn(output: RawStr) -> i32,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
 #[cfg(windows)]
+static SHARED_GUID: Mutex<String> = Mutex::new(String::new());
+
+#[cfg(windows)]
 pub fn get_shared_guid() -> String {
-    read_string(|context, write| {
-        unsafe { (platform().windows.get_shared_guid)(context, write) };
-        true
-    })
-    .unwrap_or_default()
+    SHARED_GUID
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Refused while another thread changes the displays
+#[cfg(windows)]
+pub fn set_shared_guid(guid: String) -> bool {
+    let Some(_mutation) = topology::Mutation::begin() else {
+        return false;
+    };
+    *SHARED_GUID.lock().unwrap_or_else(PoisonError::into_inner) = guid;
+    true
 }
 
 #[cfg(windows)]
 pub fn supports_resolution_catalog() -> bool {
-    (platform().windows.supports_resolution_catalog)()
+    win::supports_catalog()
 }
 
 #[cfg(windows)]
@@ -163,8 +140,6 @@ fn to_cstring(text: &str) -> std::ffi::CString {
     std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
 pub struct Config {
     sunshine_name: String,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -184,13 +159,31 @@ pub struct Config {
     windows_build: Option<u32>,
 }
 
+/// Opted into by the app or the client
+pub fn is_rtx_hdr_enabled() -> bool {
+    settings::is_override_enabled("rtx_hdr") && settings::get().video.rtx_hdr.enabled
+}
+
 pub fn get_config() -> Config {
-    read_string(|context, write| {
-        unsafe { (platform().get_config)(context, write) };
-        true
-    })
-    .and_then(|config| serde_json::from_str(&config).ok())
-    .unwrap_or_default()
+    let settings = settings::get();
+    let video = settings.video;
+    Config {
+        sunshine_name: settings.nvhttp.sunshine_name.to_str(),
+        output_name: video.output_name.to_str(),
+        virtual_display_mode: video.virtual_display_mode as u8,
+        virtual_display_layout: video.virtual_display_layout as u8,
+        configuration_option: video.dd.configuration_option as u8,
+        hdr_request_override: video.dd.hdr_request_override as u8,
+        virtual_display_scale_percent: video.dd.virtual_display_scale_percent,
+        config_revert_on_disconnect: video.dd.config_revert_on_disconnect,
+        terminate_on_first_request: video.remote_monitor_terminate_on_first_request,
+        confirm_app_replacement: video.remote_monitor_confirm_app_replacement,
+        rtx_hdr: is_rtx_hdr_enabled(),
+        #[cfg(windows)]
+        windows_build: crate::win::get_build_number(),
+        #[cfg(not(windows))]
+        windows_build: None,
+    }
 }
 
 fn get_active_game() -> ActiveGame {
@@ -198,7 +191,30 @@ fn get_active_game() -> ActiveGame {
 }
 
 pub fn cleanup_idle_display() {
-    (platform().cleanup_idle_display)();
+    monitor::cleanup_idle_displays();
+}
+
+/// Finishes the shared runtime's teardown once nothing streams, false when it still can't
+pub fn finalize_shared_runtime(reason: &str, restore: bool) -> bool {
+    unsafe { (platform().finalize_shared_runtime)(reason.into(), restore) }
+}
+
+pub fn get_plaintext_warning() -> String {
+    read_string(|context, write| {
+        unsafe { (platform().get_plaintext_warning)(context, write) };
+        true
+    })
+    .unwrap_or_default()
+}
+
+/// The names capture opens the outputs with
+pub fn get_capture_outputs() -> Vec<String> {
+    read_list(|context, write| unsafe { (platform().get_capture_outputs)(context, write) })
+}
+
+#[cfg(windows)]
+pub fn is_virtual_display_ready() -> bool {
+    (platform().windows.is_virtual_display_ready)()
 }
 
 pub fn has_stream_activity() -> bool {
@@ -259,10 +275,6 @@ fn get_active_output() -> String {
 
 fn disconnect_role(client: &str, role: Role, generation: u64) -> bool {
     unsafe { (platform().disconnect_role)(client.into(), role as u8, generation) }
-}
-
-pub fn release_monitor(client: &str, generation: u64, reason: &str) -> bool {
-    unsafe { (platform().release_monitor)(client.into(), generation, reason.into()) }
 }
 
 fn is_client_enabled(uuid: &str) -> bool {
@@ -642,8 +654,6 @@ pub struct RawLaunchSession {
     normal_vdd_owner_uuid: RawStr,
     display_config_preapplied: bool,
     display_config_preapply_attempted: bool,
-    gen1_framegen_fix: bool,
-    gen2_framegen_fix: bool,
     frame_generation_enabled: bool,
     lossless_scaling_framegen: bool,
     frame_generation_provider: RawStr,
@@ -718,8 +728,6 @@ impl LaunchSession {
             normal_vdd_owner_uuid: self.normal_vdd_owner_uuid.as_str().into(),
             display_config_preapplied: self.display_config_preapplied,
             display_config_preapply_attempted: self.display_config_preapply_attempted,
-            gen1_framegen_fix: self.gen1_framegen_fix,
-            gen2_framegen_fix: self.gen2_framegen_fix,
             frame_generation_enabled: self.frame_generation_enabled,
             lossless_scaling_framegen: self.lossless_scaling_framegen,
             frame_generation_provider: self.frame_generation_provider.as_str().into(),
@@ -1257,18 +1265,15 @@ impl Reply {
     }
 
     fn put_session_url(&mut self, request: &Request, encrypted: bool) {
-        let address = read_string(|context, write| {
-            unsafe { (platform().get_rtsp_address)(request.local_address.into(), context, write) };
-            true
-        })
-        .unwrap_or_default();
+        let host = network::format_url_host(request.local_address);
+        let port = network::map_port(network::RTSP_PORT);
         let scheme = if encrypted { "rtspenc://" } else { "rtsp://" };
-        self.put("sessionUrl0", format!("{scheme}{address}"));
+        self.put("sessionUrl0", format!("{scheme}{host}:{port}"));
     }
 
     fn put_driver_ready(&mut self) {
         #[cfg(windows)]
-        let ready = (platform().is_virtual_display_ready)();
+        let ready = is_virtual_display_ready();
         #[cfg(target_os = "linux")]
         let ready = crate::linux_display::get_capabilities().independent_outputs_ready;
         #[cfg(not(any(windows, target_os = "linux")))]
@@ -1696,7 +1701,7 @@ fn launch_control(
         // Stop exact-output capture before removing its owned VDD. The join
         // publishes transport loss first; this explicit generation-matched
         // release then removes only the caller's display.
-        if role == Role::Monitor && !release_monitor(uuid, generation, "Disconnect Monitor") {
+        if role == Role::Monitor && !monitor::release(uuid, generation, "Disconnect Monitor") {
             reply.put("resume", 0);
             reply.put("gamesession", 0);
             reply.status(503, "Remote Monitor display release is retained for retry");
@@ -1704,7 +1709,7 @@ fn launch_control(
         }
         remote_session::forget_owner(uuid, role, generation);
         if cfg!(any(windows, target_os = "linux")) && role == Role::Monitor {
-            (platform().cleanup_idle_display)();
+            monitor::cleanup_idle_displays();
         }
         reply.fail(410, &completion());
         reply.put("gamesession", 0);
@@ -1869,30 +1874,20 @@ fn admit_control(
                 return false;
             }
         }
-        let mode = format!("{}x{}@{}", s.width, s.height, s.fps);
         // RTX HDR needs an SDR source even though the outgoing stream is HDR.
         let hdr = if cfg!(windows) {
             s.is_hdr_capture_required(&config)
         } else {
             s.is_hdr_requested()
         };
-        let mut state = RawMonitorState::default();
-        let strings = read_list(|context, write| unsafe {
-            (platform().activate_monitor)(
-                uuid.into(),
-                identity.name.as_str().into(),
-                mode.as_str().into(),
-                hdr,
-                s.role_generation,
-                &mut state,
-                context,
-                write,
-            )
-        });
-        let (output, message) = (
-            strings.first().cloned().unwrap_or_default(),
-            strings.get(1).cloned().unwrap_or_default(),
-        );
+        let mode = topology::Mode {
+            width: s.width,
+            height: s.height,
+            refresh_hz: s.fps,
+            hdr,
+        };
+        let state = monitor::activate(uuid, &identity.name, mode, s.role_generation);
+        let (output, message) = (state.output, state.error);
         if state.accepted {
             // Publish retryable ownership as well as ready ownership. This makes
             // the reduced Resume/Disconnect Monitor catalogue reachable after a
@@ -1919,11 +1914,11 @@ fn admit_control(
     let (role, generation) = (s.role, s.role_generation);
     let release = |reason: &str| {
         if role == Role::Monitor {
-            if release_monitor(uuid, generation, reason) {
+            if monitor::release(uuid, generation, reason) {
                 remote_session::forget_owner(uuid, role, generation);
             }
             if cfg!(any(windows, target_os = "linux")) {
-                (platform().cleanup_idle_display)();
+                monitor::cleanup_idle_displays();
             }
         }
     };
@@ -2405,7 +2400,7 @@ fn admit_app(
         probe_encoders(s, reply, &fail, "Launch")?;
     }
     let encryption_mode =
-        unsafe { (platform().get_encryption_mode)(request.remote_address.into()) };
+        network::get_encryption_mode(request.remote_address);
     if !s.rtsp_encrypted && encryption_mode == ENCRYPTION_MODE_MANDATORY {
         error!("Rejecting client that cannot comply with mandatory encryption requirement");
         fail(
@@ -2550,18 +2545,19 @@ fn resume(
             .filter(|output| !output.is_empty())
     {
         let capture_outputs =
-            read_list(|context, write| unsafe { (platform().get_capture_outputs)(context, write) });
+            get_capture_outputs();
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut capture_name = retained.clone();
         // Normal virtual outputs retain a device UUID, while capture enumeration publishes GDI
         // names. Resolve only that exact active device; retain the UUID separately for lease
         // authorization.
         #[cfg(windows)]
-        if let Some(name) = read_string(|context, write| unsafe {
-            (platform().windows.get_active_display_name)(retained.as_str().into(), context, write)
-        }) {
-            capture_name = name;
-            retained_device_id = Some(retained.clone());
+        {
+            let name = display::device::get_display_name_of(&retained);
+            if !name.is_empty() {
+                capture_name = name;
+                retained_device_id = Some(retained.clone());
+            }
         }
         retained_output_ready = capture_outputs.contains(&capture_name);
         if retained_output_ready {
@@ -2853,7 +2849,7 @@ fn admit_resume(
         probe_encoders(s, reply, &fail, "Resume")?;
     }
     let encryption_mode =
-        unsafe { (platform().get_encryption_mode)(request.remote_address.into()) };
+        network::get_encryption_mode(request.remote_address);
     if !s.rtsp_encrypted && encryption_mode == ENCRYPTION_MODE_MANDATORY {
         error!("Rejecting client that cannot comply with mandatory encryption requirement");
         reply.status(
@@ -3086,7 +3082,7 @@ mod linux {
         let reapply = newly_reserved || s.virtual_display_needs_resume_apply;
         if reapply {
             let stream_active = has_stream_activity();
-            (platform().refresh_monitor_baseline)(stream_active);
+            monitor::refresh_baseline(stream_active);
             if !stream_active
                 && topology::get_managed_client_ids() == [owner.clone()]
                 && topology::get_protected_monitor_ids().is_empty()
@@ -3138,13 +3134,18 @@ mod linux {
 }
 
 #[cfg(windows)]
-pub use win::get_stable_guid;
+pub use win::{
+    create_monitor_display, get_capture_output_hdr_state, get_stable_guid, remove_virtual_display,
+    resolve_stable_device_id,
+};
 
 #[cfg(windows)]
 mod win {
     use std::time::Duration;
 
     use windows::core::GUID;
+
+    use display::types::FloatingPoint;
 
     use super::*;
     use crate::vdbackend::{self, Created, Driver};
@@ -4028,7 +4029,9 @@ mod win {
             } else if state == INACTIVE {
                 // If the helper cannot run to activate it (no signed-in user session), fall back to
                 // a virtual display so capture can still start.
-                if !(windows().is_helper_session_available)() {
+                if !crate::win::is_running_as_system()
+                    && crate::win::get_user_token(false).is_none()
+                {
                     warn!(
                         "Display helper: requested output is inactive and cannot be activated; initializing virtual display instead."
                     );
@@ -4092,6 +4095,69 @@ mod win {
         create(s, rollback, shared, preserve_owned_peers, config);
     }
 
+    /// {device: (numerator, denominator)}
+    fn get_physical_refresh_rates() -> Option<BTreeMap<String, (u32, u32)>> {
+        let rates: BTreeMap<_, _> = crate::displays::enumerate_devices(true)
+            .into_iter()
+            .filter(|device| {
+                !device.device_id.is_empty() && !dhhost::is_virtual_display_output(&device.device_id)
+            })
+            .filter_map(|device| {
+                let rate = match device.info?.refresh_rate {
+                    FloatingPoint::Rational(rate) => (rate.numerator, rate.denominator),
+                    FloatingPoint::Double(rate) => ((rate * 1000.0).round() as u32, 1000),
+                };
+                Some((device.device_id, rate))
+            })
+            .collect();
+        (!rates.is_empty()).then_some(rates)
+    }
+
+    pub fn get_capture_output_hdr_state(output: &str) -> Option<bool> {
+        match unsafe { (windows().get_capture_output_hdr_state)(output.into()) } {
+            -1 => None,
+            state => Some(state != 0),
+        }
+    }
+
+    pub fn create_monitor_display(client: &str, label: &str, mode: &topology::Mode) -> bool {
+        let ready = vdisplay::enter_mutation().is_some_and(|_scope| {
+            if uses_sunshine_driver() {
+                sunshine_vd::ensure_ready()
+            } else {
+                sudovda::ensure_ready()
+            }
+        });
+        let fps = (mode.refresh_hz * 1000) as u32;
+        let params = Params {
+            guid: get_stable_guid(client),
+            width: mode.width as u32,
+            height: mode.height as u32,
+            fps,
+            base_fps_millihz: fps,
+            requested_resolution_only: false,
+            framegen_refresh_active: false,
+            framegen_refresh_multiplier: 1,
+            hdr_requested: Some(mode.hdr),
+            client_uid: client.into(),
+            client_name: label.into(),
+            hdr_profile: None,
+            display: Created::default(),
+        };
+        ready && create_virtual_display(&params, true, true, &get_config()).is_some()
+    }
+
+    pub fn remove_virtual_display(client: &str) -> bool {
+        let guid = to_guid(get_stable_guid(client));
+        vdisplay::enter_mutation().is_some_and(|_scope| {
+            if uses_sunshine_driver() {
+                sunshine_vd::remove(guid)
+            } else {
+                sudovda::remove(guid)
+            }
+        })
+    }
+
     /// Creates the session's virtual display and arms its recovery
     fn create(
         s: &mut LaunchSession,
@@ -4115,7 +4181,8 @@ mod win {
             let uuid = parse_uuid(&persisted).unwrap_or_else(|| {
                 let generated = get_persistent_guid();
                 let text = format_uuid(generated);
-                unsafe { (windows().set_shared_guid)(text.as_str().into()) };
+                set_shared_guid(text);
+                crate::clients::save_state();
                 generated
             });
             s.unique_id = format_uuid(uuid);
@@ -4149,12 +4216,7 @@ mod win {
             // Capture physical monitor refresh rates before VD creation so they can be
             // restored after the virtual display is configured (VD creation at (0,0) can
             // cause Windows to reset other monitors' refresh rates).
-            s.pre_virtual_display_refresh_rates = read_string(|context, write| {
-                unsafe { (windows().get_refresh_rates)(context, write) };
-                true
-            })
-            .and_then(|rates| serde_json::from_str::<BTreeMap<String, (u32, u32)>>(&rates).ok())
-            .filter(|rates| !rates.is_empty());
+            s.pre_virtual_display_refresh_rates = get_physical_refresh_rates();
         } else {
             s.virtual_display_topology_snapshot = None;
         }

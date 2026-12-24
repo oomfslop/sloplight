@@ -5,63 +5,36 @@
 #define BOOST_BIND_GLOBAL_PLACEHOLDERS
 
 // standard includes
-#include <cmath>
 #include <filesystem>
-#include <format>
-#include <stdexcept>
-#include <unordered_map>
 
 // lib includes
-#include <boost/algorithm/string.hpp>
-#include <boost/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
 // local includes
 #include "confighttp.h"
-#include "display_helper_integration.h"
-#include "file_handler.h"
 #include "globals.h"
-#include "httpcommon.h"
 #include "logging.h"
-#include "network.h"
-#include "nvhttp.h"
 #include "platform/common.h"
 #include "rtsp.h"
-#include "rust.h"
+#include "rust_web.h"
 #include "stream.h"
 #include "utility.h"
 #include "video.h"
 #include "web_ui.h"
 
 #ifdef _WIN32
-  #include "platform/windows/display_restore_task.h"
   #include "platform/windows/image_convert.h"
   #include "platform/windows/misc.h"
-  #include "platform/windows/service_startup.h"
   #include "platform/windows/virtual_display.h"
 
-  #include <KnownFolders.h>
-  #include <ShlObj.h>
   #include <windows.h>
 #elif defined(__linux__)
   #include "platform/linux/capture_status.h"
-  #include "rust.h"
 #endif
 
 using namespace std::literals;
 
 namespace confighttp {
-  std::recursive_mutex &apps_file_mutex() {
-    static std::recursive_mutex mutex;
-    return mutex;
-  }
-
-  std::string get_web_ui_url(std::string_view path) {
-    const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
-    const auto host = policy::get_web_ui_host_for_local_open(config::sunshine.bind_address, address_family == net::IPV4);
-    return policy::make_web_ui_url(host, net::map_port(PORT_HTTPS), path);
-  }
-
   nlohmann::json list_rtsp_sessions(const std::string &) {
     nlohmann::json sessions = nlohmann::json::array();
     for (const auto &info : stream::get_all_session_info()) {
@@ -119,22 +92,6 @@ namespace confighttp {
         {"observed_backend", managed_active ? "kms" : "unknown"},
         {"managed_event_driven", managed_active},
         {"virtual_display_configured", config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled},
-      };
-      const auto display_capabilities = rust_linux_display_get_capabilities();
-      const bool virtual_capable = display_capabilities.independent_outputs;
-      const bool virtual_ready = display_capabilities.independent_outputs_ready;
-      output["virtual_display"] = {
-        {"capable", virtual_capable},
-        {"ready", virtual_ready},
-        {"reason", virtual_ready ? "" : virtual_capable ? "session_or_output_unavailable" : "driver_or_outputs_unavailable"},
-        {"backend", display_capabilities.backend_name},
-        {"modes", {"per_client", "shared"}},
-        {"layouts", {"exclusive", "extended", "extended_primary", "extended_isolated", "extended_primary_isolated"}},
-        {"display_enumeration", true},
-        {"dynamic_modes", true},
-        {"hdr", "per_output"},
-        {"scale", true},
-        {"reset_persistence", true},
       };
 #elif defined(_WIN32)
       const auto driver_snapshot = VDISPLAY::vDisplayDriverStatusSnapshot();
@@ -219,372 +176,15 @@ namespace confighttp {
 #endif
       return output;
     }
-
-    nlohmann::json get_session_status(const std::string &) {
-      // Status polling runs on the HTTPS event loop. The lifecycle versions of
-      // these queries can join capture threads or terminate an exited app,
-      // blocking every Web UI request while stream teardown waits after resume.
-      // The RTSP and control loops own cleanup; report their current snapshots.
-      const int active = rtsp_stream::session_count_no_cleanup();
-      const bool app_running = rust_process_get_app_id() > 0;
-      std::string app_name;
-      if (app_running) rust_process_get_app_name(&app_name, rust_write_string);
-      return {
-        {"activeSessions", active},
-        {"appRunning", app_running},
-        {"appName", app_name},
-        {"paused", app_running && active == 0},
-        {"lastEncoderProbeFailed", video::last_encoder_probe_failed()},
-        {"status", true},
-      };
-    }
-
-    nlohmann::json close_app(const std::string &) {
-      rust_process_terminate_app(false);
-      return {{"status", true}};
-    }
-
-    nlohmann::json list_display_devices(const std::string &input) {
-      try {
-        const auto query = nlohmann::json::parse(input);
-        auto detail = display_device::DeviceEnumerationDetail::Minimal;
-        if (query.contains("detail")) {
-          if (boost::algorithm::to_lower_copy(query["detail"].get<std::string>()) == "full") {
-            detail = display_device::DeviceEnumerationDetail::Full;
-          }
-        } else if (query.contains("full")) {
-          const auto value = boost::algorithm::to_lower_copy(query["full"].get<std::string>());
-          if (value == "1" || value == "true" || value == "yes") {
-            detail = display_device::DeviceEnumerationDetail::Full;
-          }
-        }
-        return nlohmann::json::parse(display_helper_integration::enumerate_devices_json(detail));
-      } catch (const std::exception &e) {
-        return {{"status", false}, {"error", "Failed to enumerate display devices: "s + e.what()}};
-      }
-    }
-
-    nlohmann::json reset_display_persistence(const std::string &) {
-#ifdef _WIN32
-      if (!display_helper_integration::maintenance_available()) {
-        return {{"status", false}, {"error", "Display maintenance requires display automation or an active virtual display."}};
-      }
-#endif
-      return {{"status", display_helper_integration::reset_persistence()}};
-    }
-
-    void refresh_display_baseline() {
-      try {
-#ifdef _WIN32
-        // An inventory read must not replace a live stream's captured baseline.
-        if (rust_topology_has_owner()) {
-          return;
-        }
-#endif
-        const auto devices = nlohmann::json::parse(display_helper_integration::enumerate_devices_json(display_device::DeviceEnumerationDetail::Full));
-        if (!devices.is_array()) return;
-        auto nodes = nlohmann::json::array();
-        for (const auto &device : devices) {
-          const auto id = device.value("device_id", "");
-          const auto label = device.value("friendly_name", device.value("display_name", id));
-          if (id.empty()) continue;
-#ifdef __linux__
-          if (rust_linux_display_is_private_output(id.c_str())) continue;
-#else
-          if (boost::algorithm::icontains(label, "virtual display")) continue;
-#endif
-          const auto info = device.value("info", nlohmann::json::object());
-#ifdef _WIN32
-          if (!info.is_object() || !info.value("active", true)) {
-            continue;
-          }
-#endif
-          nlohmann::json node {
-            {"id", id},
-            {"label", label},
-            {"physical", true},
-            {"active", info.value("active", true)},
-            {"primary", info.value("primary", false)},
-          };
-#ifdef _WIN32
-          // The coordinator may later apply this baseline. A missing origin
-          // must never silently become (0,0) for a second physical monitor.
-          if (!info.contains("origin_point") || !info["origin_point"].is_object() || !info["origin_point"].contains("x") || !info["origin_point"].contains("y") || !info["origin_point"]["x"].is_number_integer() || !info["origin_point"]["y"].is_number_integer()) {
-            continue;
-          }
-          node["device_id"] = id;
-          node["preexisting"] = true;
-          node["x"] = info["origin_point"]["x"].get<int>();
-          node["y"] = info["origin_point"]["y"].get<int>();
-          if (info.contains("resolution") && info["resolution"].is_object()) {
-            node["configured_mode"] = {
-              {"width", info["resolution"].value("width", 1920)},
-              {"height", info["resolution"].value("height", 1080)},
-            };
-          }
-#endif
-          nodes.push_back(std::move(node));
-        }
-        // Rechecks ownership under the coordinator lock: a stream may have started
-        // while the Devices page was enumerating displays.
-        rust_topology_set_baseline(nodes.dump().c_str(), true);
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Remote display layout could not refresh physical monitor baseline: " << e.what();
-      }
-    }
-
-#if defined(_WIN32) || defined(__linux__)
-    nlohmann::json update_rtx_hdr_live(const std::string &input) {
-      const auto tree = nlohmann::json::parse(input);
-      const auto overrides = nlohmann::json(tree.at("overrides").get<std::unordered_map<std::string, std::string>>()).dump();
-      return rust_process_update_live_overrides(tree.at("uuid").get<std::string>().c_str(), overrides.c_str());
-    }
-
-    nlohmann::json terminate_virtual_display(const std::string &) {
-      nlohmann::json out;
-  #ifdef _WIN32
-      const auto result = rust_display_terminate_all("maintenance_api");
-      out["status"] = result.virtual_displays_removed;
-      out["driver_watchdog_stopped"] = true;
-      out["recovery_disengaged"] = true;
-      out["virtual_displays_removed"] = result.virtual_displays_removed;
-      out["restore_dispatched"] = result.helper_revert_dispatched;
-      out["database_restore_applied"] = result.database_restore_applied;
-      out["physical_display_recovered"] = result.physical_display_recovered;
-      out["watchdogs_stopped"] = true;
-  #else
-      const auto result = rust_linux_display_terminate_all();
-      out["status"] = result.virtual_displays_removed;
-      out["virtual_displays_removed"] = result.virtual_displays_removed;
-      out["topology_restored"] = result.topology_restored;
-      out["physical_display_recovered"] = result.physical_display_recovered;
-  #endif
-      if (!result.virtual_displays_removed) {
-        out["error"] = "One or more managed virtual displays could not be removed.";
-      }
-      return out;
-    }
-#endif
-
-#ifdef _WIN32
-    nlohmann::json get_folders(const std::string &) {
-      nlohmann::json out;
-      try {
-        const HANDLE user_token = platf::retrieve_users_token(false);
-        auto close_token = util::fail_guard([&]() {
-          if (user_token) {
-            CloseHandle(user_token);
-          }
-        });
-        for (const auto &[id, key] : {std::pair {&FOLDERID_RoamingAppData, "user_roaming"}, std::pair {&FOLDERID_LocalAppData, "user_local"}}) {
-          PWSTR path = nullptr;
-          if (SUCCEEDED(SHGetKnownFolderPath(*id, 0, user_token, &path)) && path) {
-            out[key] = platf::to_utf8(path);
-          }
-          CoTaskMemFree(path);
-        }
-      } catch (...) {
-      }
-      for (const auto &[csidl, key] : {std::pair {CSIDL_APPDATA, "appdata"}, std::pair {CSIDL_LOCAL_APPDATA, "local_appdata"}, std::pair {CSIDL_COMMON_APPDATA, "common_appdata"}}) {
-        wchar_t path[MAX_PATH] = {};
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, csidl, nullptr, SHGFP_TYPE_CURRENT, path))) {
-          out[key] = platf::to_utf8(path);
-        }
-      }
-      wchar_t path[MAX_PATH] = {};
-      if (const auto length = GetTempPathW(MAX_PATH, path); length > 0 && length < MAX_PATH) {
-        out["temp"] = platf::to_utf8(path);
-      }
-      if (const auto length = GetSystemDirectoryW(path, MAX_PATH); length > 0 && length < MAX_PATH) {
-        out["system"] = platf::to_utf8(path);
-      }
-      if (const auto length = GetSystemWindowsDirectoryW(path, MAX_PATH); length > 0 && length < MAX_PATH) {
-        out["windows"] = platf::to_utf8(path);
-      }
-      out["drives"] = nlohmann::json::array();
-      const DWORD mask = GetLogicalDrives();
-      for (char letter = 'A'; letter <= 'Z'; ++letter) {
-        if (mask & (1u << (letter - 'A'))) {
-          out["drives"].push_back(std::string {letter, ':', '\\'});
-        }
-      }
-      return out;
-    }
-
-    nlohmann::json get_golden_display(const std::string &) {
-      return {
-        {"maintenance_available", display_helper_integration::maintenance_available()},
-        {"restore_task_state", display_helper::restore_task_state_name(display_helper::query_restore_task_state())},
-        {"streaming", rtsp_stream::session_count() > 0},
-      };
-    }
-
-    nlohmann::json export_golden(const std::string &) {
-      if (!display_helper_integration::maintenance_available()) {
-        return {{"status", false}, {"error", "Display maintenance requires display automation or an active virtual display."}};
-      }
-      try {
-        return {{"status", display_helper_integration::export_golden_restore()}};
-      } catch (...) {
-        return {{"status", false}};
-      }
-    }
-
-    nlohmann::json get_edid_refresh(const std::string &input) {
-      const auto query = nlohmann::json::parse(input);
-      std::string device_hint;
-      for (const auto key : {"device_id", "device", "id", "display"}) {
-        device_hint = boost::algorithm::trim_copy(query.value(key, ""));
-        if (!device_hint.empty()) {
-          break;
-        }
-      }
-      if (device_hint.empty()) {
-        throw std::runtime_error("device_id query parameter is required");
-      }
-
-      std::vector<int> targets {120, 180, 240, 288};
-      if (query.contains("targets")) {
-        std::vector<int> parsed;
-        std::vector<std::string> parts;
-        boost::split(parts, query["targets"].get<std::string>(), boost::is_any_of(","));
-        for (auto part : parts) {
-          boost::algorithm::trim(part);
-          try {
-            if (const int hz = std::stoi(part); hz > 0) {
-              parsed.push_back(hz);
-            }
-          } catch (...) {
-          }
-        }
-        if (!parsed.empty()) {
-          targets = std::move(parsed);
-        }
-      }
-
-      std::string support;
-      if (!rust_display_get_framegen_support(device_hint.c_str(), nlohmann::json(targets).dump().c_str(), &support, rust_write_string)) {
-        return {{"status", false}, {"error", "Display device not found for EDID refresh validation."}};
-      }
-      return nlohmann::json::parse(support);
-    }
-
-    nlohmann::json get_vigem_health(const std::string &) {
-      std::string version;
-      nlohmann::json out {
-        {"installed", platf::is_vigem_installed(&version)},
-        // ViGEmBus is only a requirement when nothing else can provide a virtual controller.
-        {"required", !platf::is_virtual_gamepad_driver_available()},
-      };
-      if (!version.empty()) {
-        out["version"] = version;
-      }
-      return out;
-    }
-
-    nlohmann::json get_vulkan_hdr_layer(const std::string &) {
-      return {{"installed", platf::is_vulkan_hdr_layer_registered()}, {"enabled", config::video.dd.vulkan_hdr_layer}};
-    }
-
-    nlohmann::json register_vulkan_hdr_layer(const std::string &) {
-      const bool ok = platf::set_vulkan_hdr_layer_enabled(true);
-      return {{"status", ok}, {"installed", platf::is_vulkan_hdr_layer_registered()}, {"enabled", config::video.dd.vulkan_hdr_layer}};
-    }
-
-    nlohmann::json get_vigembus(const std::string &) {
-      std::string version;
-      bool installed = false;
-      bool compatible = false;
-      const auto driver = std::filesystem::path(std::getenv("SystemRoot") ? std::getenv("SystemRoot") : "C:\\Windows") / "System32" / "drivers" / "ViGEmBus.sys";
-      if (std::filesystem::exists(driver)) {
-        installed = platf::getFileVersionInfo(driver, version);
-        if (installed) {
-          std::vector<std::string> parts;
-          boost::split(parts, version, boost::is_any_of("."));
-          if (parts.size() >= 2) {
-            const int major = std::stoi(parts[0]);
-            const int minor = std::stoi(parts[1]);
-            compatible = major > 1 || (major == 1 && minor >= 17);
-          }
-        }
-      }
-      return {
-        {"installed", installed},
-        {"version", version},
-        {"version_compatible", compatible},
-        {"packaged_version", VIGEMBUS_PACKAGED_VERSION},
-        // Drives whether the UI presents a missing ViGEmBus as a problem or as an
-        // unused option: Vibeshine's own driver provides controllers without it.
-        {"required", !platf::is_virtual_gamepad_driver_available()},
-      };
-    }
-
-    nlohmann::json install_vigembus(const std::string &) {
-      const std::filesystem::path installer = platf::appdata().parent_path() / "scripts" / "vigembus_installer.exe";
-      if (!std::filesystem::exists(installer)) {
-        return {{"status", false}, {"error", "ViGEmBus installer not found"}};
-      }
-      std::error_code ec;
-      boost::filesystem::path working_dir = boost::filesystem::path(installer.string()).parent_path();
-      platf::bp::environment env = platf::bp::this_process::env();
-      auto child = platf::run_command(true, false, std::format("{} /quiet", installer.string()), working_dir, env, nullptr, ec);
-      if (ec) {
-        return {{"status", false}, {"error", "Failed to start installer: " + ec.message()}};
-      }
-      child.wait(ec);
-      if (ec) {
-        return {{"status", false}, {"error", "Installer failed: " + ec.message()}};
-      }
-      const int exit_code = child.exit_code();
-      nlohmann::json out {{"status", exit_code == 0}, {"exit_code", exit_code}};
-      if (exit_code != 0) {
-        out["error"] = std::format("Installer exited with code {}", exit_code);
-      }
-      return out;
-    }
-
-    nlohmann::json describe_service_startup(const service_ctrl::startup_state &state) {
-      const char *mode = state.start_type == SERVICE_AUTO_START   ? "automatic" :
-                         state.start_type == SERVICE_DEMAND_START ? "manual" :
-                         state.start_type == SERVICE_DISABLED     ? "disabled" :
-                                                                    "unknown";
-      return {{"status", state.status}, {"installed", state.installed}, {"automatic", state.automatic}, {"start_type", mode}, {"can_change", state.can_change}, {"error", state.error}, {"error_code", state.error_code}};
-    }
-
-    nlohmann::json get_service_startup(const std::string &) {
-      return describe_service_startup(service_ctrl::get_service_startup());
-    }
-
-    nlohmann::json set_service_startup(const std::string &input) {
-      const auto body = nlohmann::json::parse(input);
-      if (!body.is_object() || !body.contains("automatic") || !body["automatic"].is_boolean()) {
-        throw std::runtime_error("automatic must be a boolean");
-      }
-      return describe_service_startup(service_ctrl::set_service_startup(body["automatic"].get<bool>()));
-    }
-
-#endif
   }  // namespace
 
   void init() {
-    static constexpr rust_apps_platform_t platform {
-      .lock_file = [](bool lock) {
-        if (lock) {
-          apps_file_mutex().lock();
-        } else {
-          apps_file_mutex().unlock();
-        }
-      },
-    };
-    rust_apps_init(&platform, SUNSHINE_ASSETS_DIR);
+    rust_apps_init(SUNSHINE_ASSETS_DIR);
 
     static const auto appdata = platf::appdata().string();
     static const rust_webui_platform_t webui_platform {
       .files = web_ui::files.data(),
       .file_count = web_ui::files.size(),
-      .remote_allowed = [](rust_str_t address) {
-        return net::from_address({address.data, address.length}) <= http::origin_web_ui_allowed;
-      },
       .restart = [] {
         platf::restart();
       },
@@ -605,46 +205,18 @@ namespace confighttp {
 #endif
         {PROJECT_RELEASE_DATE, sizeof(PROJECT_RELEASE_DATE) - 1},
       },
-      .apply_config = [](bool hot) {
-        if (hot || rtsp_stream::session_count() == 0) {
-          rust_config_apply_now();
-          return true;
-        }
-        rust_config_mark_deferred_reload();
-        return false;
-      },
+      .count_sessions = rtsp_stream::session_count,
+      .has_encoder_probe_failed = video::last_encoder_probe_failed,
 #ifdef _WIN32
-      .set_vulkan_hdr_layer = [](bool enabled) {
-        platf::set_vulkan_hdr_layer_enabled(enabled);
-      },
+      .set_vulkan_hdr_layer = platf::set_vulkan_hdr_layer_enabled,
 #else
       .set_vulkan_hdr_layer = nullptr,
 #endif
-      .get_metadata = run<get_metadata>,
-      .get_session_status = run<get_session_status>,
-      .close_app = run<close_app>,
-      .list_display_devices = run<list_display_devices>,
-      .reset_display_persistence = run<reset_display_persistence>,
-      .refresh_display_baseline = refresh_display_baseline,
-#if defined(_WIN32) || defined(__linux__)
-      .update_rtx_hdr_live = run<update_rtx_hdr_live>,
-      .terminate_virtual_display = run<terminate_virtual_display>,
-#else
-      .update_rtx_hdr_live = nullptr,
-      .terminate_virtual_display = nullptr,
-#endif
+      .get_metadata = rust_run_query<get_metadata>,
 #ifdef _WIN32
-      .get_folders = run<get_folders>,
-      .get_golden_display = run<get_golden_display>,
-      .export_golden = run<export_golden>,
-      .get_edid_refresh = run<get_edid_refresh>,
-      .get_vigem_health = run<get_vigem_health>,
-      .get_vulkan_hdr_layer = run<get_vulkan_hdr_layer>,
-      .register_vulkan_hdr_layer = run<register_vulkan_hdr_layer>,
-      .get_vigembus = run<get_vigembus>,
-      .install_vigembus = run<install_vigembus>,
-      .get_service_startup = run<get_service_startup>,
-      .set_service_startup = run<set_service_startup>,
+      .is_vulkan_hdr_layer_registered = platf::is_vulkan_hdr_layer_registered,
+      .is_gamepad_driver_available = platf::is_virtual_gamepad_driver_available,
+      .vigembus_version = {VIGEMBUS_PACKAGED_VERSION, sizeof(VIGEMBUS_PACKAGED_VERSION) - 1},
       .convert_to_png = [](rust_str_t source, rust_str_t destination) {
         const std::string source_path {source.data, source.length};
         const std::string destination_path {destination.data, destination.length};
@@ -659,15 +231,8 @@ namespace confighttp {
     platf::set_thread_name("confighttp");
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
-    const auto port_https = net::map_port(PORT_HTTPS);
-    const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
-    const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
-    const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
-    const rust_service_t webui {rust_webui_start(net::get_bind_address(address_family).c_str(), port_https, cert.c_str(), pkey.c_str())};
-    if (webui) {
-      BOOST_LOG(info) << "Configuration UI available at ["sv << get_web_ui_url() << "]";
-    } else {
-      BOOST_LOG(fatal) << "Couldn't start Configuration HTTPS server on port ["sv << port_https << ']';
+    const rust_service_t webui {rust_webui_start()};
+    if (!webui) {
       shutdown_event->raise(true);
     }
 

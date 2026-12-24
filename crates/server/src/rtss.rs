@@ -635,7 +635,7 @@ fn get_profile_path(root: &Path) -> PathBuf {
     root.join("Profiles").join("Global")
 }
 
-fn get_file_version(path: &Path) -> Option<String> {
+pub fn get_file_version(path: &Path) -> Option<String> {
     let path = wide(path);
     let size = unsafe { GetFileVersionInfoSizeW(&path, None) };
     if size == 0 {

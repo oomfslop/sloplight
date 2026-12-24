@@ -2,16 +2,15 @@
 //! and Remote Monitor, and the desktop composed of them and the physical monitors
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::c_void;
+use std::marker::PhantomData;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, ThreadId};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::WriteBytes;
-use crate::apps_api::write_bytes;
-use crate::clients;
-use crate::http::RawStr;
+use crate::monitor::{PLATFORM, Platform};
+use crate::{clients, launch};
 
 const LAYOUT_VERSION: u64 = 1;
 const DEFAULT_CLIENTS: usize = 4;
@@ -75,80 +74,61 @@ impl Node {
     }
 }
 
-/// The platform's display runtime; each is null where the platform lacks it
-#[repr(C)]
-pub struct Platform {
-    create_or_reclaim:
-        Option<unsafe extern "C" fn(client: RawStr, label: RawStr, mode: *const Mode) -> bool>,
-    /// May downgrade the requested state, like HDR, once the output was reclaimed
-    resolve_mode: Option<unsafe extern "C" fn(client: RawStr, mode: *mut Mode)>,
-    /// Takes a JSON array of nodes
-    apply_composed_topology: Option<unsafe extern "C" fn(nodes: RawStr) -> bool>,
-    /// The exact shared output's actual geometry, without changing it
-    observe_shared_mode: Option<unsafe extern "C" fn(client: RawStr, mode: *mut Mode) -> bool>,
-    /// The effective color state once the output is active in the composed topology
-    finalize_mode:
-        Option<unsafe extern "C" fn(client: RawStr, mode: *mut Mode, allow_mutation: bool) -> bool>,
-    /// Writes the exact target's capture output once it has the mode
-    get_exact_output: Option<
-        unsafe extern "C" fn(
-            client: RawStr,
-            mode: *const Mode,
-            context: *mut c_void,
-            write: WriteBytes,
-        ) -> bool,
-    >,
-    remove_owned_display: Option<unsafe extern "C" fn(client: RawStr) -> bool>,
-    get_capacity: Option<extern "C" fn() -> usize>,
-    /// Removes the caller's output even when the remaining topology can't apply
-    terminate_owned_display: Option<unsafe extern "C" fn(client: RawStr) -> bool>,
-    get_plaintext_warning: Option<unsafe extern "C" fn(context: *mut c_void, write: WriteBytes)>,
+struct MutationGate {
+    owner: Option<ThreadId>,
+    depth: usize,
+    /// Set for good once a helper's completion or release is unconfirmed
+    fenced: bool,
 }
 
-/// display_target's leases of borrowed exact outputs
-#[repr(C)]
-pub struct Leases {
-    /// null while a borrow or another thread's mutation holds the outputs
-    enter_mutation: extern "C" fn() -> *mut c_void,
-    leave_mutation: unsafe extern "C" fn(mutation: *mut c_void),
-    is_protected: extern "C" fn() -> bool,
+static MUTATION_GATE: Mutex<MutationGate> = Mutex::new(MutationGate {
+    owner: None,
+    depth: 0,
+    fenced: false,
+});
+
+fn lock_mutation_gate() -> MutexGuard<'static, MutationGate> {
+    MUTATION_GATE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-static LEASES: OnceLock<Leases> = OnceLock::new();
+/// Admission of a display change: reentrant per thread, refused during another thread's
+pub struct Mutation(PhantomData<*const ()>);
 
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
+impl Mutation {
+    pub fn begin() -> Option<Self> {
+        let mut gate = lock_mutation_gate();
+        let caller = thread::current().id();
+        if gate.fenced || gate.owner.is_some_and(|owner| owner != caller) {
+            return None;
+        }
+        gate.owner = Some(caller);
+        gate.depth += 1;
+        Some(Mutation(PhantomData))
+    }
 }
-
-pub fn init_leases(leases: Leases) {
-    let _ = LEASES.set(leases);
-}
-
-fn platform() -> Option<&'static Platform> {
-    PLATFORM.get()
-}
-
-struct Mutation(*mut c_void);
 
 impl Drop for Mutation {
     fn drop(&mut self) {
-        if let Some(leases) = LEASES.get() {
-            unsafe { (leases.leave_mutation)(self.0) };
+        let mut gate = lock_mutation_gate();
+        gate.depth -= 1;
+        if gate.depth == 0 {
+            gate.owner = None;
         }
     }
 }
 
-fn begin_mutation() -> Option<Mutation> {
-    let Some(leases) = LEASES.get() else {
-        return Some(Mutation(std::ptr::null_mut()));
-    };
-    let mutation = (leases.enter_mutation)();
-    (!mutation.is_null()).then_some(Mutation(mutation))
+/// Refuses every later display change, since an earlier one may still be running
+#[cfg(target_os = "linux")]
+pub fn fence_mutations() {
+    lock_mutation_gate().fenced = true;
 }
 
-fn is_output_protected() -> bool {
-    LEASES.get().is_some_and(|leases| (leases.is_protected)())
+pub fn are_mutations_fenced() -> bool {
+    lock_mutation_gate().fenced
+}
+
+fn platform() -> Option<&'static Platform> {
+    PLATFORM.as_ref()
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -243,7 +223,7 @@ pub struct MonitorState {
 }
 
 impl MonitorState {
-    fn retry(error: impl Into<String>) -> Self {
+    pub fn retry(error: impl Into<String>) -> Self {
         MonitorState {
             retryable: true,
             error: error.into(),
@@ -535,13 +515,12 @@ impl Coordinator {
     fn get_capacity(&self) -> usize {
         MAX_CLIENTS.min(
             platform()
-                .and_then(|p| p.get_capacity)
-                .map_or(DEFAULT_CLIENTS, |get| get()),
+                .map_or(DEFAULT_CLIENTS, |p| (p.get_capacity)()),
         )
     }
 
     fn is_mutation_deferred(&self) -> bool {
-        is_output_protected()
+        are_mutations_fenced()
             || self.shutdown_pending
             || self.clients.values().any(|state| {
                 state.normal_release_pending && !state.normal_capture_references.is_empty()
@@ -557,7 +536,7 @@ impl Coordinator {
     fn resolve_effective_mode(client: &str, state: &mut Client) {
         state.effective_mode = state.get_desired_mode();
         if let Some(resolve) = platform().and_then(|p| p.resolve_mode) {
-            unsafe { resolve(client.into(), &mut state.effective_mode) };
+            resolve(client, &mut state.effective_mode);
         }
     }
 
@@ -673,10 +652,10 @@ impl Coordinator {
     }
 
     fn finalize_shutdown(&mut self) {
-        let Some(_mutation) = begin_mutation() else {
+        let Some(_mutation) = Mutation::begin() else {
             return;
         };
-        if is_output_protected() {
+        if are_mutations_fenced() {
             self.shutdown_pending = true;
             return;
         }
@@ -693,13 +672,12 @@ impl Coordinator {
             self.shutdown_pending = false;
             return;
         }
-        let apply = platform().and_then(|p| p.apply_composed_topology);
-        if self.physical_restore_pending && apply.is_none() {
+        if self.physical_restore_pending && platform().is_none() {
             self.shutdown_pending = true;
             return;
         }
         let mut retained = std::mem::take(&mut self.clients);
-        if apply.is_some() && !self.apply_composed() {
+        if platform().is_some() && !self.apply_composed() {
             self.clients = retained;
             self.shutdown_pending = true;
             return;
@@ -716,7 +694,7 @@ impl Coordinator {
     }
 
     fn release_normal_game_identity(&mut self, client: &str) {
-        let Some(_mutation) = begin_mutation() else {
+        let Some(_mutation) = Mutation::begin() else {
             return;
         };
         let state = self.clients.get_mut(client).unwrap();
@@ -735,7 +713,7 @@ impl Coordinator {
         };
         // Retire the output only after the remaining topology is active: disconnecting it first can
         // leave the compositor without outputs and retrain a physical link
-        if platform().and_then(|p| p.apply_composed_topology).is_none() {
+        if platform().is_none() {
             return restore(self);
         }
         if !self.refresh_unverified_shared_geometry("") {
@@ -829,7 +807,7 @@ impl Coordinator {
     }
 
     fn release_monitor(&mut self, client: &str, reason: &str) {
-        let Some(_mutation) = begin_mutation() else {
+        let Some(_mutation) = Mutation::begin() else {
             let state = self.clients.get_mut(client).unwrap();
             state.monitor_release_pending = true;
             state.monitor_release_reason = reason.into();
@@ -873,7 +851,7 @@ impl Coordinator {
             Self::resolve_effective_mode(client, state);
         };
         // Recompose the remaining owners. A failed restore mustn't keep the caller's screen connected.
-        if platform.and_then(|p| p.apply_composed_topology).is_some() {
+        if platform.is_some() {
             let geometry_known = self.refresh_unverified_shared_geometry("");
             let applied = geometry_known && self.apply_composed();
             if !applied && geometry_known {
@@ -890,14 +868,12 @@ impl Coordinator {
         } else if terminate {
             terminate_owned_display(client)
         } else {
-            platform
-                .and_then(|p| p.remove_owned_display)
-                .map(|_| remove_owned_display(client))
+            platform.map(|p| (p.remove_owned_display)(client))
         };
         if removed == Some(false) {
             restore(self);
             if !terminate
-                && platform.and_then(|p| p.apply_composed_topology).is_some()
+                && platform.is_some()
                 && self.refresh_unverified_shared_geometry("")
             {
                 self.apply_composed();
@@ -922,11 +898,7 @@ impl Coordinator {
     /// Ok(ready) or Err(warning) with the state retryable
     fn activate(&mut self, client: &str) -> Result<bool, String> {
         let platform = platform();
-        let (Some(create), Some(_), Some(_)) = (
-            platform.and_then(|p| p.create_or_reclaim),
-            platform.and_then(|p| p.apply_composed_topology),
-            platform.and_then(|p| p.get_exact_output),
-        ) else {
+        let Some(create) = platform.map(|p| p.create_or_reclaim) else {
             return self.retry(
                 client,
                 false,
@@ -953,7 +925,7 @@ impl Coordinator {
         } else if !state.lease_held || (!shared_capture && state.deferred_monitor_reconfiguration) {
             state.lifecycle = Lifecycle::Leased;
             let mode = state.get_desired_mode();
-            if !unsafe { create(client.into(), state.label.as_str().into(), &mode) } {
+            if !create(client, &state.label, &mode) {
                 return self.retry(
                     client,
                     false,
@@ -1013,7 +985,7 @@ impl Coordinator {
         }
         let state = self.clients.get_mut(client).unwrap();
         if let Some(finalize) = platform.and_then(|p| p.finalize_mode)
-            && !unsafe { finalize(client.into(), &mut state.effective_mode, !shared_capture) }
+            && !finalize(client, &mut state.effective_mode, !shared_capture)
         {
             return self.retry(
                 client,
@@ -1062,36 +1034,26 @@ impl Coordinator {
 }
 
 fn observe_shared_mode(client: &str) -> Option<Mode> {
-    let observe = platform()?.observe_shared_mode?;
-    let mut mode = Mode::default();
-    unsafe { observe(client.into(), &mut mode) }.then_some(mode)
+    platform()?.observe_shared_mode?(client)
 }
 
 fn get_exact_output(client: &str, mode: &Mode) -> Option<String> {
-    let get = platform()?.get_exact_output?;
-    let mut output = Vec::new();
-    unsafe { get(client.into(), mode, (&raw mut output).cast(), write_bytes) }
-        .then(|| String::from_utf8_lossy(&output).into_owned())
+    (platform()?.get_exact_output)(client, mode)
 }
 
 fn apply_composed_topology(nodes: &[Node]) -> bool {
-    let json = serde_json::to_string(nodes).unwrap();
-    platform()
-        .and_then(|p| p.apply_composed_topology)
-        .is_some_and(|apply| unsafe { apply(json.as_str().into()) })
+    platform().is_some_and(|p| (p.apply_composed_topology)(nodes))
 }
 
-/// True without the callback
+/// True without displays to own
 fn remove_owned_display(client: &str) -> bool {
-    platform()
-        .and_then(|p| p.remove_owned_display)
-        .is_none_or(|remove| unsafe { remove(client.into()) })
+    platform().is_none_or(|p| (p.remove_owned_display)(client))
 }
 
 fn terminate_owned_display(client: &str) -> Option<bool> {
-    platform()
-        .and_then(|p| p.terminate_owned_display)
-        .map(|terminate| unsafe { terminate(client.into()) })
+    platform()?
+        .terminate_owned_display
+        .map(|terminate| terminate(client))
 }
 
 pub fn set_layout(layout: &Value) {
@@ -1127,6 +1089,7 @@ pub fn get_saved_placement(target: &Node, active_nodes: &[Node]) -> (Option<Node
     (Some(node), primary)
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 pub fn set_physical_baseline(nodes: Vec<Node>) {
     lock().physical_baseline = nodes;
 }
@@ -1180,16 +1143,17 @@ pub fn is_normal_capture_draining() -> bool {
         .any(|s| s.normal_release_pending && !s.normal_capture_references.is_empty())
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 pub fn is_generic_cleanup_allowed() -> bool {
     let coordinator = lock();
-    !is_output_protected() && !coordinator.clients.values().any(Client::is_managed)
+    !are_mutations_fenced() && !coordinator.clients.values().any(Client::is_managed)
 }
 
 /// A physical REVERT may keep a paused game's output but can't disturb a Remote Monitor or an
 /// output capture still references
 pub fn is_physical_restore_allowed() -> bool {
     let coordinator = lock();
-    !is_output_protected()
+    !are_mutations_fenced()
         && !coordinator
             .clients
             .values()
@@ -1199,7 +1163,7 @@ pub fn is_physical_restore_allowed() -> bool {
 /// (accepted, newly reserved, token)
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn reserve_normal_game_identity(client: &str, label: &str, mode: Mode) -> (bool, bool, u64) {
-    let Some(_mutation) = begin_mutation() else {
+    let Some(_mutation) = Mutation::begin() else {
         return (false, false, 0);
     };
     let mut coordinator = lock();
@@ -1235,12 +1199,12 @@ pub fn reserve_normal_game_identity(client: &str, label: &str, mode: Mode) -> (b
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn reapply_composed_topology() -> bool {
-    let Some(_mutation) = begin_mutation() else {
+    let Some(_mutation) = Mutation::begin() else {
         return false;
     };
     let mut coordinator = lock();
     if coordinator.is_mutation_deferred()
-        || platform().and_then(|p| p.apply_composed_topology).is_none()
+        || platform().is_none()
     {
         return false;
     }
@@ -1261,7 +1225,7 @@ pub fn reapply_composed_topology() -> bool {
 /// True only when the caller may retire the output: capture, Remote Monitor or a stale token keep it
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn rollback_normal_game_identity(client: &str, token: u64) -> bool {
-    let Some(_mutation) = begin_mutation() else {
+    let Some(_mutation) = Mutation::begin() else {
         return false;
     };
     let mut coordinator = lock();
@@ -1354,10 +1318,11 @@ pub fn release_idle_normal_game_identities(app_running: bool, capture_runtime_ow
     }
 }
 
+#[cfg(target_os = "linux")]
 /// After a guarded physical restoration succeeded, under the stream lifecycle gate
 pub fn complete_restored_normal_game_cleanup() {
     let mut coordinator = lock();
-    if is_output_protected() {
+    if are_mutations_fenced() {
         return;
     }
     coordinator.clients.retain(|_, s| {
@@ -1369,8 +1334,8 @@ pub fn complete_restored_normal_game_cleanup() {
 }
 
 pub fn activate_or_resume(client: &str, label: &str, mode: Mode, generation: u64) -> MonitorState {
-    let Some(_mutation) = begin_mutation() else {
-        return MonitorState::retry("Existing target borrowers hold display leases.");
+    let Some(_mutation) = Mutation::begin() else {
+        return MonitorState::retry("Another display change is in progress.");
     };
     let mut coordinator = lock();
     if !coordinator.refresh_unverified_shared_geometry(client) {
@@ -1542,15 +1507,6 @@ pub fn shutdown(preserve_owned_displays: bool) {
     coordinator.finalize_shutdown();
 }
 
-fn get_plaintext_warning() -> String {
-    let Some(get) = platform().and_then(|p| p.get_plaintext_warning) else {
-        return String::new();
-    };
-    let mut warning = Vec::new();
-    unsafe { get((&raw mut warning).cast(), write_bytes) };
-    String::from_utf8_lossy(&warning).into_owned()
-}
-
 /// The display layout page: the composed nodes, the saved layout and the paired clients
 pub fn describe() -> Value {
     let clients = clients::describe_all();
@@ -1591,7 +1547,7 @@ pub fn describe() -> Value {
         "warnings": warnings,
     });
     if !coordinator.clients.is_empty() {
-        let warning = get_plaintext_warning();
+        let warning = platform().map_or_else(String::new, |_| launch::get_plaintext_warning());
         let runtime: Map<String, Value> = coordinator
             .clients
             .iter()

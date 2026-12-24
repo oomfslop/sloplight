@@ -1408,11 +1408,6 @@ extern "C" fn rust_config_apply_deferred() {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_config_mark_deferred_reload() {
-    mark_deferred_reload();
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_config_lock_read_gate() {
     std::mem::forget(enter_read_gate());
 }

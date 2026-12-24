@@ -49,14 +49,13 @@ extern "C" {
 #include "haptics_gain.h"
 #include "input.h"
 #include "logging.h"
-#include "network.h"
 #include "nvhttp.h"
 #include "host_stream_control.h"
 #include "platform/common.h"
 #include "pyrowave_protocol.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
-#include "rust.h"
+#include "rust_web.h"
 #include "rust_desk.h"
 #include "send_result_observation.h"
 #include "rust_stats.h"
@@ -64,7 +63,6 @@ extern "C" {
 #include "stream.h"
 #include "stream_broadcast_runtime.h"
 #include "sync.h"
-#include "rust_web.h"
 #include "thread_safe.h"
 #include "utility.h"
 #include "uuid.h"
@@ -425,8 +423,8 @@ namespace stream {
     std::unique_ptr<rust_stream_session_t, rust_stream_session_deleter_t> rust;
 
     struct {
-      crypto::aes_t key;
-      crypto::aes_t iv;
+      std::vector<std::uint8_t> key;
+      std::vector<std::uint8_t> iv;
       std::string ping_payload;
       std::uint32_t connect_data;
     } launch;
@@ -1316,8 +1314,7 @@ namespace stream {
     // Keep the reset queues and shutdown post alive through worker startup.
     auto packet_queues = broadcast_packet_queues().reset_for_start();
 
-    const auto bind_address = net::get_bind_address(net::af_from_enum_string(config::sunshine.address_family));
-    ctx.rust = rust_stream_bind(bind_address.c_str(), net::map_port(CONTROL_PORT), net::map_port(VIDEO_STREAM_PORT), net::map_port(AUDIO_STREAM_PORT));
+    ctx.rust = rust_stream_bind();
     if (!ctx.rust) {
       return -1;
     }
@@ -1457,7 +1454,7 @@ namespace stream {
     }
 
     bool has_shared_runtime_owner(const shared_runtime_finalize_context_t &context) {
-      return display_target::leases().protected_output() || has_capture_runtime_owner(context) ||
+      return rust_monitor_are_changes_fenced() || has_capture_runtime_owner(context) ||
 #ifdef __linux__
              rust_topology_has_live_owner();
 #else
@@ -1539,7 +1536,7 @@ namespace stream {
 #else
       rust_topology_release_drained();
 #endif
-      nvhttp::reconcile_remote_monitor_owners();
+      rust_monitor_reconcile_owners();
       if (!shared_runtime_cleanup_armed) {
         return false;
       }
@@ -1572,7 +1569,7 @@ namespace stream {
       }
 #endif
 
-      if (display_target::leases().protected_output() || capture_runtime_owned || rust_topology_has_owner()) {
+      if (rust_monitor_are_changes_fenced() || capture_runtime_owned || rust_topology_has_owner()) {
 #ifdef _WIN32
         // A normal game's reservation survives pause for Resume. Restoring the
         // physical desktop must not release that reservation or finalize its
@@ -1833,7 +1830,7 @@ namespace stream {
       session.normal_display_capture.reset();
       session.config.monitor.capture_target_valid = {};
       rust_topology_release_drained();
-      nvhttp::reconcile_remote_monitor_owners();
+      rust_monitor_reconcile_owners();
 
       if (session.remote_role == remote_session::role_e::monitor && !session.device_uuid.empty()) {
         const bool client_disconnected = session.client_disconnected.load(std::memory_order_acquire);
@@ -1842,13 +1839,13 @@ namespace stream {
               config::video.remote_monitor_disconnect_on_client_disconnect,
               client_disconnected)) {
           const auto reason = client_disconnected ? "Remote Monitor client disconnected" : "Remote Monitor stream ended";
-          if (remote_session::release_monitor(session.device_uuid, session.remote_role_generation, reason)) {
-            nvhttp::notify_remote_monitor_released(session.device_uuid, session.remote_role_generation);
+          if (rust_monitor_release(session.device_uuid.c_str(), session.remote_role_generation, reason)) {
+            rust_remote_forget_owner(session.device_uuid.c_str(), static_cast<std::uint8_t>(session.remote_role), session.remote_role_generation);
           }
         } else {
           // Retain the exact display and desired mode so this paired client can
           // resume the Remote Monitor without changing any peer's topology.
-          remote_session::notify_monitor_transport_lost(session.device_uuid, session.remote_role_generation);
+          rust_topology_notify_transport_lost(session.device_uuid.c_str(), session.remote_role_generation);
         }
       } else if (session.remote_role == remote_session::role_e::input && !session.device_uuid.empty()) {
         rust_launch_notify_input_lost(session.device_uuid.c_str(), session.remote_role_generation);

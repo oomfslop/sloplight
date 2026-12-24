@@ -18,6 +18,7 @@ use socket2::{Domain, MsgHdr, Protocol, SockAddr, Socket, Type};
 use tokio::sync::Notify;
 
 use crate::http::RawStr;
+use crate::network::{AUDIO_PORT, CONTROL_PORT, VIDEO_PORT, get_bind_address, map_port};
 
 mod video;
 
@@ -235,12 +236,10 @@ fn read<const N: usize>(data: &[u8], offset: usize) -> Option<[u8; N]> {
     data.get(offset..offset + N)?.try_into().ok()
 }
 
-pub fn bind(
-    address: &str,
-    control_port: u16,
-    video_port: u16,
-    audio_port: u16,
-) -> Result<Arc<Stream>, String> {
+pub fn bind() -> Result<Arc<Stream>, String> {
+    let address = get_bind_address();
+    let [control_port, video_port, audio_port] =
+        [CONTROL_PORT, VIDEO_PORT, AUDIO_PORT].map(map_port);
     static ENET: Once = Once::new();
     ENET.call_once(|| unsafe {
         enet_initialize();

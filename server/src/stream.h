@@ -19,7 +19,6 @@
 #include <boost/asio.hpp>
 
 // local includes
-#include "crypto.h"
 #include "input_session_config.h"
 #include "thread_safe.h"
 #include "video.h"

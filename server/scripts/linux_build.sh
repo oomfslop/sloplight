@@ -268,7 +268,6 @@ function add_arch_deps() {
     'base-devel'
     'cmake'
     'clang'  # PipeWire bindings
-    'curl'
     'doxygen'
     "gcc${gcc_version}"
     "gcc${gcc_version}-libs"
@@ -287,7 +286,6 @@ function add_arch_deps() {
     'libxtst'
     'ninja'
     'numactl'
-    'openssl'
     'opus'
     'python-jinja'  # glad OpenGL/EGL loader generator
     'python-setuptools'  # glad OpenGL/EGL loader generated, v2.0.0
@@ -324,7 +322,6 @@ function add_debian_based_deps() {
     "git"
     "graphviz"
     "libcap-dev"  # KMS
-    "libcurl4-openssl-dev"
     "libdrm-dev"  # KMS
     "libevdev-dev"
     "libclang-dev"  # PipeWire bindings
@@ -334,7 +331,6 @@ function add_debian_based_deps() {
     "libpipewire-0.3-dev"
     "libpulse-dev"
     "libsqlite3-dev"
-    "libssl-dev"
     "libsystemd-dev"
     "libudev-dev"
     "libwayland-dev"  # Wayland
@@ -417,7 +413,6 @@ function add_fedora_deps() {
     "graphviz"
     "libappstream-glib"
     "libcap-devel"
-    "libcurl-devel"
     "libdrm-devel"
     "libevdev-devel"
     "libX11-devel"  # X11
@@ -432,7 +427,6 @@ function add_fedora_deps() {
     "mesa-libgbm-devel"
     "ninja-build"
     "numactl-devel"
-    "openssl-devel"
     "opus-devel"
     "pipewire-devel"
     "pulseaudio-libs-devel"

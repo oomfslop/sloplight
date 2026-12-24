@@ -8,7 +8,6 @@ use std::time::Duration;
 use std::{panic, ptr, slice};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
-use serde::Serialize;
 
 #[cfg(windows)]
 mod activity;
@@ -20,8 +19,6 @@ mod apps_api;
 mod artwork;
 mod audio;
 mod auth;
-#[cfg(windows)]
-mod borrow;
 mod clients;
 mod config;
 mod desk;
@@ -47,6 +44,7 @@ mod frame_limiter;
 #[cfg(windows)]
 mod frame_push;
 mod history;
+mod host_api;
 mod host_stats;
 #[cfg(windows)]
 mod hotkeys;
@@ -59,6 +57,8 @@ mod keyboard_language;
 mod launch;
 #[cfg(not(any(windows, target_os = "macos")))]
 mod linux_capture;
+#[cfg(windows)]
+mod launcher;
 #[cfg(target_os = "linux")]
 mod linux_display;
 mod logs;
@@ -69,6 +69,7 @@ mod lutris;
 mod macos;
 #[cfg(target_os = "linux")]
 mod mangohud;
+mod monitor;
 mod network;
 #[cfg(windows)]
 mod nvapi;
@@ -103,6 +104,7 @@ mod rtss;
 mod rtx_hdr;
 #[cfg(target_os = "linux")]
 mod secure_open;
+mod servers;
 mod settings;
 mod spawn;
 mod state;
@@ -180,92 +182,12 @@ extern "C" fn rust_set_logger() {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_publish_service(
-    name: *const c_char,
-    host_name: *const c_char,
-    port: u16,
-) -> *mut Service {
-    into_handle(discovery::publish(&to_str(name), &to_str(host_name), port))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_map_ports(
-    mappings: *const port_mapping::RawMapping,
-    count: usize,
-    open_ipv6: bool,
-) -> *mut Service {
-    let mappings = unsafe { slice::from_raw_parts(mappings, count) };
-    into_handle(port_mapping::PortMapper::start(
-        mappings.iter().map(Into::into).collect(),
-        open_ipv6,
-    ))
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_stop_service(service: *mut Service) {
     drop(unsafe { Box::from_raw(service) });
 }
 
 fn to_str<'a>(s: *const c_char) -> std::borrow::Cow<'a, str> {
     unsafe { CStr::from_ptr(s) }.to_string_lossy()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_create_credentials(
-    common_name: *const c_char,
-    certificate: *mut c_void,
-    key: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    match gamestream::identity::create_self_signed_certificate(&to_str(common_name)) {
-        Ok((cert_pem, key_pem)) => {
-            unsafe {
-                write(certificate, cert_pem.as_ptr(), cert_pem.len());
-                write(key, key_pem.as_ptr(), key_pem.len());
-            }
-            true
-        }
-        Err(e) => {
-            error!("Couldn't create credentials: {e:#}");
-            false
-        }
-    }
-}
-
-/// The GameStream HTTP and HTTPS servers, null if either can't start
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_serve(
-    address: *const c_char,
-    http_port: u16,
-    https_port: u16,
-) -> *mut Service {
-    let address = to_str(address);
-    let tls = match http::create_tls_acceptor(nvhttp::get_cert_pem(), nvhttp::get_key_pem(), true) {
-        Ok(tls) => tls,
-        Err(e) => {
-            error!("Couldn't set up TLS for port {https_port}: {e}");
-            return ptr::null_mut();
-        }
-    };
-    // The HTTPS body limit fits the clipboard formats
-    let servers = http::serve(
-        &address,
-        https_port,
-        Some(tls),
-        (33 << 20) as usize,
-        nvhttp::route_https,
-    )
-    .and_then(|https| {
-        let http = http::serve(&address, http_port, None, 256 << 10, nvhttp::route_http)?;
-        Ok((https, http))
-    });
-    match servers {
-        Ok(servers) => into_handle(servers),
-        Err(e) => {
-            error!("Couldn't listen: {e}");
-            ptr::null_mut()
-        }
-    }
 }
 
 /// Refuses new stream mutations and ends a start waiting behind a cancel
@@ -290,22 +212,9 @@ unsafe extern "C" fn rust_nvhttp_run_exclusive(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_rtsp_serve(
-    address: *const c_char,
-    port: u16,
-    video_port: u16,
-    audio_port: u16,
-    control_port: u16,
-    callbacks: rtsp::Callbacks,
-) -> *mut Service {
-    match rtsp::serve(
-        &to_str(address),
-        port,
-        video_port,
-        audio_port,
-        control_port,
-        callbacks,
-    ) {
+extern "C" fn rust_rtsp_serve(callbacks: rtsp::Callbacks) -> *mut Service {
+    let port = network::map_port(network::RTSP_PORT);
+    match rtsp::serve(port, callbacks) {
         Ok(server) => into_handle(server),
         Err(e) => {
             error!("Couldn't listen on port {port}: {e}");
@@ -327,19 +236,6 @@ unsafe extern "C" fn rust_rtsp_reply(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_rtsp_reply_free(reply: *mut rtsp::Reply) {
     drop(unsafe { Box::from_raw(reply) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_nvhttp_init(
-    platform: *const nvhttp::Platform,
-    cert_pem: *const c_char,
-    key_pem: *const c_char,
-) {
-    nvhttp::init(
-        unsafe { ptr::read(platform) },
-        to_str(cert_pem).into_owned(),
-        to_str(key_pem).into_owned(),
-    );
 }
 
 #[unsafe(no_mangle)]
@@ -371,85 +267,10 @@ unsafe extern "C" fn rust_remote_forget_owner(
     remote_session::forget_owner(&to_str(client), role.into(), generation)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_remote_reconcile_monitor_owners(
-    accepted: unsafe extern "C" fn(client: http::RawStr, generation: u64) -> bool,
-) {
-    for (client, generation) in remote_session::get_monitor_owners() {
-        if !unsafe { accepted(client.as_str().into(), generation) } {
-            remote_session::forget_owner(&client, remote_session::Role::Monitor, generation);
-        }
-    }
-}
-
-fn write_json(value: &impl Serialize, context: *mut c_void, write: WriteBytes) {
-    let json = serde_json::to_vec(value).unwrap();
-    unsafe { write(context, json.as_ptr(), json.len()) };
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_state_recover_credentials() -> bool {
-    let _lock = state::lock();
-    state::recover_credentials(&state::get_paths())
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_state_save_display_settings() {
-    state::save_display_settings();
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_secure_private_directory(path: *const c_char) -> bool {
-    state::secure_private_directory(std::path::Path::new(&*to_str(path)))
-}
-
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_state_repair_permissions(config_file: *const c_char) {
     state::repair_permissions(&to_str(config_file));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_state_check_primary(json: *const c_char) -> bool {
-    state::parse_tree(unsafe { CStr::from_ptr(json) }.to_bytes())
-        .is_some_and(|tree| state::is_valid_snapshot(&tree, false))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_load(
-    credentials_created: bool,
-    unique_id: *mut c_void,
-    shared_guid: *mut c_void,
-    write: WriteBytes,
-) -> c_int {
-    state::migrate_recent_keys_once();
-    let paths = state::get_paths();
-    let _layout = topology::lock_layout();
-    let _lock = state::lock();
-    let Some((id, layout, created)) = clients::load(&paths, credentials_created) else {
-        return 0;
-    };
-    topology::set_layout(&serde_json::from_str(&layout).unwrap_or_default());
-    let guid = if created || !cfg!(windows) {
-        String::new()
-    } else if let (state::Load::Loaded, tree) = state::load(&paths, &paths.vibeshine, false) {
-        let saved = tree
-            .get("root")
-            .and_then(|root| root.get("shared_virtual_display_guid"));
-        saved.map(state::text).unwrap_or_default()
-    } else {
-        log::warn!("Couldn't read {}: state is unavailable", paths.vibeshine);
-        String::new()
-    };
-    for (context, text) in [(unique_id, &id), (shared_guid, &guid)] {
-        unsafe { write(context, text.as_ptr(), text.len()) };
-    }
-    if created { 2 } else { 1 }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_clients_save_state() -> bool {
-    clients::save_state()
 }
 
 #[unsafe(no_mangle)]
@@ -458,44 +279,18 @@ unsafe extern "C" fn rust_clients_mark_seen(uuid: *const c_char) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) {
-    write_json(&clients::describe_all(), context, write);
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_config_log_settings() {
     config::log_settings();
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_save(
-    path: *const c_char,
-    body: *const c_char,
-    patch: bool,
-) -> *const c_char {
-    match config::save(
-        &config::to_path(unsafe { CStr::from_ptr(path) }.to_bytes()),
-        &to_str(body),
-        patch,
-    ) {
-        Ok(()) => ptr::null(),
-        Err(error) => error.as_ptr(),
-    }
+unsafe extern "C" fn rust_apps_init(assets: *const c_char) {
+    apps::set_assets(to_str(assets).into_owned());
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_apps_init(platform: *const apps::Platform, assets: *const c_char) {
-    apps::init(unsafe { ptr::read(platform) }, to_str(assets).into_owned());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_bind(
-    address: *const c_char,
-    control_port: u16,
-    video_port: u16,
-    audio_port: u16,
-) -> *const stream::Stream {
-    match stream::bind(&to_str(address), control_port, video_port, audio_port) {
+extern "C" fn rust_stream_bind() -> *const stream::Stream {
+    match stream::bind() {
         Ok(stream) => Arc::into_raw(stream),
         Err(e) => {
             error!("{e}");
@@ -646,11 +441,6 @@ extern "C" fn rust_process_terminate_app(keep_app_running: bool) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_process_consume_deferred_revert() -> bool {
-    process::consume_deferred_display_revert()
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_process_get_active_game(
     vdd_token: *mut u64,
     context: *mut c_void,
@@ -665,17 +455,6 @@ unsafe extern "C" fn rust_process_get_active_game(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_process_get_app_name(context: *mut c_void, write: WriteBytes) {
     write_text(context, write, &process::get_last_app_name());
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_update_live_overrides(
-    uuid: *const c_char,
-    overrides: *const c_char,
-) -> bool {
-    let overrides: Option<serde_json::Map<String, serde_json::Value>> =
-        serde_json::from_str(&to_str(overrides)).ok();
-    overrides
-        .is_some_and(|overrides| process::update_live_overrides(&to_str(uuid), Some(&overrides)))
 }
 
 #[cfg(target_os = "linux")]
@@ -698,7 +477,7 @@ unsafe extern "C" fn rust_process_get_focus_identity(
             .unwrap_or_default();
         ["executable", target.as_str()]
     };
-    write_json(&identity, context, write);
+    write_text(context, write, &serde_json::to_string(&identity).unwrap());
     true
 }
 
@@ -829,12 +608,6 @@ extern "C" fn rust_linux_display_revert() -> bool {
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_reset_persistence() -> bool {
-    linux_display::reset_persistence()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_linux_display_schedule_revert(delay_ms: u64, reason: *const c_char) {
     linux_display::schedule_revert(Duration::from_millis(delay_ms), to_str(reason).into_owned());
 }
@@ -849,18 +622,6 @@ extern "C" fn rust_linux_display_cancel_revert() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_shutdown_restore(drain: bool) {
     linux_display::shutdown_restore_worker(drain);
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_terminate_all() -> linux_display::Termination {
-    linux_display::terminate_all()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_get_capabilities() -> linux_display::Capabilities {
-    linux_display::get_capabilities()
 }
 
 #[cfg(target_os = "linux")]
@@ -909,12 +670,6 @@ extern "C" fn rust_linux_display_is_kernel_pool_available() -> bool {
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_get_client_capacity() -> usize {
-    linux_display::get_client_output_capacity()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_linux_display_get_client_output(
     client: *const c_char,
     context: *mut c_void,
@@ -927,116 +682,8 @@ unsafe extern "C" fn rust_linux_display_get_client_output(
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_remote_reserve(client: *const c_char) -> bool {
-    linux_display::reserve_remote(&to_str(client))
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_remote_resolve_hdr(
-    client: *const c_char,
-    requested: bool,
-    policy: u8,
-) -> bool {
-    use linux_display::RemoteHdrPolicy;
-    let policy = match policy {
-        0 => RemoteHdrPolicy::Off,
-        1 => RemoteHdrPolicy::On,
-        2 => RemoteHdrPolicy::Preserve,
-        _ => RemoteHdrPolicy::Requested,
-    };
-    linux_display::resolve_remote_hdr(&to_str(client), requested, policy)
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_remote_apply(nodes: *const c_char) -> bool {
-    match serde_json::from_str(&to_str(nodes)) {
-        Ok(nodes) => linux_display::apply_remote_topology(nodes),
-        Err(e) => {
-            error!("Linux Remote Monitor: malformed composed topology: {e}");
-            false
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_remote_get_capture_output(
-    client: *const c_char,
-    width: c_int,
-    height: c_int,
-    refresh_hz: c_int,
-    hdr: bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let mode = linux_display::RemoteMode {
-        width,
-        height,
-        refresh_hz,
-        hdr,
-    };
-    linux_display::get_remote_capture_output(&to_str(client), &mode)
-        .map(|output| write_text(context, write, &output))
-        .is_some()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_remote_remove(client: *const c_char) -> bool {
-    linux_display::remove_remote(&to_str(client))
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-#[repr(C)]
-struct ObservedMode {
-    width: c_int,
-    height: c_int,
-    refresh_millihz: u32,
-    hdr: bool,
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_display_observe_target(
-    shared_virtual: bool,
-    exact_id: *const c_char,
-    mode: *mut ObservedMode,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *mut c_void {
-    let Some(observed) = linux_display::observe_target(shared_virtual, &to_str(exact_id)) else {
-        return ptr::null_mut();
-    };
-    unsafe {
-        *mode = ObservedMode {
-            width: observed.width,
-            height: observed.height,
-            refresh_millihz: observed.refresh_millihz,
-            hdr: observed.hdr,
-        }
-    };
-    write_text(context, write, &observed.capture_output);
-    Box::into_raw(Box::new(observed.hold)).cast()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
 extern "C" fn rust_linux_display_preserve_for_shutdown() {
     linux_display::request_shutdown_preserve();
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_display_is_preserving_for_shutdown() -> bool {
-    linux_display::is_preserving_for_shutdown()
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_power_release(hold: *mut c_void) {
-    drop(unsafe { Box::from_raw(hold.cast::<display_power::Hold>()) });
 }
 
 #[cfg(windows)]
@@ -1735,47 +1382,12 @@ unsafe extern "C" fn rust_webui_init(platform: *const webui::Platform) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_webui_start(
-    address: *const c_char,
-    port: u16,
-    cert_pem: *const c_char,
-    key_pem: *const c_char,
-) -> *mut Service {
-    let tls = http::create_tls_acceptor(&to_str(cert_pem), &to_str(key_pem), false);
-    match tls.and_then(|tls| Ok(webui::start(&to_str(address), port, tls)?)) {
-        Ok(service) => into_handle(service),
-        Err(e) => {
-            error!("Couldn't serve the web UI on port {port}: {e}");
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_webui_load_credentials() -> bool {
-    let _lock = state::lock();
-    auth::load_credentials()
-}
-
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_webui_save_credentials(
     username: *const c_char,
     password: *const c_char,
 ) -> bool {
     let _lock = state::lock();
     auth::save_credentials(&to_str(username), &to_str(password))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_webui_get_relay_token(
-    client_uuid: *const c_char,
-    client_name: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    webui::get_relay_token(&to_str(client_uuid), &to_str(client_name))
-        .map(|token| unsafe { write(context, token.as_ptr(), token.len()) })
-        .is_some()
 }
 
 #[cfg(windows)]
@@ -1866,24 +1478,6 @@ extern "C" fn rust_display_stop_restore_observer() {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-extern "C" fn rust_display_export_golden() -> bool {
-    dhhost::export_golden()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_is_maintenance_available() -> bool {
-    dhhost::is_maintenance_available()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_reset_persistence() -> bool {
-    dhhost::reset_persistence()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 extern "C" fn rust_display_get_ms_since_apply() -> i64 {
     dhhost::get_ms_since_apply()
 }
@@ -1936,19 +1530,6 @@ unsafe extern "C" fn rust_display_get_physical_topology(context: *mut c_void, wr
 unsafe extern "C" fn rust_display_apply_remote_topology(topology: *const c_char) -> bool {
     serde_json::from_str(&to_str(topology))
         .is_ok_and(|topology| dhhost::apply_remote_topology(&topology))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_get_framegen_support(
-    hint: *const c_char,
-    targets: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let targets: Vec<i32> = serde_json::from_str(&to_str(targets)).unwrap_or_default();
-    let support = dhhost::get_framegen_support(&to_str(hint), &targets);
-    unsafe { write_string(support.map(|support| support.to_string()), context, write) }
 }
 
 #[cfg(windows)]
@@ -2012,98 +1593,6 @@ unsafe extern "C" fn rust_display_mutation_leave(scope: *mut c_void) {
     drop(unsafe { Box::from_raw(scope.cast::<display::protocol::GateScope>()) });
 }
 
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_observe_target(
-    shared_virtual: bool,
-    device_id: *const c_char,
-    shared_guid: *const c_char,
-    mode: *mut ObservedMode,
-    get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    fence_unknown: extern "C" fn(),
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *const c_void {
-    unsafe extern "C" fn push(context: *mut c_void, data: *const u8, length: usize) {
-        let names = unsafe { &mut *context.cast::<Vec<String>>() };
-        names.push(
-            String::from_utf8_lossy(unsafe { slice::from_raw_parts(data, length) }).into_owned(),
-        );
-    }
-    let get_outputs = || {
-        let mut names = Vec::new();
-        unsafe { get_capture_outputs((&raw mut names).cast(), push) };
-        names
-    };
-    let Some((hold, observed)) = borrow::observe_target(
-        shared_virtual,
-        &to_str(device_id),
-        &to_str(shared_guid),
-        &get_outputs,
-        fence_unknown,
-    ) else {
-        return ptr::null();
-    };
-    unsafe {
-        *mode = ObservedMode {
-            width: observed.width,
-            height: observed.height,
-            refresh_millihz: observed.refresh_millihz,
-            hdr: observed.hdr,
-        };
-        write(
-            context,
-            observed.capture_output.as_ptr(),
-            observed.capture_output.len(),
-        );
-    }
-    Arc::into_raw(hold).cast()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_borrow_release(hold: *const c_void) {
-    drop(unsafe { Arc::from_raw(hold.cast::<borrow::Hold>()) });
-}
-
-fn pass_monitor_state(
-    monitor: topology::MonitorState,
-    state: *mut launch::RawMonitorState,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    unsafe {
-        *state = launch::RawMonitorState {
-            accepted: monitor.accepted,
-            ready: monitor.ready,
-            retryable: monitor.retryable,
-            hdr_enabled: monitor.hdr_enabled,
-        };
-        write(context, monitor.output.as_ptr(), monitor.output.len());
-        write(context, monitor.error.as_ptr(), monitor.error.len());
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_init(platform: *const topology::Platform) {
-    topology::init(unsafe { ptr::read(platform) });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_init_leases(leases: topology::Leases) {
-    topology::init_leases(leases);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_set_baseline(nodes: *const c_char, idle: bool) {
-    let nodes = serde_json::from_str(&to_str(nodes)).unwrap_or_default();
-    if idle {
-        topology::refresh_idle_physical_baseline(nodes);
-    } else {
-        topology::set_physical_baseline(nodes);
-    }
-}
-
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_topology_get_clients(
     managed: bool,
@@ -2126,11 +1615,6 @@ extern "C" fn rust_topology_has_owner() -> bool {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_topology_has_monitor_owner() -> bool {
-    !topology::get_protected_monitor_ids().is_empty()
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_topology_has_live_owner() -> bool {
     topology::has_live_managed_client()
 }
@@ -2138,11 +1622,6 @@ extern "C" fn rust_topology_has_live_owner() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rust_topology_is_capture_draining() -> bool {
     topology::is_normal_capture_draining()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_is_cleanup_allowed() -> bool {
-    topology::is_generic_cleanup_allowed()
 }
 
 #[unsafe(no_mangle)]
@@ -2193,57 +1672,8 @@ extern "C" fn rust_topology_release_idle(app_running: bool, capture_runtime_owne
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_topology_complete_restored_cleanup() {
-    topology::complete_restored_normal_game_cleanup();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_topology_shutdown(preserve_owned_displays: bool) {
-    topology::shutdown(preserve_owned_displays);
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_topology_is_shutdown_complete() -> bool {
     topology::is_shutdown_complete()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_activate(
-    client: *const c_char,
-    label: *const c_char,
-    mode: topology::Mode,
-    generation: u64,
-    state: *mut launch::RawMonitorState,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    let monitor = topology::activate_or_resume(&to_str(client), &to_str(label), mode, generation);
-    pass_monitor_state(monitor, state, context, write);
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_snapshot(
-    client: *const c_char,
-    generation: u64,
-    state: *mut launch::RawMonitorState,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    pass_monitor_state(
-        topology::snapshot_monitor(&to_str(client), generation),
-        state,
-        context,
-        write,
-    );
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_release_monitor(
-    client: *const c_char,
-    generation: u64,
-    reason: *const c_char,
-) -> bool {
-    topology::release_monitor(&to_str(client), generation, &to_str(reason))
 }
 
 #[unsafe(no_mangle)]
@@ -2251,7 +1681,3 @@ unsafe extern "C" fn rust_topology_notify_transport_lost(client: *const c_char, 
     topology::notify_transport_lost(&to_str(client), generation);
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_topology_unpair(client: *const c_char) {
-    topology::unpair_client(&to_str(client));
-}

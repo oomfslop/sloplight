@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::WriteBytes;
+use crate::topology::{self, Mutation, fence_mutations};
 use crate::{config, state};
 use crate::display_request::{Mode, Parsed, parse_configuration};
 use crate::display_power::{self, Dpms, Hold, Observation};
@@ -37,11 +38,6 @@ const MANAGED_DEVICE: &str = "/devices/faux/vibeshine/";
 
 #[repr(C)]
 pub struct Host {
-    /// A display_target lease mutation, null when borrowers hold the outputs
-    begin_mutation: extern "C" fn() -> *mut c_void,
-    end_mutation: extern "C" fn(mutation: *mut c_void),
-    set_mutation_unknown: extern "C" fn(mutation: *mut c_void),
-    fence_unknown_release: extern "C" fn(),
     /// Writes the outputs the capture backend can enumerate without opening a session
     get_capture_outputs: unsafe extern "C" fn(
         timeout_ms: u64,
@@ -51,15 +47,12 @@ pub struct Host {
     ),
     get_display_names: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     has_capture_owner: extern "C" fn() -> bool,
-    has_remote_monitor: extern "C" fn() -> bool,
-    /// Capture, a running app, a managed client identity, a Remote Monitor or a remote role
+    /// Capture, a running app, a managed client identity or a remote role
     has_recovery_owner: extern "C" fn() -> bool,
     try_lock_lifecycle: extern "C" fn() -> bool,
     unlock_lifecycle: extern "C" fn(),
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: extern "C" fn(reservation: *mut c_void),
-    complete_restored_cleanup: extern "C" fn(),
-    shutdown_topology: extern "C" fn(),
     is_gamescope_selected: extern "C" fn() -> bool,
 }
 
@@ -77,29 +70,6 @@ unsafe extern "C" fn push_string(context: *mut c_void, data: *const u8, length: 
     let strings = unsafe { &mut *context.cast::<Vec<String>>() };
     let bytes = if length == 0 { &[][..] } else { unsafe { slice::from_raw_parts(data, length) } };
     strings.push(String::from_utf8_lossy(bytes).into_owned());
-}
-
-pub struct Mutation(*mut c_void);
-
-impl Mutation {
-    pub fn begin() -> Option<Self> {
-        let mutation = (host().begin_mutation)();
-        (!mutation.is_null()).then_some(Self(mutation))
-    }
-
-    fn set_unknown(&self) {
-        (host().set_mutation_unknown)(self.0);
-    }
-}
-
-impl Drop for Mutation {
-    fn drop(&mut self) {
-        (host().end_mutation)(self.0);
-    }
-}
-
-pub fn fence_unknown_release() {
-    (host().fence_unknown_release)();
 }
 
 struct CleanupReservation(*mut c_void);
@@ -488,10 +458,10 @@ fn run_doctor(arguments: &[String], mutating: bool) -> display_power::Reply {
         stderr: message.into(),
         ..Default::default()
     };
-    let mutation = if mutating {
+    let _mutation = if mutating {
         match Mutation::begin() {
             Some(mutation) => Some(mutation),
-            None => return failure("Exact target borrowers still hold display leases."),
+            None => return failure("Another display change is in progress."),
         }
     } else {
         None
@@ -547,8 +517,8 @@ fn run_doctor(arguments: &[String], mutating: bool) -> display_power::Reply {
     // cancelling this one, which drains up to the reply deadline
     drop(admission);
     let reply = display_power::communicate(child, Instant::now() + HELPER_REPLY_TIMEOUT, brokered);
-    if let Some(mutation) = mutation.filter(|_| reply.completion_unknown) {
-        mutation.set_unknown();
+    if mutating && reply.completion_unknown {
+        fence_mutations();
         HELPER_COMPLETION_UNKNOWN.store(true, Ordering::Release);
         // Published before waiting for admitted work to drain, so new local helpers reject
         // at their final admission check
@@ -935,7 +905,7 @@ fn request_managed_mode(output: &str, width: u32, height: u32, millihz: u32) -> 
 }
 
 fn set_broker_connected(output: &str, connect: bool) -> bool {
-    let Some(mutation) = Mutation::begin() else {
+    let Some(_mutation) = Mutation::begin() else {
         return false;
     };
     if is_hyprland_kms_session() {
@@ -952,7 +922,7 @@ fn set_broker_connected(output: &str, connect: bool) -> bool {
     match set_connector(output, connect) {
         Ok(()) => true,
         Err(detail) => {
-            mutation.set_unknown();
+            fence_mutations();
             display_power::set_broker_mutation_unknown(&producer);
             error!(
                 "Linux private display: broker rejected {} for {output}: {detail}",
@@ -2254,7 +2224,7 @@ pub fn prepare_session(session: &mut Session, no_active_sessions: bool, allow_di
 
 fn prepare_desktop_session(session: &mut Session, no_active_sessions: bool, allow_display_changes: bool) -> Prepared {
     let Some(_mutation) = Mutation::begin() else {
-        return Prepared::failed("Exact target borrowers still hold display leases.");
+        return Prepared::failed("Another display change is in progress.");
     };
     if !session.has_power_guard
         && let Some(hold) = display_power::acquire()
@@ -3354,54 +3324,6 @@ pub fn get_remote_capture_output(client: &str, mode: &RemoteMode) -> Option<Stri
     None
 }
 
-pub struct Observed {
-    pub width: i32,
-    pub height: i32,
-    pub refresh_millihz: u32,
-    pub hdr: bool,
-    pub capture_output: String,
-    pub hold: Hold,
-}
-
-/// An existing output a client borrows: physical, or the shared private one
-pub fn observe_target(shared_virtual: bool, exact_id: &str) -> Option<Observed> {
-    if HELPER_COMPLETION_UNKNOWN.load(Ordering::Acquire) {
-        return None;
-    }
-    let hold = display_power::acquire_borrow_inhibit()?;
-    let configuration = query_configuration()?;
-    let captures = get_capture_outputs();
-    let state = lock_state();
-    let mut found = None;
-    for output in outputs(&configuration) {
-        let output_name = name(output);
-        if output_name.is_empty() || !is_active(output) {
-            continue;
-        }
-        let canonical = get_connector_path(output_name).and_then(|path| fs::canonicalize(path).ok());
-        if canonical.is_none_or(|canonical| canonical.to_string_lossy() != exact_id) {
-            continue;
-        }
-        let managed = is_kernel_output(output_name);
-        if (!shared_virtual && managed)
-            || (shared_virtual && (!managed || state.reservations.get("shared").is_none_or(|shared| shared != output_name)))
-        {
-            return None;
-        }
-        if !captures.iter().any(|capture| capture == output_name) || found.is_some() {
-            return None;
-        }
-        let refresh = get_current_refresh(output) * 1000.0;
-        if !refresh.is_finite() || refresh <= 0.0 || refresh > 1_000_000.0 {
-            return None;
-        }
-        let (width, height) = get_size(output);
-        found = Some((width as i32, height as i32, refresh.round() as u32, flag(output, "hdr"), output_name.to_owned()));
-    }
-    let (width, height, refresh_millihz, hdr, capture_output) = found?;
-    Some(Observed { width, height, refresh_millihz, hdr, capture_output, hold })
-}
-
 /// Releases only this client's connector reservation; topology apply does the disable
 pub fn remove_remote(client: &str) -> bool {
     let Some(_mutation) = Mutation::begin() else {
@@ -3969,11 +3891,11 @@ fn run_delayed_restore(
         if override_owners {
             // Logical owners drop only after verified removal, so compositor callbacks can't
             // recreate a terminated output
-            (host().shutdown_topology)();
+            topology::shutdown(true);
         } else if !is_preserving_for_shutdown() && !(host().has_capture_owner)() {
             // Only a verified restore retires ended logical roles; live capture and retained
             // Remote Monitors stay protected
-            (host().complete_restored_cleanup)();
+            topology::complete_restored_normal_game_cleanup();
         }
     }
     drop(lifecycle);
@@ -4135,7 +4057,7 @@ fn recover_incident(incident: Incident, dpms_wake_observed: bool, stop: &AtomicB
     let generation = incident.cleanup_generation;
     let result = run_restore_with_retries(
         generation,
-        || (host().has_recovery_owner)(),
+        || has_recovery_owner(),
         |state, claimed, deadline| {
             stop_flag.store(stop.load(Ordering::Acquire), Ordering::Release);
             let _context = enter_claimed_context(&stop_flag, claimed, deadline);
@@ -4185,7 +4107,7 @@ fn retire_failed_connectors(
         || failed.is_empty()
         || outcome.observed.get("outputs").is_none()
         || verified.is_null()
-        || (host().has_recovery_owner)()
+        || has_recovery_owner()
         || !is_restore_allowed()
     {
         return false;
@@ -4212,7 +4134,7 @@ fn retire_failed_connectors(
         return false;
     }
     for output in &failed {
-        if !is_restore_allowed() || (host().has_recovery_owner)() {
+        if !is_restore_allowed() || has_recovery_owner() {
             return false;
         }
         let Some(identity) = incident.managed_identities.get(output).filter(|identity| is_managed_identity(output, identity))
@@ -4240,11 +4162,15 @@ fn retire_failed_connectors(
     }) {
         return false;
     }
-    if !wait_for_capture(&guard) || !is_restore_allowed() || (host().has_recovery_owner)() || !state::save_linux_display_snapshot(None) {
+    if !wait_for_capture(&guard) || !is_restore_allowed() || has_recovery_owner() || !state::save_linux_display_snapshot(None) {
         return false;
     }
     state.forget_snapshot();
     true
+}
+
+fn has_recovery_owner() -> bool {
+    (host().has_recovery_owner)() || !topology::get_protected_monitor_ids().is_empty()
 }
 
 /// Queues the incident's recovery: the lifecycle gate is taken before the display lock, as
@@ -4253,7 +4179,7 @@ fn enqueue_recovery(incident: &Incident, dpms_wake_observed: bool) -> IncidentCh
     let Some(_lifecycle) = try_lock_lifecycle() else {
         return IncidentCheck::Busy;
     };
-    if (host().has_recovery_owner)() {
+    if has_recovery_owner() {
         return IncidentCheck::Stale;
     }
     let Ok(state) = DISPLAY.state.try_lock() else {
@@ -4421,7 +4347,7 @@ fn dispatch_restore(delay: Duration, reason: String, reset: bool) -> bool {
                 generation,
                 // Paused apps may reach their display timeout; retained Remote Monitors stay
                 // owners without an active transport
-                || (host().has_capture_owner)() || (host().has_remote_monitor)(),
+                || (host().has_capture_owner)() || !topology::get_protected_monitor_ids().is_empty(),
                 |state, claimed, deadline| {
                     attempt += 1;
                     last_claimed = claimed;
@@ -4702,25 +4628,24 @@ pub fn terminate_all() -> Termination {
     result
 }
 
-#[repr(C)]
 pub struct Capabilities {
-    backend_name: *const c_char,
+    pub backend_name: &'static str,
     /// Independent monitors, separate from capture HDR support
     pub independent_outputs: bool,
     pub independent_outputs_ready: bool,
-    independent_outputs_hdr: bool,
+    pub independent_outputs_hdr: bool,
 }
 
 pub fn get_capabilities() -> Capabilities {
-    let backend = |name: &'static std::ffi::CStr| Capabilities {
-        backend_name: name.as_ptr(),
+    let backend = |backend_name| Capabilities {
+        backend_name,
         independent_outputs: false,
         independent_outputs_ready: false,
         independent_outputs_hdr: false,
     };
     match get_backend() {
-        Backend::Hyprland => backend(c"hyprland-kms-physical-sdr"),
-        Backend::Gamescope => backend(c"gamescope"),
+        Backend::Hyprland => backend("hyprland-kms-physical-sdr"),
+        Backend::Gamescope => backend("gamescope"),
         Backend::Desktop => {
             let configured = get_configured_outputs();
             let has_doctor = get_doctor_path().is_some();
@@ -4739,7 +4664,7 @@ pub fn get_capabilities() -> Capabilities {
                 independent_outputs: has_doctor && !configured.is_empty(),
                 independent_outputs_ready: ready,
                 independent_outputs_hdr: configured.iter().any(|output| is_hdr_capable(output)),
-                ..backend(c"kscreen-vkms")
+                ..backend("kscreen-vkms")
             }
         }
     }

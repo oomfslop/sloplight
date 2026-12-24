@@ -17,22 +17,10 @@ use crate::remote_session;
 use crate::secure_open::open_beneath;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
-#[repr(C)]
-pub struct Platform {
-    /// Locks or unlocks the apps file for this thread, recursively
-    pub lock_file: unsafe extern "C" fn(lock: bool),
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static ASSETS: OnceLock<String> = OnceLock::new();
 
-pub fn init(platform: Platform, assets: String) {
-    let _ = PLATFORM.set(platform);
+pub fn set_assets(assets: String) {
     let _ = ASSETS.set(assets);
-}
-
-pub fn try_platform() -> Option<&'static Platform> {
-    PLATFORM.get()
 }
 
 fn get_assets() -> &'static str {

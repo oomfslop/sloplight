@@ -23,7 +23,6 @@
 #include <string_view>
 #include <vector>
 // local includes
-#include "crypto.h"
 #include "thread_safe.h"
 
 namespace stream {
@@ -61,8 +60,8 @@ namespace rtsp_stream {
     std::optional<std::string> remote_capture_output;
     std::string rtsp_source_address;
 
-    crypto::aes_t gcm_key;
-    crypto::aes_t iv;
+    std::vector<std::uint8_t> gcm_key;
+    std::vector<std::uint8_t> iv;
 
     std::string av_ping_payload;
     uint32_t control_connect_data;

@@ -41,18 +41,6 @@ pub fn get_text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
 }
 
-/// Answers with what the platform makes of the request's query, else its body
-pub fn forward(
-    info: &RawRequest,
-    query: Option<Query>,
-    content_type: &str,
-    cache_control: Option<&str>,
-) -> Option<Reply> {
-    answer(info, content_type, cache_control, |input| {
-        Some(call(query?, input))
-    })
-}
-
 /// Answers with the JSON `run` makes of the request's query parameters as a JSON object, else
 /// its body
 pub fn answer(
@@ -341,8 +329,7 @@ pub fn update_rtx_hdr_live(info: &RawRequest, _: &str) -> Option<Reply> {
                 }
             }
         }
-        let update = platform().update_rtx_hdr_live.unwrap();
-        let applied = call_json(update, &json!({ "uuid": uuid, "overrides": overrides }))?;
+        let applied = crate::process::update_live_overrides(&uuid, Some(&overrides));
         Ok(reply_json(json!({ "status": true, "applied": applied })))
     })
 }
@@ -407,7 +394,12 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
     let (applied_now, deferred) = if restart_required {
         (false, false)
     } else {
-        let applied = unsafe { (platform().apply_config)(can_hot_apply(&keys)) };
+        let applied = can_hot_apply(&keys) || (platform().count_sessions)() == 0;
+        if applied {
+            crate::settings::apply_now(None);
+        } else {
+            crate::settings::mark_deferred_reload();
+        }
         (applied, !applied)
     };
     Ok(reply_json(json!({
@@ -441,10 +433,6 @@ pub fn patch_config(info: &RawRequest, _: &str) -> Option<Reply> {
     })
 }
 
-fn get_build_string(index: usize) -> String {
-    String::from_utf8_lossy(unsafe { platform().build[index].as_bytes() }).into_owned()
-}
-
 pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
@@ -467,7 +455,7 @@ pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
         .into_iter()
         .enumerate()
     {
-        output[key] = get_build_string(index).into();
+        output[key] = crate::webui::get_build_string(index).into();
     }
     #[cfg(target_os = "linux")]
     {
@@ -502,17 +490,46 @@ pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
             "unknown"
         };
         let machine_host = std::env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|v| v == "1");
+        output["virtual_display"] = describe_virtual_display();
         output["linux"] = json!({ "session_role": role, "machine_host": machine_host });
     }
     reply_json(output)
 }
 
-/// The folders of the active user and of this process, and the drives
+#[cfg(windows)]
+pub use crate::host_api::get_folders;
+
+#[cfg(not(windows))]
 pub fn get_folders() -> Value {
-    platform()
-        .get_folders
-        .and_then(|query| call_json(query, &json!({})).ok())
-        .unwrap_or_default()
+    Value::Null
+}
+
+#[cfg(target_os = "linux")]
+fn describe_virtual_display() -> Value {
+    let capabilities = crate::linux_display::get_capabilities();
+    let (capable, ready) = (
+        capabilities.independent_outputs,
+        capabilities.independent_outputs_ready,
+    );
+    json!({
+        "capable": capable,
+        "ready": ready,
+        "reason": if ready {
+            ""
+        } else if capable {
+            "session_or_output_unavailable"
+        } else {
+            "driver_or_outputs_unavailable"
+        },
+        "backend": capabilities.backend_name,
+        "modes": ["per_client", "shared"],
+        "layouts": ["exclusive", "extended", "extended_primary", "extended_isolated", "extended_primary_isolated"],
+        "display_enumeration": true,
+        "dynamic_modes": true,
+        "hdr": "per_output",
+        "scale": true,
+        "reset_persistence": true,
+    })
 }
 
 /// Where the display helper keeps its files: the active user's roaming and local app data,
@@ -758,10 +775,14 @@ pub fn get_golden_status(info: &RawRequest, _: &str) -> Option<Reply> {
             .any(|accepted| value.eq_ignore_ascii_case(accepted))
     });
     let roots = list_helper_roots();
-    let display = platform()
-        .get_golden_display
-        .and_then(|query| call_json(query, &json!({})).ok())
-        .unwrap_or_default();
+    #[cfg(windows)]
+    let (maintenance_available, restore_task_state) = (
+        crate::dhhost::is_maintenance_available(),
+        crate::host_api::get_restore_task_state(),
+    );
+    #[cfg(not(windows))]
+    let (maintenance_available, restore_task_state) = (false, "unavailable");
+    let streaming = (platform().count_sessions)() > 0;
     let mut out = json!({
         "exists": false,
         "snapshot_version": null,
@@ -772,8 +793,8 @@ pub fn get_golden_status(info: &RawRequest, _: &str) -> Option<Reply> {
         "comparison_available": false,
         "out_of_date_reason": "",
         "current_mismatch_reason": "",
-        "maintenance_available": display["maintenance_available"],
-        "restore_task_state": display["restore_task_state"],
+        "maintenance_available": maintenance_available,
+        "restore_task_state": restore_task_state,
         "session_current_exists": roots.iter().any(|root| root.join("display_session_current.json").exists()),
         "session_previous_exists": roots.iter().any(|root| root.join("display_session_previous.json").exists()),
         "restore_failure_count": 0,
@@ -808,12 +829,9 @@ pub fn get_golden_status(info: &RawRequest, _: &str) -> Option<Reply> {
             if upgrade {
                 reason = "schema_upgrade_required";
             }
-            if compare && display["streaming"] == false {
-                let devices = call_json(
-                    platform().list_display_devices,
-                    &json!({ "detail": "full" }),
-                );
-                if let Some(current) = devices.ok().as_ref().and_then(summarize_displays) {
+            if compare && !streaming {
+                let devices = crate::monitor::describe_devices(true);
+                if let Some(current) = summarize_displays(&devices) {
                     out["comparison_available"] = true.into();
                     out["current_mismatch_reason"] = get_mismatch(&root, &current).into();
                 }
@@ -1223,10 +1241,13 @@ pub fn get_cover(info: &RawRequest, index: &str) -> Option<Reply> {
     }))
 }
 
+#[cfg(windows)]
 pub fn get_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
-    if cfg!(windows) {
-        return forward(info, platform().get_vigembus, "", None);
-    }
+    answer_json(info, "", crate::host_api::get_vigembus)
+}
+
+#[cfg(not(windows))]
+pub fn get_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
@@ -1240,10 +1261,13 @@ pub fn get_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
     }))
 }
 
+#[cfg(windows)]
 pub fn install_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
-    if cfg!(windows) {
-        return forward(info, platform().install_vigembus, JSON, None);
-    }
+    answer_json(info, JSON, crate::host_api::install_vigembus)
+}
+
+#[cfg(not(windows))]
+pub fn install_vigembus(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = check_content_type(info, JSON).and_then(|()| authenticate(info)) {
         return Some(reply);
     }

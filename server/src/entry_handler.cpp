@@ -10,16 +10,14 @@
 #include <thread>
 
 // local includes
-#include "confighttp.h"
 #include "entry_credentials.h"
 #include "entry_handler.h"
 #include "entry_metadata.h"
 #include "globals.h"
-#include "httpcommon.h"
 #include "logging.h"
-#include "network.h"
 #include "platform/common.h"
 #include "rust_games.h"
+#include "rust_web.h"
 
 extern "C" {
 #ifdef _WIN32
@@ -30,7 +28,8 @@ extern "C" {
 using namespace std::literals;
 
 void launch_ui(const std::optional<std::string> &path) {
-  std::string url = confighttp::get_web_ui_url(path ? std::string_view {*path} : std::string_view {});
+  std::string url;
+  rust_webui_get_url(path ? path->c_str() : "", &url, rust_write_string);
   platf::open_url(url);
 }
 
@@ -272,7 +271,7 @@ namespace service_ctrl {
         return false;
       }
 
-      uint16_t port_nbo = htons(net::map_port(confighttp::PORT_HTTPS));
+      uint16_t port_nbo = htons(rust_webui_get_port());
       for (DWORD i = 0; i < tcp_table->dwNumEntries; i++) {
         auto &entry = tcp_table->table[i];
 

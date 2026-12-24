@@ -32,7 +32,6 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
-#include "network.h"
 #include "nvhttp.h"
 #include "pyrowave_protocol.h"
 #include "pyrowave_bandwidth.h"
@@ -44,7 +43,7 @@ extern "C" {
 #include "hardware_metrics_session.h"
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
-#include "rust.h"
+#include "rust_web.h"
 #include "stream.h"
 #include "sync.h"
 #include "thread_pool.h"
@@ -315,7 +314,7 @@ namespace rtsp_stream {
     void reconcile_abandoned_monitor_locked(const std::shared_ptr<launch_session_t> &pending) {
       if (pending && pending->role == remote_session::role_e::monitor && !pending->client_uuid.empty() &&
           !pending->monitor_stream_published) {
-        remote_session::notify_monitor_transport_lost(pending->client_uuid, pending->role_generation);
+        rust_topology_notify_transport_lost(pending->client_uuid.c_str(), pending->role_generation);
       }
     }
 
@@ -1004,7 +1003,7 @@ namespace rtsp_stream {
     delete static_cast<std::shared_ptr<launch_session_t> *>(launch);
   }
 
-  rust_rtsp_description_t describe_launch(void *, void *launch, const rust_str_t address) {
+  rust_rtsp_description_t describe_launch(void *, void *launch) {
     auto &session = **static_cast<std::shared_ptr<launch_session_t> *>(launch);
     // ANNOUNCE must explicitly accept this exact offer before the encoder is selected.
     session.audio_codec_offered.clear();
@@ -1016,7 +1015,6 @@ namespace rtsp_stream {
     rust_rtsp_description_t description {
       .audio_codec_offer = {session.audio_codec_offered.data(), session.audio_codec_offered.size()},
       .feature_flags = static_cast<std::uint32_t>(platf::get_capabilities() | platf::platform_caps::client_key_repeat),
-      .encryption_mode = net::encryption_mode_for_address(boost::asio::ip::make_address(std::string {address.data, address.length})),
       .ref_frame_invalidation = video::last_encoder_probe_supported_ref_frames_invalidation,
       .hevc_mode = video::active_hevc_mode,
       .av1_mode = video::active_av1_mode,
@@ -1246,7 +1244,7 @@ namespace rtsp_stream {
     }
 
     // Check that any required encryption is enabled
-    if (net::encryption_mode_for_address(remote_address) == config::ENCRYPTION_MODE_MANDATORY &&
+    if (rust_net_get_encryption_mode(remote_address.to_string().c_str()) == config::ENCRYPTION_MODE_MANDATORY &&
         (config.encryptionFlagsEnabled & (SS_ENC_VIDEO | SS_ENC_AUDIO)) != (SS_ENC_VIDEO | SS_ENC_AUDIO)) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
       rust_rtsp_reply(reply.get(), 403, nullptr);
@@ -1341,23 +1339,15 @@ namespace rtsp_stream {
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
 
-    const auto port = net::map_port(RTSP_SETUP_PORT);
-    rust_service_t service {rust_rtsp_serve(
-      net::get_bind_address(net::af_from_enum_string(config::sunshine.address_family)).c_str(),
-      port,
-      net::map_port(stream::VIDEO_STREAM_PORT),
-      net::map_port(stream::AUDIO_STREAM_PORT),
-      net::map_port(stream::CONTROL_PORT),
-      {
-        .context = nullptr,
-        .route = route_launch,
-        .release = release_launch,
-        .describe = describe_launch,
-        .announce = announce_launch,
-      }
-    )};
+    rust_service_t service {rust_rtsp_serve({
+      .context = nullptr,
+      .route = route_launch,
+      .release = release_launch,
+      .describe = describe_launch,
+      .announce = announce_launch,
+    })};
     if (!service) {
-      BOOST_LOG(fatal) << "Couldn't bind RTSP server to port ["sv << port << ']';
+      BOOST_LOG(fatal) << "Couldn't start the RTSP server"sv;
       shutdown_event->raise(true);
       return;
     }

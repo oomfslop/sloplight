@@ -50,9 +50,7 @@ class Sunshine < Formula
   depends_on "pkgconf" => :build
   depends_on "rust" => :build
   depends_on "boost"
-  depends_on "curl"
   depends_on "icu4c@78"
-  depends_on "openssl@3"
   depends_on "opus"
 
   on_macos do
@@ -167,7 +165,6 @@ class Sunshine < Formula
       -DCMAKE_INSTALL_PREFIX=#{prefix}
       -DGLAD_SKIP_PIP_INSTALL=ON
       -DHOMEBREW_ALLOW_FETCHCONTENT=ON
-      -DOPENSSL_ROOT_DIR=#{Formula["openssl"].opt_prefix}
       -DSUNSHINE_ASSETS_DIR=sunshine/assets
       -DSUNSHINE_BUILD_HOMEBREW=ON
       -DSUNSHINE_PUBLISHER_NAME='Nonary'

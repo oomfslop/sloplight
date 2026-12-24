@@ -9,52 +9,34 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cmath>
-#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <format>
 #include <functional>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
-#include <thread>
-#include <type_traits>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 // lib includes
 #include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 
 // local includes
-#include "app_display_policy.h"
-#include "audio.h"
 #include "rust.h"
-#include "confighttp.h"
 #include "host_stream_control.h"
 #include "display_device.h"
 #include "display_helper_integration.h"
-#include "file_handler.h"
 #include "globals.h"
 #include "rust_stats.h"
-#include "httpcommon.h"
-#include "virtual_display_scale.h"
-#include "hdr_request_policy.h"
 #include "logging.h"
-#include "network.h"
 #include "nvhttp.h"
 #include "power_action.h"
-#include "remote_monitor_profile_policy.h"
 #include "platform/common.h"
-#include "pyrowave_protocol.h"
-#include "session_display_policy.h"
 #include "managed_app_focus.h"
 #include "rust_games.h"
 #ifdef _WIN32
@@ -68,10 +50,9 @@
 
 #include "rtsp.h"
 #include "rust_desk.h"
-#include "app_launcher.h"
+#include "rust_web.h"
 #include "stream.h"
 #include "utility.h"
-#include "uuid.h"
 #include "video.h"
 
 using namespace std::literals;
@@ -89,382 +70,6 @@ namespace nvhttp {
              stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
     }
   }  // namespace
-
-  void notify_remote_monitor_released(const std::string_view client_uuid, const std::uint64_t generation) {
-    rust_remote_forget_owner(std::string {client_uuid}.c_str(), static_cast<std::uint8_t>(remote_session::role_e::monitor), generation);
-  }
-
-  bool has_remote_role_owner() {
-    return rust_remote_has_owners();
-  }
-
-  void reconcile_remote_monitor_owners() {
-    rust_remote_reconcile_monitor_owners([](rust_str_t client, std::uint64_t generation) {
-      return remote_session::monitor_runtime_snapshot({client.data, client.length}, generation).accepted;
-    });
-  }
-
-#if defined(_WIN32) || defined(__linux__)
-  namespace {
-    int remote_refresh_hz(const display_device::FloatingPoint &refresh) {
-      if (const auto *ratio = std::get_if<display_device::Rational>(&refresh)) {
-        return ratio->m_denominator == 0 ? 0 : static_cast<int>(std::lround(static_cast<double>(ratio->m_numerator) / ratio->m_denominator));
-      }
-      if (const auto *value = std::get_if<double>(&refresh)) {
-        return static_cast<int>(std::lround(*value));
-      }
-      return 0;
-    }
-
-    std::string to_string(rust_str_t value) {
-      return {value.data, value.length};
-    }
-
-    remote_session::monitor_runtime_state_t to_monitor_state(const std::function<void(rust_launch_monitor_state_t *, std::vector<std::string> *)> &get) {
-      rust_launch_monitor_state_t state {};
-      std::vector<std::string> texts;
-      get(&state, &texts);
-      return {.accepted = state.accepted, .ready = state.ready, .retryable = state.retryable, .output = texts.at(0), .error = texts.at(1), .hdr_enabled = state.hdr_enabled};
-    }
-
-  #ifdef _WIN32
-    bool remote_device_id_equals(const std::string &lhs, const std::string &rhs) {
-      return !lhs.empty() && !rhs.empty() && boost::iequals(lhs, rhs);
-    }
-
-    GUID get_stable_guid(rust_str_t client) {
-      const auto stable_uuid = VDISPLAY::virtualDisplayUuidFromStableId(to_string(client));
-      GUID guid {};
-      std::memcpy(&guid, stable_uuid.b8, sizeof(guid));
-      return guid;
-    }
-  #else
-    bool remote_device_id_equals(const std::string &lhs, const std::string &rhs) {
-      return lhs == rhs;
-    }
-  #endif
-
-    void refresh_remote_monitor_baseline(const bool extend_active_stream) {
-  #ifdef _WIN32
-      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
-  #else
-      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Full);
-  #endif
-      if (!devices) return;
-      const auto active_stream_output = extend_active_stream ? config::get_active_output_name() : std::string {};
-      std::vector<std::string> managed_client_ids;
-      rust_topology_get_clients(true, &managed_client_ids, rust_write_strings);
-  #ifdef _WIN32
-      const auto is_managed_output = [](const std::string &output) {
-        return VDISPLAY::is_virtual_display_output(output);
-      };
-  #else
-      const auto is_managed_output = [](const std::string &output) {
-        return rust_linux_display_is_private_output(output.c_str());
-      };
-  #endif
-      const bool active_stream_uses_managed = !active_stream_output.empty() && is_managed_output(active_stream_output);
-      std::vector<std::string> managed_device_ids;
-      if (active_stream_uses_managed) {
-        for (const auto &client_id : managed_client_ids) {
-  #ifdef _WIN32
-          const auto resolved = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(client_id, active_stream_output, {}, false);
-  #else
-          const auto resolved = platf::linux_display::output_for_client(client_id);
-  #endif
-          if (resolved) managed_device_ids.push_back(*resolved);
-        }
-      }
-      std::string active_client;
-      std::uint64_t active_vdd_token;
-      rust_process_get_active_game(&active_vdd_token, &active_client, rust_write_string);
-      const bool owner_already_managed = std::ranges::find(managed_client_ids, active_client) != managed_client_ids.end();
-      auto baseline = nlohmann::json::array();
-      for (const auto &device : *devices) {
-        if (device.m_device_id.empty() || device.m_display_name.empty() || !device.m_info) continue;
-        const bool is_managed = is_managed_output(device.m_device_id);
-        if (is_managed) {
-          // A managed output is a baseline anchor only when another stream captures that exact
-          // output: the coordinator emits its own owners, and first-connection Remote Monitor
-          // ignores the global virtual display preferences.
-          if (!active_stream_uses_managed ||
-              (!remote_device_id_equals(device.m_device_id, active_stream_output) && !remote_device_id_equals(device.m_display_name, active_stream_output)) ||
-              std::ranges::any_of(managed_device_ids, [&](const auto &managed_id) {
-                return remote_device_id_equals(managed_id, device.m_device_id);
-              })) {
-            continue;
-          }
-        } else if (active_stream_uses_managed) {
-          // An existing managed stream defines the desktop being extended; don't bring back the
-          // physical outputs it replaced
-          continue;
-        }
-        nlohmann::json node {
-          {"id", is_managed && !active_client.empty() ? active_client + (owner_already_managed ? ":streamed" : "") : device.m_device_id},
-          {"device_id", device.m_device_id},
-          {"label", device.m_friendly_name.empty() ? device.m_display_name : device.m_friendly_name},
-          {"preexisting", true},
-          {"physical", !is_managed},
-          {"active", true},
-          {"primary", device.m_info->m_primary},
-          {"x", device.m_info->m_origin_point.m_x},
-          {"y", device.m_info->m_origin_point.m_y},
-          {"configured_mode", {
-                                {"width", device.m_info->m_resolution.m_width},
-                                {"height", device.m_info->m_resolution.m_height},
-                                {"refresh_hz", remote_refresh_hz(device.m_info->m_refresh_rate)},
-                                {"hdr", device.m_info->m_hdr_state.value_or(display_device::HdrState::Disabled) == display_device::HdrState::Enabled},
-                              }},
-        };
-  #ifdef __linux__
-        double scale = 1.0;
-        if (const auto *ratio = std::get_if<display_device::Rational>(&device.m_info->m_resolution_scale)) {
-          if (ratio->m_denominator != 0) scale = static_cast<double>(ratio->m_numerator) / ratio->m_denominator;
-        } else if (const auto *value = std::get_if<double>(&device.m_info->m_resolution_scale)) {
-          scale = *value;
-        }
-        node["layout_width"] = static_cast<int>(std::lround(device.m_info->m_resolution.m_width / std::max(scale, 0.01)));
-        node["layout_height"] = static_cast<int>(std::lround(device.m_info->m_resolution.m_height / std::max(scale, 0.01)));
-  #endif
-        baseline.push_back(std::move(node));
-      }
-      rust_topology_set_baseline(baseline.dump().c_str(), false);
-    }
-
-  #ifdef _WIN32
-    std::optional<rust_topology_mode_t> remote_monitor_observed_geometry(const std::string &client_uuid) {
-      const auto expected = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(client_uuid, {}, {}, false);
-      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
-      if (!expected || !devices) return std::nullopt;
-      std::optional<rust_topology_mode_t> result;
-      for (const auto &device : *devices) {
-        if (!remote_device_id_equals(device.m_device_id, *expected) || !device.m_info || device.m_display_name.empty()) continue;
-        if (result) return std::nullopt;
-        const auto width = static_cast<int>(device.m_info->m_resolution.m_width);
-        const auto height = static_cast<int>(device.m_info->m_resolution.m_height);
-        const auto refresh = remote_refresh_hz(device.m_info->m_refresh_rate);
-        if (width <= 0 || height <= 0 || refresh <= 0) return std::nullopt;
-        result = rust_topology_mode_t {width, height, refresh, false};
-      }
-      return result;
-    }
-
-    std::optional<std::string> remote_monitor_exact_capture_output(const std::string &client_uuid, const rust_topology_mode_t &mode) {
-      const auto expected_device = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(client_uuid, {}, {}, false);
-      if (!expected_device) return std::nullopt;
-      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Minimal);
-      if (!devices) return std::nullopt;
-      const auto capture_outputs = platf::display_names(platf::mem_type_e::dxgi);
-      for (const auto &device : *devices) {
-        if (!remote_device_id_equals(device.m_device_id, *expected_device) || !device.m_info || device.m_display_name.empty()) continue;
-        const auto refresh = remote_refresh_hz(device.m_info->m_refresh_rate);
-        if (static_cast<int>(device.m_info->m_resolution.m_width) != mode.width ||
-            static_cast<int>(device.m_info->m_resolution.m_height) != mode.height || refresh != mode.refresh_hz) {
-          return std::nullopt;
-        }
-        const auto output = std::find_if(capture_outputs.begin(), capture_outputs.end(), [&](const auto &candidate) {
-          return remote_device_id_equals(candidate, device.m_display_name);
-        });
-        if (output != capture_outputs.end()) {
-          // A user HDR preference is not proof of the effective DXGI capture
-          // color state. Wait briefly for the exact target to settle.
-          for (int attempt = 0; attempt < 30; ++attempt) {
-            const auto hdr = platf::dxgi::capture_output_hdr_state(*output);
-            if (hdr && *hdr == mode.hdr) return *output;
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-          }
-          return std::nullopt;
-        }
-        return std::nullopt;
-      }
-      return std::nullopt;
-    }
-
-    const rust_topology_platform_t topology_platform {
-      .create_or_reclaim = [](rust_str_t client, rust_str_t label, const rust_topology_mode_t *mode) {
-        if (!VDISPLAY::ensure_driver_is_ready()) return false;
-        const auto refresh = static_cast<std::uint32_t>(mode->refresh_hz * 1000);
-        return VDISPLAY::createVirtualDisplay(
-          to_string(client).c_str(), to_string(label).c_str(), nullptr,
-          static_cast<std::uint32_t>(mode->width), static_cast<std::uint32_t>(mode->height),
-          refresh, get_stable_guid(client), refresh, false, 1, mode->hdr, true, true
-        ).has_value();
-      },
-      .apply_composed_topology = [](rust_str_t json) {
-        auto topology = display_helper_integration::capture_physical_topology();
-        if (!topology) return false;
-        std::map<std::string, display_device::Point> monitor_positions;
-        std::string primary_device;
-        const auto has_device = [&topology](const std::string &id) {
-          return std::ranges::any_of(*topology, [&id](const auto &group) {
-            return std::ranges::any_of(group, [&id](const auto &candidate) { return remote_device_id_equals(candidate, id); });
-          });
-        };
-        for (const auto &node : nlohmann::json::parse(to_string(json))) {
-          const auto id = node.at("id").get<std::string>();
-          std::string device_id = node.at("device_id").get<std::string>().empty() ? id : node.at("device_id").get<std::string>();
-          if (!node.at("physical").get<bool>() && !node.at("preexisting").get<bool>()) {
-            const auto resolved = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(id, {}, {}, false);
-            if (!resolved) return false;
-            device_id = *resolved;
-          }
-          if (!has_device(device_id)) topology->push_back({device_id});
-          monitor_positions.emplace(device_id, display_device::Point {node.at("x").get<int>(), node.at("y").get<int>()});
-          if (node.at("primary").get<bool>()) primary_device = device_id;
-        }
-        return display_helper_integration::apply_remote_composed_topology({
-          {"topology", *topology},
-          {"monitor_positions", monitor_positions},
-          {"primary_device", primary_device},
-        });
-      },
-      .observe_shared_mode = [](rust_str_t client, rust_topology_mode_t *mode) {
-        const auto observed = remote_monitor_observed_geometry(to_string(client));
-        if (observed) *mode = *observed;
-        return observed.has_value();
-      },
-      .finalize_mode = [](rust_str_t client, rust_topology_mode_t *mode, bool allow_mutation) {
-        const auto device = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(to_string(client), {}, {}, false);
-        if (!device || !display_helper_integration::apply_remote_monitor_hdr_state(*device, mode->hdr, allow_mutation)) {
-          // Neither HDR nor SDR may be published from an unverified state.
-          BOOST_LOG(warning) << "Remote Monitor: requested target HDR state could not be verified.";
-          return false;
-        }
-        return true;
-      },
-      .get_exact_output = [](rust_str_t client, const rust_topology_mode_t *mode, void *context, rust_write_bytes_t write) {
-        const auto output = remote_monitor_exact_capture_output(to_string(client), *mode);
-        if (output) confighttp::pass_string(context, write, *output);
-        return output.has_value();
-      },
-      .remove_owned_display = [](rust_str_t client) {
-        return VDISPLAY::removeVirtualDisplay(get_stable_guid(client));
-      },
-      .get_capacity = [] {
-        return static_cast<std::size_t>(config::video.virtual_display_max_clients);
-      },
-      .terminate_owned_display = [](rust_str_t client) {
-        // This native removal cancels recovery for this exact screen. It
-        // neither depends on restoring the desktop nor removes peer screens.
-        const bool removed = VDISPLAY::removeVirtualDisplay(get_stable_guid(client));
-        if (!removed) {
-          BOOST_LOG(error) << "Remote Monitor: terminal screen removal failed for client '" << to_string(client)
-                           << "'; ownership retained for retry.";
-        }
-        return removed;
-      },
-      .get_plaintext_warning = [](void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, rtsp_stream::plaintext_route_warning());
-      },
-    };
-
-    const display_target::probe_t exact_target_probe = [](const display_target::descriptor_t &target) -> std::optional<display_target::observation_t> {
-      if (target.platform != display_target::platform_e::windows_device || target.exact_id.empty()) return std::nullopt;
-      rust_display_mode_t mode {};
-      std::string output;
-      const auto *hold = rust_display_observe_target(
-        target.kind == display_target::kind_e::shared_virtual, target.exact_id.c_str(), http::shared_virtual_display_guid_snapshot().c_str(), &mode,
-        [](void *context, rust_write_bytes_t write) {
-          for (const auto &name : platf::display_names(platf::mem_type_e::dxgi)) {
-            write(context, reinterpret_cast<const std::uint8_t *>(name.data()), name.size());
-          }
-        },
-        [] {
-          display_target::leases().fence_unknown_release();
-        },
-        &output, rust_write_string
-      );
-      if (!hold) return std::nullopt;
-      return display_target::observation_t {target, {mode.width, mode.height, mode.refresh_millihz, mode.hdr}, std::move(output), std::shared_ptr<void>(const_cast<void *>(hold), [](void *hold) {
-        rust_display_borrow_release(hold);
-      })};
-    };
-  #else
-    const rust_topology_platform_t topology_platform {
-      .create_or_reclaim = [](rust_str_t client, rust_str_t, const rust_topology_mode_t *) {
-        return rust_linux_display_remote_reserve(to_string(client).c_str());
-      },
-      .resolve_mode = [](rust_str_t client, rust_topology_mode_t *mode) {
-        // The HDR choice of the session display mode parsing, on the coordinator's effective copy
-        const std::uint8_t policy = rtsp_stream::rtx_hdr_enabled(config::video) ? 0 :
-                                    config::video.dd.wa.dummy_plug_hdr10     ? 1 :
-                                    config::video.dd.hdr_option == config::video_t::dd_t::hdr_option_e::disabled ? 2 :
-                                                                                                                     3;
-        mode->hdr = rust_linux_display_remote_resolve_hdr(to_string(client).c_str(), mode->hdr, policy);
-      },
-      .apply_composed_topology = [](rust_str_t nodes) {
-        return rust_linux_display_remote_apply(to_string(nodes).c_str());
-      },
-      .get_exact_output = [](rust_str_t client, const rust_topology_mode_t *mode, void *context, rust_write_bytes_t write) {
-        return rust_linux_display_remote_get_capture_output(to_string(client).c_str(), mode->width, mode->height, mode->refresh_hz, mode->hdr, context, write);
-      },
-      .remove_owned_display = [](rust_str_t client) {
-        return rust_linux_display_remote_remove(to_string(client).c_str());
-      },
-      .get_capacity = [] {
-        return std::min(static_cast<std::size_t>(config::video.virtual_display_max_clients), rust_linux_display_get_client_capacity());
-      },
-      .get_plaintext_warning = [](void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, rtsp_stream::plaintext_route_warning());
-      },
-    };
-
-    const display_target::probe_t exact_target_probe = platf::linux_display::observe_exact_target;
-  #endif
-
-    void register_remote_monitor_runtime() {
-      // Exact helper/native quiescence is retained through pending/capture teardown.
-      remote_session::register_exact_target_probe(exact_target_probe);
-      rust_topology_init(&topology_platform);
-      remote_session::register_monitor_runtime_hooks({
-        .activate_or_resume = [](std::string_view uuid, std::string_view label, std::string_view requested_mode, bool hdr_requested, std::uint64_t generation) -> remote_session::monitor_runtime_state_t {
-          rust_topology_mode_t mode {};
-          if (std::sscanf(std::string {requested_mode}.c_str(), "%dx%d@%d", &mode.width, &mode.height, &mode.refresh_hz) != 3 ||
-              mode.width <= 0 || mode.height <= 0 || mode.refresh_hz <= 0) {
-            return remote_session::monitor_runtime_state_t {.retryable = true, .error = "Remote Monitor requested an invalid display mode."};
-          }
-          mode.hdr = hdr_requested;
-          refresh_remote_monitor_baseline(has_stream_session_activity());
-          return to_monitor_state([&](auto *state, auto *texts) {
-            rust_topology_activate(std::string {uuid}.c_str(), std::string {label}.c_str(), mode, generation, state, texts, rust_write_strings);
-          });
-        },
-        .snapshot = [](std::string_view uuid, std::uint64_t generation) {
-          return to_monitor_state([&](auto *state, auto *texts) {
-            rust_topology_snapshot(std::string {uuid}.c_str(), generation, state, texts, rust_write_strings);
-          });
-        },
-        .explicit_release = [](std::string_view uuid, std::uint64_t generation, std::string_view reason) {
-          const bool released = rust_topology_release_monitor(std::string {uuid}.c_str(), generation, std::string {reason}.c_str());
-  #ifdef _WIN32
-          if (!released) {
-            BOOST_LOG(warning) << "Remote Monitor: release incomplete for client '" << uuid
-                               << "' (generation=" << generation << ", reason=" << reason
-                               << "); ownership retained for retry.";
-          }
-  #endif
-          return released;
-        },
-        .transport_lost = [](std::string_view uuid, std::uint64_t generation) {
-          rust_topology_notify_transport_lost(std::string {uuid}.c_str(), generation);
-        },
-        .unpair = [](std::string_view uuid) {
-          rust_topology_unpair(std::string {uuid}.c_str());
-        },
-        .shutdown = [] {
-  #ifdef _WIN32
-          rust_topology_shutdown(false);
-  #else
-          rust_topology_shutdown(rust_linux_display_is_preserving_for_shutdown());
-  #endif
-        },
-      });
-    }
-  }  // namespace
-#endif
-
-
-
 
 #ifdef _WIN32
   namespace {
@@ -498,29 +103,6 @@ namespace nvhttp {
       auto &logger = message == last_message ? verbose : debug;
       BOOST_LOG(logger) << message;
       last_message = message;
-    }
-
-    bool display_helper_session_available() {
-      if (platf::is_running_as_system()) {
-        return true;
-      }
-      HANDLE user_token = platf::retrieve_users_token(false);
-      const bool available = (user_token != nullptr);
-      if (user_token) {
-        CloseHandle(user_token);
-      }
-      return available;
-    }
-
-    bool has_active_virtual_display() {
-      const auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-      return std::any_of(
-        virtual_displays.begin(),
-        virtual_displays.end(),
-        [](const VDISPLAY::VirtualDisplayInfo &info) {
-          return info.is_active;
-        }
-      );
     }
 
     bool has_active_or_stopping_stream_session();
@@ -596,26 +178,6 @@ namespace nvhttp {
       return publish(std::move(caps), probe_complete, "idle-probe");
     }
 
-    void cleanup_virtual_display_state(const bool force_display_restore = false) {
-      stream::session::cleanup_reservation_t cleanup_reservation;
-      const bool has_active_display = has_active_virtual_display();
-      const bool has_retained_probe_display = VDISPLAY::has_retained_ensure_display();
-      if (!has_active_display && !has_retained_probe_display) {
-        if (force_display_restore) {
-          (void) display_helper_integration::revert();
-          return;
-        }
-        BOOST_LOG(debug) << "Skipping virtual display cleanup after cancel because no active virtual display exists.";
-        return;
-      }
-      if (!has_active_display) {
-        BOOST_LOG(info) << "Removing retained encoder-probe virtual display after cancel.";
-        VDISPLAY::cleanup_retained_ensure_display();
-        return;
-      }
-      (void) rust_display_cleanup("cancel", force_display_restore || config::video.dd.config_revert_on_disconnect, nullptr, false);
-    }
-
     bool has_active_or_stopping_stream_session() {
       // Sample the generic/VDD cleanup signals on both sides of the protocol
       // activity snapshot. This closes both counter handoffs:
@@ -632,115 +194,8 @@ namespace nvhttp {
       return rust_display_is_cleanup_in_progress() ||
              stream::session::cleanup_reservations.load(std::memory_order_acquire) != 0;
     }
-
-    // Same idleness test as has_active_or_stopping_stream_session() minus the
-    // generic cleanup-reservation term. Teardown-path callers hold a reservation
-    // across their whole request, so that term reports their own frame as
-    // activity and makes the predicate unconditionally true; launch()/resume()
-    // teardown guards are reservation-insensitive for the same reason. A
-    // concurrent virtual-display cleanup is still honoured, double-sampled
-    // around the activity snapshot to close the same handoff.
-    bool has_stream_session_activity_or_display_cleanup() {
-      if (rust_display_is_cleanup_in_progress()) {
-        return true;
-      }
-      if (has_stream_session_activity()) {
-        return true;
-      }
-      return rust_display_is_cleanup_in_progress();
-    }
-
-    void cleanup_virtual_display_if_idle_locked() {
-      host_stream_control::activity_guard_t activity;
-      if (!activity) return;
-      try {
-        rust_topology_release_drained();
-        reconcile_remote_monitor_owners();
-        if (has_stream_session_activity_or_display_cleanup()) {
-          BOOST_LOG(info) << "Skipping virtual display cleanup because a streaming session is active or stopping.";
-          return;
-        }
-
-        // The shared finalizer also retries configured physical restoration
-        // for a paused normal owner without granting generic display cleanup.
-        // Re-run it after each owner release so the final release consumes a
-        // queued app REVERT exactly once. If no shared finalization is armed,
-        // fall back to the bounded cancel cleanup path.
-        if (stream::session::finalize_shared_runtime_if_idle("managed_display_owner_release")) {
-          return;
-        }
-        if (!rust_topology_is_cleanup_allowed()) {
-          BOOST_LOG(info) << "Deferring virtual display cleanup until the remaining managed client display sessions release ownership.";
-          return;
-        }
-
-        cleanup_virtual_display_state(rust_process_consume_deferred_revert());
-      } catch (const std::exception &e) {
-        BOOST_LOG(warning) << "Virtual display cleanup failed: " << e.what();
-      } catch (...) {
-        BOOST_LOG(warning) << "Virtual display cleanup failed with an unknown exception.";
-      }
-    }
-
-    void cleanup_virtual_display_if_idle() {
-      host_stream_control::activity_guard_t activity;
-      if (!activity) return;
-      // Serialize the final owner check through cleanup and exclude a
-      // concurrent RTSP start. Callers already holding the lifecycle
-      // gate must use cleanup_virtual_display_if_idle_locked().
-      std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
-      cleanup_virtual_display_if_idle_locked();
-    }
-
   }  // namespace
 #endif
-
-#ifdef __linux__
-  namespace {
-    void cleanup_virtual_display_if_idle_locked() {
-      host_stream_control::activity_guard_t activity;
-      if (!activity) return;
-      try {
-        rust_topology_release_drained();
-        reconcile_remote_monitor_owners();
-        if (has_stream_session_activity()) {
-          BOOST_LOG(info) << "Skipping Linux private-display cleanup because a streaming session is active or stopping.";
-          return;
-        }
-        if (stream::session::finalize_shared_runtime_if_idle("managed_display_owner_release")) {
-          return;
-        }
-        if (rust_topology_has_live_owner()) {
-          BOOST_LOG(info) << "Deferring Linux private-display cleanup until the remaining managed client identities release ownership.";
-          return;
-        }
-        (void) rust_linux_display_revert();
-      } catch (const std::exception &error) {
-        BOOST_LOG(warning) << "Linux private-display cleanup failed: " << error.what();
-      } catch (...) {
-        BOOST_LOG(warning) << "Linux private-display cleanup failed with an unknown exception.";
-      }
-    }
-
-    void cleanup_virtual_display_if_idle() {
-      host_stream_control::activity_guard_t activity;
-      if (!activity) return;
-      std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
-      cleanup_virtual_display_if_idle_locked();
-    }
-  }  // namespace
-#endif
-
-  bool load_state() {
-    std::string shared_virtual_display_guid;
-    if (!rust_clients_load(http::credentials_created_this_run, &http::unique_id, &shared_virtual_display_guid, rust_write_string)) {
-      return false;
-    }
-#ifdef _WIN32
-    http::set_shared_virtual_display_guid(shared_virtual_display_guid);
-#endif
-    return true;
-  }
 
   std::mutex &stream_lifecycle_mutex() {
     static std::mutex gate;
@@ -759,7 +214,7 @@ namespace nvhttp {
         // lifecycle, so terminal-owned nested cleanup cannot deadlock on it.
         rtsp_stream::terminate_sessions(false);
         rust_process_terminate_app(false);
-        remote_session::notify_monitor_shutdown();
+        rust_monitor_shutdown();
         {
           // Old queued RTSP workers no longer own this epoch. Complete ordinary
           // runtime cleanup/config restoration before the final physical restore.
@@ -787,36 +242,6 @@ namespace nvhttp {
 
   namespace {
     constexpr std::size_t clipboard_formats_max_bytes = 32U * 1024U * 1024U;
-
-    nlohmann::json call_desk(const std::string &input) {
-      const auto args = nlohmann::json::parse(input);
-      const auto call = args.at("call").get<std::string>();
-      const auto with_error = [](bool ok, const std::string &error) {
-        nlohmann::json out {{"status", ok}};
-        if (!ok) {
-          out["error"] = error;
-        }
-        return out;
-      };
-      if (call == "list_launchables") {
-        const auto list = app_launcher::list(args.at("refresh").get<bool>());
-        nlohmann::json out = {{"status", list.ok}, {"apps", nlohmann::json::array()}, {"commands", nlohmann::json::array()}};
-        for (const auto &a : list.apps) {
-          out["apps"].push_back({{"name", a.name}, {"id", a.id}, {"icon", a.icon_key}});
-        }
-        for (const auto &c : list.commands) {
-          out["commands"].push_back({{"name", c.name}, {"path", c.path}});
-        }
-        return out;
-      }
-      if (call == "launch") {
-        const auto id = args.at("id").get<std::string>();
-        std::string error;
-        const bool ok = !id.empty() ? app_launcher::launch_app(id, error) : app_launcher::launch_command(args.at("command").get<std::string>(), error);
-        return with_error(ok, error);
-      }
-      throw std::invalid_argument("Unknown desk call " + call);
-    }
 
     std::string_view to_view(rust_str_t text) {
       return {text.data, text.length};
@@ -878,8 +303,6 @@ namespace nvhttp {
       session->display_config_preapplied = raw.display_config_preapplied;
       session->display_config_preapply_attempted = raw.display_config_preapply_attempted;
       std::ranges::copy(raw.virtual_display_guid_bytes, session->virtual_display_guid_bytes.begin());
-      session->gen1_framegen_fix = raw.gen1_framegen_fix;
-      session->gen2_framegen_fix = raw.gen2_framegen_fix;
       session->frame_generation_enabled = raw.frame_generation_enabled;
       session->lossless_scaling_framegen = raw.lossless_scaling_framegen;
       session->framegen_refresh_rate = optional(raw.framegen_refresh_rate);
@@ -895,31 +318,11 @@ namespace nvhttp {
 
     void pass_list(const std::vector<std::string> &list, void *context, rust_write_bytes_t write) {
       for (const auto &item : list) {
-        confighttp::pass_string(context, write, item);
+        rust_pass_string(context, write, item);
       }
     }
 
     const rust_launch_platform_t launch_platform {
-      .get_config = [](void *context, rust_write_bytes_t write) {
-        nlohmann::json json {
-          {"sunshine_name", config::nvhttp.sunshine_name},
-          {"output_name", config::video.output_name},
-          {"virtual_display_mode", static_cast<int>(config::video.virtual_display_mode)},
-          {"virtual_display_layout", static_cast<int>(config::video.virtual_display_layout)},
-          {"configuration_option", static_cast<int>(config::video.dd.configuration_option)},
-          {"hdr_request_override", static_cast<int>(config::video.dd.hdr_request_override)},
-          {"virtual_display_scale_percent", config::video.dd.virtual_display_scale_percent},
-          {"config_revert_on_disconnect", config::video.dd.config_revert_on_disconnect},
-          {"terminate_on_first_request", config::video.remote_monitor_terminate_on_first_request},
-          {"confirm_app_replacement", config::video.remote_monitor_confirm_app_replacement},
-          {"rtx_hdr", rtsp_stream::rtx_hdr_enabled(config::video)},
-        };
-#ifdef _WIN32
-        static const auto windows_build = platf::query_windows_version().build_number;
-        if (windows_build) json["windows_build"] = *windows_build;
-#endif
-        confighttp::pass_string(context, write, json.dump());
-      },
       .has_stream_activity = [](bool expire_pending) {
         return has_stream_session_activity(expire_pending);
       },
@@ -946,25 +349,11 @@ namespace nvhttp {
         rtsp_stream::set_vulkan_hdr_layer_pending_stream(active);
 #endif
       },
-      .activate_monitor = [](rust_str_t client, rust_str_t label, rust_str_t mode, bool hdr, std::uint64_t generation, rust_launch_monitor_state_t *state, void *context, rust_write_bytes_t write) {
-        const auto monitor = remote_session::activate_or_resume_monitor(to_view(client), to_view(label), to_view(mode), hdr, generation);
-        *state = {monitor.accepted, monitor.ready, monitor.retryable, monitor.hdr_enabled};
-        confighttp::pass_string(context, write, monitor.output);
-        confighttp::pass_string(context, write, monitor.error);
+      .finalize_shared_runtime = [](rust_str_t reason, bool restore) {
+        return stream::session::finalize_shared_runtime_if_idle(to_view(reason), {.force_display_revert_when_idle = restore});
       },
-      .release_monitor = [](rust_str_t client, std::uint64_t generation, rust_str_t reason) {
-        return remote_session::release_monitor(to_view(client), generation, to_view(reason));
-      },
-      .cleanup_idle_display = [] {
-#if defined(_WIN32) || defined(__linux__)
-        cleanup_virtual_display_if_idle_locked();
-#endif
-      },
-      .get_encryption_mode = [](rust_str_t address) {
-        return net::encryption_mode_for_address(boost::asio::ip::make_address(to_view(address)));
-      },
-      .get_rtsp_address = [](rust_str_t local, void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, std::format("{}:{}", net::addr_to_url_escaped_string(boost::asio::ip::make_address(to_view(local))), static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))));
+      .get_plaintext_warning = [](void *context, rust_write_bytes_t write) {
+        rust_pass_string(context, write, rtsp_stream::plaintext_route_warning());
       },
       .get_capture_outputs = [](void *context, rust_write_bytes_t write) {
         pass_list(platf::display_names(), context, write);
@@ -973,44 +362,15 @@ namespace nvhttp {
         return video::probe_encoders() != 0;
       },
       .has_successful_encoder_probe = video::has_successful_encoder_probe,
-      .is_virtual_display_ready = [] {
-#ifdef _WIN32
-        return VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
-#else
-        return false;
-#endif
-      },
-      .refresh_monitor_baseline = [](bool extend_active_stream) {
-#if defined(_WIN32) || defined(__linux__)
-        refresh_remote_monitor_baseline(extend_active_stream);
-#endif
-      },
 #ifdef _WIN32
       .windows = {
-        .cancel_paused_display_cleanup = stream::cancel_paused_display_cleanup,
-        .get_active_display_name = [](rust_str_t device_id, void *context, rust_write_bytes_t write) {
-          const auto name = display_device::active_display_name_for_device_id(std::string {to_view(device_id)});
-          if (name) confighttp::pass_string(context, write, *name);
-          return name.has_value();
+        .is_virtual_display_ready = [] {
+          return VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
         },
+        .cancel_paused_display_cleanup = stream::cancel_paused_display_cleanup,
         .get_output_state = [](rust_str_t output) {
           return static_cast<std::uint8_t>(display_device::get_output_state(std::string {to_view(output)}));
         },
-        .get_refresh_rates = [](void *context, rust_write_bytes_t write) {
-          const auto devices = display_helper_integration::enumerate_devices();
-          if (!devices) return;
-          std::map<std::string, std::pair<unsigned int, unsigned int>> rates;
-          for (const auto &device : *devices) {
-            if (device.m_device_id.empty() || !device.m_info || VDISPLAY::is_virtual_display_output(device.m_device_id)) continue;
-            if (const auto *rational = std::get_if<display_device::Rational>(&device.m_info->m_refresh_rate)) {
-              rates[device.m_device_id] = {rational->m_numerator, rational->m_denominator};
-            } else if (const auto *value = std::get_if<double>(&device.m_info->m_refresh_rate)) {
-              rates[device.m_device_id] = {static_cast<unsigned int>(std::round(*value * 1000)), 1000u};
-            }
-          }
-          if (!rates.empty()) confighttp::pass_string(context, write, nlohmann::json(rates).dump());
-        },
-        .is_helper_session_available = display_helper_session_available,
         .set_adapter_hint = []() -> std::uint64_t {
           const auto adapter = platf::resolve_preferred_render_adapter(config::video.adapter_name, config::video.adapter_pnp_id);
           if (adapter) return video::set_pending_virtual_display_adapter_hint(*adapter.luid);
@@ -1030,14 +390,6 @@ namespace nvhttp {
           }
           return static_cast<int>(VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire));
         },
-        .get_shared_guid = [](void *context, rust_write_bytes_t write) {
-          confighttp::pass_string(context, write, http::shared_virtual_display_guid_snapshot());
-        },
-        .supports_resolution_catalog = VDISPLAY::supportsRequestedResolutionCatalog,
-        .set_shared_guid = [](rust_str_t guid) {
-          http::set_shared_virtual_display_guid(std::string {to_view(guid)});
-          rust_clients_save_state();
-        },
         .does_render_adapter_match = [](const std::uint8_t *guid, rust_str_t context) {
           GUID display_guid;
           std::memcpy(&display_guid, guid, sizeof(display_guid));
@@ -1047,6 +399,10 @@ namespace nvhttp {
         .set_client_scale_percent = VDISPLAY::set_client_scale_percent,
         .request_capture_reinit = [] {
           if (mail::man) mail::man->event<int>(mail::switch_display)->raise(-1);
+        },
+        .get_capture_output_hdr_state = [](rust_str_t output) {
+          const auto hdr = platf::dxgi::capture_output_hdr_state(std::string {to_view(output)});
+          return hdr ? int {*hdr} : -1;
         },
       },
 #endif
@@ -1094,9 +450,6 @@ namespace nvhttp {
         }
         return disconnect.disconnected;
       },
-      .notify_monitor_unpair = [](rust_str_t client) {
-        remote_session::notify_monitor_unpair(to_view(client));
-      },
       .has_running_video = [](rust_str_t client) {
         return rtsp_stream::has_running_video_for_client(to_view(client));
       },
@@ -1110,20 +463,12 @@ namespace nvhttp {
       .sleep_supported = power_action::native_sleep_supported,
       .sleep = power_action::native_sleep,
       .get_clipboard = [](bool formats, void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, formats ? platf::get_clipboard_formats(clipboard_formats_max_bytes) : platf::get_clipboard());
+        rust_pass_string(context, write, formats ? platf::get_clipboard_formats(clipboard_formats_max_bytes) : platf::get_clipboard());
       },
       .get_clipboard_sequence = platf::get_clipboard_sequence,
       .set_clipboard = [](bool formats, rust_str_t content) {
         return formats ? platf::set_clipboard_formats({content.data, content.length}) : platf::set_clipboard({content.data, content.length});
       },
-      .get_launchable_icon = [](rust_str_t key, void *context, rust_write_bytes_t write) {
-        const auto png = app_launcher::icon_png({key.data, key.length});
-        if (png) {
-          confighttp::pass_string(context, write, *png);
-        }
-        return png.has_value();
-      },
-      .desk = confighttp::run<call_desk>,
       .get_encoder_caps = [](void *context, rust_write_bytes_t write) {
 #ifdef _WIN32
         const auto caps = advertised_encoder_capabilities_for_http();
@@ -1136,35 +481,10 @@ namespace nvhttp {
           {"pyrowave_mode", caps.pyrowave_mode},
           {"yuv444", caps.yuv444_for_codec},
         };
-        confighttp::pass_string(context, write, json.dump());
-      },
-      .get_host_state = [](void *context, rust_write_bytes_t write) {
-        nlohmann::json state {
-          {"uniqueid", http::unique_id},
-          {"ServerSoftwareVersion", PROJECT_VERSION},
-        };
-#ifdef _WIN32
-        // Artemis discovers virtual-display support from /serverinfo before launch.
-        // Driver readiness remains a separate runtime state so it can offer recovery
-        // when the Windows device is present but unavailable.
-        state["VirtualDisplayCapable"] = true;
-        state["VirtualDisplayDriverReady"] = VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
-        state["VirtualDisplayHDRCapable"] = true;
-#elif defined(__linux__)
-        // Independent monitor support is separate from compositor HDR capture.
-        const auto display_capabilities = rust_linux_display_get_capabilities();
-        state["VirtualDisplayCapable"] = display_capabilities.independent_outputs;
-        state["VirtualDisplayDriverReady"] = display_capabilities.independent_outputs_ready;
-        state["VirtualDisplayHDRCapable"] = display_capabilities.independent_outputs_hdr;
-#else
-        state["VirtualDisplayCapable"] = false;
-        state["VirtualDisplayDriverReady"] = false;
-        state["VirtualDisplayHDRCapable"] = false;
-#endif
-        confighttp::pass_string(context, write, state.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
+        rust_pass_string(context, write, json.dump());
       },
       .get_mac_address = [](rust_str_t local, void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, platf::get_mac_address(net::addr_to_normalized_string(boost::asio::ip::make_address(to_view(local)))));
+        rust_pass_string(context, write, platf::get_mac_address(to_view(local)));
       },
       .get_link_bps = []([[maybe_unused]] rust_str_t local, [[maybe_unused]] rust_str_t remote) -> std::uint64_t {
 #if defined(_WIN32) || defined(__linux__)
@@ -1185,10 +505,6 @@ namespace nvhttp {
       std::vector<std::filesystem::path> paths;
       for (std::size_t i = 0; i < count; ++i) paths.emplace_back(to_string(dirs[i]));
       return paths;
-    };
-    struct refresh_gates_t {
-      std::unique_lock<std::mutex> lifecycle;
-      std::unique_lock<std::recursive_mutex> apps_file;
     };
     static const rust_process_platform_t platform {
       .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
@@ -1229,17 +545,6 @@ namespace nvhttp {
       .unlock_lifecycle = [] {
         stream_lifecycle_mutex().unlock();
       },
-      // deleteApp can own the apps file while it waits for the configuration write gate
-      .enter_refresh = []() -> void * {
-        std::unique_lock lifecycle {stream_lifecycle_mutex(), std::try_to_lock};
-        if (!lifecycle) return nullptr;
-        std::unique_lock apps_file {confighttp::apps_file_mutex(), std::try_to_lock};
-        if (!apps_file) return nullptr;
-        return new refresh_gates_t {std::move(lifecycle), std::move(apps_file)};
-      },
-      .leave_refresh = [](void *gates) {
-        delete static_cast<refresh_gates_t *>(gates);
-      },
       .has_capture_owner = [] {
         return stream::session::has_capture_runtime_owner();
       },
@@ -1254,60 +559,34 @@ namespace nvhttp {
       },
       .get_session_count = rtsp_stream::session_count_no_cleanup,
     };
-    rust_topology_init_leases({
-      .enter_mutation = []() -> void * {
-        auto mutation = std::make_unique<display_target::registry_t::mutation_t>(display_target::leases().begin_mutation());
-        return *mutation ? mutation.release() : nullptr;
-      },
-      .leave_mutation = [](void *mutation) {
-        delete static_cast<display_target::registry_t::mutation_t *>(mutation);
-      },
-      .is_protected = [] {
-        return display_target::leases().protected_output();
-      },
-    });
     rust_process_init(&platform);
     rust_launch_init(&launch_platform);
   }
 
   void start() {
     platf::set_thread_name("nvhttp");
-#if defined(_WIN32) || defined(__linux__)
-    // The listeners below can accept /launch as soon as they are started.
-    // Install the concrete coordinator callbacks before exposing that route.
-    register_remote_monitor_runtime();
-#endif
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
-    if (!(config::sunshine.flags >> config::flag::FRESH_STATE & 1)) {
-      // Do not expose a newly generated uniqueid when durable pairing state is
-      // unavailable, but do not exit either: that put the host in a service
-      // restart loop and took the Web UI down with it. Keep the rest of the
-      // host up and retry until the filesystem or profile issue is repaired.
-      std::chrono::seconds retry_delay = 15s;
-      while (!load_state()) {
-        BOOST_LOG(error) << "Pairing and streaming are unavailable because durable pairing state could not be loaded; retrying in "sv
-                         << retry_delay.count() << " seconds."sv;
-        if (shutdown_event->view(retry_delay)) {
-          return;
-        }
-        retry_delay = std::min<std::chrono::seconds>(retry_delay * 2, 5min);
+    // Do not expose a newly generated uniqueid when durable pairing state is
+    // unavailable, but do not exit either: that put the host in a service
+    // restart loop and took the Web UI down with it. Keep the rest of the
+    // host up and retry until the filesystem or profile issue is repaired.
+    std::chrono::seconds retry_delay = 15s;
+    while (!rust_servers_load_state()) {
+      BOOST_LOG(error) << "Pairing and streaming are unavailable because durable pairing state could not be loaded; retrying in "sv
+                       << retry_delay.count() << " seconds."sv;
+      if (shutdown_event->view(retry_delay)) {
+        return;
       }
+      retry_delay = std::min<std::chrono::seconds>(retry_delay * 2, 5min);
     }
 
-    const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
-    const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
 #ifdef _WIN32
     rust_desk_init(&desk_platform);
 #endif
-    rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
 
-    const auto port_http = net::map_port(PORT_HTTP);
-    const auto port_https = net::map_port(PORT_HTTPS);
-    const auto bind_address = net::get_bind_address(net::af_from_enum_string(config::sunshine.address_family));
-    auto *servers = rust_nvhttp_serve(bind_address.c_str(), port_http, port_https);
+    auto *servers = rust_nvhttp_start(&rust_platform);
     if (!servers) {
-      BOOST_LOG(fatal) << "Couldn't start http server on ports ["sv << port_http << ", "sv << port_https << ']';
       shutdown_event->raise(true);
     }
 #ifdef _WIN32
@@ -1343,10 +622,7 @@ namespace nvhttp {
       (void) stream::session::finalize_shared_runtime_if_idle("shutdown", {.force_display_revert_when_idle = true});
     }
     rtsp_stream::terminate_sessions(false);
-    remote_session::notify_monitor_shutdown();
-#if defined(_WIN32) || defined(__linux__)
-    cleanup_virtual_display_if_idle();
-#endif
-    remote_session::register_monitor_runtime_hooks({});
+    rust_monitor_shutdown();
+    rust_monitor_cleanup_idle();
   }
 }  // namespace nvhttp

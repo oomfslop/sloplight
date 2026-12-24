@@ -29,7 +29,6 @@ fi
 depends=(
   'avahi'
   'binutils'  # inspect the installed KWin ABI and packaged bridge
-  'curl'
   'dkms'
   'gcc'  # check the installed KWin header signature
   'iproute2'
@@ -51,7 +50,6 @@ depends=(
   'make'
   'mokutil>=0.7.2'
   'numactl'
-  'openssl'
   'opus'
   'pkgconf'
   'pyside6'

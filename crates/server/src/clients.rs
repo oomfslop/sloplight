@@ -201,10 +201,10 @@ fn parse(tree: &Value) -> Option<(String, Vec<Client>, String)> {
     Some((unique_id, records, layout))
 }
 
-/// Loads the paired clients, returning the host identity, the remote display layout and whether
-/// the identity is new. Without state, only a new profile (`credentials_created`) gets one, saved
+/// Loads the paired clients, returning the remote display layout and whether the host's identity
+/// is new. Without state, only a new profile (`credentials_created`) gets one, saved
 /// before it's returned.
-pub fn load(paths: &Paths, credentials_created: bool) -> Option<(String, String, bool)> {
+pub fn load(paths: &Paths, credentials_created: bool) -> Option<(String, bool)> {
     let mut clients = lock();
     let (status, tree) = state::load(paths, &paths.sunshine, true);
     if status == Load::Failed {
@@ -246,7 +246,7 @@ pub fn load(paths: &Paths, credentials_created: bool) -> Option<(String, String,
             );
             return None;
         }
-        return Some((clients.unique_id.clone(), clients.layout.clone(), true));
+        return Some((clients.layout.clone(), true));
     };
 
     let collapsed = normalized
@@ -283,11 +283,19 @@ pub fn load(paths: &Paths, credentials_created: bool) -> Option<(String, String,
     }
     *clients = Clients {
         ready: true,
-        unique_id: unique_id.clone(),
+        unique_id,
         layout: layout.clone(),
         records,
     };
-    Some((unique_id, layout, false))
+    Some((layout, false))
+}
+
+pub fn get_unique_id() -> String {
+    lock().unique_id.clone()
+}
+
+pub fn set_unique_id(id: String) {
+    lock().unique_id = id;
 }
 
 pub fn save(paths: &Paths) -> bool {

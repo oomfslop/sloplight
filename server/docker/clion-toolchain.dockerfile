@@ -34,7 +34,6 @@ apt-get install -y --no-install-recommends \
   git \
   graphviz \
   libcap-dev \
-  libcurl4-openssl-dev \
   libdrm-dev \
   libevdev-dev \
   libgbm-dev \
@@ -42,7 +41,6 @@ apt-get install -y --no-install-recommends \
   libnuma-dev \
   libopus-dev \
   libpulse-dev \
-  libssl-dev \
   libva-dev \
   libwayland-dev \
   libx11-dev \

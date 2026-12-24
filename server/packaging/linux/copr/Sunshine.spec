@@ -34,7 +34,6 @@ BuildRequires: cmake >= 3.25.0
 BuildRequires: desktop-file-utils
 BuildRequires: git
 BuildRequires: libcap-devel
-BuildRequires: libcurl-devel
 BuildRequires: libdrm-devel
 BuildRequires: cargo
 BuildRequires: libevdev-devel
@@ -47,7 +46,6 @@ BuildRequires: libXi-devel
 BuildRequires: libXinerama-devel
 BuildRequires: libXrandr-devel
 BuildRequires: libXtst-devel
-BuildRequires: openssl-devel
 BuildRequires: pipewire-devel
 BuildRequires: rpm-build
 BuildRequires: systemd-rpm-macros
@@ -158,7 +156,6 @@ Recommends: make
 # Fedora runtime requirements
 Requires: python3 >= 3.9
 Requires: libcap >= 2.22
-Requires: libcurl >= 7.0
 Requires: libdrm > 2.4.97
 Requires: libevdev >= 1.5.6
 Requires: libkscreen
@@ -167,7 +164,6 @@ Requires: libva >= 2.14.0
 Requires: libwayland-client >= 1.20.0
 Requires: libX11 >= 1.7.3.1
 Requires: numactl-libs >= 2.0.14
-Requires: openssl >= 3.0.2
 Requires: pulseaudio-libs >= 10.0
 Requires: vulkan-loader
 %endif
@@ -176,7 +172,6 @@ Requires: vulkan-loader
 # OpenSUSE runtime requirements
 Requires: python311
 Requires: libcap2
-Requires: libcurl4
 Requires: libdrm2
 Requires: libevdev2
 # The binary moved between openSUSE KScreen package generations; use the RPM
@@ -187,7 +182,6 @@ Requires: libva2
 Requires: libwayland-client0
 Requires: libX11-6
 Requires: libnuma1
-Requires: libopenssl3
 Requires: libpulse0
 %if !0%{?sle_version}
 Requires: libvulkan1

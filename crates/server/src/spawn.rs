@@ -118,19 +118,23 @@ pub fn search_path(name: &str) -> Option<PathBuf> {
 pub fn open_output(path: &str) -> Option<File> {
     let file = File::options().append(true).create(true).open(path).ok()?;
     #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
-        // Only inheritable handles can be passed to a child
-        unsafe {
-            let _ = SetHandleInformation(
-                HANDLE(file.as_raw_handle()),
-                HANDLE_FLAG_INHERIT.0,
-                HANDLE_FLAG_INHERIT,
-            );
-        }
-    }
+    let file = make_inheritable(file);
     Some(file)
+}
+
+/// Only inheritable handles can be passed to a child
+#[cfg(windows)]
+pub fn make_inheritable(file: File) -> File {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation};
+    unsafe {
+        let _ = SetHandleInformation(
+            HANDLE(file.as_raw_handle()),
+            HANDLE_FLAG_INHERIT.0,
+            HANDLE_FLAG_INHERIT,
+        );
+    }
+    file
 }
 
 pub use platform::*;
@@ -433,6 +437,7 @@ mod platform {
     use std::io;
     use std::os::windows::io::{AsRawHandle, OwnedHandle};
     use std::sync::Mutex;
+    use std::time::Duration;
 
     use log::{debug, error, info, warn};
     use windows::Win32::Foundation::{
@@ -460,7 +465,8 @@ mod platform {
         GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
         LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+        STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::{
         ASSOCF_NOTRUNCATE, ASSOCSTR_COMMAND, AssocQueryStringW, PathFindExtensionW,
@@ -501,6 +507,17 @@ mod platform {
         }
 
         pub fn detach(self) {}
+
+        /// False if it had to be terminated
+        pub fn wait_or_terminate(&self, timeout: Duration) -> bool {
+            let process = borrow(&self.process);
+            let exited = unsafe { WaitForSingleObject(process, timeout.as_millis() as u32) };
+            if exited == WAIT_TIMEOUT {
+                let _ = unsafe { TerminateProcess(process, 1) };
+                unsafe { WaitForSingleObject(process, INFINITE) };
+            }
+            exited != WAIT_TIMEOUT
+        }
     }
 
     pub fn reap_detached() {}
@@ -940,12 +957,13 @@ mod platform {
         escaped
     }
 
-    /// Runs the command as the console user when we're SYSTEM, in a new console
+    /// Runs the command as the console user when we're SYSTEM, in a new console or none
     pub fn spawn(
         cmd: &str,
         working_dir: &str,
         env: &[(String, String)],
         elevated: bool,
+        console: bool,
         output: Option<&File>,
         group: Option<&mut Group>,
     ) -> io::Result<Child> {
@@ -1002,7 +1020,11 @@ mod platform {
         let mut flags = EXTENDED_STARTUPINFO_PRESENT
             | CREATE_UNICODE_ENVIRONMENT
             | CREATE_BREAKAWAY_FROM_JOB
-            | CREATE_NEW_CONSOLE;
+            | if console {
+                CREATE_NEW_CONSOLE
+            } else {
+                CREATE_NO_WINDOW
+            };
         let directory = to_wide(working_dir);
         let directory = if working_dir.is_empty() {
             PCWSTR::null()

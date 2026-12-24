@@ -215,7 +215,7 @@ fn get_snapshot_exclusions() -> Vec<String> {
 
 // Virtual displays of the configured driver
 
-fn enumerate_virtual_displays() -> Vec<vdbackend::DisplayInfo> {
+pub fn enumerate_virtual_displays() -> Vec<vdbackend::DisplayInfo> {
     if uses_sunshine_driver() {
         sunshine_vd::enumerate_displays()
     } else {
@@ -2673,11 +2673,11 @@ impl Drop for CleanupReservation {
 pub struct CleanupResult {
     pub virtual_displays_removed: bool,
     /// REVERT is asynchronous: dispatch doesn't mean the helper restored the desktop
-    helper_revert_dispatched: bool,
+    pub helper_revert_dispatched: bool,
     /// Only by the synchronous database fallback
-    database_restore_applied: bool,
+    pub database_restore_applied: bool,
     /// A terminal cleanup saw an active physical output after recovery
-    physical_display_recovered: bool,
+    pub physical_display_recovered: bool,
 }
 
 /// Whether a cleanup is removing a virtual display or restoring the topology

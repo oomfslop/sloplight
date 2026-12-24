@@ -6,13 +6,12 @@
 
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
-
-#include "src/file_handler.h"
 
 namespace {
 
@@ -40,7 +39,7 @@ bool is_valid_locale_file(const std::string &locale) {
   const std::string path = std::format("src_assets/common/assets/web/public/assets/locale/{}.json", locale);
 
   try {
-    const auto parsed = nlohmann::json::parse(file_handler::read_file(path.c_str()));
+    const auto parsed = nlohmann::json::parse(std::ifstream {path});
     return parsed.is_object() && !parsed.empty();
   } catch (const nlohmann::json::parse_error &) {
     return false;

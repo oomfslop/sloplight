@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::ffi::{CStr, c_char};
 use std::io;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
@@ -14,31 +13,18 @@ use log::{debug, error, info, warn};
 
 const LEASE_SECONDS: u32 = 3600;
 
-#[repr(C)]
-pub struct RawMapping {
-    description: *const c_char,
-    port: u16,
-    tcp: bool,
-}
-
 pub struct Mapping {
-    description: String,
+    description: &'static str,
     port: u16,
     protocol: PortMappingProtocol,
 }
 
-impl From<&RawMapping> for Mapping {
-    fn from(raw: &RawMapping) -> Self {
+impl Mapping {
+    pub fn new(description: &'static str, port: u16, protocol: PortMappingProtocol) -> Self {
         Self {
-            description: unsafe { CStr::from_ptr(raw.description) }
-                .to_string_lossy()
-                .into_owned(),
-            port: raw.port,
-            protocol: if raw.tcp {
-                PortMappingProtocol::TCP
-            } else {
-                PortMappingProtocol::UDP
-            },
+            description,
+            port,
+            protocol,
         }
     }
 }

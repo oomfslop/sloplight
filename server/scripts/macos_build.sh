@@ -31,7 +31,6 @@ required_formulas=(
   "graphviz"
   "pkgconf"
   "icu4c@78"
-  "openssl@3"
   "opus"
   "rust"
   "llvm"
@@ -96,7 +95,6 @@ function run_step_cmake() {
     "-DBUILD_WERROR=ON"
     "-DCMAKE_BUILD_TYPE=${build_type}"
     "-DICU_ROOT=$(brew --prefix icu4c@78 2>/dev/null)"
-    "-DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3 2>/dev/null)"
     "-DOpus_ROOT_DIR=$(brew --prefix opus 2>/dev/null)"
     "-DSUNSHINE_ENABLE_TRAY=ON"
   )

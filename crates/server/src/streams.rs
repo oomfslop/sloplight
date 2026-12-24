@@ -17,7 +17,7 @@ use crate::nvhttp::{
 };
 use crate::process::{self, Lifecycle};
 use crate::remote_session::{self, Role};
-use crate::{config, host_stats, launch, topology};
+use crate::{config, host_stats, launch, monitor, topology};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -595,7 +595,7 @@ fn revoke(uuid: &str) {
     };
     cross_start_gate();
     unsafe { (platform().disconnect_sessions)(uuid.into(), false, std::ptr::null_mut(), None) };
-    unsafe { (platform().notify_monitor_unpair)(uuid.into()) };
+    topology::unpair_client(uuid);
     remote_session::forget_client(uuid);
     cleanup_idle_display();
 }
@@ -629,7 +629,7 @@ pub fn unpair_all_clients() -> bool {
                 None,
             )
         };
-        unsafe { (platform().notify_monitor_unpair)(uuid.as_str().into()) };
+        topology::unpair_client(uuid);
         remote_session::forget_client(uuid);
     }
     cleanup_idle_display();
@@ -685,7 +685,7 @@ pub fn disconnect_client(uuid: &str) -> bool {
     if remote_session::get_owner_generation(uuid, Role::Monitor) != Some(generation) {
         return disconnected;
     }
-    let released = launch::release_monitor(uuid, generation, "Paired client disconnected");
+    let released = monitor::release(uuid, generation, "Paired client disconnected");
     if released {
         remote_session::forget_owner(uuid, Role::Monitor, generation);
     }

@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::{fs, slice};
 
 use log::warn;
+use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
 use serde::Serialize;
 use serde_json::ser::PrettyFormatter;
 use serde_json::{Map, Value, json};
@@ -44,23 +45,18 @@ enum Endpoint<'a> {
     Cover(&'a str),
 }
 
-pub struct FileLock;
+/// A read-modify-write of the apps file holds it from the read through the refresh
+pub struct FileLock(#[allow(dead_code)] ReentrantMutexGuard<'static, ()>);
+
+static FILE_LOCK: ReentrantMutex<()> = ReentrantMutex::new(());
 
 impl FileLock {
     pub fn acquire() -> Self {
-        // The startup catalog sync runs before the web UI initializes the apps
-        if let Some(platform) = apps::try_platform() {
-            unsafe { (platform.lock_file)(true) };
-        }
-        FileLock
+        FileLock(FILE_LOCK.lock())
     }
-}
 
-impl Drop for FileLock {
-    fn drop(&mut self) {
-        if let Some(platform) = apps::try_platform() {
-            unsafe { (platform.lock_file)(false) };
-        }
+    pub fn try_acquire() -> Option<Self> {
+        FILE_LOCK.try_lock().map(FileLock)
     }
 }
 

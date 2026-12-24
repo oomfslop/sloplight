@@ -38,7 +38,7 @@ branches = re.findall(
     source[init_end:cleanup_start],
 )
 assert len(branches) == 4, "Reassess cleanup coverage when startup exits change"
-http_start = source.index("  if (http::init()) {")
+http_start = source.index("  if (!rust_servers_init()) {")
 http_end = source.index("\n  }", http_start) + len("\n  }")
 branches.append(source[http_start:http_end])
 returns = "\n".join(
@@ -84,7 +84,7 @@ struct ShutdownEvent { bool peek() { return true; } } shutdown;
 auto shutdown_event = &shutdown;
 struct Thread { void join() { events.push_back(2); } } configThread;
 namespace lifetime { constexpr int desired_exit_code = 17; }
-namespace http { int init() { return 1; } }
+bool rust_servers_init() { return false; }
 struct NullLog {
   template<class T> NullLog &operator<<(const T &) { return *this; }
 };

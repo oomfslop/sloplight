@@ -11,6 +11,7 @@ use log::{debug, error, info, warn};
 use serde_json::{Map, Value, json};
 
 use crate::apps::{self, App, Env};
+use crate::apps_api::FileLock;
 use crate::config::{self, Vars};
 #[cfg(any(windows, target_os = "linux"))]
 use crate::frame_limiter;
@@ -43,9 +44,6 @@ pub struct Platform {
     lock_lifecycle: extern "C" fn(),
     try_lock_lifecycle: extern "C" fn() -> bool,
     unlock_lifecycle: extern "C" fn(),
-    /// The lifecycle and apps file gates, null when one is busy
-    enter_refresh: extern "C" fn() -> *mut c_void,
-    leave_refresh: unsafe extern "C" fn(gates: *mut c_void),
     has_capture_owner: extern "C" fn() -> bool,
     has_shared_owner: extern "C" fn() -> bool,
     reserve_cleanup: extern "C" fn() -> *mut c_void,
@@ -153,6 +151,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 static APP_ID: AtomicI32 = AtomicI32::new(0);
 /// Waiting for the console user to sign in
 static DEFERRED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 /// An app-triggered display revert waiting for the final stream to end
 static DEFERRED_REVERT: AtomicBool = AtomicBool::new(false);
 static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -179,8 +178,15 @@ pub fn clear_deferred_display_revert() {
     DEFERRED_REVERT.store(false, Relaxed);
 }
 
+#[cfg(windows)]
 pub fn consume_deferred_display_revert() -> bool {
     DEFERRED_REVERT.swap(false, Relaxed)
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_process_consume_deferred_revert() -> bool {
+    consume_deferred_display_revert()
 }
 
 pub struct ActiveGame {
@@ -393,6 +399,7 @@ impl Session {
             working_dir,
             &self.env,
             elevated,
+            true,
             self.output.as_ref(),
             group,
         );
@@ -1462,14 +1469,10 @@ fn load_apps() {
 
 /// Reloads the apps file, now or once the stream lifecycle allows it
 pub fn refresh() {
-    let platform = platform();
-    // An apply on this thread can hold the lifecycle gate, so the configuration gate goes first
-    let gates = settings::try_enter_read_gate().and_then(|gate| {
-        Some((
-            gate,
-            Guard::enter(platform.enter_refresh, platform.leave_refresh)?,
-        ))
-    });
+    // An apply on this thread can hold the lifecycle gate, so the configuration gate goes first.
+    // Deleting an app can own the apps file while it waits for the configuration write gate.
+    let gates = settings::try_enter_read_gate()
+        .and_then(|gate| Some((gate, Lifecycle::try_lock()?, FileLock::try_acquire()?)));
     if let Some(_gates) = gates {
         load_apps();
         return;

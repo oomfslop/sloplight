@@ -208,15 +208,46 @@ fn get_json(get: unsafe extern "C" fn(*mut c_void, WriteBytes)) -> Value {
     serde_json::from_slice(&json).unwrap_or_default()
 }
 
+fn get_virtual_display_info() -> Map<String, Value> {
+    // Artemis discovers virtual-display support from /serverinfo before launch.
+    // Driver readiness remains a separate runtime state so it can offer recovery
+    // when the device is present but unavailable.
+    #[cfg(windows)]
+    let displays = (true, crate::launch::is_virtual_display_ready(), true);
+    #[cfg(target_os = "linux")]
+    let displays = {
+        // Independent monitor support is separate from compositor HDR capture.
+        let capabilities = crate::linux_display::get_capabilities();
+        (
+            capabilities.independent_outputs,
+            capabilities.independent_outputs_ready,
+            capabilities.independent_outputs_hdr,
+        )
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let displays = (false, false, false);
+    let mut state = Map::new();
+    for (name, value) in [
+        ("VirtualDisplayCapable", Value::from(displays.0)),
+        ("VirtualDisplayDriverReady", displays.1.into()),
+        ("VirtualDisplayHDRCapable", displays.2.into()),
+    ] {
+        state.insert(name.into(), value);
+    }
+    state
+}
+
 fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     log_request(info);
     let platform = platform();
     let identity = if https { get_identity(info) } else { None };
     let paired = identity.is_some();
     let grant = |get: fn(&Client) -> bool| identity.as_ref().is_some_and(get);
-    let host = get_json(platform.get_host_state);
     let caps = get_json(platform.get_encoder_caps);
     let local = info.get_local_address();
+    let local_address = local
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.to_canonical());
     let port = config::get_setting("sunshine", "port")
         .as_i64()
         .unwrap_or(0);
@@ -237,11 +268,6 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
         }
     }
     let mut root = Map::new();
-    let copy = |root: &mut Map<String, Value>, names: &[&str]| {
-        for name in names {
-            root.insert((*name).into(), host[*name].clone());
-        }
-    };
     root.insert("<xmlattr>".into(), json!({"status_code": 200}));
     root.insert(
         "hostname".into(),
@@ -250,10 +276,13 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.insert("appversion".into(), "7.1.431.-1".into());
     root.insert("GfeVersion".into(), "3.23.0.74".into());
     root.insert("ServerSoftware".into(), "Vibeshine".into());
-    copy(&mut root, &["ServerSoftwareVersion"]);
+    root.insert(
+        "ServerSoftwareVersion".into(),
+        webui::get_build_string(0).into(),
+    );
     root.insert("SloplightVersion".into(), 1.into());
     root.insert("Permission".into(), permissions.to_string().into());
-    copy(&mut root, &["uniqueid"]);
+    root.insert("uniqueid".into(), clients::get_unique_id().into());
     root.insert("HttpsPort".into(), (port - 5).into());
     let metrics = paired && config::get_setting("sunshine", "hardware_metrics") == true;
     root.insert("HardwareMetricsVersion".into(), i32::from(metrics).into());
@@ -269,19 +298,21 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.insert("ExternalPort".into(), port.into());
     root.insert("KeepAppOnCancel".into(), 1.into());
     root.append(&mut frame_limiter::get_server_info());
-    copy(
-        &mut root,
-        &[
-            "VirtualDisplayCapable",
-            "VirtualDisplayDriverReady",
-            "VirtualDisplayHDRCapable",
-        ],
-    );
+    root.extend(get_virtual_display_info());
     // Only paired clients over HTTPS get the MAC address, Moonlight ignores this placeholder
     let mut mac = b"00:00:00:00:00:00".to_vec();
     if https {
         mac.clear();
-        unsafe { (platform.get_mac_address)(local.into(), (&raw mut mac).cast(), write_bytes) };
+        let address = local_address
+            .as_ref()
+            .map_or_else(|_| local.to_owned(), |ip| ip.to_string());
+        unsafe {
+            (platform.get_mac_address)(
+                address.as_str().into(),
+                (&raw mut mac).cast(),
+                write_bytes,
+            )
+        };
     }
     root.insert(
         "mac".into(),
@@ -289,10 +320,7 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     );
     // Moonlight keeps LAN IPv6 addresses apart from LocalIP, which must stay IPv4: IPv6 requests
     // get 127.0.0.1, which Moonlight ignores, as from GFE with GS-IPv6-Forwarder
-    let local_ip = match local
-        .parse::<std::net::IpAddr>()
-        .map(|ip| ip.to_canonical())
-    {
+    let local_ip = match local_address {
         Ok(std::net::IpAddr::V6(_)) => "127.0.0.1".to_owned(),
         Ok(ip) => ip.to_string(),
         Err(_) => local.to_owned(),
@@ -502,9 +530,7 @@ pub struct Platform {
         context: *mut c_void,
         write: Option<WriteBytes>,
     ) -> bool,
-    pub notify_monitor_unpair: unsafe extern "C" fn(client: RawStr),
     pub has_running_video: unsafe extern "C" fn(client: RawStr) -> bool,
-    /// Tells the tray a PIN is awaited, null without one
     /// Whether the client has an RTSP session
     has_session: unsafe extern "C" fn(client: RawStr) -> bool,
     /// Returns how many of the client's sessions now stream at the bitrate
@@ -515,14 +541,8 @@ pub struct Platform {
     get_clipboard: unsafe extern "C" fn(formats: bool, context: *mut c_void, write: WriteBytes),
     get_clipboard_sequence: unsafe extern "C" fn() -> u32,
     set_clipboard: unsafe extern "C" fn(formats: bool, content: RawStr) -> bool,
-    pub get_launchable_icon:
-        unsafe extern "C" fn(key: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// {call, ...}: the launcher and the keyboard language
-    pub desk: webui::Query,
     /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    /// The serverinfo fields of the host's identity and virtual displays
-    get_host_state: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
     /// The outbound physical link to the peer, 0 if unknown, wireless or virtual
     get_link_bps: unsafe extern "C" fn(local: RawStr, remote: RawStr) -> u64,
@@ -532,13 +552,16 @@ static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static CREDENTIALS: OnceLock<(String, String)> = OnceLock::new();
 static DISCOVERY_LANE: Mutex<()> = Mutex::new(());
 
-pub fn init(platform: Platform, cert_pem: String, key_pem: String) {
+pub fn init(platform: Platform) {
     let _ = PLATFORM.set(platform);
+}
+
+pub fn set_credentials(cert_pem: String, key_pem: String) {
     let _ = CREDENTIALS.set((cert_pem, key_pem));
 }
 
 pub fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_nvhttp_init wasn't called")
+    PLATFORM.get().expect("rust_nvhttp_start wasn't called")
 }
 
 /// Whether the client has an RTSP session, none before the servers start
@@ -659,9 +682,12 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
         ("GET", "/actions/windows") => (Lane::Discovery, desk::list_windows),
         #[cfg(windows)]
         ("GET", "/actions/window-icon") => (Lane::Discovery, desk::get_window_icon),
+        #[cfg(windows)]
         ("GET", "/actions/launchables") => (Lane::Discovery, desk::list_launchables),
+        #[cfg(windows)]
         ("GET", "/actions/launchable-icons") => (Lane::Discovery, desk::get_launchable_icons),
         ("POST", "/actions/keyboard-language") => (Lane::Thread, desk::set_keyboard_language),
+        #[cfg(windows)]
         ("POST", "/actions/launch") => (Lane::Thread, desk::launch),
         #[cfg(not(windows))]
         (
@@ -669,9 +695,11 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
             "/actions/windows"
             | "/actions/window-icon"
             | "/actions/window-hittest"
-            | "/actions/desk-layout",
+            | "/actions/desk-layout"
+            | "/actions/launchables"
+            | "/actions/launchable-icons",
         )
-        | ("POST", "/actions/window" | "/actions/desk") => (Lane::Discovery, desk::refuse),
+        | ("POST", "/actions/window" | "/actions/desk" | "/actions/launch") => (Lane::Discovery, desk::refuse),
         // Never behind the launch gate: a slow host window must not hold other requests
         #[cfg(windows)]
         ("GET", "/actions/window-hittest") => (Lane::Thread, desk::hit_test_window),

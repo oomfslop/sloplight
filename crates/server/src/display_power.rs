@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use log::error;
 
-use crate::linux_display::{self, Mutation};
+use crate::topology::{Mutation, fence_mutations};
 
 const SESSION_EXEC: &str = "/usr/libexec/vibeshine/vibeshine-session-exec";
 const OBSERVER: &str = "/usr/libexec/vibeshine/vibeshine-display-observer";
@@ -183,7 +183,7 @@ fn start_ready(operation: &str) -> Option<HelperLease> {
 pub enum Hold {
     Noop,
     Helper(#[allow(dead_code)] Arc<HelperLease>),
-    Borrow(Arc<BorrowLease>),
+    Mutation(Arc<MutationLease>),
 }
 
 static SHARED_LEASE: Mutex<Weak<HelperLease>> = Mutex::new(Weak::new());
@@ -229,27 +229,13 @@ pub fn acquire_broker_mutation() -> Option<Hold> {
     if !is_machine_host() {
         return Some(Hold::Noop);
     }
-    BorrowLease::connect(true).map(Hold::Borrow)
+    MutationLease::connect().map(Hold::Mutation)
 }
 
 pub fn set_broker_mutation_unknown(hold: &Hold) {
-    if let Hold::Borrow(lease) = hold {
+    if let Hold::Mutation(lease) = hold {
         lease.release_status.store(COMPLETION_UNKNOWN, Ordering::Release);
     }
-}
-
-pub fn acquire_borrow_inhibit() -> Option<Hold> {
-    if !is_machine_host() {
-        return Some(Hold::Noop);
-    }
-    static CURRENT: Mutex<Weak<BorrowLease>> = Mutex::new(Weak::new());
-    let mut current = CURRENT.lock().unwrap();
-    if let Some(lease) = current.upgrade() {
-        return lease.alive().then_some(Hold::Borrow(lease));
-    }
-    let lease = BorrowLease::connect(false);
-    *current = lease.as_ref().map_or_else(Weak::new, Arc::downgrade);
-    lease.map(Hold::Borrow)
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -470,32 +456,24 @@ fn wait_ready(fd: RawFd, events: i16, deadline: Instant) -> bool {
     false
 }
 
-fn would_block() -> bool {
-    std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock
-}
-
-/// A generation-bound display borrow (inhibit) or mutation admission from the root session
-/// broker. Its ACK carries the locked mutation marker (and the native inhibitor's health
-/// channel for a borrow); an unconfirmed release fences display mutations for good.
-pub struct BorrowLease {
+/// A generation-bound mutation admission from the root session broker. Its ACK carries the locked
+/// mutation marker; an unconfirmed release fences display mutations for good.
+pub struct MutationLease {
     fd: OwnedFd,
     kernel_fd: AtomicI32,
-    native_fd: AtomicI32,
     generation: u64,
     token: [u8; TOKEN_SIZE],
-    mutation: bool,
     acknowledged: bool,
     release_status: AtomicI32,
 }
 
-impl BorrowLease {
+impl MutationLease {
     fn set_uncertain(&self) {
         // SCM_RIGHTS shares the exact locked open file description: a dead producer or an
         // unconfirmed RELEASE must not drop that kernel protection, so the descriptors are
         // deliberately kept until the process dies
         self.kernel_fd.store(-1, Ordering::Release);
-        self.native_fd.store(-1, Ordering::Release);
-        linux_display::fence_unknown_release();
+        fence_mutations();
     }
 
     fn send_frame(&self, kind: u16) -> bool {
@@ -528,15 +506,8 @@ impl BorrowLease {
                 && stat.st_nlink == 1
                 && stat.st_mode & 0o777 == 0o600
         };
-        let is_socket = |fd: RawFd| {
-            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
-            (unsafe { libc::fstat(fd, &mut stat) }) == 0 && stat.st_mode & libc::S_IFMT == libc::S_IFSOCK
-        };
-        if is_marker(descriptors[0]) && (self.mutation || is_socket(descriptors[1])) {
+        if is_marker(descriptors[0]) {
             self.kernel_fd.store(descriptors[0], Ordering::Release);
-            if !self.mutation {
-                self.native_fd.store(descriptors[1], Ordering::Release);
-            }
             descriptors.clear();
         }
     }
@@ -581,7 +552,7 @@ impl BorrowLease {
             let header = (length >= HEADER_SIZE).then(|| Header::decode(&buffer));
             if kind == BORROW_ACK
                 && header.as_ref().is_some_and(|header| header.kind == BORROW_ACK)
-                && descriptors.len() == if self.mutation { 1 } else { 2 }
+                && descriptors.len() == 1
                 && !truncated
             {
                 self.adopt_ack_descriptors(&mut descriptors);
@@ -633,26 +604,7 @@ impl BorrowLease {
         -1
     }
 
-    fn alive(&self) -> bool {
-        let peek = |fd: RawFd| {
-            let mut byte = 0u8;
-            unsafe { libc::recv(fd, (&raw mut byte).cast(), 1, libc::MSG_PEEK | libc::MSG_DONTWAIT) }
-        };
-        let mut live = peek(self.fd.as_raw_fd()) < 0 && would_block();
-        let native = self.native_fd.load(Ordering::Acquire);
-        if live && native >= 0 {
-            // The authenticated helper is the sole reader of the inhibitor's bus and reports
-            // owner or policy loss on this channel; a queued reply isn't a failure
-            let peeked = peek(native);
-            live = peeked > 0 || (peeked < 0 && would_block());
-        }
-        if !live {
-            self.set_uncertain();
-        }
-        live
-    }
-
-    fn connect(mutation: bool) -> Option<Arc<Self>> {
+    fn connect() -> Option<Arc<Self>> {
         let generation = std::env::var("VIBESHINE_SESSION_GENERATION")
             .ok()
             .filter(|text| text.bytes().all(|c| c.is_ascii_digit()))
@@ -724,15 +676,12 @@ impl BorrowLease {
         let mut lease = Self {
             fd,
             kernel_fd: AtomicI32::new(-1),
-            native_fd: AtomicI32::new(-1),
             generation,
             token,
-            mutation,
             acknowledged: false,
             release_status: AtomicI32::new(0),
         };
-        let verb = if mutation { "display-mutation-v2" } else { "display-inhibit-v2" };
-        let payload = format!("{verb}\0{context}\0");
+        let payload = format!("display-mutation-v2\0{context}\0");
         let mut frame = Header::new(REQUEST, payload.len(), 2, generation, 0).encode();
         frame.extend_from_slice(payload.as_bytes());
         let sent = unsafe {
@@ -755,7 +704,7 @@ impl BorrowLease {
     }
 }
 
-impl Drop for BorrowLease {
+impl Drop for MutationLease {
     fn drop(&mut self) {
         if self.acknowledged
             && (!self.send_frame(BORROW_RELEASE)
@@ -763,11 +712,9 @@ impl Drop for BorrowLease {
         {
             self.set_uncertain();
         }
-        for fd in [&self.native_fd, &self.kernel_fd] {
-            let fd = fd.load(Ordering::Acquire);
-            if fd >= 0 {
-                unsafe { libc::close(fd) };
-            }
+        let fd = self.kernel_fd.load(Ordering::Acquire);
+        if fd >= 0 {
+            unsafe { libc::close(fd) };
         }
     }
 }

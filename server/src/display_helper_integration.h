@@ -101,18 +101,6 @@ namespace display_helper_integration {
     rust_display_cancel_final_restore_removal();
   }
 
-  inline bool maintenance_available() {
-    return rust_display_is_maintenance_available();
-  }
-
-  inline bool export_golden_restore() {
-    return rust_display_export_golden();
-  }
-
-  inline bool reset_persistence() {
-    return rust_display_reset_persistence();
-  }
-
   inline std::int64_t ms_since_last_apply() {
     return rust_display_get_ms_since_apply();
   }
@@ -134,14 +122,6 @@ namespace display_helper_integration {
   inline bool revert(bool = false) {
     // Match Windows: success means the helper restore request was accepted.
     return rust_linux_display_revert();
-  }
-
-  inline bool export_golden_restore() {
-    return false;
-  }
-
-  inline bool reset_persistence() {
-    return rust_linux_display_reset_persistence();
   }
 
   inline bool suppress_fallback() {
@@ -166,14 +146,6 @@ namespace display_helper_integration {
 namespace display_helper_integration {
   // Non-Windows: No-op implementations that allow callers to fallback to in-process logic
   inline bool revert(bool = false) {
-    return false;
-  }
-
-  inline bool export_golden_restore() {
-    return false;
-  }
-
-  inline bool reset_persistence() {
     return false;
   }
 

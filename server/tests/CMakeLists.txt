@@ -158,7 +158,6 @@ if(_sunshine_test_missing_boost_target)
     find_package(Boost CONFIG REQUIRED COMPONENTS
         ${_sunshine_test_boost_components})
 endif()
-find_package(OpenSSL REQUIRED)
 
 set(SUNSHINE_TEST_SOCKET_LIBRARIES "")
 if(WIN32)
@@ -226,8 +225,6 @@ set(SUNSHINE_TEST_FAST_FOUNDATION_SOURCES
 )
 
 find_package(Threads REQUIRED)
-# Compile the production crypto implementation with controlled failures at the
-# OpenSSL name and signing boundaries. No application or hardware is required.
 sunshine_add_test_target(
     NAME test_fast_foundation
     CATEGORY fast
@@ -263,18 +260,6 @@ if(SUNSHINE_TEST_ENABLE_COMPONENT)
     )
     set_tests_properties(test_component_broadcast_runtime PROPERTIES TIMEOUT 30)
 endif()
-
-sunshine_add_test_target(
-    NAME test_fast_version_compare
-    CATEGORY fast
-    TEST_SOURCES
-        "${CMAKE_CURRENT_LIST_DIR}/tests_main.cpp"
-        "${CMAKE_CURRENT_LIST_DIR}/unit/test_version_compare.cpp"
-    PRODUCT_SOURCES
-    DEFINITIONS
-    LINK_LIBRARIES GTest::gtest
-    DEPENDENCIES
-)
 
 sunshine_add_test_target(
     NAME test_fast_nvenc_config
@@ -347,16 +332,9 @@ sunshine_register_component(NAME test_component_pyrowave_policy TEST_SOURCE unit
 sunshine_register_component(NAME test_component_hdr_request_policy TEST_SOURCE unit/test_hdr_request_policy.cpp)
 sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp")
-sunshine_register_component(NAME test_component_file_handler TEST_SOURCE unit/test_file_handler.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/file_handler_core.cpp")
 sunshine_register_component(NAME test_component_shutdown_phase TEST_SOURCE unit/test_shutdown_phase.cpp)
 sunshine_register_component(NAME test_component_virtual_display_scale TEST_SOURCE unit/test_virtual_display_scale.cpp)
 
-sunshine_register_component(NAME test_component_http_policy TEST_SOURCE unit/test_httpcommon.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/http_policy.cpp")
-sunshine_register_component(NAME test_component_network_policy TEST_SOURCE unit/test_network.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/network_policy.cpp"
-    LINK_LIBRARIES Boost::algorithm Boost::asio ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_process_policy TEST_SOURCE unit/test_process.cpp)
 sunshine_register_component(NAME test_component_platform_common TEST_SOURCE unit/platform/test_common.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/common_services.cpp")
@@ -437,15 +415,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_capture_restart_diagnostics.py"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
         set_tests_properties(test_component_capture_restart_diagnostics PROPERTIES LABELS "component")
-        add_test(NAME test_component_display_restore_task
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_display_restore_task.py" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_display_restore_task PROPERTIES LABELS "component")
         add_test(NAME test_component_paused_display_restore
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_paused_display_restore.py"
                 --compiler "${CMAKE_CXX_COMPILER}")
         set_tests_properties(test_component_paused_display_restore PROPERTIES LABELS "component")
+
         add_test(NAME test_component_nvprefs_shutdown
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvprefs_shutdown.py"
@@ -489,18 +464,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 find_package(ZLIB REQUIRED)
-# Exercise the Windows SCM calls with a narrow API shim on non-Windows hosts.
-if(NOT WIN32)
-    sunshine_register_component(NAME test_component_windows_service_startup
-        TEST_SOURCE unit/platform/windows/test_service_startup.cpp
-        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/windows_service_api")
-endif()
 sunshine_register_component(NAME test_component_entry_metadata TEST_SOURCE unit/test_entry_handler.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/entry_metadata.cpp")
 sunshine_register_component(NAME test_component_entry_credentials TEST_SOURCE unit/test_entry_credentials.cpp)
-sunshine_register_component(NAME test_component_config_http_policy TEST_SOURCE unit/test_config_http_policy.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/config_http_policy.cpp"
-    LINK_LIBRARIES Boost::asio Boost::system ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 if(NOT WIN32)
     sunshine_register_component(NAME test_component_power_action_native
         TEST_SOURCE unit/test_power_action_native.cpp
@@ -541,7 +507,6 @@ sunshine_register_component(NAME test_component_encoder_probe_policy TEST_SOURCE
 sunshine_register_component(NAME test_component_gpu_priority_lifetime
     TEST_SOURCE unit/platform/windows/test_gpu_priority_lifetime.cpp)
 sunshine_register_component(NAME test_component_resource_locale_catalog TEST_SOURCE integration/test_locale_consistency.cpp
-    SUPPORT_SOURCES "${CMAKE_CURRENT_LIST_DIR}/support/file_handler_read_only.cpp"
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 if(TARGET test_component_resource_locale_catalog)
     set_tests_properties(test_component_resource_locale_catalog PROPERTIES

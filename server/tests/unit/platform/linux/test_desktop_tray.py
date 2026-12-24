@@ -215,9 +215,8 @@ class TrayTests(unittest.TestCase):
         # Read the production generator's declared default rather than copying
         # a base64 assumption into the fixture. Exercise every character in a
         # 32-byte minted-token shape, including an interior '='.
-        declaration = (ROOT / "src/crypto.h").read_text()
-        alphabet = re.search(r'rand_alphabet\([^;]+std::string_view \{"([^"\n]+)"\}',
-                             declaration).group(1)
+        source = (ROOT.parent / "crates/server/src/auth.rs").read_text()
+        alphabet = re.search(r'ALPHABET: &\[u8\] = b"([^"\n]+)"', source).group(1)
         tokens = ["A" * 15 + character + "z" * 16 for character in alphabet]
         with self.server() as (port, calls):
             for token in tokens:

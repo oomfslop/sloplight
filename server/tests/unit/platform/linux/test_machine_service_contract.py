@@ -70,6 +70,7 @@ stream = (root / "src/stream.cpp").read_text()
 kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs").read_text()
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
+monitor = (root.resolve().parent / "crates/server/src/monitor.rs").read_text()
 linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
 main_source = (root / "src/main.cpp").read_text()
 sysusers = (linux / "vibeshine.sysusers").read_text()
@@ -313,7 +314,7 @@ for invariant in (
     require(main_source, invariant, "supervised machine-host shutdown ownership")
 forbid(main_source, "std::_Exit(EXIT_FAILURE);", "supervised machine-host shutdown ownership")
 require(private_display, "is_preserving_for_shutdown()", "shutdown display handoff fence")
-require(nvhttp, "rust_linux_display_is_preserving_for_shutdown()", "shutdown display handoff fence")
+require(monitor, "topology::shutdown(crate::linux_display::is_preserving_for_shutdown())", "shutdown display handoff fence")
 require(private_display, "static TOPOLOGY_MUTATION_GATE: RwLock<()>", "shutdown topology mutation barrier")
 request_shutdown_body = private_display.split("pub fn request_shutdown_preserve() {", 1)[1].split(
     "\npub fn is_preserving_for_shutdown()", 1

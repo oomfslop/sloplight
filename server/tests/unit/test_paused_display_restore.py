@@ -37,7 +37,6 @@ functions = "\n".join(function(source, signature) for signature in [
     "void start_shared_platform_if_needed()",
     "bool finalize_shared_runtime_if_idle(",
 ])
-retry = function((args.repo / "src/nvhttp.cpp").read_text(), "void cleanup_virtual_display_if_idle_locked()")
 program = r'''
 #include <algorithm>
 #include <array>
@@ -51,7 +50,6 @@ program = r'''
 #include <string>
 #include <string_view>
 #include <vector>
-#include "src/display_target_lease.h"
 // Load the actual admission guard before selecting the fixture platform.
 #include "src/host_stream_control.h"
 #ifndef _WIN32
@@ -66,7 +64,7 @@ struct Uuid { std::uint8_t b8[16] {}; };
 namespace fake {
   int dispatches = 0, removals = 0, platform_starts = 0, platform_stops = 0;
   int config_applies = 0, pending_clears = 0;
-  bool dispatch_ok = true, rtsp_pending = false;
+  bool dispatch_ok = true, rtsp_pending = false, fenced = false;
   unsigned rtsp_sessions = 0;
 }
 namespace config {
@@ -121,7 +119,8 @@ namespace display_helper_integration {
     return fake::dispatch_ok;
   }
 }
-namespace nvhttp { void reconcile_remote_monitor_owners() {} }
+void rust_monitor_reconcile_owners() {}
+bool rust_monitor_are_changes_fenced() { return fake::fenced; }
 namespace platf {
   void streaming_will_start() { ++fake::platform_starts; }
   void streaming_will_stop() { ++fake::platform_stops; }
@@ -147,18 +146,10 @@ namespace stream::session {
   bool finalize_shared_runtime_if_idle(std::string_view, const shared_runtime_finalize_context_t & = {});
 ''' + functions + r'''
 }
-namespace nvhttp {
-  bool has_stream_session_activity_or_display_cleanup() {
-    return stream::session::has_capture_runtime_owner({});
-  }
-  void cleanup_virtual_display_state(bool) { ++fake::removals; }
-''' + retry + r'''
-
-}
 void reset() {
   fake::dispatches = fake::removals = fake::platform_starts = fake::platform_stops = 0;
   fake::config_applies = fake::pending_clears = 0;
-  fake::dispatch_ok = true; fake::rtsp_pending = false;
+  fake::dispatch_ok = true; fake::rtsp_pending = fake::fenced = false;
   fake::rtsp_sessions = 0;
   remote_display_topology::topology = {};
   config::video = {}; proc::proc.app_id = 1;
@@ -170,25 +161,10 @@ void reset() {
 }
 int main() {
   using namespace stream::session;
-  {
-    const display_target::descriptor_t target {
-      display_target::platform_e::windows_device,
-      display_target::kind_e::physical,
-      "DISPLAY-LEASED"
-    };
-    const display_target::mode_t mode {1920, 1080, 60000, false};
-    auto protected_target = display_target::leases().acquire(
-      "paused-restore-test", 1, target, mode,
-      [&](const display_target::descriptor_t &requested) -> std::optional<display_target::observation_t> {
-        return display_target::observation_t {requested, mode, "\\\\.\\DISPLAY1", {}};
-      });
-    assert(protected_target);
-    reset();
-    assert(!finalize_shared_runtime_if_idle("borrowed-output", {}));
-    assert(fake::dispatches == 1 && fake::removals == 0 && fake::platform_stops == 0);
-    assert(display_helper_integration::last_retention_policy == display_helper_integration::FinalRestoreDisplayPolicy::Retain);
-    display_target::leases().release("paused-restore-test", 1);
-  }
+  reset(); fake::fenced = true;
+  assert(!finalize_shared_runtime_if_idle("fenced-output", {}));
+  assert(fake::dispatches == 1 && fake::removals == 0 && fake::platform_stops == 0);
+  assert(display_helper_integration::last_retention_policy == display_helper_integration::FinalRestoreDisplayPolicy::Retain);
   reset();
   config::video.dd.remove_virtual_display_after_restore = true;
   assert(!finalize_shared_runtime_if_idle("pause-retains", {}));
@@ -213,13 +189,6 @@ int main() {
   assert(!finalize_shared_runtime_if_idle("failed", {}));
   fake::dispatch_ok = true;
   assert(!finalize_shared_runtime_if_idle("retry", {}));
-  assert(fake::dispatches == 2 && fake::removals == 0);
-  reset(); fake::dispatch_ok = false;
-  assert(!finalize_shared_runtime_if_idle("failed", {}));
-  fake::dispatch_ok = true;
-  nvhttp::cleanup_virtual_display_if_idle_locked();
-  assert(fake::dispatches == 2 && fake::removals == 0);
-  nvhttp::cleanup_virtual_display_if_idle_locked();
   assert(fake::dispatches == 2 && fake::removals == 0);
   for (int gate = 0; gate < 6; ++gate) {
     reset();

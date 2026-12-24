@@ -399,7 +399,6 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             debianutils, \
             libcap2, \
             libcap2-bin, \
-            libcurl4, \
             libdrm2, \
             libgbm1, \
             libevdev2, \
@@ -417,7 +416,6 @@ set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             libva-drm2, \
             libwayland-client0, \
             libx11-6, \
-            openssl | libssl3, \
             socat, \
             util-linux, \
             wayland-utils, \
@@ -431,7 +429,6 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             /usr/bin/wayland-info, \
             /usr/bin/xdpyinfo, \
             libcap >= 2.22, \
-            libcurl >= 7.0, \
             libdrm >= 2.4.97, \
             libevdev >= 1.5.6, \
             iproute, \
@@ -445,7 +442,6 @@ set(CPACK_RPM_PACKAGE_REQUIRES "\
             libX11 >= 1.7.3.1, \
             mesa-libgbm >= 25.0.7, \
             numactl-libs >= 2.0.14, \
-            openssl >= 3.0.2, \
             pulseaudio-libs >= 10.0, \
             socat, \
             util-linux")
@@ -457,11 +453,9 @@ if(VIBESHINE_DESKTOP_TRAY_PACKAGED)
 endif()
 list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
         audio/opus
-        ftp/curl
         devel/libevdev
         multimedia/pipewire
         net/avahi
-        security/openssl
         x11/libX11
 )
 
