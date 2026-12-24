@@ -1442,10 +1442,14 @@ impl StateMachine {
         self.dispatch_apply_worker(self.current_request.clone(), Duration::ZERO);
     }
 
-    fn handle_revert(&mut self, command: RevertCommand) {
+    fn handle_revert(&mut self, mut command: RevertCommand) {
         if self.is_stale_connection(command.epoch) {
-            debug!("Display helper: ignoring REVERT from a retired IPC connection.");
-            return;
+            if self.get_live_epoch() != command.epoch + 1 {
+                debug!("Display helper: ignoring REVERT from a retired IPC connection.");
+                return;
+            }
+            // The server left right after asking and none replaced it
+            command.epoch = 0;
         }
         let generation = self.get_generation();
         if command.restore_ticket != 0

@@ -814,9 +814,9 @@ pub fn run() -> i32 {
             );
             shared.responder.clear(epoch);
             shared.heartbeat.disarm();
-            let discarded = shared
-                .queue
-                .remove_if(|queued| queued.get_ingress_epoch() == Some(epoch));
+            let discarded = shared.queue.remove_if(|queued| {
+                queued.get_ingress_epoch() == Some(epoch) && !matches!(queued, Message::Revert(_))
+            });
             if discarded > 0 {
                 debug!("Discarded {discarded} queued command(s) from retired IPC epoch={epoch}.");
             }

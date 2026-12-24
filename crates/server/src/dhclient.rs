@@ -464,7 +464,7 @@ fn ensure_connected_locked(
     cancelled: &dyn Fn() -> bool,
     deadline: Deadline,
 ) -> bool {
-    if is_shutdown_requested() || cancelled() {
+    if cancelled() {
         return false;
     }
     let expected_pid = EXPECTED_PID.load(Ordering::Acquire);
@@ -482,6 +482,9 @@ fn ensure_connected_locked(
         })
     {
         return true;
+    }
+    if is_shutdown_requested() {
+        return false;
     }
     if retire_locked(connection).is_some() {
         reset_log_level_cache();
@@ -1009,7 +1012,7 @@ pub fn send_apply(
     );
     let deadline = (timeout_ms > 0).then(|| after_ms(timeout_ms));
     let operation_cancelled = || cancelled() || is_expired(deadline);
-    if operation_cancelled() {
+    if is_shutdown_requested() || operation_cancelled() {
         return None;
     }
     let wait_generation = match deadline {
