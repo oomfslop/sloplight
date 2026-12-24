@@ -48,8 +48,8 @@ parity is not established.
   passes `systemd-analyze --user --man=no verify` using temporary unit copies.
 - Read-only checks on SteamOS 3.8.24 / build 20260716.2 confirm the PipeWire
   socket, GPU render access and `/dev/uinput` access. They do not prove streaming.
-- The host builds in the existing Arch development container with GCC 16.1,
-  pinned Boost 1.89 and the prepared FFmpeg dependencies. Both browser UIs build.
+- The host builds in the existing Arch development container with GCC 16.1
+  and the prepared FFmpeg dependencies. Both browser UIs build.
 - A native headless Gamescope 3.16.23.5 process, displaying `glxgears` at
   1280×800/30 Hz, delivered 12 CPU frames at 640×400 and 12 GPU DMA-BUF frames
   at 800×500 for an 800×600 client request. Retaining the first CPU image across
@@ -84,10 +84,7 @@ container's read-only `/run/host` mount:
 CMAKE_EXE_LINKER_FLAGS=-Wl,-rpath-link,/run/host/usr/lib -Wl,-rpath-link,/run/host/usr/lib/pulseaudio -Wl,--push-state,--no-as-needed /run/host/usr/lib/libm.so.6 /run/host/usr/lib/libmvec.so.1 -Wl,--pop-state
 ```
 
-The other options follow the bundle README, with
-`CMAKE_DISABLE_FIND_PACKAGE_Boost=ON` to use the pinned fallback rather than the
-container's incompatible partial Boost package. This is a local validation
-setup, not a portable release SDK. A release pipeline still needs an explicitly
+The other options follow the bundle README. This is a local validation setup, not a portable release SDK. A release pipeline still needs an explicitly
 versioned SteamOS-compatible sysroot and artifact tests on every supported OS.
 
 ## Release gates still requiring actual streaming

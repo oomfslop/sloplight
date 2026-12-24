@@ -67,10 +67,12 @@ display_borrow_relay = (linux / "vibeshine-display-borrow-relay.h").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
 kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs").read_text()
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
-nvhttp = (root / "src/nvhttp.cpp").read_text()
+nvhttp = (root.resolve().parent / "crates/server/src/nvhttp.rs").read_text()
 monitor = (root.resolve().parent / "crates/server/src/monitor.rs").read_text()
 platform = (root.resolve().parent / "crates/server/src/platform.rs").read_text()
-main_source = (root / "src/main.cpp").read_text()
+startup = (root.resolve().parent / "crates/server/src/startup.rs").read_text()
+signals = (root.resolve().parent / "crates/server/src/startup/signals.rs").read_text()
+shutdown = (root.resolve().parent / "crates/server/src/shutdown.rs").read_text()
 sysusers = (linux / "vibeshine.sysusers").read_text()
 packaging = (root / "cmake/packaging/linux.cmake").read_text()
 special_packaging = (root / "cmake/prep/special_package_configuration.cmake").read_text()
@@ -281,28 +283,33 @@ forbid(host, "trap 'forward_host_signal", "duplicate service signal delivery")
 
 # API restart of the private child exits back to the readiness-gating wrapper.
 # Ordinary Linux launches retain the historical atexit self-reexec path.
-restart_body = platform.split("fn rust_platform_restart_on_exit() {", 1)[1].split("\n}\n", 1)[0]
+restart_body = platform.split("pub fn restart_on_exit() {", 1)[1].split("\n}\n", 1)[0]
 machine_guard_at = restart_body.index('env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1")')
 machine_return_at = restart_body.index("return;", machine_guard_at)
-self_reexec_at = restart_body.index("atexit(restart_on_exit)")
+self_reexec_at = restart_body.index("atexit(exec_again)")
 if not machine_guard_at < machine_return_at < self_reexec_at:
     raise AssertionError("machine-host restart guard does not precede ordinary self-reexec registration")
 require(platform, "command.args(args).exec()", "ordinary Linux self-reexec")
 
 # A supervised machine child must complete ordered GPU teardown.  Its service
 # manager owns termination; an in-process deadline may not bypass destructors.
-for invariant in (
-    'std::getenv("VIBESHINE_MACHINE_HOST")',
-    "machine_host_environment[0] == '1'",
-    "machine_host_environment[1] == '\\0'",
-    "shutdown_deadline_t shutdown_deadline {&shutdown_signal_requested, supervised_machine_host, shutdown_phase_state}",
-    "if (supervised_machine_host)",
-    "pthread_sigmask(SIG_BLOCK",
-    "sigwait(&termination_signal_set",
-    "rust_linux_display_preserve_for_shutdown()",
-):
-    require(main_source, invariant, "supervised machine-host shutdown ownership")
-forbid(main_source, "std::_Exit(EXIT_FAILURE);", "supervised machine-host shutdown ownership")
+require(startup, 'env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1")', "supervised machine-host shutdown ownership")
+require(startup, "shutdown::Deadline::new(is_machine_host)", "supervised machine-host shutdown ownership")
+require(signals, "libc::sigwait(", "supervised machine-host shutdown ownership")
+require(shutdown, "from_secs(if is_machine_host { 15 } else { 10 })", "deadline within TimeoutStopSec")
+# Maintenance commands and the capability policy come before anything that can start a thread,
+# and every later thread inherits the blocked signals.
+startup_order = [startup.index(step) for step in (
+    "maintenance::run(&arguments)",
+    "capability::sanitize_at_startup()",
+    "signals::block()",
+    "settings::init(&arguments)",
+)]
+if startup_order != sorted(startup_order):
+    raise AssertionError("the server starts before its capabilities and signals are set up")
+signal_body = signals.split("fn wait_for_signal(", 1)[1]
+if not signal_body.index("request_shutdown_preserve()") < signal_body.rindex("shutdown::request()"):
+    raise AssertionError("a signal must preserve the displays before it wakes the teardown")
 require(private_display, "is_preserving_for_shutdown()", "shutdown display handoff fence")
 require(monitor, "topology::shutdown(crate::linux_display::is_preserving_for_shutdown())", "shutdown display handoff fence")
 require(private_display, "static TOPOLOGY_MUTATION_GATE: RwLock<()>", "shutdown topology mutation barrier")
@@ -509,8 +516,6 @@ for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "session_allowed_clients", "
     forbid(host, forbidden, "machine host paired-client authorization")
 for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "greeter_client_allowed", "administrator allowlist"):
     forbid(nvhttp, forbidden, "TLS paired-client authorization")
-forbid(nvhttp, "tl_peer_certificate", "request-bound TLS identity")
-forbid(nvhttp, "tls_client_identity_by_endpoint", "connection-owned TLS identity")
 
 require(host, "configure) [[ $# == 2 ]]", "desktop-user-only machine policy")
 require(host, "capability_clean_exec /usr/bin/env -i", "private host capability-clean exec")

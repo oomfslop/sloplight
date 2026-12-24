@@ -6,7 +6,6 @@ mod atlas;
 #[cfg(windows)]
 mod display;
 #[cfg(windows)]
-#[cfg(windows)]
 mod hold;
 #[cfg(windows)]
 mod host;

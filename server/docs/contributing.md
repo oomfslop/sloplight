@@ -85,62 +85,6 @@ when its wording and meaning are an exact match.
 > and returned in a localization pull request. Components must use locale keys
 > for all user-facing copy rather than embedding English fallback text.
 
-##### C++
-
-There should be minimal cases where strings need to be extracted from C++ source code; however it may be necessary in
-some situations. For example the system tray icon could be localized as it is user interfacing.
-
-* Wrap the string to be extracted in a function as shown.
-  ```cpp
-  #include <boost/locale.hpp>
-  #include <string>
-
-  std::string msg = boost::locale::translate("Hello world!");
-  ```
-
-> [!TIP]
-> More examples can be found in the documentation for
-> [boost locale](https://www.boost.org/doc/libs/1_70_0/libs/locale/doc/html/messages_formatting.html).
-
-> [!WARNING]
-> The below is for information only. Contributors should never include manually updated template files, or
-> manually compiled language files in Pull Requests.
-
-Strings are automatically extracted from the code to the `locale/sunshine.po` template file. The generated file is
-used by CrowdIn to generate language specific template files. The file is generated using the
-`.github/workflows/localize.yml` workflow and is run on any push event into the `master` branch. Jobs are only run if
-any of the following paths are modified.
-
-```yaml
-- 'src/**'
-```
-
-When testing locally, it may be desirable to manually extract, initialize, update, and compile strings. Python is
-required for this, along with the python dependencies in the `./pyproject.toml` file. You can install this with
-the following command.
-
-```bash
-python -m pip install ".[locale]"
-```
-
-Additionally, [xgettext](https://www.gnu.org/software/gettext) must be installed.
-
-* Extract, initialize, and update
-  ```bash
-  python ./scripts/_locale.py --extract --init --update
-  ```
-
-* Compile
-  ```bash
-  python ./scripts/_locale.py --compile
-  ```
-
-> [!IMPORTANT]
-> Due to the integration with CrowdIn, it is important to not include any extracted or compiled files in
-> Pull Requests. The files are automatically generated and updated by the workflow. Once the PR is merged, the
-> translations can take place on [CrowdIn][crowdin-url]. Once the translations are
-> complete, a PR will be made to merge the translations into Sunshine.
-
 ### Testing
 
 #### Clang Format

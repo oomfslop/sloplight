@@ -24,30 +24,6 @@ if(DEFINED ENV{TAG})
     set(GITHUB_TAG $ENV{TAG})
 endif()
 
-# Allow forks / CI to override which GitHub repo is used for update checks.
-# Cache variables can be provided via -DSUNSHINE_REPO_OWNER=... or -DSUNSHINE_REPO_NAME=...
-set(SUNSHINE_REPO_OWNER "Nonary" CACHE STRING "GitHub repo owner for update checks")
-set(SUNSHINE_REPO_NAME "vibeshine" CACHE STRING "GitHub repo name for update checks")
-
-# Allow environment variables to override the cache values (useful in CI)
-if(DEFINED ENV{SUNSHINE_REPO_OWNER})
-    set(SUNSHINE_REPO_OWNER $ENV{SUNSHINE_REPO_OWNER})
-endif()
-if(DEFINED ENV{SUNSHINE_REPO_NAME})
-    set(SUNSHINE_REPO_NAME $ENV{SUNSHINE_REPO_NAME})
-endif()
-
-# Try to infer owner/name from the clone URL when available and the defaults are still in use
-if(DEFINED GITHUB_CLONE_URL AND (SUNSHINE_REPO_OWNER STREQUAL "Nonary" OR SUNSHINE_REPO_NAME STREQUAL "vibeshine"))
-    string(REGEX MATCH "github.com[:/]+([^/]+)/([^/]+)(\\.git)?$" _match "${GITHUB_CLONE_URL}")
-    if(_match)
-        set(SUNSHINE_REPO_OWNER "${CMAKE_MATCH_1}")
-        string(REGEX REPLACE "\\.git$" "" _repo_name "${CMAKE_MATCH_2}")
-        set(SUNSHINE_REPO_NAME "${_repo_name}")
-        message(STATUS "Inferred GitHub repo: ${SUNSHINE_REPO_OWNER}/${SUNSHINE_REPO_NAME} from ${GITHUB_CLONE_URL}")
-    endif()
-endif()
-
 # BUILD_VERSION is the authoritative version input whether supplied as the
 # BUILD_VERSION environment variable or the normal -DBUILD_VERSION cache
 # option. BRANCH is optional build context and must not decide whether an

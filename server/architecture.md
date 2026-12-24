@@ -10,87 +10,54 @@ Repo snapshot: this documentation was written against the code currently in this
 
 Sunshine is a single host-side daemon (one process) that:
 
-- Enumerates/launches the configured “apps” to stream (`src/process.cpp`).
-- Captures video frames from the host display (`crates/server/src/video/` + `src/platform/**`).
-- Captures audio samples (`crates/server/src/audio.rs` + `crates/server/src/audio/`).
-- Injects input events (mouse/keyboard/gamepad/touch) into the host (`src/input.cpp` + `moonlight-common-c` packet formats).
+- Enumerates/launches the configured “apps” to stream (`process.rs`, `launch.rs`).
+- Captures video frames from the host display (`video/`, `win_capture/`, `linux_capture/`, `macos/`).
+- Captures audio samples (`audio.rs`, `audio/`).
+- Injects input events (mouse/keyboard/gamepad/touch) into the host (`input.rs`, `input/`).
 - Exposes multiple “front doors”:
-  - The legacy Moonlight/GameStream-compatible stack (`src/nvhttp.cpp`, `crates/server/src/session.rs`, `crates/server/src/rtsp.rs`).
-  - The built-in HTTPS Web UI + REST API (`src/confighttp.cpp`).
+  - The legacy Moonlight/GameStream-compatible stack (`nvhttp.rs`, `rtsp.rs`, `session.rs`).
+  - The built-in HTTPS Web UI + REST API (`webui.rs`, `api.rs`).
 
-At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP servers, discovery) plus per-stream capture/encode threads. Cross-thread coordination is done primarily via a shared “mailbox” abstraction (`safe::mail_raw_t`, created in `src/main.cpp`) and per-stream mailboxes.
+Paths in this document are relative to `crates/server/src` unless they start with another top-level directory.
+
+At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP servers, discovery) plus per-stream capture/encode threads.
 
 ---
 
 ## 2) Repository layout (what lives where)
 
-### Core daemon (C++)
-
-- `src/main.cpp`: process entrypoint; initializes subsystems; starts server threads.
-- `src/confighttp.cpp`: HTTPS server for the Web UI + REST API.
-- `src/nvhttp.cpp`: NVIDIA GameStream-compatible HTTP control plane.
-- `crates/server/src/session.rs`, `stream.rs`, `rtsp.rs`: session management and media/control plane for the “classic” streaming stack.
-- `crates/server/src/video/`: display capture, colorspace, encode (NVENC/FFmpeg/…); produces encoded packets.
-- `src/audio.cpp`: FFmpeg Dolby encode for the audio pipeline in `crates/server/src/audio.rs`.
-- `src/input.cpp`: input injection and gamepad handling; consumes Moonlight-format input packets.
-
-### Platform backends (capture + input + helpers)
-
-- `src/platform/**`: OS-specific code (Windows, Linux, macOS) for capture, audio, virtual display, display helper, etc.
-
-### Web UI (Vue + TS)
-
-- `src_assets/common/assets/web/`: single-page app served by `src/confighttp.cpp`.
+- `startup.rs`, `shutdown.rs`: command line, startup and teardown order, shutdown request, exit code, teardown deadline.
+- `servers.rs`: the HTTP/HTTPS servers, mDNS and the port mapping.
+- `webui.rs`, `api.rs`: Web UI + REST API.
+- `nvhttp.rs`, `pairing.rs`: NVIDIA GameStream-compatible HTTP control plane.
+- `rtsp.rs`, `session.rs`, `stream.rs`: session management and media/control plane.
+- `video/`: colorspace, encode (NVENC/AMF/FFmpeg/…); produces encoded packets.
+- `platform.rs`, `platform/`, `win.rs`: OS-specific code.
+- `server/src/main.c`: calls `rust_main()`; `server/packaging/linux`: privileged Linux helpers.
+- `server/src_assets/common/assets/web/`: the Web UI (Vue + TS), embedded into the executable.
 
 ---
 
 ## 3) Runtime process and thread model
 
-### Global bootstrap
+`rust_main()` (`startup.rs`) performs:
 
-The main entry (`src/main.cpp`) performs:
+1. Linux maintenance commands and capability sanitizing, before any other thread exists.
+2. Configuration parse (`settings::init`), then logging setup.
+3. Platform, process, stream and input init.
+4. HTTP state (`servers::init`), then the `confighttp` thread, so that the Web UI works during the encoder probe.
+5. Encoder probe, then mDNS, port mapping, and the `nvhttp` and `rtsp` threads.
 
-1. Configuration parse (`config::parse`).
-2. Logging setup.
-3. Platform initialization (`platf::init()`), process/app manager init (`proc::init()`), input init (`input::init()`), encoder probe (`video::probe_encoders()`).
-4. HTTP stack initialization (`http::init()`).
-5. Starts long-lived service threads:
-   - `std::thread httpThread {nvhttp::start};` (GameStream HTTP control)
-   - `std::thread configThread {confighttp::start};` (Web UI + REST)
-   - `rtspThread` runs `rust_rtsp_run()` (classic streaming media/control plane)
-
-### Mailbox-based coordination
-
-`src/main.cpp` creates a global mailbox:
-
-```cpp
-// src/main.cpp
-mail::man = std::make_shared<safe::mail_raw_t>();
-auto shutdown_event = mail::man->event<bool>(mail::shutdown);
-```
-
-Per-session pipelines create their own `safe::mail_raw_t` instances and use typed events/queues to coordinate (shutdown, IDR request, gamepad feedback, etc).
+The main thread then blocks in `shutdown::wait()`. A signal, the API, the tray or a fatal error calls
+`shutdown::request()`; the teardown runs in the main thread and `shutdown::Deadline` ends the process if it hangs.
+A panic in a thread that every session needs ends the process, and the service restarts it (`session::spawn_shared`).
 
 ---
 
-## 4) Web UI + API server (confighttp)
+## 4) Web UI + API server
 
-`confighttp::start()` (`src/confighttp.cpp`) creates a TLS HTTPS server using the configured cert/key:
-
-```cpp
-// src/confighttp.cpp
-https_server_t server(config::nvhttp.cert, config::nvhttp.pkey);
-server.config.port = net::map_port(PORT_HTTPS);
-```
-
-It registers the SPA entry handler for GET routes, plus a large REST API surface under `/api/**`.
-
-### Authentication
-
-Every API endpoint uses `authenticate()` (`src/confighttp.cpp`) which ultimately checks:
-
-- `Authorization:` header (e.g., API token)
-- Or an HttpOnly session cookie token (`extract_session_token_from_cookie`)
+`servers::run_web_ui()` serves the embedded single-page app and the REST API under `/api/**` over TLS, with the configured cert/key.
+Every API endpoint requires an `Authorization:` header (e.g., API token) or an HttpOnly session cookie.
 
 ---
 
@@ -98,9 +65,9 @@ Every API endpoint uses `authenticate()` (`src/confighttp.cpp`) which ultimately
 
 ### Linux session display backends
 
-`src/platform/linux/display_backend.h` separates a session's capture target from
+`linux_display.rs` separates a session's capture target from
 ownership of a display. RTSP launch/resume, display enumeration, and
-immediate/delayed cleanup use the selected `linux_display::backend_t`.
+immediate/delayed cleanup use the selected `linux_display::Backend`.
 Selection follows the verified capture backend for the current host session.
 If Gamescope capture initialization fails, capture tries regular KMS and then
 X11 (SDR only), using those APIs' enumerated existing outputs. This leaves the
@@ -108,7 +75,7 @@ session's Gamescope display ownership unchanged and skips private connectors.
 HDR requests require an HDR-capable fallback; they do not silently become SDR.
 
 - The desktop implementation delegates connector reservation, mode application,
-  and restoration to `linux_private_display` (KScreen and the private DRM pool).
+  and restoration to the private display code (KScreen and the private DRM pool).
   Restoration verifies a saved output and its capture availability before
   retiring private connectors, including connected outputs whose client
   reservations have already been released. It rechecks the saved guard before
@@ -159,7 +126,7 @@ an independent headless compositor or implement Remote Monitor topology there.
 
 ### Session display-preparation precedence
 
-`crates/server` resolves preparation when RTSP builds
+RTSP resolves preparation when it builds
 launch metadata. Client generic `dd_configuration_option` overrides both dedicated
 and generic application preparation. Dedicated application preparation takes
 precedence over its same-application generic representation; unset fields inherit
@@ -184,7 +151,7 @@ request; that requires separate runtime evidence.
 
 ### Nonblocking client display warning
 
-After normal RTSP launch/resume admission succeeds, `nvhttp.cpp` can add the
+After normal RTSP launch/resume admission succeeds, `nvhttp.rs` can add the
 optional XML field `clientWarning=virtual_display_disabled_by_client`. It requires
 an actual `virtualDisplay=0` request, an otherwise virtual effective choice, and
 a successful session without a newly selected virtual output. It excludes joins of an existing capture output,
@@ -230,7 +197,7 @@ time are excluded from results; legacy clients retain the original transfer.
 ## Managed application focus timing
 
 Timing follow-up reviewed from source primary `97835dbfb14faafd8b4f13d98bc00cc921d45296`
-(2026-10-18). `crates/server/src/focus.rs` (Windows and macOS) and `src/managed_app_focus.h` (Linux)
+(2026-10-18). `focus.rs` (Windows and macOS) and `server/src/managed_app_focus.h` (Linux)
 own the steady-clock discovery and activation bounds. Steam/Lutris sessions wait up to
 `max(180s, app_focus_timeout_secs)` for eligible window identities. Each unseen process/window identity arms the configured focus
 window, capped by the original hard limit; observations and status refreshes do

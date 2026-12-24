@@ -24,10 +24,6 @@ lint = [
     "flake8==7.3.0",
 ]
 
-locale = [
-    "Babel==2.18.0",
-]
-
 [project.urls]
 Homepage = "https://app.lizardbyte.dev/Sunshine"
 Repository = "https://github.com/LizardByte/Sunshine"
