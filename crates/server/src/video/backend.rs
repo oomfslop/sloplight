@@ -135,6 +135,13 @@ pub struct HdrMetadata {
     pub max_full_frame_luminance: u16,
 }
 
+impl HdrMetadata {
+    /// As SS_HDR_METADATA
+    pub fn to_bytes(self) -> [u8; 26] {
+        unsafe { std::mem::transmute(self) }
+    }
+}
+
 /// The LUID of a GPU
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

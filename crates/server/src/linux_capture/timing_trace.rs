@@ -3,7 +3,6 @@
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
-use std::slice;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
@@ -35,7 +34,7 @@ pub fn write(record: fmt::Arguments) -> bool {
     write_bytes(record.to_string().as_bytes())
 }
 
-fn write_bytes(record: &[u8]) -> bool {
+pub fn write_bytes(record: &[u8]) -> bool {
     const MAX_SIZE: usize = 128 << 20;
 
     let mut guard = WRITER.lock();
@@ -60,9 +59,4 @@ fn write_bytes(record: &[u8]) -> bool {
         writer.flushed_at = Instant::now();
     }
     true
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_timing_trace_write(record: *const u8, length: usize) {
-    write_bytes(unsafe { slice::from_raw_parts(record, length) });
 }

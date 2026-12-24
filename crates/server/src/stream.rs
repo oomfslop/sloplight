@@ -20,12 +20,14 @@ use tokio::sync::Notify;
 use crate::network::{AUDIO_PORT, CONTROL_PORT, VIDEO_PORT, get_bind_address, map_port};
 use crate::session;
 
+mod frames;
 pub mod qos;
 pub mod route;
 mod video;
 
 use video::{Pacer, Sender, Video};
-pub use video::{Frame, VideoConfig, VideoStats};
+pub use frames::Frames;
+pub use video::{VideoConfig, VideoStats};
 
 const VIDEO: usize = 0;
 const AUDIO: usize = 1;
@@ -117,6 +119,7 @@ pub struct Stream {
     stop_receiving: Notify,
     stopping: AtomicBool,
     sender: Mutex<Sender>,
+    pub frames: Arc<Frames>,
     /// When the video RTP timestamps are 0
     epoch: Instant,
 }
@@ -276,7 +279,10 @@ pub fn bind() -> Result<Arc<Stream>, String> {
             "Couldn't bind Control server to port [{control_port}], likely another process already bound to the port"
         ));
     }
-    unsafe { enet_socket_set_option((*host).socket, ENET_SOCKOPT_QOS, 1) };
+    // On Windows ENet keeps one qWAVE handle for all its hosts, and only closes it when QoS is disabled
+    for enabled in [0, 1] {
+        unsafe { enet_socket_set_option((*host).socket, ENET_SOCKOPT_QOS, enabled) };
+    }
 
     let open = |port: u16, name: &str| -> Result<Socket, String> {
         let address = SocketAddr::new(ip, port);
@@ -313,6 +319,7 @@ pub fn bind() -> Result<Arc<Stream>, String> {
         stop_receiving: Notify::new(),
         stopping: AtomicBool::new(false),
         sender: Mutex::new(Sender::new()),
+        frames: Arc::default(),
         epoch,
     }))
 }

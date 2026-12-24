@@ -15,8 +15,54 @@ use crate::video::backend::{
     EncodeParams, Frame, FrameSink, Geometry, HdrMetadata, Image, Memory, Pixels, PyrowaveEncoder,
     PyrowaveFrame, PyrowaveParams, Rational, StreamConfig,
 };
-use crate::video::client::RawConfig;
 use crate::video::ffmpeg::{self, sys};
+
+#[repr(C)]
+pub struct RawConfig {
+    width: c_int,
+    height: c_int,
+    framerate: c_int,
+    framerate_x100: c_int,
+    bitrate_kbps: c_int,
+    slices_per_frame: c_int,
+    reference_frames: c_int,
+    video_format: c_int,
+    is_ten_bit: bool,
+    is_yuv444: bool,
+    forces_sdr: bool,
+    prefers_ten_bit_sdr: bool,
+    has_rtx_hdr: bool,
+    has_intra_refresh: bool,
+    is_vrr_low_latency: bool,
+    is_efficient: bool,
+    needs_stable_images: bool,
+    desk_client: RawStr,
+}
+
+impl From<&StreamConfig> for RawConfig {
+    fn from(config: &StreamConfig) -> Self {
+        Self {
+            width: config.width,
+            height: config.height,
+            framerate: config.framerate,
+            framerate_x100: config.framerate_x100,
+            bitrate_kbps: config.bitrate_kbps,
+            slices_per_frame: config.slices_per_frame,
+            reference_frames: config.reference_frames,
+            video_format: config.format as c_int,
+            is_ten_bit: config.is_ten_bit,
+            is_yuv444: config.is_yuv444,
+            forces_sdr: config.forces_sdr,
+            prefers_ten_bit_sdr: config.prefers_ten_bit_sdr,
+            has_rtx_hdr: config.has_rtx_hdr,
+            has_intra_refresh: config.has_intra_refresh,
+            is_vrr_low_latency: config.is_vrr_low_latency,
+            is_efficient: config.is_efficient,
+            needs_stable_images: config.needs_stable_images,
+            desk_client: config.desk_client.as_str().into(),
+        }
+    }
+}
 
 /// How long ago, -1 for unknown
 #[repr(C)]

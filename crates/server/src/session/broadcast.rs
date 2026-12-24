@@ -1,30 +1,23 @@
 //! The sockets and threads all the sessions share while there is any
 
-use std::ffi::c_void;
-use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
+#[cfg(windows)]
+use std::time::Duration;
 
 use log::{debug, error};
 use parking_lot::Mutex;
 
-use super::capture::platform;
 use super::{control, spawn_shared};
-use crate::stream::{self, Frame, Stream};
+use crate::stream::{self, Stream};
+use crate::video;
 
 #[cfg(windows)]
 pub use crate::stream::get_video_clock;
 
-/// The queue the captures put their frames in
-#[derive(Clone, Copy)]
-struct Frames(*mut c_void);
-
-unsafe impl Send for Frames {}
-
 struct Broadcast {
     stream: Arc<Stream>,
-    frames: Frames,
     stopping: Arc<AtomicBool>,
     video: JoinHandle<()>,
     control: JoinHandle<()>,
@@ -36,26 +29,17 @@ static BROADCAST: Mutex<(usize, Option<Broadcast>)> = Mutex::new((0, None));
 
 impl Broadcast {
     fn start() -> Result<Broadcast, String> {
-        // Before anything can fail: frames of an earlier broadcast must not wait for this one
-        let frames = Frames((platform().open_frames)());
-        let stream = stream::bind().inspect_err(|_| unsafe {
-            (platform().close_frames)(frames.0);
-        })?;
+        let stream = stream::bind()?;
         let stopping = Arc::new(AtomicBool::new(false));
         let video = spawn_shared("stream::videoBroadcast", {
             let stream = stream.clone();
-            move || {
-                let frames = frames;
-                (platform().set_thread_priority)(false);
-                let context = Arc::as_ptr(&stream).cast_mut().cast();
-                unsafe { (platform().run_frames)(frames.0, context, send_frame) };
-            }
+            move || send_frames(&stream)
         });
         let control = spawn_shared("stream::controlBroadcast", {
             let (stream, stopping) = (stream.clone(), stopping.clone());
             move || {
                 // This thread handles latency-sensitive control messages
-                (platform().set_thread_priority)(true);
+                video::set_thread_priority(true);
                 stream.run_control(&mut control::Loop::new(&stream, stopping));
             }
         });
@@ -65,7 +49,6 @@ impl Broadcast {
         });
         Ok(Broadcast {
             stream,
-            frames,
             stopping,
             video,
             control,
@@ -75,7 +58,7 @@ impl Broadcast {
 
     fn stop(self) {
         self.stopping.store(true, Ordering::Release);
-        unsafe { (platform().stop_frames)(self.frames.0) };
+        self.stream.frames.stop();
         self.stream.stop_receiving();
         for (name, thread) in [
             ("listening", self.receive),
@@ -85,31 +68,32 @@ impl Broadcast {
             debug!("Waiting for main {name} thread to end...");
             let _ = thread.join();
         }
-        unsafe { (platform().close_frames)(self.frames.0) };
         debug!("All broadcasting threads ended");
     }
 }
 
-unsafe extern "C" fn send_frame(context: *mut c_void, channel: usize, frame: *const Frame) -> bool {
-    let stream = unsafe { &*context.cast::<Stream>() };
-    let sent = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut frame = unsafe { std::ptr::read(frame) };
-        let Some(session) = stream.find_session(channel) else {
-            return;
+fn send_frames(stream: &Stream) {
+    video::set_thread_priority(false);
+    while let Some(frame) = stream.frames.pop() {
+        let Some(session) = stream.find_session(frame.channel) else {
+            continue;
         };
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut packet = frame.packet;
         // WGC composition times sit on the virtual display's refresh grid. Place the frame by the
         // game's present cadence now that ETW has had the encode time to deliver those presents.
         #[cfg(windows)]
-        if frame.captured != 0 {
-            frame.captured += crate::present_timing::refine(frame.now - frame.captured);
+        if let Some(captured) = &mut packet.captured_at {
+            let correction = crate::present_timing::refine(captured.elapsed().as_nanos() as i64);
+            let distance = Duration::from_nanos(correction.unsigned_abs());
+            if correction >= 0 {
+                *captured += distance;
+            } else {
+                *captured = captured.checked_sub(distance).unwrap_or(*captured);
+            }
         }
-        session.send_video(&frame);
-    }));
-    if sent.is_err() {
-        error!("Couldn't send a video frame");
+        session.send_video(&packet, frame.enqueued);
     }
-    sent.is_ok()
 }
 
 /// A session's use of the broadcast. The last one ends it, so the broadcast's own threads must

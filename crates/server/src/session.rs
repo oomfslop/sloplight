@@ -1,10 +1,10 @@
 //! The streaming sessions, from an accepted ANNOUNCE until everything they changed is restored
 
 mod broadcast;
-mod capture;
 mod control;
 mod ffi;
 mod haptics;
+mod platform;
 pub mod runtime;
 
 use std::panic::{self, AssertUnwindSafe};
@@ -27,19 +27,19 @@ use crate::remote_session::Role;
 use crate::rtsp::Announce;
 use crate::rtsp::launches::Launch;
 use crate::stream::{self, SessionConfig, VideoConfig, qos};
+use crate::video::{self, Client, Request, Source, StreamConfig, VideoFormat};
 use crate::{
     audio, history, host_stats, monitor, process, remote_session, settings, topology, tray, webui,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use crate::frame_limiter;
 #[cfg(windows)]
-use crate::{desk, keyboard_language, win};
+use crate::{desk, keyboard_language, win, win_capture};
 
 #[cfg(windows)]
 pub use broadcast::get_video_clock;
 use broadcast::BroadcastRef;
-pub use capture::platform;
-use capture::Capture;
+pub use platform::{InputLink, platform};
 #[cfg(windows)]
 pub use runtime::terminate_from_host;
 use runtime::{Finalize, RUNNING, Reservation, TEARDOWNS};
@@ -109,14 +109,14 @@ struct CursorHide;
 
 impl CursorHide {
     fn new() -> Self {
-        (platform().add_cursor_hide_request)(1);
+        video::add_cursor_hide_request(1);
         CursorHide
     }
 }
 
 impl Drop for CursorHide {
     fn drop(&mut self) {
-        (platform().add_cursor_hide_request)(-1);
+        video::add_cursor_hide_request(-1);
     }
 }
 
@@ -172,7 +172,8 @@ pub struct Session {
     requested_bitrate: AtomicI32,
     started: Instant,
     gpu_model: Mutex<String>,
-    capture: Capture,
+    video: Arc<Client>,
+    link: Arc<InputLink>,
     input: Arc<Input>,
     transport: Mutex<Option<Arc<stream::Session>>>,
     resources: Mutex<Resources>,
@@ -252,26 +253,32 @@ impl Session {
             is_input_only
                 || (options.role == Role::Monitor && settings.video.remote_monitor_mute_audio)
         };
-        let (source, output) = if is_desk {
-            (capture::EXACT_OUTPUT, Some(options.desk_display.as_str()))
+        let source = if is_desk {
+            Source::ExactOutput(Some(options.desk_display.clone()))
         } else {
             match options.role {
-                Role::Input => (capture::SYNTHETIC_BLACK, None),
-                Role::Monitor => match options.remote_capture_output.as_deref() {
-                    None | Some("") => {
+                Role::Input => Source::Black,
+                Role::Monitor => match &options.remote_capture_output {
+                    Some(output) if !output.is_empty() => {
+                        Source::ExactOutput(Some(output.clone()))
+                    }
+                    _ => {
                         return Err(Some(
                             "Remote Monitor launch is missing its exact capture output".into(),
                         ));
                     }
-                    output => (capture::EXACT_OUTPUT, output),
                 },
-                _ => (capture::ACTIVE_OUTPUT, None),
+                _ => Source::ActiveOutput,
             }
         };
+        let (source_id, output) = match &source {
+            Source::ActiveOutput => (0, ""),
+            Source::ExactOutput(output) => (1, output.as_deref().unwrap_or_default()),
+            Source::Black => (2, ""),
+        };
         info!(
-            "Session capture source: role={} source={source} output='{}'.",
-            options.role as u8,
-            output.unwrap_or_default()
+            "Session capture source: role={} source={source_id} output='{output}'.",
+            options.role as u8
         );
         #[cfg(windows)]
         if options.virtual_display {
@@ -283,9 +290,9 @@ impl Session {
         }
 
         let broadcast = BroadcastRef::acquire().map_err(|()| None)?;
-        let capture = Capture::new();
+        let link = Arc::new(InputLink::new());
         let input = Input::new(
-            capture.open_input(),
+            link.open_input(),
             options.guide_button.0,
             options.guide_button.1,
             options.gcpersist,
@@ -303,7 +310,7 @@ impl Session {
             *to = *from;
         }
 
-        let gpu_model = capture::get_adapter_name();
+        let gpu_model = get_adapter_name();
         let stream = broadcast.stream();
         let session = Arc::new_cyclic(|owner: &Weak<Session>| {
             let announce = &config.announce;
@@ -336,14 +343,11 @@ impl Session {
                         adaptive_pacing: settings.stream.host_adaptive_pacing && !is_pyrowave,
                         pyrowave_peer_link_bps: announce.pyrowave_peer_link_bps,
                         pyrowave_peer_pace_bps: announce.pyrowave_peer_pace_bps,
-                        #[cfg(target_os = "linux")]
-                        trace: Some(capture::trace_timing),
-                        #[cfg(not(target_os = "linux"))]
-                        trace: None,
                     },
                 },
                 owner.clone(),
             );
+            let video = Client::new(transport.id, stream.frames.clone(), link.clone());
             Session {
                 history_uuid: uuid::Uuid::new_v4().to_string().to_uppercase(),
                 is_input_only,
@@ -355,7 +359,8 @@ impl Session {
                 requested_bitrate: config.requested_bitrate.into(),
                 started: Instant::now(),
                 gpu_model: Mutex::new(gpu_model),
-                capture,
+                video,
+                link,
                 input,
                 transport: Mutex::new(Some(transport)),
                 resources: Mutex::new(Resources {
@@ -382,22 +387,21 @@ impl Session {
                 config,
             }
         });
-        session.spawn_threads(source, output);
+        session.spawn_threads(source);
         session.record_start();
         session.enter_runtime();
         Ok(session)
     }
 
-    fn spawn_threads(self: &Arc<Self>, source: u8, output: Option<&str>) {
+    fn spawn_threads(self: &Arc<Self>, source: Source) {
         let mut resources = self.resources.lock();
         if !self.is_audio_disabled {
             let session = StopGuard(self.clone());
             resources.audio = Some(spawn("session::audio", move || session.0.run_audio()));
         }
         let session = StopGuard(self.clone());
-        let output = output.map(str::to_owned);
         resources.video = Some(spawn("session::video", move || {
-            session.0.run_video(source, output.as_deref());
+            session.0.run_video(source);
         }));
     }
 
@@ -405,7 +409,7 @@ impl Session {
         self.transport.lock().clone()
     }
 
-    fn run_video(&self, source: u8, output: Option<&str>) {
+    fn run_video(&self, source: Source) {
         let Some(transport) = self.transport() else {
             return;
         };
@@ -420,7 +424,63 @@ impl Session {
             self.config.announce.video_qos_type != 0,
         );
         debug!("Start capturing Video");
-        self.capture.run(self, transport.id, source, output);
+        let Some(request) = self.create_video_request(source) else {
+            error!("Unknown video format");
+            return;
+        };
+        video::run(self.video.clone(), request);
+    }
+
+    fn create_video_request(&self, source: Source) -> Option<Request> {
+        let config = &self.config;
+        let announce = &config.announce;
+        let options = &self.launch.session;
+        Some(Request {
+            stream: StreamConfig {
+                width: announce.width,
+                height: announce.height,
+                framerate: announce.framerate,
+                framerate_x100: announce.framerate_x100,
+                bitrate_kbps: announce.bitrate,
+                slices_per_frame: announce.slices_per_frame,
+                reference_frames: announce.num_ref_frames,
+                format: match announce.video_format {
+                    0 => VideoFormat::H264,
+                    1 => VideoFormat::Hevc,
+                    2 => VideoFormat::Av1,
+                    PYROWAVE => VideoFormat::Pyrowave,
+                    _ => return None,
+                },
+                is_ten_bit: announce.dynamic_range != 0,
+                is_yuv444: announce.chroma_sampling_type == 1,
+                forces_sdr: config.forces_sdr,
+                prefers_ten_bit_sdr: config.prefers_sdr_10bit,
+                has_rtx_hdr: config.is_rtx_hdr_active,
+                has_intra_refresh: announce.enable_intra_refresh != 0,
+                is_vrr_low_latency: options.client_vrr_requested,
+                is_efficient: options.efficient_encoding,
+                needs_stable_images: false,
+                desk_client: if self.is_desk {
+                    options.client_uuid.clone()
+                } else {
+                    String::new()
+                },
+            },
+            source,
+            csc_mode: announce.encoder_csc_mode,
+            encoding_framerate: announce.encoding_framerate,
+            client_bitrate_kbps: config.requested_bitrate,
+            rtx_hdr_peak_nits: config.rtx_hdr_peak_nits,
+            hides_cursor: self.is_desk,
+            is_quiet_idle: options.quiet_idle,
+            packet_size: if config.is_pyrowave() {
+                announce.packet_size
+            } else {
+                0
+            },
+            is_length_prefixed: config.is_pyrowave_length_prefixed,
+            min_parity_shards: announce.min_required_fec_packets.max(2) as usize,
+        })
     }
 
     fn run_audio(&self) {
@@ -558,7 +618,7 @@ impl Session {
         // the session
         self.input.reset();
         self.shutdown.raise();
-        self.capture.shut_down();
+        self.video.shut_down();
         self.state.store(STOPPING_STATE, Ordering::Release);
         if let Some(transport) = &*transport {
             transport.request_stop(graceful);
@@ -572,7 +632,7 @@ impl Session {
         if let Some(transport) = &*self.transport.lock() {
             transport.video_stats.bitrate_kbps.store(kbps, Ordering::Relaxed);
         }
-        self.capture.set_bitrate(kbps);
+        self.video.set_bitrate(kbps);
     }
 
     /// False if the session has to reconnect for another size
@@ -587,14 +647,14 @@ impl Session {
             return false;
         }
         *self.size.lock() = (width, height);
-        self.capture.resize(width, height);
+        self.video.resize(width, height);
         true
     }
 
     pub fn describe(&self) -> Value {
         let mut gpu_model = self.gpu_model.lock();
         if gpu_model.is_empty() {
-            *gpu_model = capture::get_adapter_name();
+            *gpu_model = get_adapter_name();
         }
         let announce = &self.config.announce;
         let (width, height) = *self.size.lock();
@@ -675,7 +735,7 @@ impl Session {
         info!("Session ended");
         // The capture's adapter wasn't known yet when the session started
         let gpu_model = if history::is_available() {
-            capture::get_adapter_name()
+            get_adapter_name()
         } else {
             String::new()
         };
@@ -806,6 +866,14 @@ impl Session {
             },
         )
     }
+}
+
+/// The adapter that renders the captured display, empty if unknown
+fn get_adapter_name() -> String {
+    #[cfg(windows)]
+    return win_capture::get_capture_adapter_name();
+    #[cfg(not(windows))]
+    String::new()
 }
 
 fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {

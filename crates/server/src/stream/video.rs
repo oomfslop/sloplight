@@ -1,12 +1,15 @@
 use std::ffi::c_int;
+#[cfg(target_os = "linux")]
 use std::fmt::Write as _;
 #[cfg(unix)]
 use std::io;
 use std::io::IoSlice;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime};
-use std::{mem, slice, thread};
+#[cfg(target_os = "linux")]
+use std::time::SystemTime;
+use std::time::{Duration, Instant};
+use std::{mem, thread};
 
 use aes_gcm::{AeadInPlace, Aes128Gcm};
 use log::{debug, error, info, trace, warn};
@@ -16,8 +19,10 @@ use super::{
     ControlBuffer, Session, VIDEO, create_message, reed_solomon_encode_fn, reed_solomon_new_fn,
     reed_solomon_release_fn, route, write_control,
 };
-use crate::http::RawStr;
+#[cfg(target_os = "linux")]
+use crate::linux_capture::timing_trace;
 use crate::value_tracker::Tracker;
+use crate::video::{Packet, Replacement};
 
 const RTP_HEADER: usize = 16;
 const PACKET_HEADER: usize = 32;
@@ -34,31 +39,6 @@ const EXTRA_FLAG_RECORD_START: u8 = 0x80;
 const PADDING_MAGIC: u32 = 0xffff_ffff;
 const FEC_REPORT_WINDOW: u32 = 1024;
 
-#[repr(C)]
-pub struct RawReplacement {
-    old: RawStr,
-    replacement: RawStr,
-}
-
-#[repr(C)]
-/// Times are on C++'s steady clock, 0 if unknown
-pub struct Frame {
-    data: *const u8,
-    length: usize,
-    replacements: *const RawReplacement,
-    replacement_count: usize,
-    index: i64,
-    idr: bool,
-    after_ref_frame_invalidation: bool,
-    pyrowave_critical_bytes: usize,
-    pyrowave_detail_fec_percentage: c_int,
-    pyrowave_frame_wire_budget: usize,
-    pub now: i64,
-    enqueued: i64,
-    pub captured: i64,
-    processed: i64,
-}
-
 pub struct VideoConfig {
     pub packet_size: c_int,
     pub min_required_fec_packets: c_int,
@@ -71,9 +51,6 @@ pub struct VideoConfig {
     pub adaptive_pacing: bool,
     pub pyrowave_peer_link_bps: u64,
     pub pyrowave_peer_pace_bps: u64,
-    /// Takes a record of each frame's timestamps
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub trace: Option<fn(record: &str)>,
 }
 
 pub struct Video {
@@ -179,9 +156,8 @@ pub struct Sender {
     shards: Vec<*mut u8>,
     plan: Vec<(usize, i32)>,
     record_starts: Vec<bool>,
+    #[cfg(target_os = "linux")]
     trace: String,
-    /// The stream's epoch on the frames' clock
-    epoch_ns: Option<i128>,
 }
 
 impl Sender {
@@ -214,8 +190,8 @@ impl Sender {
             shards: Vec::new(),
             plan: Vec::new(),
             record_starts: Vec::new(),
+            #[cfg(target_os = "linux")]
             trace: String::new(),
-            epoch_ns: None,
         }
     }
 }
@@ -224,13 +200,11 @@ fn milliseconds(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-fn shift(instant: Instant, ns: i64) -> Instant {
-    if ns >= 0 {
-        instant + Duration::from_nanos(ns as u64)
+fn get_signed_ns(end: Instant, start: Instant) -> i128 {
+    if end >= start {
+        end.duration_since(start).as_nanos() as i128
     } else {
-        instant
-            .checked_sub(Duration::from_nanos(ns.unsigned_abs()))
-            .unwrap_or(instant)
+        -(start.duration_since(end).as_nanos() as i128)
     }
 }
 
@@ -584,16 +558,13 @@ impl Session {
         log_pacing(&events, pacer, change.map_or(0, |(old, _)| old));
     }
 
-    pub fn send_video(&self, frame: &Frame) {
+    pub fn send_video(&self, frame: &Packet, enqueued: Instant) {
         let addresses = *self.addresses.lock().unwrap();
         let Some(peer) = addresses.peers[VIDEO] else {
             return;
         };
         let now = Instant::now();
-        let at = |ns: i64| (ns != 0).then(|| shift(now, ns - frame.now));
-        let enqueued = shift(now, frame.enqueued - frame.now);
-        let captured = at(frame.captured);
-        let processed = at(frame.processed);
+        let (captured, processed) = (frame.captured_at, frame.processed_at);
         let mut sender = self.stream.sender.lock().unwrap();
         let sender = &mut *sender;
         let mut video = self.video.lock().unwrap();
@@ -602,10 +573,6 @@ impl Session {
         let stats = &self.video_stats;
         let bitrate = stats.bitrate_kbps.load(Ordering::Relaxed);
         let epoch = self.stream.epoch;
-        // Once, as the clocks can't be read together: the error may not vary between frames
-        let epoch_ns = *sender.epoch_ns.get_or_insert_with(|| {
-            i128::from(frame.now) - now.duration_since(epoch).as_nanos() as i128
-        });
 
         sender
             .trackers
@@ -621,20 +588,12 @@ impl Session {
             sender.last_capture = Some(captured);
         }
 
-        let original = unsafe { slice::from_raw_parts(frame.data, frame.length) };
+        let original = frame.get_data();
         let mut replaced = mem::take(&mut sender.replaced);
-        let payload = if frame.idr && frame.replacement_count > 0 {
+        let payload = if frame.is_idr && !frame.replacements.is_empty() {
             replaced.clear();
             replaced.extend_from_slice(original);
-            let replacements =
-                unsafe { slice::from_raw_parts(frame.replacements, frame.replacement_count) };
-            for replacement in replacements {
-                let (old, new) = unsafe {
-                    (
-                        replacement.old.as_bytes(),
-                        replacement.replacement.as_bytes(),
-                    )
-                };
+            for Replacement { old, new } in &*frame.replacements {
                 let found = if old.is_empty() {
                     Some(0)
                 } else {
@@ -658,9 +617,9 @@ impl Session {
         }
         let mut header = [0u8; FRAME_HEADER];
         header[0] = 0x01;
-        header[3] = if frame.idr {
+        header[3] = if frame.is_idr {
             2
-        } else if frame.after_ref_frame_invalidation {
+        } else if frame.is_after_invalidation {
             5
         } else {
             1
@@ -693,13 +652,13 @@ impl Session {
             config.fec_percentage.max(0)
         };
         if config.adaptive_pacing {
-            stats.wire_frame_index.store(frame.index, Ordering::Relaxed);
+            stats.wire_frame_index.store(frame.frame, Ordering::Relaxed);
         }
 
         let total_shards = (FRAME_HEADER + payload.len()).div_ceil(payload_blocksize);
-        let critical_shards = if config.pyrowave && frame.pyrowave_critical_bytes != 0 {
+        let critical_shards = if config.pyrowave && frame.critical_bytes != 0 {
             total_shards
-                .min((FRAME_HEADER + frame.pyrowave_critical_bytes).div_ceil(payload_blocksize))
+                .min((FRAME_HEADER + frame.critical_bytes).div_ceil(payload_blocksize))
         } else {
             0
         };
@@ -730,13 +689,13 @@ impl Session {
                 0,
                 0,
             );
-            if frame.pyrowave_detail_fec_percentage > 0 && critical_shards != 0 {
+            if frame.detail_fec_percentage > 0 && critical_shards != 0 {
                 let baseline = total_shards
                     + plan
                         .iter()
                         .map(|&(data, percentage)| parity_shards(data, percentage, min_parity))
                         .sum::<usize>();
-                let budget = frame.pyrowave_frame_wire_budget / wire_bytes;
+                let budget = frame.wire_budget / wire_bytes;
                 if budget > baseline {
                     plan_pyrowave_blocks(
                         plan,
@@ -744,7 +703,7 @@ impl Session {
                         critical_shards,
                         critical_percentage,
                         min_parity,
-                        frame.pyrowave_detail_fec_percentage,
+                        frame.detail_fec_percentage,
                         budget - baseline,
                     );
                 }
@@ -808,7 +767,7 @@ impl Session {
                 bitrate,
                 payload_blocksize,
                 wire_bytes,
-                (frame.length + FRAME_HEADER).div_ceil(payload_blocksize),
+                (original.len() + FRAME_HEADER).div_ceil(payload_blocksize),
                 framerate,
                 config.pyrowave_peer_pace_bps,
             );
@@ -901,11 +860,7 @@ impl Session {
         let frame_start = sender.next_frame_start.max(Instant::now());
         let duplicate = captured.is_none();
         let captured = captured.unwrap_or(sender.next_frame_start);
-        let rtp = round_to_rtp(if duplicate {
-            captured.saturating_duration_since(epoch).as_nanos() as i128
-        } else {
-            i128::from(frame.captured) - epoch_ns
-        });
+        let rtp = round_to_rtp(get_signed_ns(captured, epoch));
 
         if critical_shards != 0 {
             find_record_starts(original, payload_blocksize, &mut sender.record_starts);
@@ -948,7 +903,7 @@ impl Session {
                     if sender.next_failure_log.is_none_or(|next| now >= next) {
                         warn!(
                             "Video frame send aborted: frame={}; block={}; packets accepted in failed batch={}; failed frames since previous report={}",
-                            frame.index, failure.block, failure.accepted, sender.failed_frames
+                            frame.frame, failure.block, failure.accepted, sender.failed_frames
                         );
                         sender.failed_frames = 0;
                         sender.next_failure_log = Some(now + Duration::from_secs(5));
@@ -991,7 +946,7 @@ impl Session {
                     };
                     debug!(
                         "Network: frame {} send burst {burst_ms} ms for {frame_packets} packets ({bytes} UDP payload bytes, {mbps} Mbps); paced sleep {} ms, in send_batch() {} ms (longest {} ms), fallback batches {}, pacing {pacing}",
-                        frame.index,
+                        frame.frame,
                         burst.sleep_ms,
                         burst.send_ms,
                         burst.max_send_ms,
@@ -1002,20 +957,19 @@ impl Session {
         }
 
         let sent = Instant::now();
-        if let Some(write) = config.trace {
-            let to_ns = |instant: Instant| {
-                if instant >= now {
-                    frame.now + instant.duration_since(now).as_nanos() as i64
-                } else {
-                    frame.now - now.duration_since(instant).as_nanos() as i64
-                }
-            };
+        #[cfg(target_os = "linux")]
+        {
+            let mut time = unsafe { mem::zeroed() };
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
+            let now_ns = i128::from(time.tv_sec) * 1_000_000_000 + i128::from(time.tv_nsec);
+            let read = Instant::now();
+            let to_ns = |instant| now_ns + get_signed_ns(instant, read);
             let wall_ns = SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos());
             let line = &mut sender.trace;
             line.clear();
-            let _ = write!(line, "kind=rtp frame={}", frame.index);
+            let _ = write!(line, "kind=rtp frame={}", frame.frame);
             let _ = if duplicate {
                 write!(
                     line,
@@ -1026,7 +980,7 @@ impl Session {
                 write!(
                     line,
                     " timestamp_source=drm raw_ns={} rtp={rtp} previous_rtp={} delta={}",
-                    frame.captured,
+                    to_ns(captured),
                     previous.rtp,
                     rtp.wrapping_sub(previous.rtp)
                 )
@@ -1034,16 +988,16 @@ impl Session {
                 write!(
                     line,
                     " timestamp_source=drm raw_ns={} rtp={rtp} previous_rtp=none delta=none",
-                    frame.captured
+                    to_ns(captured)
                 )
             };
             let _ = write!(line, " send_ns={} wall_ns={wall_ns}", to_ns(sent));
-            write(line);
+            timing_trace::write_bytes(line.as_bytes());
         }
 
         if !duplicate {
             let current = WireFrame {
-                index: frame.index,
+                index: frame.frame,
                 rtp,
                 captured,
                 processed,
@@ -1079,13 +1033,7 @@ impl Session {
                     video.suppressed = 0;
                 }
                 if video.lines < 8 {
-                    let elapsed = |end: Instant, start: Instant| {
-                        if end >= start {
-                            milliseconds(end - start)
-                        } else {
-                            -milliseconds(start - end)
-                        }
-                    };
+                    let elapsed = |end, start| get_signed_ns(end, start) as f64 / 1e6;
                     let describe = |f: &WireFrame| {
                         format!(
                             "frame={},rtp={},source_to_enqueue={}ms,host_to_enqueue={}ms,queue={}ms,pop_to_send={}ms",
@@ -1112,7 +1060,7 @@ impl Session {
         }
 
         stats.frames_sent.fetch_add(1, Ordering::Relaxed);
-        stats.last_frame_index.store(frame.index, Ordering::Relaxed);
+        stats.last_frame_index.store(frame.frame, Ordering::Relaxed);
     }
 
     fn refresh_route(&self, video: &mut Video, now: Instant) {
@@ -1143,7 +1091,7 @@ impl Session {
         &self,
         sender: &mut Sender,
         video: &mut Video,
-        frame: &Frame,
+        frame: &Packet,
         payload: &[u8],
         layout: &Layout,
         accepted: &mut usize,
@@ -1207,7 +1155,7 @@ impl Session {
 
                 packet[16..20]
                     .copy_from_slice(&((sequence.wrapping_add(i as u32)) << 8).to_le_bytes());
-                packet[20..24].copy_from_slice(&(frame.index as u32).to_le_bytes());
+                packet[20..24].copy_from_slice(&(frame.frame as u32).to_le_bytes());
                 packet[24] = FLAG_CONTAINS_PIC_DATA
                     | if i == 0 { FLAG_SOF } else { 0 }
                     | if i + 1 == data_shards { FLAG_EOF } else { 0 };
@@ -1264,7 +1212,7 @@ impl Session {
                     .copy_from_slice(&(sequence.wrapping_add(x as u32) as u16).to_be_bytes());
                 packet[4..8].copy_from_slice(&rtp.to_be_bytes());
                 packet[27] = multi_fec_blocks;
-                packet[20..24].copy_from_slice(&(frame.index as u32).to_le_bytes());
+                packet[20..24].copy_from_slice(&(frame.frame as u32).to_le_bytes());
 
                 if let Some(cipher) = &video.cipher {
                     let mut iv = [0u8; 12];
@@ -1280,7 +1228,7 @@ impl Session {
                         });
                     };
                     encryption[..12].copy_from_slice(&iv);
-                    encryption[12..16].copy_from_slice(&(frame.index as u32).to_le_bytes());
+                    encryption[12..16].copy_from_slice(&(frame.frame as u32).to_le_bytes());
                     encryption[16..].copy_from_slice(&tag);
                 }
 
@@ -1356,10 +1304,10 @@ impl Session {
                 .collect(milliseconds(popped.elapsed()));
             trace!(
                 "Sent Frame seq [{}] pts [{rtp}] shards [{shards}/{percentage}%]{}{}{}",
-                frame.index,
+                frame.frame,
                 if duplicate { " Dupe" } else { "" },
-                if frame.idr { " Key" } else { "" },
-                if frame.after_ref_frame_invalidation {
+                if frame.is_idr { " Key" } else { "" },
+                if frame.is_after_invalidation {
                     " RFI"
                 } else {
                     ""

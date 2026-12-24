@@ -21,7 +21,7 @@ mod kwin;
 mod nvfbc;
 mod pipewire;
 mod portal;
-mod timing_trace;
+pub mod timing_trace;
 mod wayland;
 mod wlr;
 mod x11;

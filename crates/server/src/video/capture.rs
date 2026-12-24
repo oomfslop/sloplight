@@ -33,8 +33,8 @@ extern "C" fn rust_video_toggle_cursor() {
     SHOWS_CURSOR.fetch_not(Ordering::AcqRel);
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_add_cursor_hide_request(delta: i32) {
+/// Hides the cursor while the sum is above 0
+pub fn add_cursor_hide_request(delta: i32) {
     CURSOR_HIDE_REQUESTS.fetch_add(delta, Ordering::AcqRel);
 }
 
@@ -601,9 +601,7 @@ fn open(
 ) -> Option<(Demand, OpenDisplay)> {
     let mut retry = Retry::default();
     loop {
-        if !consumers.first()?.client.is_target_valid() {
-            return None;
-        }
+        consumers.first()?;
         if let Some(opened) = selector.open(&demand, retry.is_logged(), keeps_trying) {
             return Some((demand, opened));
         }

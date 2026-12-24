@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, trace, warn};
 use parking_lot::Mutex;
 
-use super::capture::{RawCursor, RawFeedback, platform};
+use super::platform::{RawCursor, RawFeedback, platform};
 use super::haptics::Gain;
 #[cfg(windows)]
 use super::RUNNING;
@@ -175,12 +175,13 @@ impl Handler for Loop<'_> {
             }
 
             session
-                .capture
+                .link
                 .drain_feedback(|message| session.send_feedback(&transport, message));
-            while let Some((enabled, metadata)) = session.capture.take_hdr_mode() {
+            while let Some(metadata) = session.video.take_hdr_mode() {
+                let enabled = metadata.is_some();
                 let mut message = Message::new(0x010e);
                 message.0.push(enabled.into());
-                message.0.extend(metadata);
+                message.0.extend(metadata.unwrap_or_default().to_bytes());
                 if transport.send_control(&message.finish(), false) {
                     debug!("Sent HDR mode: {enabled}");
                 } else {
@@ -241,13 +242,13 @@ impl Handler for Loop<'_> {
             Event::RequestIdr => {
                 count(&session.idr_requests);
                 if !recovers {
-                    session.capture.request_idr();
+                    session.video.request_idr();
                 }
             }
             Event::InvalidateRefFrames(first, last) => {
                 count(&session.invalidations);
                 if !recovers {
-                    session.capture.invalidate_ref_frames(first, last);
+                    session.video.invalidate_references(first, last);
                 }
             }
             Event::Loss(lost) => {
@@ -262,7 +263,7 @@ impl Handler for Loop<'_> {
             Event::Shutdown => {
                 session.input.reset();
                 session.shutdown.raise();
-                session.capture.shut_down();
+                session.video.shut_down();
                 session.control_ended.raise();
             }
         }

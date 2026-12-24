@@ -265,9 +265,6 @@ namespace platf {
    */
   adapter_resolution_t resolve_preferred_render_adapter();
 
-  // The GPU of the last WGC capture, empty if there was none
-  std::string get_capture_adapter_name();
-
   std::string_view adapter_resolution_status_name(adapter_resolution_status_e status);
   bool adapter_luid_equal(const LUID &lhs, const LUID &rhs);
 

@@ -16,7 +16,7 @@ use crate::http;
 use crate::network::{
     AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT, get_bind_address, get_encryption_mode, map_port,
 };
-use crate::{audio, session};
+use crate::{audio, session, video};
 
 pub mod launches;
 
@@ -372,7 +372,7 @@ async fn handle_request(stream: &mut TcpStream, candidate: &Candidate, request: 
 }
 
 fn create_description(launch: &Launch, address: &str) -> String {
-    let caps = (session::platform().get_video_caps)();
+    let modes = video::get_modes();
     let mut sdp = String::new();
     let offer = launch.offer_audio_codec();
     if !offer.is_empty() {
@@ -381,7 +381,7 @@ fn create_description(launch: &Launch, address: &str) -> String {
     writeln!(
         sdp,
         "a=x-ss-general.featureFlags:{}",
-        caps.features
+        (session::platform().get_features)().flags
     )
     .unwrap();
 
@@ -397,16 +397,16 @@ fn create_description(launch: &Launch, address: &str) -> String {
     writeln!(sdp, "a=x-ss-general.encryptionSupported:{supported}").unwrap();
     writeln!(sdp, "a=x-ss-general.encryptionRequested:{requested}").unwrap();
 
-    if caps.ref_frame_invalidation {
+    if modes.can_invalidate_references {
         sdp.push_str("a=x-nv-video[0].refPicInvalidation:1\n");
     }
-    if caps.hevc_mode != 1 {
+    if modes.hevc != 1 {
         sdp.push_str("sprop-parameter-sets=AAAAAU\n");
     }
-    if caps.av1_mode != 1 {
+    if modes.av1 != 1 {
         sdp.push_str("a=rtpmap:98 AV1/90000\n");
     }
-    if caps.pyrowave_mode >= 2 {
+    if modes.pyrowave >= 2 {
         sdp.push_str("a=rtpmap:99 PYROWAVE/90000\n");
         writeln!(sdp, "a=x-ss-pyrowave.bitstream:{PYROWAVE_BITSTREAM_ID}").unwrap();
     }

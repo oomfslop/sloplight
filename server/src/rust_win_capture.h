@@ -35,5 +35,4 @@ extern "C" {
   void rust_win_capture_find_output(void *context, rust_write_bytes_t write);
   // One write for each output that can be captured
   void rust_win_capture_list_outputs(void *context, rust_write_bytes_t write);
-  void rust_win_capture_get_adapter_name(void *context, rust_write_bytes_t write);
 }

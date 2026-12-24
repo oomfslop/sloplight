@@ -66,7 +66,8 @@ use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
 use output::to_string;
-pub use output::{find_capture_output, get_last_wgc_adapter, is_output_hdr, note_wgc_adapter};
+pub use output::{
+    find_capture_output, get_capture_adapter_name, get_last_wgc_adapter, is_output_hdr, note_wgc_adapter};
 use priority::Boost;
 use pushed::Pushed;
 pub use synthetic::open_synthetic_display;

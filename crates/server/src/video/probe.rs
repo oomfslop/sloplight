@@ -54,11 +54,6 @@ pub fn get_modes() -> Modes {
     *MODES.lock()
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_get_modes() -> Modes {
-    get_modes()
-}
-
 /// The settings a result is for, and the GPU. Not the output, which doesn't change what the GPU
 /// can do.
 #[derive(Clone)]

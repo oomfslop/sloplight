@@ -171,44 +171,6 @@ extern "C" {
   // Once, before the first encoder probe
   void rust_video_set_backends(const rust_video_backends_t *backends);
 
-  struct rust_video_request_t {
-    rust_video_config_t stream;
-    int source;  ///< video::capture_source_e
-    bool has_output;
-    rust_str_t output;
-    int csc_mode;
-    int encoding_framerate;
-    int client_bitrate_kbps;
-    int rtx_hdr_peak_nits;
-    bool hide_cursor;
-    bool quiet_idle;
-    int packet_size;
-    bool length_prefixed;
-    std::size_t min_parity_shards;
-  };
-
-  struct rust_video_packet_handle_t;
-
-  struct rust_video_replacement_t {
-    rust_str_t old;
-    rust_str_t replacement;
-  };
-
-  // The ages are how long ago, -1 for unknown
-  struct rust_video_packet_t {
-    rust_video_packet_handle_t *handle;  ///< freed by rust_video_free_packet
-    const std::uint8_t *data;
-    std::size_t length;
-    std::int64_t frame;
-    bool idr;
-    bool after_invalidation;
-    std::int64_t captured_ns;
-    std::int64_t processed_ns;
-    std::size_t critical_bytes;
-    int detail_fec_percentage;
-    std::size_t wire_budget;
-  };
-
   // input::touch_port_t
   struct rust_video_touch_port_t {
     int offset_x;
@@ -229,27 +191,6 @@ extern "C" {
     rust_str_t output;
   };
 
-  // The streaming session. What's taken is the last one raised, false if there is none.
-  struct rust_video_client_t {
-    bool (*is_shut_down)(void *context);
-    void (*shut_down)(void *context);
-    bool (*is_target_valid)(void *context);
-    bool (*take_idr_request)(void *context);
-    bool (*take_invalidation)(void *context, std::int64_t *first, std::int64_t *last);
-    bool (*take_bitrate)(void *context, int *kbps);
-    bool (*take_size)(void *context, int *width, int *height);
-    void (*set_hdr_mode)(void *context, const void *metadata);  ///< SS_HDR_METADATA, null for SDR
-    void (*publish_touch_port)(void *context, const rust_video_touch_port_t *port);
-    // replaces_pending drops the session's packet that wasn't sent yet
-    void (*send)(void *context, const rust_video_packet_t *packet, bool replaces_pending);
-    void (*free)(void *context);
-  };
-
-  // Streams until the session is shut down
-  void rust_video_run(void *context, const rust_video_client_t *client, const rust_video_request_t *request);
-  void rust_video_get_replacements(const rust_video_packet_handle_t *packet, void *context, void (*write)(void *context, const rust_video_replacement_t *replacement));
-  void rust_video_free_packet(rust_video_packet_handle_t *packet);
-
   // Of HEVC and AV1 1 is unsupported, 2 is 8 bits and 3 is HDR too; of PyroWave 2 is supported.
   // 0 is unknown.
   struct rust_video_modes_t {
@@ -260,8 +201,6 @@ extern "C" {
     bool invalidates_references;
   };
 
-  // Of the last successful probe
-  rust_video_modes_t rust_video_get_modes();
   // True if an encoder works, probed or from the cache. Not while a stream runs.
   bool rust_video_probe_encoders();
   // These two are for the current settings and GPU
@@ -279,7 +218,6 @@ extern "C" {
   // Below 0 opens the current one again
   void rust_video_switch_display(int index);
   void rust_video_toggle_cursor();
-  void rust_video_add_cursor_hide_request(int delta);
 }
 
 namespace video {

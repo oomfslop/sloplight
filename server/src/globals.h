@@ -29,16 +29,10 @@ namespace mail {
 
   // Global mail
   MAIL(shutdown);
-  MAIL(video_packets);
 
   // Local mail
   MAIL(touch_port);
-  MAIL(idr);
-  MAIL(invalidate_ref_frames);
   MAIL(gamepad_feedback);
-  MAIL(hdr);
-  MAIL(dynamic_bitrate);  // Runtime encoder bitrate change (kbps), posted from the HTTP /bitrate handler
-  MAIL(desk_resize);  // A desk stream's new size (w, h), posted when the client turns its desk
 #undef MAIL
 
 }  // namespace mail

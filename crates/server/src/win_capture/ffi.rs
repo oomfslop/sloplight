@@ -101,9 +101,3 @@ unsafe extern "C" fn rust_win_capture_list_outputs(context: *mut c_void, write: 
         unsafe { write(context, name.as_ptr(), name.len()) };
     }
 }
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_win_capture_get_adapter_name(context: *mut c_void, write: WriteBytes) {
-    let name = output::get_capture_adapter_name();
-    unsafe { write(context, name.as_ptr(), name.len()) };
-}

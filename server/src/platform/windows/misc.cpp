@@ -1788,12 +1788,6 @@ namespace platf {
     return names;
   }
 
-  std::string get_capture_adapter_name() {
-    std::string name;
-    rust_win_capture_get_adapter_name(&name, rust_write_string);
-    return name;
-  }
-
   std::string_view adapter_resolution_status_name(const adapter_resolution_status_e status) {
     switch (status) {
       case adapter_resolution_status_e::automatic:

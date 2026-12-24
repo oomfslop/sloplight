@@ -127,9 +127,6 @@ fn open(
         members.extend(joining.try_iter());
         members.retain(|member| !member.stream.client.is_shut_down());
         let first = &members.first()?.stream;
-        if !first.client.is_target_valid() {
-            return None;
-        }
         let demand = Demand::combine(std::iter::once(&first.request), None)?;
         if let Some(opened) = selector.open(&demand, retry.is_logged(), true) {
             return Some(opened);

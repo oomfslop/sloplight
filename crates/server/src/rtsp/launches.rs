@@ -19,7 +19,7 @@ use crate::remote_session::Role;
 use crate::session::runtime::{self, Finalize, reserve_cleanup};
 use crate::session::{self, Config, Session, StartError, spawn_shared};
 use crate::stream::route;
-use crate::{audio, clients, network, process, settings, topology};
+use crate::{audio, clients, network, process, settings, topology, video};
 
 pub struct Launch {
     pub session: LaunchSession,
@@ -614,7 +614,7 @@ fn create_config(
 ) -> Result<(Config, &'static str), u16> {
     let options = &launch.session;
     let settings = settings::get();
-    let caps = (session::platform().get_video_caps)();
+    let modes = video::get_modes();
 
     let mut audio = audio::Config {
         channels: announce.audio_channels,
@@ -681,9 +681,9 @@ fn create_config(
     }
 
     let supports_10bit = match announce.video_format {
-        1 => caps.hevc_mode >= 3,
-        2 => caps.av1_mode >= 3,
-        session::PYROWAVE => caps.pyrowave_mode >= 2,
+        1 => modes.hevc >= 3,
+        2 => modes.av1 >= 3,
+        session::PYROWAVE => modes.pyrowave >= 2,
         _ => false,
     };
     let mut prefers_sdr_10bit = false;
@@ -711,7 +711,7 @@ fn create_config(
     // desktop or any non-matching app, so we can turn RTX HDR off without changing
     // WGC capture format or reinitializing the encoder.
     let is_rtx_hdr_active = launch::is_rtx_hdr_enabled()
-        && (caps.truehdr || !is_pyrowave)
+        && ((session::platform().get_features)().truehdr || !is_pyrowave)
         && announce.dynamic_range > 0
         && !prefers_sdr_10bit
         && !options.force_sdr;
@@ -784,15 +784,15 @@ fn create_config(
         announce.bitrate = configured as i32;
     }
 
-    if announce.video_format == 1 && caps.hevc_mode == 1 {
+    if announce.video_format == 1 && modes.hevc == 1 {
         warn!("HEVC is disabled, yet the client requested HEVC");
         return Err(400);
     }
-    if announce.video_format == 2 && caps.av1_mode == 1 {
+    if announce.video_format == 2 && modes.av1 == 1 {
         warn!("AV1 is disabled, yet the client requested AV1");
         return Err(400);
     }
-    if is_pyrowave && caps.pyrowave_mode < 2 {
+    if is_pyrowave && modes.pyrowave < 2 {
         warn!("PyroWave is disabled or unsupported, yet the client requested PyroWave");
         return Err(400);
     }

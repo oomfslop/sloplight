@@ -15,7 +15,6 @@
 #include <array>
 #include <atomic>
 #include <optional>
-#include <functional>
 #include <numeric>
 #include <string>
 
@@ -24,12 +23,6 @@ extern "C" {
 }
 
 namespace video {
-  enum class capture_source_e : std::uint8_t {
-    active_output,
-    exact_output,
-    synthetic_black,
-  };
-
   /* Encoding configuration requested by remote client */
   struct config_t {
     int width;  // Video width in pixels
@@ -61,49 +54,20 @@ namespace video {
     // checks can still bypass per-frame conversion while this remains true, which
     // keeps capture and encoder format stable across desktop/app focus changes.
     bool rtx_hdr_active = false;
-    int rtx_hdr_peak_nits = 1000;
 
     int chromaSamplingType;  // 0 - 4:2:0, 1 - 4:4:4
 
     int enableIntraRefresh;  // 0 - disabled, 1 - enabled
 
-    int encodingFramerate = 0;  // Requested display framerate
-    bool input_only = false;
-    // Capture selection is session-local; normal game clients share a producer.
-    // Exact remote outputs bypass mutable process-wide output selection.
-    // Input-only sessions use an in-memory black producer without desktop capture.
-    capture_source_e capture_source {capture_source_e::active_output};
-    std::optional<std::string> capture_output;
-    // Leave the host cursor out of this producer's capture (exact outputs with
-    // a producer of their own: app-window desks draw the client's cursor).
-    bool hide_cursor = false;
     // Desk session (the client's uuid): the atlas is captured, but pointer
     // input belongs on the desk, where the windows are (same size).
     std::string desk_client;
     // A quality ceiling: still areas are not refined further than the eye can
     // tell, the bits a slow link lacks (no encode time added).
     bool efficient = false;
-    // Repeat the last frame about once a second, not at the minimum fps
-    // target, while the capture has nothing new (slow or metered links).
-    bool quiet_idle = false;
-    // Recheck the exact platform binding before each native capture open/reopen.
-    // This callback also retains the target through the producer/GPU lifetime.
-    std::function<bool()> capture_target_valid;
     // Opt into the smallest supported host-side queues for a launch-qualified VRR
     // session. This remains false for clients that do not negotiate the mode.
     bool vrr_low_latency = false;
-    // Original client-requested wire-bandwidth budget in Kbps, before Sunshine
-    // subtracts FEC/audio/control overhead from `bitrate` for the encoder.
-    // Same as `bitrate` for clients that don't send maximumBitrateKbps.
-    int client_requested_bitrate = 0;
-    // PyroWave only (videoFormat 3): the negotiated RTP packet size, which record
-    // framing aligns to, and the framing the client asked for in ANNOUNCE.
-    int packetsize = 0;
-    pyrowave::policy::framing_e pyrowave_framing = pyrowave::policy::framing_e::records;
-    std::size_t pyrowave_min_parity_shards = 2;
-    std::uint64_t pyrowave_peer_link_bps = 0;
-    // Highest loss-free frame pace the client calibrated (0 = not calibrated).
-    std::uint64_t pyrowave_peer_pace_bps = 0;
     // Set on a shared capture's config only: some live consumer of that capture
     // is PyroWave, which pins and reads each capture image's own texture and
     // keyed mutex, so the capture must give every image a stable copy.
@@ -115,64 +79,6 @@ namespace video {
 
   using avcodec_frame_t = util::safe_ptr<AVFrame, free_frame>;
   using avcodec_buffer_t = util::safe_ptr<AVBufferRef, free_buffer>;
-
-  struct packet_raw_t {
-    virtual ~packet_raw_t() = default;
-
-    virtual bool is_idr() = 0;
-
-    virtual int64_t frame_index() = 0;
-
-    virtual uint8_t *data() = 0;
-
-    virtual size_t data_size() = 0;
-
-    struct replace_t {
-      std::string_view old;
-      std::string_view _new;
-
-      KITTY_DEFAULT_CONSTR_MOVE(replace_t)
-
-      replace_t(std::string_view old, std::string_view _new) noexcept:
-          old {std::move(old)},
-          _new {std::move(_new)} {
-      }
-    };
-
-    std::vector<replace_t> *replacements = nullptr;
-    void *channel_data = nullptr;
-    bool after_ref_frame_invalidation = false;
-    /// PyroWave record framing: frame bytes through the coarsest wavelet level, whose
-    /// packets are protected with parity and announced; 0 when unknown.
-    std::size_t pyrowave_critical_bytes = 0;
-    int pyrowave_detail_fec_percentage = 0;
-    std::size_t pyrowave_frame_wire_budget = 0;
-    std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-    std::chrono::steady_clock::time_point packet_enqueue_timestamp = std::chrono::steady_clock::now();
-  };
-
-  using packet_t = std::unique_ptr<packet_raw_t>;
-
-  struct hdr_info_raw_t {
-    explicit hdr_info_raw_t(bool enabled):
-        enabled {enabled},
-        metadata {} {};
-    explicit hdr_info_raw_t(bool enabled, const SS_HDR_METADATA &metadata):
-        enabled {enabled},
-        metadata {metadata} {};
-
-    bool enabled;
-    SS_HDR_METADATA metadata;
-  };
-
-  using hdr_info_t = std::unique_ptr<hdr_info_raw_t>;
-
-  void capture(
-    safe::mail_t mail,
-    config_t config,
-    void *channel_data
-  );
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could
