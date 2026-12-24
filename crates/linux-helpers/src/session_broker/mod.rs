@@ -201,6 +201,7 @@ fn start_worker(client: &Client, request: &Request, is_borrow: bool) -> io::Resu
         create_output_pipe()?
     };
     let (error_output, child_error_output) = create_output_pipe()?;
+    let (refusal, child_refusal) = create_output_pipe()?;
     let run_worker = move || {
         let set_up = move || -> io::Result<()> {
             let _ = setpgid(None, None);
@@ -212,14 +213,16 @@ fn start_worker(client: &Client, request: &Request, is_borrow: bool) -> io::Resu
         if set_up().is_err() {
             return 126;
         }
-        match SessionIdentity::load(client.service_gid, client.identity.generation) {
+        let code = match SessionIdentity::load(client.service_gid, client.identity.generation) {
             Some(current) if current == *client.identity => {
                 run_request(request, &current, client.service_gid)
             }
             _ => 126,
-        }
+        };
+        let _ = rustix::io::write(&child_refusal, &[1]);
+        code
     };
-    let parent_descriptors = [output.as_fd(), error_output.as_fd()];
+    let parent_descriptors = [output.as_fd(), error_output.as_fd(), refusal.as_fd()];
     // SAFETY: the broker has one thread
     let pid = unsafe { fork(&parent_descriptors, run_worker) }?;
     let _ = setpgid(Some(pid), Some(pid));
@@ -227,6 +230,7 @@ fn start_worker(client: &Client, request: &Request, is_borrow: bool) -> io::Resu
         pid,
         output,
         error_output,
+        refusal,
     })
 }
 

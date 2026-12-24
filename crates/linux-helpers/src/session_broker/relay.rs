@@ -31,6 +31,8 @@ pub struct Worker {
     pub pid: Pid,
     pub output: OwnedFd,
     pub error_output: OwnedFd,
+    /// Gets a byte if the worker ends without executing anything
+    pub refusal: OwnedFd,
 }
 
 /// The connection of a client, whose session has to stay the current one
@@ -243,6 +245,12 @@ impl Client<'_> {
             };
         }
         drop(outputs);
+        // The display is as it was if the worker refused the request.
+        if let Some(lock) = mutation_lock
+            && rustix::io::read(&worker.refusal, &mut [0; 1]) == Ok(1)
+        {
+            clear_uncertainty(lock);
+        }
         if !is_connected {
             return 126;
         }
