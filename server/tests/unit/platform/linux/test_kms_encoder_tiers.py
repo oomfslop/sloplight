@@ -37,8 +37,6 @@ for name, file, owner in [
     end = convert.index("sws.load_vram(", start)
     methods.append(f"int {name}() {{ {convert[start:end]} return rgb; }}")
 
-ram = method(read("kmsgrab.cpp").split("class display_ram_t:", 1)[1], "capture_e snapshot(")
-ram = ram[ram.index("auto rgb_opt ="):ram.index("auto &rgb =")]
 assert "prepare_source(descriptor.sd, submission_slot)" in method(read("vulkan_encode.cpp"), "int convert(")
 assert "d.prepare_surface(s," in method(read("pyrowave_core.cpp"), "bool core_t::encode(")
 assert "snapshot_device.copy(snapshot, snapshot_render_device, frame, import)" in read("pyrowave_encode.cpp")
@@ -100,12 +98,6 @@ struct Gl {
   unsigned sequence = 0;
   struct { Surface sd; unsigned sequence = 0; } descriptor;
   @METHODS@
-  int ram() {
-    struct { Surface &sd; } surface {descriptor.sd};
-    struct capture_e { enum { error = -1 }; };
-    @RAM@
-    return *rgb_opt;
-  }
 };
 struct Vk {
   struct { int sources[1]; } cmd;
@@ -145,7 +137,6 @@ int main() {
   exercise("Native NVENC", [&] { return gl.nvenc(); });
   exercise("FFmpeg NVENC", [&] { return gl.ffmpeg_cuda(); });
   exercise("VAAPI", [&] { return gl.vaapi(); });
-  exercise("Software KMS capture", [&] { return gl.ram(); });
   exercise("Vulkan Video", [&] { return vk.prepare_source(s, 0) ? vk.cmd.sources[0] : -1; });
   exercise("PyroWave", [&] {
     Pyro::source_t frame {&s, [](const auto &input,const auto &accept) { return snapshot_copy(input, accept); }};
@@ -158,7 +149,7 @@ int main() {
 }
 """
 program = "#include <memory>\n#include <tuple>\n" + program
-for key, value in dict(GRAPHICS=graphics, METHODS="\n".join(methods), RAM=ram, VULKAN=vulkan, PYRO=pyro).items():
+for key, value in dict(GRAPHICS=graphics, METHODS="\n".join(methods), VULKAN=vulkan, PYRO=pyro).items():
     program = program.replace("@" + key + "@", value)
 with tempfile.TemporaryDirectory() as tmp:
     source = Path(tmp) / "routes.cpp"

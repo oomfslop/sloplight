@@ -338,3 +338,20 @@ impl Client<Compositor> {
         self.roundtrip(bound)
     }
 }
+
+pub(super) fn get_monitors() -> Vec<Monitor> {
+    let Some(mut client) = Client::open_session(None) else {
+        return Vec::new();
+    };
+    if client.state.output_manager.is_none() {
+        error!("[wayland] Missing Wayland wire XDG_OUTPUT");
+        return Vec::new();
+    }
+    match client.find_monitors(None) {
+        Ok(()) => client.state.monitors,
+        Err(e) => {
+            error!("[wayland] Couldn't get the outputs: {e}");
+            Vec::new()
+        }
+    }
+}

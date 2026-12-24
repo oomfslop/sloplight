@@ -47,7 +47,6 @@
   #include <windows.h>
 #elif defined(__linux__)
   #include "platform/linux/capture_status.h"
-  #include "platform/linux/secure_open.h"
   #include "rust.h"
 #endif
 
@@ -585,11 +584,6 @@ namespace confighttp {
           apps_file_mutex().unlock();
         }
       },
-#ifdef __linux__
-      .open_beneath = [](int root, rust_str_t relative, std::uint64_t device, std::uint32_t owner, bool private_root) {
-        return platf::linux_security::open_readonly_beneath(root, std::filesystem::path {std::string {relative.data, relative.length}}, device, owner, private_root);
-      },
-#endif
     };
     rust_apps_init(&platform, SUNSHINE_ASSETS_DIR);
 

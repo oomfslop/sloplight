@@ -371,10 +371,6 @@ extern "C" {
   struct rust_apps_platform_t {
     // Locks or unlocks the apps file for this thread, recursively
     void (*lock_file)(bool lock);
-#ifdef __linux__
-    // platf::linux_security::open_readonly_beneath, for kernels without openat2
-    int (*open_beneath)(int root, rust_str_t relative, std::uint64_t device, std::uint32_t owner, bool private_root);
-#endif
   };
 
   // Restores the credential file from its backup before startup inspects it

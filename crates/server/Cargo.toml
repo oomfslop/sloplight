@@ -150,5 +150,8 @@ zbus = "5.19"
 libloading = "0.8"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+drm = "0.15"
+drm-ffi = "0.9"
+if-addrs = "0.15.0"
 nvml-wrapper = "0.13"
 which = "8"

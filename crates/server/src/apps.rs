@@ -11,24 +11,15 @@ use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-#[cfg(target_os = "linux")]
-use crate::http::RawStr;
 use crate::remote_session;
+#[cfg(target_os = "linux")]
+use crate::secure_open::open_beneath;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
 
 #[repr(C)]
 pub struct Platform {
     /// Locks or unlocks the apps file for this thread, recursively
     pub lock_file: unsafe extern "C" fn(lock: bool),
-    /// platf::linux_security::open_readonly_beneath, for kernels without openat2
-    #[cfg(target_os = "linux")]
-    open_beneath: unsafe extern "C" fn(
-        root: c_int,
-        relative: RawStr,
-        device: u64,
-        owner: u32,
-        private: bool,
-    ) -> c_int,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -88,7 +79,7 @@ fn get_confined_path(path: &Path, root: &Path) -> Option<PathBuf> {
 
 #[cfg(target_os = "linux")]
 fn read_machine_image(path: &str, complete: bool) -> Option<Vec<u8>> {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
 
     let candidate = Path::new(path);
@@ -143,16 +134,9 @@ fn read_machine_image(path: &str, complete: bool) -> Option<Vec<u8>> {
         )
     } as c_int;
     if fd < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOSYS) {
-        let relative = relative.to_string_lossy();
-        fd = unsafe {
-            (PLATFORM.get()?.open_beneath)(
-                root_fd.as_raw_fd(),
-                relative.as_ref().into(),
-                root_stat.st_dev,
-                owner,
-                !immutable,
-            )
-        };
+        fd = open_beneath(root_fd.as_fd(), &relative, root_stat.st_dev, owner, !immutable)
+            .ok()?
+            .into_raw_fd();
     }
     drop(root_fd);
     if fd < 0 {

@@ -2,14 +2,24 @@
  * @file src/platform/linux/linux_capture.cpp
  * @brief Hands the frames of the screen capture in Rust to the encoders.
  */
+// standard includes
+#include <algorithm>
+#include <limits>
+#include <ranges>
+#include <span>
+
 // local includes
+#include "capture_status.h"
 #include "cuda.h"
 #include "graphics.h"
+#include "src/drm_timing_trace.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
+#include "src/rust.h"
 #include "src/rust_linux_capture.h"
 #include "src/video.h"
 #include "vaapi.h"
+#include "vulkan_encode.h"
 
 using namespace std::literals;
 
@@ -28,9 +38,35 @@ namespace platf {
       return std::chrono::steady_clock::time_point {std::chrono::nanoseconds {ns}};
     }
 
-    std::vector<std::string> get_names(source_e source, const rust_linux_capture_bound_t *bound = nullptr) {
+    using capture_config_t = std::pair<std::string, rust_linux_capture_config_t>;
+
+    // The first keeps the active output of the second
+    capture_config_t make_config(mem_type_e type) {
+      capture_config_t config {config::get_active_output_name(), {.display_name = "", .render_device = ""}};
+      config.second.kms = {
+        .needs_cuda_import = type == mem_type_e::cuda,
+        .is_nvenc_forced = config::video.encoder == "nvenc" || config::video.encoder == "nvenc_legacy",
+        .skips_nvidia = type == mem_type_e::vaapi,
+#ifdef SUNSHINE_BUILD_X11
+        .avoids_non_atomic = window_system == window_system_e::X11 && config::video.capture != "kms",
+#endif
+#if defined(SUNSHINE_BUILD_FLATPAK) || defined(SUNSHINE_BUILD_APPIMAGE)
+        .is_sandboxed = true,
+#endif
+        .trace = [](const char *record, std::size_t length) {
+          auto &writer = drm_timing_trace::writer();
+          writer.write({record, length});
+          return writer.available();
+        },
+      };
+      return config;
+    }
+
+    std::vector<std::string> get_names(source_e source, mem_type_e type = mem_type_e::unknown, const rust_linux_capture_bound_t *bound = nullptr) {
+      auto [active_output, config] = make_config(type);
+      config.kms.active_output = active_output.c_str();
       std::vector<std::string> names;
-      rust_linux_capture_names(source, bound, &names, [](void *context, const std::uint8_t *data, std::size_t length) {
+      rust_linux_capture_names(source, &config, bound, &names, [](void *context, const std::uint8_t *data, std::size_t length) {
         static_cast<std::vector<std::string> *>(context)->emplace_back(reinterpret_cast<const char *>(data), length);
       });
       return names;
@@ -45,25 +81,32 @@ namespace platf {
           return !allowed || allowed();
         },
       };
-      return get_names(source, &bound);
+      return get_names(source, mem_type_e::unknown, &bound);
+    }
+
+    bool supports(mem_type_e type, std::initializer_list<mem_type_e> types) {
+      return std::ranges::find(types, type) != types.end();
     }
 
     class linux_display_t: public display_t {
     public:
       bool init(source_e source, mem_type_e type, const std::string &display_name, const video::config_t &config) {
         mem_type = type;
-        keeps_surfaces = source == source_e::wlr && type != mem_type_e::system;
+        keeps_surfaces = source == source_e::kms ? supports(type, {mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan}) :
+                                                  source != source_e::x11 && type != mem_type_e::system;
         AVRational rate {config.framerate, 1};
         if (config.framerateX100 > 0) {
           rate = video::framerateX100_to_rational(config.framerateX100);
         }
-        const auto render_device = source == source_e::wlr ? resolve_render_device() : ""s;
-        const rust_linux_capture_config_t raw_config {
-          .display_name = display_name.c_str(),
-          .render_device = render_device.c_str(),
-          .rate_numerator = rate.num,
-          .rate_denominator = rate.den,
-        };
+        const auto render_device = source == source_e::x11 ? ""s : resolve_render_device();
+        auto [active_output, raw_config] = make_config(type);
+        raw_config.kms.active_output = active_output.c_str();
+        raw_config.display_name = display_name.c_str();
+        raw_config.render_device = render_device.c_str();
+        raw_config.width = config.width;
+        raw_config.height = config.height;
+        raw_config.rate_numerator = rate.num;
+        raw_config.rate_denominator = rate.den;
         rust_linux_capture_info_t info;
         capture_handle.reset(rust_linux_capture_open(source, &raw_config, &info));
         if (!capture_handle) {
@@ -79,13 +122,45 @@ namespace platf {
         height = info.height;
         logical_width = info.logical_width;
         logical_height = info.logical_height;
-        if (source == source_e::wlr && !keeps_surfaces) {
-          return init_egl(static_cast<wl_display *>(info.wayland_display));
+        image_offset_x = info.image_offset_x;
+        image_offset_y = info.image_offset_y;
+        input_output_name = info.output_name;
+        renderer = info.renderer;
+        renderer_path = info.renderer_path;
+        if (source == source_e::kms && keeps_surfaces) {
+#ifdef SUNSHINE_BUILD_VAAPI
+          if (type == mem_type_e::vaapi && !va::validate(renderer)) {
+            BOOST_LOG(warning) << "Monitor "sv << display_name << " doesn't support hardware encoding. Reverting back to GPU -> RAM -> GPU"sv;
+            keeps_surfaces = false;
+          }
+#endif
+#ifndef SUNSHINE_BUILD_CUDA
+          if (type == mem_type_e::cuda) {
+            BOOST_LOG(warning) << "Attempting to use NVENC without CUDA support. Reverting back to GPU -> RAM -> GPU"sv;
+            keeps_surfaces = false;
+          }
+#endif
         }
-        return true;
+        if (keeps_surfaces || source == source_e::x11) {
+          return true;
+        }
+        if (source == source_e::kms) {
+          gbm.reset(gbm::create_device(renderer));
+          if (!gbm) {
+            BOOST_LOG(error) << "Couldn't create GBM device: ["sv << util::hex(eglGetError()).to_string_view() << ']';
+            return false;
+          }
+          return init_egl(gbm.get());
+        }
+        return init_egl(static_cast<wl_display *>(info.wayland_display));
       }
 
       capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
+        std::optional<linux_capture_status::managed_capture_scope> observed_capture;
+        if (is_event_driven_capture()) {
+          observed_capture.emplace();
+        }
+
         struct context_t {
           linux_display_t &display;
           const push_captured_image_cb_t &push;
@@ -96,6 +171,7 @@ namespace platf {
 
         const rust_linux_frames_t frames {
           .context = &context,
+          .keeps_surfaces = keeps_surfaces,
           .has_cursor = [](void *context) {
             return *static_cast<context_t *>(context)->cursor;
           },
@@ -107,10 +183,12 @@ namespace platf {
             auto &self = *static_cast<context_t *>(context);
             return static_cast<int>(self.display.fill(static_cast<image_t &>(*self.image), *frame));
           },
-          .push = [](void *context, bool is_captured) {
+          .push = [](void *context, bool is_captured, std::uint64_t pacing_ns) {
             auto &self = *static_cast<context_t *>(context);
             if (!is_captured) {
               self.image.reset();
+            } else if (pacing_ns) {
+              self.image->capture_pacing_timestamp = to_time_point(pacing_ns);
             }
             return self.push(std::move(self.image), is_captured);
           },
@@ -118,11 +196,35 @@ namespace platf {
         return static_cast<capture_e>(rust_linux_capture_run(capture_handle.get(), &frames));
       }
 
+      bool is_event_driven_capture() const override {
+        return rust_linux_capture_is_event_driven(capture_handle.get());
+      }
+
+      void request_refresh() override {
+        rust_linux_capture_request_refresh(capture_handle.get());
+      }
+
+      bool commit_pending_capture_metadata() override {
+        return rust_linux_capture_commit_pending_metadata(capture_handle.get());
+      }
+
+      bool is_hdr() override {
+        return rust_linux_capture_is_hdr(capture_handle.get());
+      }
+
+      bool get_hdr_metadata(SS_HDR_METADATA &metadata) override {
+        static_assert(sizeof(metadata) == 26);
+        return rust_linux_capture_get_hdr_metadata(capture_handle.get(), &metadata);
+      }
+
       std::shared_ptr<img_t> alloc_img() override {
         auto image = std::make_shared<image_t>();
         std::ranges::fill(image->sd.fds, -1);
         image->sequence = 0;
         image->serial = std::numeric_limits<decltype(image->serial)>::max();
+        image->capture_render_device = renderer_path;
+        image->capture_offset_x = image_offset_x;
+        image->capture_offset_y = image_offset_y;
         image->width = width;
         image->height = height;
         image->pixel_pitch = 4;
@@ -141,18 +243,40 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          return keeps_surfaces ? va::make_avcodec_encode_device(width, height, 0, 0, true) : va::make_avcodec_encode_device(width, height, false);
+          if (!keeps_surfaces) {
+            return va::make_avcodec_encode_device(width, height, false);
+          }
+          if (renderer < 0) {
+            return va::make_avcodec_encode_device(width, height, image_offset_x, image_offset_y, true);
+          }
+          return va::make_avcodec_encode_device(width, height, dup(renderer), image_offset_x, image_offset_y, true);
+        }
+#endif
+
+#ifdef SUNSHINE_BUILD_VULKAN
+        if (mem_type == mem_type_e::vulkan && keeps_surfaces) {
+          return vk::make_avcodec_encode_device_vram(width, height, image_offset_x, image_offset_y, renderer_path);
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return keeps_surfaces ? cuda::make_avcodec_gl_encode_device(width, height, 0, 0) : cuda::make_avcodec_encode_device(width, height, false);
+          return keeps_surfaces ? cuda::make_avcodec_gl_encode_device(width, height, image_offset_x, image_offset_y) : cuda::make_avcodec_encode_device(width, height, false);
         }
 #endif
 
         return std::make_unique<avcodec_encode_device_t>();
       }
+
+#ifdef SUNSHINE_BUILD_CUDA
+      std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) override {
+        // Only KMS has a renderer
+        if (mem_type == mem_type_e::cuda && keeps_surfaces && renderer >= 0) {
+          return cuda::make_nvenc_gl_encode_device(width, height, image_offset_x, image_offset_y, pix_fmt);
+        }
+        return nullptr;
+      }
+#endif
 
     private:
       static void allocate(image_t &image) {
@@ -177,6 +301,9 @@ namespace platf {
         // The encoders skip images without one as dummies
         image.sequence = ++sequence;
         image.frame_timestamp = to_time_point(frame.timestamp_ns);
+        if (frame.host_processing_ns) {
+          image.host_processing_timestamp = to_time_point(frame.host_processing_ns);
+        }
         if (frame.pixels) {
           image.data = frame.data;
           image.row_pitch = frame.row_pitch;
@@ -195,14 +322,28 @@ namespace platf {
         std::ranges::copy(frame.fds, surface.fds);
         std::ranges::copy(frame.pitches, surface.pitches);
         std::ranges::copy(frame.offsets, surface.offsets);
+        surface.direct_import_required = frame.requires_direct_import;
         if (keeps_surfaces) {
+          if (gamma_lut_serial != frame.gamma_serial) {
+            gamma_lut_serial = frame.gamma_serial;
+            gamma_lut.reset();
+            if (frame.gamma_length) {
+              const auto entries = std::span {frame.gamma, frame.gamma_length} | std::views::transform([](const auto &entry) {
+                return std::to_array(entry);
+              });
+              gamma_lut = std::make_shared<const egl::img_descriptor_t::gamma_lut_t>(entries.begin(), entries.end());
+            }
+          }
+          image.crtc_gamma_lut = gamma_lut;
+          image.crtc_gamma_lut_serial = gamma_lut_serial;
+          fill_cursor(image, frame.cursor);
           return capture_e::ok;
         }
 
-        const auto rgb = egl::import_source(egl_display.get(), surface);
+        const auto rgb = gbm ? rgb_import.prepare(egl_display.get(), gbm.get(), surface) : egl::import_source(egl_display.get(), surface);
         image.reset();
         if (!rgb) {
-          return capture_e::reinit;
+          return gbm ? capture_e::error : capture_e::reinit;
         }
         const auto texture = (*rgb)->tex[0];
         gl::ctx.BindTexture(GL_TEXTURE_2D, texture);
@@ -213,23 +354,51 @@ namespace platf {
         gl::ctx.GetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
         BOOST_LOG(debug) << "width and height: w "sv << w << " h "sv << h;
         allocate(image);
-        gl::ctx.GetTextureSubImage(texture, 0, 0, 0, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, image.memory.size(), image.data);
+        gl::ctx.GetTextureSubImage(texture, 0, image_offset_x, image_offset_y, 0, width, height, 1, GL_BGRA, GL_UNSIGNED_BYTE, image.memory.size(), image.data);
         gl::ctx.BindTexture(GL_TEXTURE_2D, 0);
+        frame.data = image.data;
+        frame.row_pitch = image.row_pitch;
+        frame.width = image.width;
+        frame.height = image.height;
         return capture_e::ok;
       }
 
-      // Outlives EGL, which uses its Wayland display
+      // The encoder blends it
+      static void fill_cursor(image_t &image, const rust_linux_cursor_t *cursor) {
+        if (!cursor) {
+          image.data = nullptr;
+          return;
+        }
+        if (image.serial != cursor->serial) {
+          image.buffer.assign(cursor->pixels, cursor->pixels + cursor->length);
+          image.serial = cursor->serial;
+        }
+        image.x = cursor->x;
+        image.y = cursor->y;
+        image.src_w = cursor->source_width;
+        image.src_h = cursor->source_height;
+        image.width = cursor->width;
+        image.height = cursor->height;
+        image.row_pitch = image.pixel_pitch * image.width;
+        image.data = image.buffer.data();
+      }
+
+      // Outlives EGL, which uses its Wayland display or its renderer
       capture_t capture_handle;
+      gbm::gbm_t gbm;
       egl::display_t egl_display;
       egl::ctx_t egl_context;
+      egl::rgb_import_t rgb_import;
       mem_type_e mem_type;
       bool keeps_surfaces;
       std::uint64_t sequence = 0;
+      int image_offset_x;
+      int image_offset_y;
+      int renderer;
+      std::string renderer_path;
+      std::shared_ptr<const egl::img_descriptor_t::gamma_lut_t> gamma_lut;
+      std::uint64_t gamma_lut_serial = 0;
     };
-
-    bool supports(mem_type_e type, std::initializer_list<mem_type_e> types) {
-      return std::ranges::find(types, type) != types.end();
-    }
   }  // namespace
 
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -248,6 +417,25 @@ namespace platf {
     }
     auto display = std::make_shared<linux_display_t>();
     return display->init(source_e::wlr, hwdevice_type, display_name, config) ? display : nullptr;
+  }
+#endif
+
+#ifdef SUNSHINE_BUILD_DRM
+  std::vector<std::string> kms_display_names(mem_type_e hwdevice_type) {
+    if (!gbm::create_device) {
+      BOOST_LOG(warning) << "libgbm not initialized"sv;
+      return {};
+    }
+    return get_names(source_e::kms, hwdevice_type);
+  }
+
+  std::shared_ptr<display_t> kms_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    if (!gbm::create_device) {
+      BOOST_LOG(warning) << "libgbm not initialized"sv;
+      return nullptr;
+    }
+    auto display = std::make_shared<linux_display_t>();
+    return display->init(source_e::kms, hwdevice_type, display_name, config) ? display : nullptr;
   }
 #endif
 

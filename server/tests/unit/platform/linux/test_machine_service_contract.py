@@ -67,7 +67,7 @@ display_borrow_relay = (linux / "vibeshine-display-borrow-relay.h").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
 rtsp = (root / "src/rtsp.cpp").read_text()
 stream = (root / "src/stream.cpp").read_text()
-kmsgrab = (root / "src/platform/linux/kmsgrab.cpp").read_text()
+kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs").read_text()
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
 linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
@@ -395,8 +395,7 @@ require(initialize_body, "is_preserving_for_shutdown()", "private-display startu
 
 # Capture must not steal modesetting ownership from KWin during resume, on
 # either physical primary nodes or the virtual DRM card.
-require(kmsgrab, "if (drmIsMaster(fd.el) && drmDropMaster(fd.el) != 0)", "all-GPU capture master release")
-forbid(kmsgrab, 'driver_name == "vibeshine_drm" && drmIsMaster', "physical GPU resume ownership")
+require(kms_card, "if is_master && drm_ffi::auth::release_master(fd).is_err() {", "all-GPU capture master release")
 require(broker, '!strcmp(argv[1], "display-power") && argc == 2', "fixed power operation")
 execute_request = broker.split("static int execute_request(", 1)[1]
 if execute_request.index("drop_to_session(identity)") > execute_request.index('execv("/usr/libexec/vibeshine/vibeshine-display-power"'):
