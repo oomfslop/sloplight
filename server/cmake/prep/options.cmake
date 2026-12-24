@@ -23,8 +23,6 @@ else()
     option(SUNSHINE_ENABLE_PYROWAVE "Enable the PyroWave video codec." OFF)
 endif()
 
-option(SUNSHINE_EXPERIMENTAL_PYROWAVE_D3D12 "Enable the Windows PyroWave conversion-only D3D12 prototype (native qualification required)." OFF)
-
 option(SUNSHINE_SYSTEM_VULKAN_HEADERS "Use system installation of vulkan-headers rather than the submodule." OFF)
 
 if(APPLE)

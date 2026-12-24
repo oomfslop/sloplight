@@ -182,17 +182,7 @@ target_include_directories(sunshine_test_nanors_headers SYSTEM INTERFACE
 
 enable_testing()
 
-# Exercise the Windows API-independent desktop/input ownership contract on the
-# native test host without requiring a physical Windows desktop.
 find_program(SUNSHINE_TEST_PYTHON_EXECUTABLE NAMES python3)
-if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
-    add_test(NAME test_component_pyrowave_pre_copy
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_pyrowave_pre_copy.py"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-    set_tests_properties(test_component_pyrowave_pre_copy PROPERTIES LABELS "component" TIMEOUT 60)
-endif()
-
 if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
     add_test(NAME test_component_ffmpeg_package_pin
         COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
