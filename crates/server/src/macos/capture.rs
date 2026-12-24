@@ -1,15 +1,14 @@
 //! Screen capture through AVFoundation
 
 use std::ffi::c_int;
-use std::mem;
+use std::ops::ControlFlow;
 use std::slice;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use dispatch2::{
-    DispatchQoS, DispatchQueue, DispatchQueueAttr, DispatchRetained, DispatchSemaphore,
-    DispatchTime,
-};
-use log::{error, info};
+use dispatch2::{DispatchQoS, DispatchQueue, DispatchQueueAttr};
+use log::{error, info, warn};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, ClassType, DefinedClass, define_class, msg_send};
@@ -27,12 +26,15 @@ use objc2_core_graphics::{
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
-    CVPixelBufferGetHeight, CVPixelBufferIsPlanar, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA,
-    kCVReturnSuccess,
+    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferIsPlanar, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
+    CVPixelBufferUnlockBaseAddress, kCVPixelBufferHeightKey, kCVPixelBufferPixelFormatTypeKey,
+    kCVPixelBufferWidthKey, kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString, ns_string};
+use parking_lot::{Condvar, Mutex};
+
+use crate::video::backend::CaptureEnd;
 
 /// A captured picture, mapped for reading
 pub struct Frame(CFRetained<CVPixelBuffer>);
@@ -66,6 +68,14 @@ impl Frame {
         let length = row_pitch * CVPixelBufferGetHeight(&self.0);
         Some((unsafe { slice::from_raw_parts(data, length) }, row_pitch))
     }
+
+    fn get_format(&self) -> Format {
+        Format {
+            pixel_format: CVPixelBufferGetPixelFormatType(&self.0),
+            width: CVPixelBufferGetWidth(&self.0) as c_int,
+            height: CVPixelBufferGetHeight(&self.0) as c_int,
+        }
+    }
 }
 
 impl Drop for Frame {
@@ -74,19 +84,17 @@ impl Drop for Frame {
     }
 }
 
-/// Takes a frame; returns whether it wants more
-type OnFrame<'a> = Box<dyn FnMut(Frame) -> bool + Send + 'a>;
-
-struct FrameDelegateIvars {
-    /// None once it wants no more frames
-    on_frame: Mutex<Option<OnFrame<'static>>>,
-    finished: DispatchRetained<DispatchSemaphore>,
+/// The last frame that wasn't taken yet
+#[derive(Default)]
+struct FrameSlot {
+    frame: Mutex<Option<Frame>>,
+    filled: Condvar,
 }
 
 define_class!(
     #[unsafe(super(NSObject))]
     #[name = "SloplightFrameDelegate"]
-    #[ivars = FrameDelegateIvars]
+    #[ivars = Arc<FrameSlot>]
     struct FrameDelegate;
 
     unsafe impl NSObjectProtocol for FrameDelegate {}
@@ -99,33 +107,48 @@ define_class!(
             sample: &CMSampleBuffer,
             _connection: &AVCaptureConnection,
         ) {
-            let ivars = self.ivars();
-            let mut guard = ivars
-                .on_frame
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(on_frame) = &mut *guard else {
-                return;
-            };
-            let wants_more = autoreleasepool(|_| Frame::new(sample).is_none_or(&mut *on_frame));
-            if !wants_more {
-                *guard = None;
-                ivars.finished.signal();
+            if let Some(frame) = autoreleasepool(|_| Frame::new(sample)) {
+                let slot = self.ivars();
+                let replaced = slot.frame.lock().replace(frame);
+                slot.filled.notify_one();
+                drop(replaced);
             }
         }
     }
 );
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Format {
     pixel_format: u32,
     width: c_int,
     height: c_int,
 }
 
+impl Format {
+    fn create_settings(&self) -> Retained<NSDictionary<NSString, AnyObject>> {
+        let to_key = |key: &'static CFString| -> &NSString { key.as_ref() };
+        NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                to_key(unsafe { kCVPixelBufferPixelFormatTypeKey }),
+                to_key(unsafe { kCVPixelBufferWidthKey }),
+                to_key(unsafe { kCVPixelBufferHeightKey }),
+                unsafe { AVVideoScalingModeKey }.unwrap(),
+            ],
+            &[
+                &NSNumber::new_u32(self.pixel_format),
+                &NSNumber::new_i32(self.width),
+                &NSNumber::new_i32(self.height),
+                unsafe { AVVideoScalingModeResizeAspect }.unwrap(),
+            ],
+        )
+    }
+}
+
 pub struct Capture {
+    display: CGDirectDisplayID,
     session: Mutex<Retained<AVCaptureSession>>,
     format: Mutex<Format>,
+    is_stopped: AtomicBool,
 }
 
 unsafe impl Send for Capture {}
@@ -149,12 +172,14 @@ impl Capture {
         let width = CGDisplayMode::pixel_width(Some(&mode)) as c_int;
         let height = CGDisplayMode::pixel_height(Some(&mode)) as c_int;
         let capture = Capture {
+            display,
             session: Mutex::new(session),
             format: Mutex::new(Format {
                 pixel_format: kCVPixelFormatType_32BGRA,
                 width,
                 height,
             }),
+            is_stopped: AtomicBool::new(false),
         };
         Some((capture, (width, height)))
     }
@@ -179,102 +204,120 @@ impl Capture {
         })
     }
 
-    /// Applies to the next run, as does the size
+    /// Also applies to the frames of a capture that runs, as does the size
     pub fn set_pixel_format(&self, pixel_format: u32) {
-        let mut format = self.format.lock().unwrap_or_else(PoisonError::into_inner);
-        format.pixel_format = pixel_format;
+        self.format.lock().pixel_format = pixel_format;
     }
 
     pub fn set_size(&self, width: c_int, height: c_int) {
-        let mut format = self.format.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut format = self.format.lock();
         format.width = width;
         format.height = height;
     }
 
-    /// Passes frames on another thread until it wants no more; returns whether it could capture
-    pub fn run<'a>(&self, on_frame: impl FnMut(Frame) -> bool + Send + 'a) -> bool {
-        autoreleasepool(|_| self.run_boxed(Box::new(on_frame)))
+    /// Ends what runs now or later
+    pub fn request_stop(&self) {
+        self.is_stopped.store(true, Ordering::Release);
     }
 
-    fn run_boxed(&self, on_frame: OnFrame) -> bool {
-        // It's dropped before this returns
-        let on_frame = unsafe { mem::transmute::<OnFrame<'_>, OnFrame<'static>>(on_frame) };
-        let finished = DispatchSemaphore::new(0);
-        let delegate = FrameDelegate::alloc().set_ivars(FrameDelegateIvars {
-            on_frame: Mutex::new(Some(on_frame)),
-            finished: finished.clone(),
-        });
-        let delegate: Retained<FrameDelegate> = unsafe { msg_send![super(delegate), init] };
-        let queue = DispatchQueue::new(
-            "videoCaptureQueue",
-            Some(&DispatchQueueAttr::with_qos_class(
-                DispatchQueueAttr::SERIAL,
-                DispatchQoS::UserInitiated,
-                0,
-            )),
-        );
-        let format = *self.format.lock().unwrap_or_else(PoisonError::into_inner);
-        let output = unsafe { AVCaptureVideoDataOutput::new() };
-        let settings = {
-            let to_key = |key: &'static CFString| -> &NSString { key.as_ref() };
-            NSDictionary::<NSString, AnyObject>::from_slices(
-                &[
-                    to_key(unsafe { kCVPixelBufferPixelFormatTypeKey }),
-                    to_key(unsafe { kCVPixelBufferWidthKey }),
-                    to_key(unsafe { kCVPixelBufferHeightKey }),
-                    unsafe { AVVideoScalingModeKey }.unwrap(),
-                ],
-                &[
-                    &NSNumber::new_u32(format.pixel_format),
-                    &NSNumber::new_i32(format.width),
-                    &NSNumber::new_i32(format.height),
-                    unsafe { AVVideoScalingModeResizeAspect }.unwrap(),
-                ],
-            )
-        };
-        {
-            let session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
-            unsafe {
-                output.setVideoSettings(Some(&settings));
-                output.setSampleBufferDelegate_queue(
-                    Some(ProtocolObject::from_ref(&*delegate)),
-                    Some(&queue),
-                );
-                session.stopRunning();
-                if !session.canAddOutput(&output) {
-                    error!("Can't add a video output to the capture session");
-                    output.setSampleBufferDelegate_queue(None, None);
-                    let on_frame = &delegate.ivars().on_frame;
-                    *on_frame.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                    return false;
+    /// Passes frames on this thread until it breaks, and None now and then without one
+    pub fn run(&self, on_frame: impl FnMut(Option<Frame>) -> ControlFlow<()>) -> CaptureEnd {
+        autoreleasepool(|_| {
+            let slot = Arc::<FrameSlot>::default();
+            let delegate = FrameDelegate::alloc().set_ivars(slot.clone());
+            let delegate: Retained<FrameDelegate> = unsafe { msg_send![super(delegate), init] };
+            let queue = DispatchQueue::new(
+                "videoCaptureQueue",
+                Some(&DispatchQueueAttr::with_qos_class(
+                    DispatchQueueAttr::SERIAL,
+                    DispatchQoS::UserInitiated,
+                    0,
+                )),
+            );
+            let output = unsafe { AVCaptureVideoDataOutput::new() };
+            let format = *self.format.lock();
+            {
+                let session = self.session.lock();
+                unsafe {
+                    output.setVideoSettings(Some(&format.create_settings()));
+                    output.setSampleBufferDelegate_queue(
+                        Some(ProtocolObject::from_ref(&*delegate)),
+                        Some(&queue),
+                    );
+                    session.stopRunning();
+                    if !session.canAddOutput(&output) {
+                        error!("Can't add a video output to the capture session");
+                        output.setSampleBufferDelegate_queue(None, None);
+                        return CaptureEnd::Failed;
+                    }
+                    session.addOutput(&output);
+                    session.startRunning();
                 }
-                session.addOutput(&output);
-                session.startRunning();
             }
-        }
-
-        // FIXME: We should time out if an image isn't returned for a while
-        finished.wait(DispatchTime::FOREVER);
-
-        {
-            let session = self.session.lock().unwrap_or_else(PoisonError::into_inner);
+            let end = self.pass_frames(&slot, &output, format, on_frame);
+            let session = self.session.lock();
             unsafe {
                 session.stopRunning();
                 session.removeOutput(&output);
                 output.setSampleBufferDelegate_queue(None, None);
                 session.startRunning();
             }
+            queue.exec_sync(|| {});
+            end
+        })
+    }
+
+    fn pass_frames(
+        &self,
+        slot: &FrameSlot,
+        output: &AVCaptureVideoDataOutput,
+        mut format: Format,
+        mut on_frame: impl FnMut(Option<Frame>) -> ControlFlow<()>,
+    ) -> CaptureEnd {
+        let mut last_frame_at = Instant::now();
+        while !self.is_stopped.load(Ordering::Acquire) {
+            let requested = *self.format.lock();
+            if requested != format {
+                let session = self.session.lock();
+                // Starting gives a frame also when the picture doesn't change
+                unsafe {
+                    session.stopRunning();
+                    output.setVideoSettings(Some(&requested.create_settings()));
+                    session.startRunning();
+                }
+                format = requested;
+            }
+            let frame = {
+                let mut frame = slot.frame.lock();
+                if frame.is_none() {
+                    slot.filled.wait_for(&mut frame, Duration::from_millis(100));
+                }
+                frame.take()
+            };
+            if frame.is_some() {
+                last_frame_at = Instant::now();
+            } else if last_frame_at.elapsed() >= Duration::from_secs(1) {
+                // A picture that doesn't change has no frames either
+                last_frame_at = Instant::now();
+                if !get_active_displays().contains(&self.display)
+                    || !unsafe { self.session.lock().isRunning() }
+                {
+                    warn!("Display {} is gone, opening it again", self.display);
+                    return CaptureEnd::Reinit;
+                }
+            }
+            // Some come in the format from before a change
+            if on_frame(frame.filter(|frame| frame.get_format() == format)).is_break() {
+                break;
+            }
         }
-        queue.exec_sync(|| {});
-        true
+        CaptureEnd::Stopped
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let session = self.session.get_mut();
-        let session = session.unwrap_or_else(PoisonError::into_inner);
-        autoreleasepool(|_| unsafe { session.stopRunning() });
+        autoreleasepool(|_| unsafe { self.session.get_mut().stopRunning() });
     }
 }
 

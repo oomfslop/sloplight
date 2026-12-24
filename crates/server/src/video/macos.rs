@@ -2,8 +2,10 @@
 
 use std::any::Any;
 use std::ffi::c_void;
+use std::ops::ControlFlow;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use log::error;
 use objc2_core_foundation::CFRetained;
@@ -85,7 +87,7 @@ impl Display for MacDisplay {
     }
 
     fn fill_placeholder(&self, image: &mut dyn Image) -> bool {
-        // Capturing without the permission would never return
+        // Capturing without the permission gives no frames
         if !is_screen_capture_allowed() {
             return false;
         }
@@ -93,19 +95,28 @@ impl Display for MacDisplay {
         let Some(image) = image.downcast_mut::<MacImage>() else {
             return false;
         };
+        let deadline = Instant::now() + Duration::from_secs(2);
         self.capture.run(|frame| {
-            image.0 = Some(frame);
-            false
-        })
+            image.0 = frame;
+            if image.0.is_some() || Instant::now() >= deadline {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        image.0.is_some()
     }
 
     fn capture(&self, sink: &mut dyn FrameSink) -> CaptureEnd {
-        let captured = self.capture.run(|frame| {
+        self.capture.run(|frame| {
+            let Some(frame) = frame else {
+                return sink.report_idle();
+            };
             let Some(mut image) = sink.pull() else {
-                return false;
+                return ControlFlow::Break(());
             };
             let Some(target) = image.get_mut::<MacImage>() else {
-                return false;
+                return ControlFlow::Break(());
             };
             target.0 = Some(frame);
             sink.push(Frame {
@@ -114,13 +125,11 @@ impl Display for MacDisplay {
                 processed_at: None,
                 is_placeholder: false,
             })
-            .is_continue()
-        });
-        if captured {
-            CaptureEnd::Stopped
-        } else {
-            CaptureEnd::Failed
-        }
+        })
+    }
+
+    fn request_stop(&self) {
+        self.capture.request_stop();
     }
 
     fn create_avcodec_input(&self, params: &EncodeParams) -> Option<AvcodecInput> {
