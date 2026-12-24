@@ -46,5 +46,6 @@ extern "C" {
 
   bool rust_history_is_available();
   void rust_history_begin_session(const rust_history_session_t *session);
-  void rust_history_end_session(const char *uuid);
+  // An empty stream_gpu_model keeps the one from the start
+  void rust_history_end_session(const char *uuid, const char *stream_gpu_model);
 }

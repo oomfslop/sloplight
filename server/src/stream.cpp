@@ -581,6 +581,11 @@ namespace stream {
         std::lock_guard lg {session->metadata_mutex};
         info.uuid = session->history_uuid;
         info.device_name = !session->history_device_name.empty() ? session->history_device_name : session->device_name;
+#ifdef _WIN32
+        if (session->stream_gpu_model.empty()) {
+          session->stream_gpu_model = platf::dxgi::current_display_adapter_name();
+        }
+#endif
         info.stream_gpu_model = session->stream_gpu_model;
       }
       info.width = session->config.monitor.width;
@@ -1917,7 +1922,14 @@ namespace stream {
       BOOST_LOG(info) << "Session ended"sv;
 
       // Record session end in persistent history (fires exactly once, after join)
-      rust_history_end_session(session.history_uuid.c_str());
+      std::string stream_gpu_model;
+#ifdef _WIN32
+      // The capture's adapter wasn't known yet when the session started
+      if (rust_history_is_available()) {
+        stream_gpu_model = platf::dxgi::current_display_adapter_name();
+      }
+#endif
+      rust_history_end_session(session.history_uuid.c_str(), stream_gpu_model.c_str());
 
       if (last_rtsp_session && finalized_shared_runtime) {
         // Keep the cleanup tail externally observable while dropping the
@@ -2026,11 +2038,6 @@ namespace stream {
           device_name = session.history_device_name;
           stream_gpu_model = session.stream_gpu_model;
         }
-#ifdef _WIN32
-        if (stream_gpu_model.empty() && rust_history_is_available()) {
-          stream_gpu_model = platf::dxgi::current_display_adapter_name();
-        }
-#endif
         std::string app_name;
         rust_process_get_app_name(&app_name, rust_write_string);
         const auto &monitor = session.config.monitor;

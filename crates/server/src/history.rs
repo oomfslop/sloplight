@@ -719,7 +719,7 @@ impl Store {
         inserted.is_some()
     }
 
-    fn end(&self, uuid: &str, end_time: f64) -> bool {
+    fn end(&self, uuid: &str, stream_gpu_model: &str, end_time: f64) -> bool {
         let verdict = self
             .0
             .query_row(
@@ -754,8 +754,9 @@ impl Store {
             });
         self.run(
             &format!("end_session update for uuid={uuid}"),
-            "UPDATE sessions SET end_time_unix = ?, duration_seconds = ? - start_time_unix, verdict = ? WHERE uuid = ?",
-            params![end_time, end_time, verdict, uuid],
+            "UPDATE sessions SET end_time_unix = ?, duration_seconds = ? - start_time_unix, verdict = ?, \
+             stream_gpu_model = COALESCE(NULLIF(?, ''), stream_gpu_model) WHERE uuid = ?",
+            params![end_time, end_time, verdict, stream_gpu_model, uuid],
         )
         .is_some()
     }
@@ -914,7 +915,10 @@ impl Store {
         let mut has_pruned = false;
         let applied = commands.into_iter().all(|command| match command {
             Command::Begin(metadata) => self.begin(&metadata),
-            Command::End(uuid) => self.end(&uuid, get_now()),
+            Command::End {
+                uuid,
+                stream_gpu_model,
+            } => self.end(&uuid, &stream_gpu_model, get_now()),
             Command::Delete(uuid, done) => {
                 let deleted = self.delete(&uuid);
                 if let Some(rows) = deleted {
@@ -970,7 +974,11 @@ impl Settings {
 
 enum Command {
     Begin(Box<Metadata>),
-    End(String),
+    End {
+        uuid: String,
+        /// Empty if unknown
+        stream_gpu_model: String,
+    },
     /// Answers with the number of deleted sessions, None if it failed
     Delete(String, SyncSender<Option<usize>>),
     Prune,
@@ -1490,7 +1498,10 @@ unsafe extern "C" fn rust_history_begin_session(session: *const RawSession) {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_end_session(uuid: *const c_char) {
+unsafe extern "C" fn rust_history_end_session(
+    uuid: *const c_char,
+    stream_gpu_model: *const c_char,
+) {
     let uuid = to_str(uuid);
     lock_active().remove(&*uuid);
     if !lock_writer().is_available() {
@@ -1498,7 +1509,10 @@ unsafe extern "C" fn rust_history_end_session(uuid: *const c_char) {
     }
     info!("session_history: end_session uuid={uuid}");
     enqueue_lifecycle_event(&uuid, "stream_ended");
-    if !enqueue(Command::End(uuid.clone().into_owned())) {
+    if !enqueue(Command::End {
+        uuid: uuid.clone().into_owned(),
+        stream_gpu_model: to_str(stream_gpu_model).into_owned(),
+    }) {
         error!("session_history: failed to queue end_session for uuid={uuid}");
     }
     enqueue(Command::Prune);
