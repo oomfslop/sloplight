@@ -507,9 +507,6 @@ pub struct Platform {
     ) -> bool,
     pub notify_monitor_unpair: unsafe extern "C" fn(client: RawStr),
     pub has_running_video: unsafe extern "C" fn(client: RawStr) -> bool,
-    /// Writes the hardware metrics sample as JSON, sampled at most every interval
-    pub sample_metrics:
-        unsafe extern "C" fn(interval_ms: c_int, context: *mut c_void, write: WriteBytes) -> bool,
     /// Tells the tray a PIN is awaited, null without one
     pub require_pin: Option<unsafe extern "C" fn()>,
     /// Whether the client has an RTSP session

@@ -21,6 +21,7 @@
 #include <vector>
 
 // lib includes
+#include <boost/asio/ip/address.hpp>
 #include <boost/core/noncopyable.hpp>
 #ifndef _WIN32
   #include <boost/asio.hpp>
@@ -33,7 +34,6 @@
 #include "src/boost_process_shim.h"
 #include "src/rust.h"
 #include "src/amf/amf_initialization_policy.h"
-#include "src/host_stats_types.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
@@ -1147,15 +1147,6 @@ namespace platf {
    * @return A unique pointer to timer
    */
   std::unique_ptr<high_precision_timer> create_high_precision_timer();
-
-  /**
-   * @brief Factory for the platform-specific host stats provider.
-   *
-   * Always returns a usable provider; on platforms without a real
-   * implementation, it returns a stub that emits empty samples.
-   */
-  std::unique_ptr<host_stats_provider_t>
-    create_host_stats_provider();
 
   /** Resolve the render device path used for hardware encoding. */
   std::string resolve_render_device();

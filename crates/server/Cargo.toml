@@ -42,6 +42,7 @@ rsa = { version = "0.9.10", features = ["sha2"] }
 rusqlite = "0.39"
 socket2 = "0.6"
 serde = { version = "1.0.229", features = ["derive"] }
+server-log = { path = "../server-log" }
 serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
 tempfile = "3.27.0"
 uuid = { version = "1.29.0", features = ["v4", "v5"] }
@@ -55,8 +56,10 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(windows)'.dependencies]
 display = { path = "../display" }
+nvml-wrapper = "0.13"
 quick-xml = "0.41"
 windows = { version = "0.62", features = [
+    "Wdk_Graphics_Direct3D",
     "Wdk_System_SystemServices",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
@@ -65,6 +68,7 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
@@ -72,6 +76,8 @@ windows = { version = "0.62", features = [
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
     "Win32_NetworkManagement_Dns",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
@@ -112,6 +118,7 @@ windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
+mach2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSGraphics", "NSRunningApplication", "NSScreen", "NSWorkspace", "libc"] }
 objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AudioConverter", "objc2-core-audio-types"] }
@@ -132,4 +139,5 @@ libpulse-simple-binding = "2.29"
 zbus = "5.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+nvml-wrapper = "0.13"
 which = "8"

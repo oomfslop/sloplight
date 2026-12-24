@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use log::{debug, error, info};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 use crate::http::{Callback, HttpRequest, OwnedRequest, RawRequest};
 use crate::nvhttp::{
@@ -17,7 +17,7 @@ use crate::nvhttp::{
 };
 use crate::process::{self, Lifecycle};
 use crate::remote_session::{self, Role};
-use crate::{config, launch, topology};
+use crate::{config, host_stats, launch, topology};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -532,13 +532,14 @@ pub fn run_exclusive(run: impl FnOnce()) {
 }
 
 /// Enabled, the authenticated viewer has a running video stream: Ok(the sampling interval)
-fn check_metrics_access(info: &RawRequest) -> Result<i64, (u16, &'static str)> {
+fn check_metrics_access(info: &RawRequest) -> Result<u64, (u16, &'static str)> {
     let enabled = config::get_setting("sunshine", "hardware_metrics")
         .as_bool()
         .unwrap_or(false);
     let interval = config::get_setting("sunshine", "hardware_metrics_interval")
-        .as_i64()
-        .unwrap_or(1000);
+        .as_u64()
+        .unwrap_or(1000)
+        .clamp(500, 10000);
     if !enabled {
         return Err((403, "Hardware metrics are disabled"));
     }
@@ -564,25 +565,15 @@ pub fn get_hardware_metrics(info: &RawRequest, mut request: Box<HttpRequest>) {
     let info = info.copy();
     let worker = thread::spawn(move || {
         // No configuration gate or client lock is held across the sample, so access is checked again
-        let sample = check_metrics_access(&info).map(|interval| {
-            let mut sample = Vec::new();
-            let sampled = unsafe {
-                (platform().sample_metrics)(
-                    interval as i32,
-                    (&raw mut sample).cast(),
-                    crate::apps_api::write_bytes,
-                )
-            };
-            sampled.then_some(sample)
-        });
+        let sample = check_metrics_access(&info)
+            .map(|interval| host_stats::sample_for_client(Duration::from_millis(interval)));
         match sample
             .and_then(|sample| check_metrics_access(&info).map(|interval| (sample, interval)))
         {
             Err(rejection) => reject(&mut request, rejection),
             Ok((None, _)) => reject(&mut request, (503, "Hardware metrics are unavailable")),
-            Ok((Some(sample), interval)) => {
-                let mut body: Value = serde_json::from_slice(&sample).unwrap_or_default();
-                body["interval_ms"] = interval.clamp(500, 10000).into();
+            Ok((Some(mut body), interval)) => {
+                body["interval_ms"] = interval.into();
                 send_json(&mut request, 200, &body);
             }
         }

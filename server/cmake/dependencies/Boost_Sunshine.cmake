@@ -6,7 +6,6 @@ include_guard(GLOBAL)
 set(BOOST_VERSION "1.89.0")
 set(BOOST_COMPONENTS
         filesystem
-        log
         process
         program_options
         regex
@@ -24,7 +23,6 @@ if(BUILD_TESTS)
             crc
             format
             function
-            log_setup
             property_tree
     )
     # Linux component tests link Boost.UUID directly.
@@ -78,9 +76,6 @@ if(NOT Boost_FOUND OR _boost_targets_missing)
 
     # Limit boost to the required libraries only
     set(BOOST_INCLUDE_LIBRARIES ${BOOST_COMPONENTS})
-    # log_setup is a target provided by the log library, not a standalone
-    # Boost source directory accepted by BOOST_INCLUDE_LIBRARIES.
-    list(REMOVE_ITEM BOOST_INCLUDE_LIBRARIES log_setup)
     set(BOOST_URL "https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-cmake.tar.xz")  # cmake-lint: disable=C0301
     set(BOOST_HASH "SHA256=67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74")
 
@@ -120,11 +115,6 @@ if(NOT Boost_FOUND OR _boost_targets_missing)
     set(Boost_FOUND TRUE)  # cmake-lint: disable=C0103
     set(Boost_INCLUDE_DIRS  # cmake-lint: disable=C0103
             "$<BUILD_INTERFACE:${Boost_SOURCE_DIR}/libs/headers/include>")
-
-    if(WIN32)
-        # Windows build is failing to create .h file in this directory
-        file(MAKE_DIRECTORY ${Boost_BINARY_DIR}/libs/log/src/windows)
-    endif()
 
     set(Boost_LIBRARIES "")  # cmake-lint: disable=C0103
     foreach(component ${BOOST_COMPONENTS})

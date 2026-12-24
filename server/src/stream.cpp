@@ -46,7 +46,6 @@ extern "C" {
 #include "display_helper_integration.h"
 #include "globals.h"
 #include "hardware_metrics_session.h"
-#include "host_stats.h"
 #include "haptics_gain.h"
 #include "input.h"
 #include "logging.h"
@@ -60,7 +59,7 @@ extern "C" {
 #include "rust.h"
 #include "rust_desk.h"
 #include "send_result_observation.h"
-#include "session_history.h"
+#include "rust_stats.h"
 #include "steam_controller_protocol.h"
 #include "stream.h"
 #include "keyboard_language.h"
@@ -1865,7 +1864,7 @@ namespace stream {
       [[maybe_unused]] const bool last_frame_limiter_session =
         !session.secondary_game_client && --frame_limiter_sessions == 0;
       const bool last_rtsp_session = --running_sessions == 0;
-      host_stats::rtsp_session_ended();
+      rust_host_stats_session_ended();
       bool finalized_shared_runtime = false;
 #ifdef _WIN32
       if (last_frame_limiter_session && !last_rtsp_session) {
@@ -1918,7 +1917,7 @@ namespace stream {
       BOOST_LOG(info) << "Session ended"sv;
 
       // Record session end in persistent history (fires exactly once, after join)
-      session_history::end_session(session.history_uuid);
+      rust_history_end_session(session.history_uuid.c_str());
 
       if (last_rtsp_session && finalized_shared_runtime) {
         // Keep the cleanup tail externally observable while dropping the
@@ -2017,39 +2016,53 @@ namespace stream {
 
       // Record session in persistent history
       {
-        session_history::session_metadata_t meta;
-        meta.protocol = "rtsp";
+        std::string history_uuid;
+        std::string device_name;
+        std::string stream_gpu_model;
         {
           std::lock_guard lg {session.metadata_mutex};
-          meta.uuid = session.history_uuid;
+          history_uuid = session.history_uuid;
           session.history_device_name = session.device_name;
-          meta.client_name = session.history_device_name;
-          meta.device_name = session.history_device_name;
-          meta.stream_gpu_model = session.stream_gpu_model;
+          device_name = session.history_device_name;
+          stream_gpu_model = session.stream_gpu_model;
         }
-        rust_process_get_app_name(&meta.app_name, rust_write_string);
-        meta.width = session.config.monitor.width;
-        meta.height = session.config.monitor.height;
-        meta.target_fps = session.stream_fps;
-        meta.encoder_bitrate_kbps = session.config.monitor.bitrate;
-        meta.requested_bitrate_kbps = session.config.monitor.client_requested_bitrate
-                                        ? session.config.monitor.client_requested_bitrate
-                                        : session.config.monitor.bitrate;
-        meta.codec = std::string(video_format_name(session.config.monitor.videoFormat));
-        meta.hdr = session.config.monitor.dynamicRange != 0 &&
-                   !session.config.monitor.prefer_sdr_10bit &&
-                   !session.config.monitor.force_sdr;
-        meta.yuv444 = session.config.monitor.chromaSamplingType != 0;
-        meta.audio_channels = session.audio_disabled ? 0 : session.config.audio.channels;
-        meta.server_version = current_server_version();
-        session_history::begin_session(meta);
+#ifdef _WIN32
+        if (stream_gpu_model.empty() && rust_history_is_available()) {
+          stream_gpu_model = platf::dxgi::current_display_adapter_name();
+        }
+#endif
+        std::string app_name;
+        rust_process_get_app_name(&app_name, rust_write_string);
+        const auto &monitor = session.config.monitor;
+        const auto codec = canonical_codec_name(video_format_name(monitor.videoFormat));
+        const auto server_version = current_server_version();
+        const auto to_rust = [](std::string_view value) {
+          return rust_str_t {value.data(), value.size()};
+        };
+        const rust_history_session_t history_session {
+          .uuid = to_rust(history_uuid),
+          .device_name = to_rust(device_name),
+          .app_name = to_rust(app_name),
+          .width = monitor.width,
+          .height = monitor.height,
+          .target_fps = session.stream_fps,
+          .encoder_bitrate_kbps = monitor.bitrate,
+          .requested_bitrate_kbps = monitor.client_requested_bitrate ? monitor.client_requested_bitrate : monitor.bitrate,
+          .codec = to_rust(codec),
+          .hdr = monitor.dynamicRange != 0 && !monitor.prefer_sdr_10bit && !monitor.force_sdr,
+          .yuv444 = monitor.chromaSamplingType != 0,
+          .audio_channels = session.audio_disabled ? 0 : session.config.audio.channels,
+          .server_version = to_rust(server_version),
+          .stream_gpu_model = to_rust(stream_gpu_model),
+        };
+        rust_history_begin_session(&history_session);
       }
 
       // If this is the first session, invoke the platform callbacks
       const bool first_rtsp_session = ++running_sessions == 1;
       const bool first_frame_limiter_session =
         !session.secondary_game_client && ++frame_limiter_sessions == 1;
-      host_stats::rtsp_session_started();
+      rust_host_stats_session_started();
       if (first_rtsp_session || first_frame_limiter_session) {
 #if defined(_WIN32) || defined(__linux__)
         if (first_frame_limiter_session) {

@@ -1,18 +1,24 @@
-//! The session history database: its storage, which the C++ writer fills, and the web UI's view
+//! The session history: running sessions are sampled into a database, which the web UI shows
 
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{c_char, c_int};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use log::{debug, error, info, warn};
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags, Row, params};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::apps::parse_int_prefix;
-use crate::http::RawRequest;
-use crate::webui::{Reply, authenticate, platform, reply_error, reply_json, reply_not_found_with};
+use crate::host_stats::{self, Stats};
+use crate::http::{RawRequest, RawStr};
+use crate::webui::{Query, Reply, authenticate, reply_error, reply_json, reply_not_found_with};
+use crate::{settings, to_str};
 
 const SUMMARY_COLUMNS: &str = "uuid, protocol, client_name, device_name, app_name, width, height, \
     target_fps, encoder_bitrate_kbps, codec, hdr, yuv444, audio_channels, start_time_unix, \
@@ -145,11 +151,29 @@ fn to_event(row: &Row) -> Value {
 }
 
 /// The database to read and the writer's status
-fn get_history() -> (Option<Connection>, Value) {
-    let history = crate::api::call_json(platform().get_history, &json!({})).unwrap_or_default();
-    let path = history["path"].as_str().unwrap_or_default();
-    let connection = (!path.is_empty())
-        .then(|| {
+fn open_history() -> (Option<Connection>, Value) {
+    let writer = lock_writer();
+    let pending = |matches: fn(&Command) -> bool| {
+        writer
+            .queue
+            .iter()
+            .filter(|command| matches(command))
+            .count()
+    };
+    let status = json!({
+        "available": writer.running,
+        "degraded": writer.degraded,
+        "dropped_samples": writer.dropped_samples,
+        "failed_writes": writer.failed_writes,
+        "pending_control_commands": pending(Command::is_control),
+        "pending_priority_commands": pending(|command| matches!(command, Command::Event(_))),
+        "pending_regular_commands": 0,
+        "pending_samples": pending(|command| matches!(command, Command::Sample(_))),
+    });
+    let path = writer.path.clone();
+    drop(writer);
+    let connection = path
+        .and_then(|path| {
             Connection::open_with_flags(
                 path,
                 OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_FULL_MUTEX,
@@ -157,12 +181,11 @@ fn get_history() -> (Option<Connection>, Value) {
             .inspect_err(|e| error!("session_history: failed to open read DB: {e}"))
             .ok()
         })
-        .flatten()
         .inspect(|connection| {
             let _ = connection.busy_timeout(Duration::from_secs(3));
             let _ = connection.execute_batch("PRAGMA foreign_keys = ON");
         });
-    (connection, history["status"].clone())
+    (connection, status)
 }
 
 fn read_rows(
@@ -195,7 +218,7 @@ pub fn list(info: &RawRequest, _: &str) -> Option<Reply> {
     };
     let limit = param("limit", 25).clamp(1, 100);
     let offset = param("offset", 0).max(0);
-    let (connection, status) = get_history();
+    let (connection, status) = open_history();
     let sessions = connection.map_or_else(Vec::new, |connection| {
         let sql = format!(
             "SELECT {SUMMARY_COLUMNS} FROM sessions WHERE end_time_unix IS NOT NULL \
@@ -213,7 +236,7 @@ pub fn get(info: &RawRequest, uuid: &str) -> Option<Reply> {
     let all = info
         .get_query("full")
         .is_some_and(|value| matches!(value, b"1" | b"true" | b"yes"));
-    let (connection, status) = get_history();
+    let (connection, status) = open_history();
     let sql = format!("SELECT {SUMMARY_COLUMNS} FROM sessions WHERE uuid = ?");
     let Some(connection) = connection else {
         return Some(reply_not_found_with("Not Found"));
@@ -272,16 +295,27 @@ pub fn delete(info: &RawRequest, uuid: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    Some(
-        match unsafe { (platform().delete_history_session)(uuid.into()) } {
-            0 => return reply_json(json!({ "status": "ok", "uuid": uuid })),
-            1 => reply_not_found_with("Not Found"),
-            2 => reply_error(409, "Cannot delete an active session"),
-            4 => reply_error(504, "Timed out waiting for session history delete"),
-            5 => reply_error(503, "Session history delete failed"),
-            _ => reply_error(503, "Session history subsystem unavailable"),
-        },
-    )
+    if !lock_writer().is_available() {
+        return Some(reply_error(503, "Session history subsystem unavailable"));
+    }
+    if lock_active().contains_key(uuid) {
+        return Some(reply_error(409, "Cannot delete an active session"));
+    }
+    let (done, deleted) = sync_channel(1);
+    if !enqueue(Command::Delete(uuid.into(), done)) {
+        return Some(reply_error(503, "Session history subsystem unavailable"));
+    }
+    Some(match deleted.recv_timeout(Duration::from_secs(5)) {
+        Ok(Some(0)) => reply_not_found_with("Not Found"),
+        Ok(Some(_)) => return reply_json(json!({ "status": "ok", "uuid": uuid })),
+        Err(RecvTimeoutError::Timeout) => {
+            error!("session_history: timed out waiting for delete completion for uuid={uuid}");
+            reply_error(504, "Timed out waiting for session history delete")
+        }
+        Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+            reply_error(503, "Session history delete failed")
+        }
+    })
 }
 
 const SCHEMA: &str = "
@@ -361,11 +395,8 @@ CREATE TABLE IF NOT EXISTS events (
   payload TEXT
 );";
 
-#[derive(Deserialize)]
 struct Metadata {
     uuid: String,
-    protocol: String,
-    client_name: String,
     device_name: String,
     app_name: String,
     width: i32,
@@ -383,51 +414,36 @@ struct Metadata {
     stream_gpu_model: String,
 }
 
-/// Doubles a JSON writer turned to null (NaN, infinities) are stored as NULL, as SQLite stores NaN
-#[derive(Deserialize)]
 struct Sample {
     session_uuid: String,
-    timestamp_unix: Option<f64>,
+    timestamp_unix: f64,
     bytes_sent_total: u64,
     packets_sent_video: u64,
     frames_sent: u64,
     last_frame_index: i64,
-    video_dropped: u64,
-    audio_dropped: u64,
     client_reported_losses: i64,
-    idr_requests: u32,
-    ref_invalidations: u32,
-    encode_latency_ms: Option<f64>,
-    actual_fps: Option<f64>,
-    actual_bitrate_kbps: Option<f64>,
-    frame_interval_jitter_ms: Option<f64>,
-    host_cpu_percent: Option<f64>,
-    host_gpu_percent: Option<f64>,
-    host_gpu_encoder_percent: Option<f64>,
-    host_ram_percent: Option<f64>,
-    host_vram_percent: Option<f64>,
-    host_cpu_temp_c: Option<f64>,
-    host_gpu_temp_c: Option<f64>,
-    host_net_rx_bps: Option<f64>,
-    host_net_tx_bps: Option<f64>,
+    idr_requests: i64,
+    ref_invalidations: i64,
+    encode_latency_ms: f64,
+    rates: Rates,
+    host: Stats,
 }
 
-#[derive(Deserialize)]
 struct Event {
     session_uuid: String,
-    timestamp_unix: Option<f64>,
-    event_type: String,
+    timestamp_unix: f64,
+    event_type: &'static str,
     payload: String,
 }
 
-pub fn get_now() -> f64 {
+fn get_now() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
 /// Owner-only on the database, its WAL files and its own session_history directory
-pub fn restrict_permissions(path: &Path) {
+fn restrict_permissions(path: &Path) {
     let wal = |suffix: &str| {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
@@ -462,8 +478,8 @@ pub fn restrict_permissions(path: &Path) {
     }
 }
 
-/// The session history database the C++ writer fills
-pub struct Store(Connection);
+/// The session history database
+struct Store(Connection);
 
 fn has_table(db: &Connection, name: &str) -> bool {
     db.query_row(
@@ -501,9 +517,8 @@ fn has_delete_cascade(db: &Connection, table: &str) -> bool {
 }
 
 impl Store {
-    /// Creates the database or migrates it to `schema_version`
-    pub fn open(path: &str, schema_version: i32) -> Option<Store> {
-        let path = Path::new(path);
+    /// Creates the database or migrates it
+    fn open(path: &Path) -> Option<Store> {
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -522,21 +537,21 @@ impl Store {
         let store = Store(db);
         let _ = store.0.busy_timeout(Duration::from_millis(3000));
         store.exec("PRAGMA foreign_keys = ON");
-        if !store.migrate(schema_version) {
+        if !store.migrate() {
             return None;
         }
         restrict_permissions(path);
         Some(store)
     }
 
-    pub fn exec(&self, sql: &str) -> bool {
+    fn exec(&self, sql: &str) -> bool {
         self.0
             .execute_batch(sql)
             .inspect_err(|e| error!("session_history: exec failed: {e}"))
             .is_ok()
     }
 
-    fn migrate(&self, schema_version: i32) -> bool {
+    fn migrate(&self) -> bool {
         let db = &self.0;
         let existed = ["sessions", "samples", "events"]
             .iter()
@@ -548,7 +563,7 @@ impl Store {
             error!("session_history: schema creation failed");
             return false;
         }
-        let set_version = || self.exec(&format!("PRAGMA user_version = {schema_version}"));
+        let set_version = || self.exec("PRAGMA user_version = 7");
         if !existed {
             return set_version();
         }
@@ -675,8 +690,8 @@ impl Store {
              VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
                 m.uuid,
-                m.protocol,
-                m.client_name,
+                "rtsp",
+                m.device_name,
                 m.device_name,
                 m.app_name,
                 m.width,
@@ -759,7 +774,7 @@ impl Store {
         .is_some()
     }
 
-    fn add_sample(&self, s: &Sample, limit: i32) -> bool {
+    fn add_sample(&self, s: &Sample) -> bool {
         if !self.is_live(&s.session_uuid) {
             debug!(
                 "session_history: dropping stale sample for ended or missing session {}",
@@ -767,6 +782,10 @@ impl Store {
             );
             return true;
         }
+        let host = &s.host;
+        let get_percent = |used, total| {
+            host_stats::get_percent(used, total).map_or(-1.0, |percent| percent.min(100.0))
+        };
         self.run(
             &format!("sample insert for uuid={}", s.session_uuid),
             &format!(
@@ -779,31 +798,31 @@ impl Store {
                 s.packets_sent_video as i64,
                 s.frames_sent as i64,
                 s.last_frame_index,
-                s.video_dropped as i64,
-                s.audio_dropped as i64,
+                0,
+                0,
                 s.client_reported_losses,
-                s.idr_requests as i32,
-                s.ref_invalidations as i32,
+                s.idr_requests,
+                s.ref_invalidations,
                 s.encode_latency_ms,
-                s.actual_fps,
-                s.actual_bitrate_kbps,
-                s.frame_interval_jitter_ms,
-                s.host_cpu_percent,
-                s.host_gpu_percent,
-                s.host_gpu_encoder_percent,
-                s.host_ram_percent,
-                s.host_vram_percent,
-                s.host_cpu_temp_c,
-                s.host_gpu_temp_c,
-                s.host_net_rx_bps,
-                s.host_net_tx_bps,
+                s.rates.fps,
+                s.rates.bitrate_kbps,
+                s.rates.frame_interval_jitter_ms,
+                host.cpu_percent.unwrap_or(-1.0),
+                host.gpu_percent.unwrap_or(-1.0),
+                host.gpu_encoder_percent.unwrap_or(-1.0),
+                get_percent(host.ram_used_bytes, host.ram_total_bytes),
+                get_percent(host.vram_used_bytes, host.vram_total_bytes),
+                host.cpu_temp_c.unwrap_or(-1.0),
+                host.gpu_temp_c.unwrap_or(-1.0),
+                host.net_rx_bps.unwrap_or(-1.0),
+                host.net_tx_bps.unwrap_or(-1.0),
             ],
         )
         .is_some()
-            && self.trim("sample", "samples", &s.session_uuid, limit)
+            && self.trim("sample", "samples", &s.session_uuid, 7200)
     }
 
-    fn add_event(&self, e: &Event, limit: i32) -> bool {
+    fn add_event(&self, e: &Event) -> bool {
         if !self.is_live(&e.session_uuid) {
             debug!(
                 "session_history: dropping stale event for ended or missing session {} type={}",
@@ -821,7 +840,7 @@ impl Store {
             params![e.session_uuid, e.timestamp_unix, e.event_type, e.payload],
         )
         .is_some()
-            && self.trim("event", "events", &e.session_uuid, limit)
+            && self.trim("event", "events", &e.session_uuid, 2000)
     }
 
     fn delete(&self, uuid: &str) -> Option<usize> {
@@ -832,30 +851,30 @@ impl Store {
         )
     }
 
-    fn prune(&self, max_sessions: i32, ended_before: f64, max_bytes: u64) -> bool {
-        if max_sessions > 0
-            && !self.exec(&format!(
-                "DELETE FROM sessions WHERE end_time_unix IS NOT NULL AND uuid NOT IN (\
-                 SELECT uuid FROM sessions WHERE end_time_unix IS NOT NULL \
-                 ORDER BY end_time_unix DESC LIMIT {max_sessions})"
-            ))
-        {
+    /// Keeps the newest 50 ended sessions within the age and size limits
+    fn prune(&self, settings: Settings) -> bool {
+        if !self.exec(
+            "DELETE FROM sessions WHERE end_time_unix IS NOT NULL AND uuid NOT IN (\
+             SELECT uuid FROM sessions WHERE end_time_unix IS NOT NULL \
+             ORDER BY end_time_unix DESC LIMIT 50)",
+        ) {
             return false;
         }
-        if ended_before > 0.0
+        if settings.ttl_days > 0
             && self
                 .run(
                     "TTL session prune",
                     "DELETE FROM sessions WHERE end_time_unix IS NOT NULL AND end_time_unix < ?",
-                    [ended_before],
+                    [get_now() - f64::from(settings.ttl_days) * 86400.0],
                 )
                 .is_none()
         {
             return false;
         }
-        if max_bytes == 0 {
+        if settings.size_limit_mb <= 0 {
             return true;
         }
+        let max_bytes = (settings.size_limit_mb as u64) << 20;
         let pragma = |name: &str| {
             self.0
                 .query_row(&format!("PRAGMA {name}"), [], |row| row.get::<_, i64>(0))
@@ -885,44 +904,602 @@ impl Store {
         true
     }
 
-    /// Applies a writer command `{kind, ...}`; for delete returns 0 deleted, 1 not found, 2 failed,
-    /// else 1 if it was applied
-    pub fn apply(&self, command: &Value) -> i32 {
-        fn parse<T: serde::de::DeserializeOwned>(command: &Value, what: &str) -> Option<T> {
-            T::deserialize(&command[what]).ok()
+    /// Applies the commands in one transaction and reports the deletions once it's committed
+    fn write(&self, commands: Vec<Command>, settings: Settings) -> bool {
+        if !self.exec("BEGIN IMMEDIATE TRANSACTION") {
+            error!("session_history: failed to begin transaction");
+            return false;
         }
-        let limit = command["limit"].as_i64().unwrap_or(0) as i32;
-        let uuid = command["uuid"].as_str().unwrap_or_default();
-        let applied = match command["kind"].as_str().unwrap_or_default() {
-            "begin" => parse(command, "metadata").is_some_and(|metadata| self.begin(&metadata)),
-            "end" => self.end(uuid, get_now()),
-            "delete" => {
-                let Some(affected) = self.delete(uuid) else {
-                    return 2;
-                };
-                info!("Deleted session {uuid} from history (rows={affected})");
-                return i32::from(affected == 0);
+        let mut deletions = Vec::new();
+        let mut has_pruned = false;
+        let applied = commands.into_iter().all(|command| match command {
+            Command::Begin(metadata) => self.begin(&metadata),
+            Command::End(uuid) => self.end(&uuid, get_now()),
+            Command::Delete(uuid, done) => {
+                let deleted = self.delete(&uuid);
+                if let Some(rows) = deleted {
+                    info!("Deleted session {uuid} from history (rows={rows})");
+                }
+                deletions.push((done, deleted));
+                deleted.is_some()
             }
-            "sample" => {
-                parse(command, "sample").is_some_and(|sample| self.add_sample(&sample, limit))
+            Command::Prune => {
+                has_pruned = true;
+                self.prune(settings)
             }
-            "event" => parse(command, "event").is_some_and(|event| self.add_event(&event, limit)),
-            "prune" => self.prune(
-                command["max_sessions"].as_i64().unwrap_or(0) as i32,
-                command["ended_before"].as_f64().unwrap_or(0.0),
-                command["max_bytes"].as_u64().unwrap_or(0),
-            ),
-            "set_end_time" => {
-                let time = command["time"].as_f64().unwrap_or(0.0);
-                self.run(
-                    &format!("force_set_end_time for uuid={uuid}"),
-                    "UPDATE sessions SET end_time_unix = ?, duration_seconds = ? - start_time_unix WHERE uuid = ?",
-                    params![time, time, uuid],
-                )
-                .is_some_and(|changed| changed > 0)
+            Command::Sample(sample) => self.add_sample(&sample),
+            Command::Event(event) => self.add_event(&event),
+        });
+        let committed = applied && self.exec("COMMIT");
+        if applied && !committed {
+            error!("session_history: failed to commit transaction");
+        }
+        if !committed {
+            self.exec("ROLLBACK");
+        } else if has_pruned {
+            self.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+            if let Some(path) = self.0.path() {
+                restrict_permissions(Path::new(path));
             }
-            _ => false,
-        };
-        i32::from(applied)
+        }
+        for (done, deleted) in deletions {
+            let _ = done.send(deleted.filter(|_| committed));
+        }
+        committed
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Settings {
+    enabled: bool,
+    /// 0 for no limit, as the size limit
+    ttl_days: c_int,
+    size_limit_mb: c_int,
+}
+
+impl Settings {
+    fn read() -> Settings {
+        let settings = settings::get().sunshine;
+        Settings {
+            enabled: settings.session_history_enabled,
+            ttl_days: settings.session_history_ttl_days,
+            size_limit_mb: settings.session_history_db_size_limit_mb,
+        }
+    }
+}
+
+enum Command {
+    Begin(Box<Metadata>),
+    End(String),
+    /// Answers with the number of deleted sessions, None if it failed
+    Delete(String, SyncSender<Option<usize>>),
+    Prune,
+    Sample(Box<Sample>),
+    Event(Event),
+}
+
+impl Command {
+    fn is_control(&self) -> bool {
+        !matches!(self, Command::Sample(_) | Command::Event(_))
+    }
+}
+
+#[derive(Default)]
+struct Writer {
+    settings: Settings,
+    /// The database the web UI reads
+    path: Option<PathBuf>,
+    running: bool,
+    queue: VecDeque<Command>,
+    degraded: bool,
+    dropped_samples: u64,
+    failed_writes: u64,
+}
+
+impl Writer {
+    fn is_available(&self) -> bool {
+        self.settings.enabled && self.running
+    }
+}
+
+static WRITER: LazyLock<Mutex<Writer>> = LazyLock::new(Mutex::default);
+static WRITER_CHANGED: Condvar = Condvar::new();
+
+fn lock_writer() -> MutexGuard<'static, Writer> {
+    WRITER.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn enqueue(command: Command) -> bool {
+    let mut writer = lock_writer();
+    if !writer.is_available() {
+        return false;
+    }
+    let (limit, is_same_kind): (usize, fn(&Command) -> bool) = match command {
+        Command::Sample(_) => (4096, |command| matches!(command, Command::Sample(_))),
+        Command::Event(_) => (1024, |command| matches!(command, Command::Event(_))),
+        _ => (512, Command::is_control),
+    };
+    if writer
+        .queue
+        .iter()
+        .filter(|command| is_same_kind(command))
+        .count()
+        >= limit
+    {
+        match command {
+            Command::Sample(_) => {
+                writer.dropped_samples += 1;
+                writer.degraded = true;
+                warn!("session_history: dropping sample because writer sample queue is full");
+            }
+            Command::Event(_) => {
+                error!("session_history: priority writer queue is full; rejecting command");
+            }
+            _ => error!("session_history: control writer queue is full; rejecting command"),
+        }
+        return false;
+    }
+    writer.queue.push_back(command);
+    WRITER_CHANGED.notify_one();
+    true
+}
+
+/// Writes what is queued until the writer stops, then the rest
+fn run_writer(store: Store) {
+    loop {
+        let mut writer = WRITER_CHANGED
+            .wait_while(lock_writer(), |writer| {
+                writer.running && writer.queue.is_empty()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if writer.queue.is_empty() {
+            return;
+        }
+        let commands = writer.queue.drain(..).collect();
+        let settings = writer.settings;
+        drop(writer);
+        if !store.write(commands, settings) {
+            error!("session_history: failed to process writer batch");
+            let mut writer = lock_writer();
+            writer.failed_writes += 1;
+            writer.degraded = true;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Rates {
+    fps: f64,
+    bitrate_kbps: f64,
+    /// The standard deviation of the frame interval's averages between samples
+    frame_interval_jitter_ms: f64,
+}
+
+#[derive(Default)]
+struct Active {
+    device_name: String,
+    app_name: String,
+    /// The counters of the last sample
+    timestamp: Option<f64>,
+    frames: u64,
+    bytes: u64,
+    losses: i64,
+    intervals: u32,
+    mean_interval_ms: f64,
+    squared_deviations: f64,
+    rates: Rates,
+    has_lost: bool,
+    ticks_without_frames: u32,
+    is_stalled: bool,
+}
+
+impl Active {
+    fn detect_events(&mut self, frames: u64, losses: i64) -> Vec<(&'static str, String)> {
+        let mut events = Vec::new();
+        if !self.has_lost && losses > 0 {
+            self.has_lost = true;
+            events.push(("first_drop_in_session", String::new()));
+        }
+        if losses - self.losses >= 5 {
+            events.push(("drop_burst", (losses - self.losses).to_string()));
+        }
+        if frames > self.frames {
+            self.ticks_without_frames = 0;
+            if self.is_stalled {
+                self.is_stalled = false;
+                events.push(("recovery", String::new()));
+            }
+        } else {
+            self.ticks_without_frames += 1;
+            if !self.is_stalled && self.ticks_without_frames >= 2 {
+                self.is_stalled = true;
+                events.push(("stall", String::new()));
+            }
+        }
+        events
+    }
+
+    fn update(&mut self, timestamp: f64, frames: u64, bytes: u64, losses: i64) {
+        if let Some(elapsed) = self
+            .timestamp
+            .map(|last| timestamp - last)
+            .filter(|elapsed| *elapsed > 0.01)
+            && let Some(new_frames) = frames.checked_sub(self.frames)
+            && let Some(new_bytes) = bytes.checked_sub(self.bytes)
+        {
+            self.rates.fps = new_frames as f64 / elapsed;
+            self.rates.bitrate_kbps = new_bytes as f64 * 8.0 / (elapsed * 1000.0);
+            if new_frames > 0 {
+                let interval = elapsed * 1000.0 / new_frames as f64;
+                self.intervals += 1;
+                let deviation = interval - self.mean_interval_ms;
+                self.mean_interval_ms += deviation / f64::from(self.intervals);
+                self.squared_deviations += deviation * (interval - self.mean_interval_ms);
+                self.rates.frame_interval_jitter_ms = if self.intervals > 1 {
+                    (self.squared_deviations / f64::from(self.intervals - 1)).sqrt()
+                } else {
+                    0.0
+                };
+            }
+        }
+        self.timestamp = Some(timestamp);
+        self.frames = frames;
+        self.bytes = bytes;
+        self.losses = losses;
+    }
+}
+
+static ACTIVE: LazyLock<Mutex<HashMap<String, Active>>> = LazyLock::new(Mutex::default);
+static LIST_SESSIONS: OnceLock<Query> = OnceLock::new();
+
+fn lock_active() -> MutexGuard<'static, HashMap<String, Active>> {
+    ACTIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The RTSP sessions
+fn read_sessions() -> Vec<Value> {
+    let Some(query) = LIST_SESSIONS.get() else {
+        return Vec::new();
+    };
+    match crate::api::call_json(*query, &json!({})) {
+        Ok(mut list) => match list["sessions"].take() {
+            Value::Array(sessions) => sessions,
+            _ => Vec::new(),
+        },
+        Err(e) => {
+            error!("session_history: couldn't list the sessions: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn sample_sessions() {
+    let timestamp = get_now();
+    let host = host_stats::get_latest();
+    for session in read_sessions() {
+        let uuid = session["uuid"].as_str().unwrap_or_default();
+        let unsigned = |key: &str| session[key].as_u64().unwrap_or(0);
+        let (frames, bytes) = (unsigned("frames_sent"), unsigned("bytes_sent"));
+        let losses = session["client_reported_losses"].as_i64().unwrap_or(0);
+        let (events, rates) = {
+            let mut active = lock_active();
+            let Some(active) = active.get_mut(uuid) else {
+                continue;
+            };
+            let events = active.detect_events(frames, losses);
+            active.update(timestamp, frames, bytes, losses);
+            (events, active.rates)
+        };
+        for (event_type, payload) in events {
+            enqueue(Command::Event(Event {
+                session_uuid: uuid.into(),
+                timestamp_unix: timestamp,
+                event_type,
+                payload,
+            }));
+        }
+        enqueue(Command::Sample(Box::new(Sample {
+            session_uuid: uuid.into(),
+            timestamp_unix: timestamp,
+            bytes_sent_total: bytes,
+            packets_sent_video: unsigned("packets_sent"),
+            frames_sent: frames,
+            last_frame_index: session["last_frame_index"].as_i64().unwrap_or(0),
+            client_reported_losses: losses,
+            idr_requests: unsigned("idr_requests") as i64,
+            ref_invalidations: unsigned("invalidate_ref_count") as i64,
+            encode_latency_ms: session["encode_latency_ms"].as_f64().unwrap_or(0.0),
+            rates,
+            host: host.clone(),
+        })));
+    }
+}
+
+fn run_sampler(stopped: &Receiver<()>) {
+    loop {
+        if !lock_active().is_empty() {
+            sample_sessions();
+        }
+        if stopped.recv_timeout(Duration::from_secs(2)) != Err(RecvTimeoutError::Timeout) {
+            return;
+        }
+    }
+}
+
+fn round_session(session: &mut Value, digits: &[(&str, f64)]) {
+    for (key, factor) in digits {
+        if let Some(value) = session[*key].as_f64() {
+            session[*key] = round_to(value, *factor).into();
+        }
+    }
+}
+
+/// The RTSP sessions, sampled or not
+pub fn list_streams(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let mut sessions = read_sessions();
+    for session in &mut sessions {
+        round_session(
+            session,
+            &[("encode_latency_ms", 10.0), ("uptime_seconds", 10.0)],
+        );
+    }
+    reply_json(json!({ "sessions": sessions }))
+}
+
+pub fn list_active(info: &RawRequest, _: &str) -> Option<Reply> {
+    if let Err(reply) = authenticate(info) {
+        return Some(reply);
+    }
+    let streams = read_sessions();
+    let active = lock_active();
+    let sessions: Vec<Value> = streams
+        .into_iter()
+        .filter_map(|session| {
+            let active = active.get(session["uuid"].as_str()?)?;
+            let requested_bitrate = match &session["requested_bitrate_kbps"] {
+                bitrate if *bitrate == 0 => &session["encoder_bitrate_kbps"],
+                bitrate => bitrate,
+            };
+            let mut output = json!({
+                "protocol": "rtsp",
+                "client_name": active.device_name,
+                "app_name": active.app_name,
+                "target_fps": session["fps"],
+                "requested_bitrate_kbps": requested_bitrate,
+                "actual_fps": active.rates.fps,
+                "actual_bitrate_kbps": active.rates.bitrate_kbps,
+                "frame_interval_jitter_ms": active.rates.frame_interval_jitter_ms,
+            });
+            for key in [
+                "uuid",
+                "device_name",
+                "width",
+                "height",
+                "encoder_bitrate_kbps",
+                "codec",
+                "hdr",
+                "yuv444",
+                "stream_gpu_model",
+                "uptime_seconds",
+                "encode_latency_ms",
+                "frames_sent",
+                "bytes_sent",
+                "client_reported_losses",
+                "idr_requests",
+            ] {
+                output[key] = session[key].clone();
+            }
+            round_session(
+                &mut output,
+                &[
+                    ("uptime_seconds", 10.0),
+                    ("actual_fps", 10.0),
+                    ("actual_bitrate_kbps", 10.0),
+                    ("encode_latency_ms", 10.0),
+                    ("frame_interval_jitter_ms", 100.0),
+                ],
+            );
+            Some(output)
+        })
+        .collect();
+    drop(active);
+    reply_json(json!({ "sessions": sessions }))
+}
+
+#[derive(Default)]
+struct Lifecycle {
+    path: PathBuf,
+    writer: Option<JoinHandle<()>>,
+    sampler: Option<(Sender<()>, JoinHandle<()>)>,
+}
+
+static LIFECYCLE: LazyLock<Mutex<Lifecycle>> = LazyLock::new(Mutex::default);
+
+impl Lifecycle {
+    fn lock() -> MutexGuard<'static, Lifecycle> {
+        LIFECYCLE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn start(&mut self) {
+        lock_writer().path = Some(self.path.clone());
+        if self.writer.is_none() {
+            if !lock_writer().settings.enabled {
+                info!("session_history: disabled by configuration");
+                return;
+            }
+            info!(
+                "session_history: initializing database at {}",
+                self.path.display()
+            );
+            let Some(store) = Store::open(&self.path) else {
+                return;
+            };
+            {
+                let mut writer = lock_writer();
+                writer.running = true;
+                writer.degraded = false;
+                writer.dropped_samples = 0;
+                writer.failed_writes = 0;
+            }
+            self.writer = thread::Builder::new()
+                .name("history-writer".into())
+                .spawn(move || run_writer(store))
+                .inspect_err(|e| error!("session_history: couldn't start the writer: {e}"))
+                .ok();
+            if self.writer.is_none() {
+                lock_writer().running = false;
+                return;
+            }
+            enqueue(Command::Prune);
+            info!("session_history: initialized");
+        }
+        if self.sampler.is_none() {
+            let (stop, stopped) = channel();
+            self.sampler = thread::Builder::new()
+                .name("history-sampler".into())
+                .spawn(move || run_sampler(&stopped))
+                .inspect_err(|e| error!("session_history: couldn't start the sampler: {e}"))
+                .ok()
+                .map(|thread| (stop, thread));
+        }
+    }
+
+    /// Writes what is queued and closes the database
+    fn stop(&mut self) {
+        if let Some((stop, thread)) = self.sampler.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
+        lock_active().clear();
+        lock_writer().running = false;
+        WRITER_CHANGED.notify_all();
+        if let Some(thread) = self.writer.take() {
+            let _ = thread.join();
+        }
+        lock_writer().path = None;
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_init(path: *const c_char, list_sessions: Query) {
+    let _ = LIST_SESSIONS.set(list_sessions);
+    let mut lifecycle = Lifecycle::lock();
+    lifecycle.path = PathBuf::from(&*to_str(path));
+    lock_writer().settings = Settings::read();
+    lifecycle.start();
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_history_shutdown() {
+    let mut lifecycle = Lifecycle::lock();
+    info!("session_history: shutting down");
+    lifecycle.stop();
+    lifecycle.path = PathBuf::new();
+    info!("session_history: shut down");
+}
+
+pub fn reload_settings() {
+    let mut lifecycle = Lifecycle::lock();
+    let settings = Settings::read();
+    lock_writer().settings = settings;
+    if !settings.enabled {
+        lifecycle.stop();
+    } else if !lifecycle.path.as_os_str().is_empty() {
+        lifecycle.start();
+        enqueue(Command::Prune);
+    }
+}
+
+#[repr(C)]
+struct RawSession {
+    uuid: RawStr,
+    device_name: RawStr,
+    app_name: RawStr,
+    width: c_int,
+    height: c_int,
+    target_fps: c_int,
+    encoder_bitrate_kbps: c_int,
+    requested_bitrate_kbps: c_int,
+    codec: RawStr,
+    hdr: bool,
+    yuv444: bool,
+    audio_channels: c_int,
+    server_version: RawStr,
+    stream_gpu_model: RawStr,
+}
+
+fn enqueue_lifecycle_event(uuid: &str, event_type: &'static str) {
+    if !enqueue(Command::Event(Event {
+        session_uuid: uuid.into(),
+        timestamp_unix: get_now(),
+        event_type,
+        payload: String::new(),
+    })) {
+        error!("session_history: failed to queue {event_type} event for uuid={uuid}");
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_history_is_available() -> bool {
+    lock_writer().is_available()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_begin_session(session: *const RawSession) {
+    if !lock_writer().is_available() {
+        return;
+    }
+    let session = unsafe { &*session };
+    let text = |text: &RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).into_owned();
+    let uuid = text(&session.uuid);
+    info!("session_history: begin_session uuid={uuid} protocol=rtsp");
+    let host = host_stats::get_info();
+    let metadata = Metadata {
+        uuid: uuid.clone(),
+        device_name: text(&session.device_name),
+        app_name: text(&session.app_name),
+        width: session.width,
+        height: session.height,
+        target_fps: session.target_fps,
+        encoder_bitrate_kbps: session.encoder_bitrate_kbps,
+        requested_bitrate_kbps: session.requested_bitrate_kbps,
+        codec: text(&session.codec),
+        hdr: session.hdr,
+        yuv444: session.yuv444,
+        audio_channels: session.audio_channels,
+        server_version: text(&session.server_version),
+        host_cpu_model: host.cpu_model,
+        host_gpu_model: host.gpu_model,
+        stream_gpu_model: text(&session.stream_gpu_model),
+    };
+    lock_active().insert(
+        uuid.clone(),
+        Active {
+            device_name: metadata.device_name.clone(),
+            app_name: metadata.app_name.clone(),
+            ..Default::default()
+        },
+    );
+    if !enqueue(Command::Begin(Box::new(metadata))) {
+        error!("session_history: failed to queue begin_session for uuid={uuid}");
+    }
+    enqueue_lifecycle_event(&uuid, "stream_started");
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_history_end_session(uuid: *const c_char) {
+    let uuid = to_str(uuid);
+    lock_active().remove(&*uuid);
+    if !lock_writer().is_available() {
+        return;
+    }
+    info!("session_history: end_session uuid={uuid}");
+    enqueue_lifecycle_event(&uuid, "stream_ended");
+    if !enqueue(Command::End(uuid.clone().into_owned())) {
+        error!("session_history: failed to queue end_session for uuid={uuid}");
+    }
+    enqueue(Command::Prune);
 }

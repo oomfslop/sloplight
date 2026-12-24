@@ -12,7 +12,7 @@ use regex::bytes::Regex;
 use serde_json::{Value, json};
 use zip::write::SimpleFileOptions;
 
-use crate::api::{get_folders, get_log_files};
+use crate::api::get_folders;
 use crate::apps_api::get_str;
 use crate::auth;
 use crate::http::RawRequest;
@@ -266,13 +266,13 @@ pub fn export(info: &RawRequest, _: &str) -> Option<Reply> {
 
 /// The newest of the retained session logs, sanitized
 fn export_session_logs() -> Option<Reply> {
-    let files = crate::api::get_log_files(true);
-    let mut candidates: Vec<(PathBuf, SystemTime)> = files["recent"]
-        .as_array()
+    server_log::flush();
+    let mut candidates: Vec<(PathBuf, SystemTime)> = server_log::list_session_files()
         .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .filter_map(|path| Some((PathBuf::from(path), get_modified(Path::new(path))?)))
+        .filter_map(|path| {
+            let modified = get_modified(&path)?;
+            Some((path, modified))
+        })
         .collect();
     candidates.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut sanitizer = Sanitizer::default();
@@ -470,10 +470,10 @@ fn collect_support_logs() -> Vec<Entry> {
         sanitizer: Sanitizer::default(),
         entries: Vec::new(),
     };
-    let files = get_log_files(true);
+    server_log::flush();
     let mut collected = 0;
-    if let Some(dir) = files["directory"].as_str() {
-        for (path, _) in list_files(Path::new(dir), |_| true) {
+    if let Some(dir) = server_log::get_directory() {
+        for (path, _) in list_files(&dir, |_| true) {
             if collected >= 32 {
                 break;
             }
@@ -482,10 +482,9 @@ fn collect_support_logs() -> Vec<Entry> {
             }
         }
     }
-    if collected == 0
-        && let Some(current) = files["current"].as_str().filter(|path| !path.is_empty())
-    {
-        logs.add(Path::new(current), get_file_name(Path::new(current)));
+    let current = server_log::get_current_file();
+    if collected == 0 && !current.as_os_str().is_empty() {
+        logs.add(&current, get_file_name(&current));
     }
     let folders = get_folders();
     let mut visited = HashSet::new();

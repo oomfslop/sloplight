@@ -21,10 +21,6 @@ foreach(dir ${MACOS_LINK_DIRECTORIES})
     endif()
 endforeach()
 
-if(NOT BOOST_USE_STATIC AND NOT FETCH_CONTENT_BOOST_USED)
-    ADD_DEFINITIONS(-DBOOST_LOG_DYN_LINK)
-endif()
-
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ZLIB::ZLIB
         ${APP_KIT_LIBRARY}
@@ -46,7 +42,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/misc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/macos/host_stats.mm"
         ${APPLE_PLIST_FILE})
 
 if(SUNSHINE_ENABLE_TRAY)

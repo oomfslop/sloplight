@@ -21,7 +21,6 @@
 #include "display_helper_integration.h"
 #include "file_handler.h"
 #include "globals.h"
-#include "host_stats.h"
 #include "httpcommon.h"
 #include "logging.h"
 #include "network.h"
@@ -29,7 +28,6 @@
 #include "platform/common.h"
 #include "rtsp.h"
 #include "rust.h"
-#include "session_history.h"
 #include "stream.h"
 #include "utility.h"
 #include "video.h"
@@ -67,11 +65,39 @@ namespace confighttp {
     return policy::make_web_ui_url(host, net::map_port(PORT_HTTPS), path);
   }
 
-  namespace {
-
-    double round_to(double value, double factor) {
-      return std::round(value * factor) / factor;
+  nlohmann::json list_rtsp_sessions(const std::string &) {
+    nlohmann::json sessions = nlohmann::json::array();
+    for (const auto &info : stream::get_all_session_info()) {
+      sessions.push_back({
+        {"uuid", info.uuid},
+        {"device_name", info.device_name},
+        {"width", info.width},
+        {"height", info.height},
+        {"fps", info.fps},
+        {"encoder_bitrate_kbps", info.encoder_bitrate_kbps},
+        {"requested_bitrate_kbps", info.requested_bitrate_kbps},
+        {"video_format", info.video_format},
+        {"codec", stream::canonical_codec_name(stream::video_format_name(info.video_format))},
+        {"hdr", info.hdr},
+        {"yuv444", info.yuv444},
+        {"audio_channels", info.audio_channels},
+        {"stream_gpu_model", info.stream_gpu_model},
+        {"state", info.state},
+        {"frames_sent", info.frames_sent},
+        {"packets_sent", info.packets_sent},
+        {"bytes_sent", info.bytes_sent},
+        {"idr_requests", info.idr_requests},
+        {"invalidate_ref_count", info.invalidate_ref_count},
+        {"client_reported_losses", info.client_reported_losses},
+        {"encode_latency_ms", info.encode_latency_ms},
+        {"last_frame_index", info.last_frame_index},
+        {"uptime_seconds", info.uptime_seconds},
+      });
     }
+    return {{"sessions", std::move(sessions)}};
+  }
+
+  namespace {
 
     nlohmann::json get_metadata(const std::string &) {
       nlohmann::json output;
@@ -214,139 +240,6 @@ namespace confighttp {
         {"lastEncoderProbeFailed", video::last_encoder_probe_failed()},
         {"status", true},
       };
-    }
-
-    nlohmann::json get_host_stats(const std::string &) {
-      const auto stats = host_stats::latest_for_consumer();
-      const auto vram_used_bytes = stats.vram_total_bytes > 0 && stats.vram_used_bytes > stats.vram_total_bytes ?
-                                     stats.vram_total_bytes :
-                                     stats.vram_used_bytes;
-      const auto percent = [](auto used, auto total) {
-        return total > 0 ? static_cast<double>(used) * 100.0 / static_cast<double>(total) : 0.0;
-      };
-      return {
-        {"cpu_percent", stats.cpu_percent},
-        {"cpu_temp_c", stats.cpu_temp_c},
-        {"ram_used_bytes", stats.ram_used_bytes},
-        {"ram_total_bytes", stats.ram_total_bytes},
-        {"ram_percent", percent(stats.ram_used_bytes, stats.ram_total_bytes)},
-        {"gpu_percent", stats.gpu_percent},
-        {"gpu_encoder_percent", stats.gpu_encoder_percent},
-        {"gpu_temp_c", stats.gpu_temp_c},
-        {"vram_used_bytes", vram_used_bytes},
-        {"vram_total_bytes", stats.vram_total_bytes},
-        {"vram_percent", percent(vram_used_bytes, stats.vram_total_bytes)},
-        {"net_rx_bps", stats.net_rx_bps},
-        {"net_tx_bps", stats.net_tx_bps},
-      };
-    }
-
-    nlohmann::json get_host_info(const std::string &) {
-      const auto &info = host_stats::info();
-      return {
-        {"cpu_model", info.cpu_model},
-        {"gpu_model", info.gpu_model},
-        {"cpu_logical_cores", info.cpu_logical_cores},
-        {"ram_total_bytes", info.ram_total_bytes},
-        {"vram_total_bytes", info.vram_total_bytes},
-        {"net_interface", info.net_interface},
-        {"net_link_speed_mbps", info.net_link_speed_mbps},
-      };
-    }
-
-    nlohmann::json list_rtsp_sessions(const std::string &) {
-      nlohmann::json sessions = nlohmann::json::array();
-      for (const auto &info : stream::get_all_session_info()) {
-        sessions.push_back({
-          {"uuid", info.uuid},
-          {"device_name", info.device_name},
-          {"width", info.width},
-          {"height", info.height},
-          {"fps", info.fps},
-          {"encoder_bitrate_kbps", info.encoder_bitrate_kbps},
-          {"requested_bitrate_kbps", info.requested_bitrate_kbps},
-          {"video_format", info.video_format},
-          {"codec", stream::canonical_codec_name(stream::video_format_name(info.video_format))},
-          {"hdr", info.hdr},
-          {"yuv444", info.yuv444},
-          {"audio_channels", info.audio_channels},
-          {"stream_gpu_model", info.stream_gpu_model},
-          {"state", info.state},
-          {"frames_sent", info.frames_sent},
-          {"packets_sent", info.packets_sent},
-          {"bytes_sent", info.bytes_sent},
-          {"idr_requests", info.idr_requests},
-          {"invalidate_ref_count", info.invalidate_ref_count},
-          {"client_reported_losses", info.client_reported_losses},
-          {"encode_latency_ms", round_to(info.encode_latency_ms, 10.0)},
-          {"last_frame_index", info.last_frame_index},
-          {"uptime_seconds", round_to(info.uptime_seconds, 10.0)},
-        });
-      }
-      return {{"sessions", std::move(sessions)}};
-    }
-
-    nlohmann::json get_history(const std::string &) {
-      const auto status = session_history::get_history_status();
-      return {
-        {"path", session_history::read_db_path()},
-        {"status", {
-          {"available", status.available},
-          {"degraded", status.degraded},
-          {"dropped_samples", status.dropped_samples},
-          {"failed_writes", status.failed_writes},
-          {"pending_control_commands", status.pending_control_commands},
-          {"pending_priority_commands", status.pending_priority_commands},
-          {"pending_regular_commands", status.pending_regular_commands},
-          {"pending_samples", status.pending_samples},
-        }},
-      };
-    }
-
-    nlohmann::json list_active_sessions(const std::string &) {
-      nlohmann::json sessions = nlohmann::json::array();
-      for (const auto &session : session_history::get_active_sessions()) {
-        sessions.push_back({
-          {"uuid", session.uuid},
-          {"protocol", session.protocol},
-          {"client_name", session.client_name},
-          {"device_name", session.device_name},
-          {"app_name", session.app_name},
-          {"width", session.width},
-          {"height", session.height},
-          {"target_fps", session.target_fps},
-          {"encoder_bitrate_kbps", session.encoder_bitrate_kbps},
-          {"requested_bitrate_kbps", session.requested_bitrate_kbps},
-          {"codec", session.codec},
-          {"hdr", session.hdr},
-          {"yuv444", session.yuv444},
-          {"stream_gpu_model", session.stream_gpu_model},
-          {"uptime_seconds", round_to(session.uptime_seconds, 10.0)},
-          {"actual_fps", round_to(session.actual_fps, 10.0)},
-          {"actual_bitrate_kbps", round_to(session.actual_bitrate_kbps, 10.0)},
-          {"encode_latency_ms", round_to(session.encode_latency_ms, 10.0)},
-          {"frame_interval_jitter_ms", round_to(session.frame_interval_jitter_ms, 100.0)},
-          {"frames_sent", session.frames_sent},
-          {"bytes_sent", session.bytes_sent},
-          {"client_reported_losses", session.client_reported_losses},
-          {"idr_requests", session.idr_requests},
-        });
-      }
-      return {{"sessions", std::move(sessions)}};
-    }
-
-    nlohmann::json list_logs(const std::string &input) {
-      nlohmann::json output {{"current", logging::current_log_file().string()}};
-      if (nlohmann::json::parse(input).value("export", false)) {
-        logging::log_flush();
-        const auto directory = logging::session_log_directory();
-        output["directory"] = directory ? nlohmann::json(directory->string()) : nlohmann::json(nullptr);
-        output["recent"] = nlohmann::json::array();
-        for (const auto &path : logging::recent_session_logs(30)) {
-          output["recent"].push_back(path.string());
-        }
-      }
-      return output;
     }
 
     nlohmann::json close_app(const std::string &) {
@@ -742,17 +635,8 @@ namespace confighttp {
 #else
       .set_vulkan_hdr_layer = nullptr,
 #endif
-      .list_logs = run<list_logs>,
-      .get_history = run<get_history>,
-      .delete_history_session = [](rust_str_t uuid) {
-        return static_cast<int>(session_history::delete_session({uuid.data, uuid.length}));
-      },
       .get_metadata = run<get_metadata>,
       .get_session_status = run<get_session_status>,
-      .get_host_stats = run<get_host_stats>,
-      .get_host_info = run<get_host_info>,
-      .list_rtsp_sessions = run<list_rtsp_sessions>,
-      .list_active_sessions = run<list_active_sessions>,
       .close_app = run<close_app>,
       .list_display_devices = run<list_display_devices>,
       .reset_display_persistence = run<reset_display_persistence>,

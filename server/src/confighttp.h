@@ -43,6 +43,9 @@ namespace confighttp {
     return false;
   }
 
+  // Takes no input; {sessions}
+  nlohmann::json list_rtsp_sessions(const std::string &input);
+
   // Callers that perform a read-modify-write transaction of the apps file should hold this
   // recursive mutex from the initial read through refresh.
   std::recursive_mutex &apps_file_mutex();

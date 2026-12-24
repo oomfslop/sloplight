@@ -100,7 +100,7 @@ struct hresult_error {int code() const{return -1;} std::string message() const{r
 template<class T> std::string to_string(const T&){return "";}
 namespace Windows::Graphics::Capture {struct IGraphicsCaptureSession2 {};}
 }
-namespace boost::log {struct core {static core* get(){static core c;return &c;}void set_filter(bool){}};}
+void rust_set_log_level(int) {}
 int severity=0; constexpr int INITIAL_LOG_LEVEL=2;
 namespace platf {struct img_t{};namespace dxgi {
 // WIRE

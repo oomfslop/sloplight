@@ -365,7 +365,7 @@ namespace platf::dxgi {
 
     if (!_process_helper->start(exe_path.wstring(), arguments)) {
       auto err = GetLastError();
-      BOOST_LOG(error) << "Failed to start sunshine_wgc_capture executable at: " << exe_path.wstring()
+      BOOST_LOG(error) << "Failed to start sunshine_wgc_capture executable at: " << wide_to_utf8(exe_path.wstring())
                        << " (error code: " << err << ")";
       return;
     }

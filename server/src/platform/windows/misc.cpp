@@ -1062,7 +1062,7 @@ namespace platf {
       DWORD out_len = scheme.size();
       res = UrlGetPartW(raw_target.c_str(), scheme.data(), &out_len, URL_PART_SCHEME, 0);
       if (res != S_OK) {
-        BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << raw_target << " ["sv << util::hex(res).to_string_view() << ']';
+        BOOST_LOG(warning) << "Failed to extract URL scheme from URL: "sv << utf_utils::to_utf8(raw_target) << " ["sv << util::hex(res).to_string_view() << ']';
         return utf_utils::from_utf8(raw_cmd);
       }
 
@@ -1242,7 +1242,7 @@ namespace platf {
       match_pos += match_replacement.size();
     }
 
-    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << cmd_string << '\'';
+    BOOST_LOG(info) << "Resolved user-provided command '"sv << raw_cmd << "' to '"sv << utf_utils::to_utf8(cmd_string) << '\'';
     return cmd_string;
   }
 

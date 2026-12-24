@@ -26,7 +26,6 @@
 #include "discovery.h"
 #include "entry_handler.h"
 #include "globals.h"
-#include "host_stats.h"
 #include "httpcommon.h"
 #include "logging.h"
 #include "main.h"
@@ -37,11 +36,11 @@
 #include "system_tray.h"
 #include "version_compare.h"
 #include "video.h"
-#include "session_history.h"
 #include "shutdown_phase.h"
 #include "rust.h"
 #include "rust_desk.h"
 #include "rust_audio.h"
+#include "rust_stats.h"
 #include "stream.h"
 
 #include <nlohmann/json.hpp>
@@ -356,16 +355,13 @@ int main(int argc, char *argv[]) {
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-  // Use UTF-8 conversion for the default C++ locale (used by boost::log)
+  // Use UTF-8 conversion for the default C++ locale
   std::locale::global(std::locale(std::locale(), new std::codecvt_utf8<wchar_t>));
 #pragma GCC diagnostic pop
 
   mail::man = std::make_shared<safe::mail_raw_t>();
 
-  rust_set_logger([](int severity, const char *message, std::size_t length) {
-    static constexpr std::array loggers {&verbose, &debug, &info, &warning, &error};
-    BOOST_LOG(*loggers[severity]) << std::string_view {message, length};
-  });
+  rust_set_logger();
 
   // Exceptions must not unwind through Rust
   static const auto catch_exception = [](auto &&f) -> const char * {
@@ -416,17 +412,6 @@ int main(int argc, char *argv[]) {
 #endif
       });
     },
-    .reload = [](bool stats_changed, bool log_level_changed) {
-      return catch_exception([&] {
-        if (stats_changed) {
-          host_stats::configuration_changed();
-        }
-        session_history::reload_settings();
-        if (log_level_changed) {
-          logging::reconfigure_min_log_level(config::sunshine.min_log_level);
-        }
-      });
-    },
     .has_stream_sessions = [] {
       // Runs under the configuration write gate: no side effects and no lifecycle gate, which
       // stream startup takes before the configuration read gate
@@ -442,6 +427,7 @@ int main(int argc, char *argv[]) {
       return active;
     },
 #ifdef _WIN32
+    .set_ffmpeg_log_level = logging::setup_av_logging,
     .notify_rtx_hdr = [] {
       return catch_exception(platf::rtx_hdr::notify_live_settings_changed);
     },
@@ -529,10 +515,6 @@ int main(int argc, char *argv[]) {
 #endif
 
   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
-  rust_set_log_level(config::sunshine.min_log_level);
-  if (!log_deinit_guard) {
-    BOOST_LOG(error) << "Logging failed to initialize"sv;
-  }
 
 #ifdef WIN32
   // Own cleanup even for maintenance commands and early startup returns.
@@ -554,11 +536,6 @@ int main(int argc, char *argv[]) {
 #ifndef SUNSHINE_EXTERNAL_PROCESS
   // Setup third-party library logging
   logging::setup_av_logging(config::sunshine.min_log_level);
-#endif
-
-#ifdef __ANDROID__
-  // Setup Android-specific logging
-  logging::setup_android_logging();
 #endif
 
   // logging can begin at this point
@@ -1067,7 +1044,8 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
-  auto host_stats_deinit_guard = host_stats::start();
+  rust_host_stats_start();
+  auto host_stats_guard = util::fail_guard(rust_host_stats_stop);
 
   if (shutdown_event->peek()) {
     return lifetime::desired_exit_code;
@@ -1261,11 +1239,9 @@ int main(int argc, char *argv[]) {
       move_if_needed(legacy_history_db.string() + "-shm", history_db.string() + "-shm");
     }
 
-    session_history::init(history_db.string());
+    rust_history_init(history_db.string().c_str(), confighttp::run<confighttp::list_rtsp_sessions>);
   }
-  auto session_history_shutdown_guard = util::fail_guard([]() {
-    session_history::shutdown();
-  });
+  auto session_history_shutdown_guard = util::fail_guard(rust_history_shutdown);
 
   if (http::init()) {
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
@@ -1424,7 +1400,7 @@ int main(int argc, char *argv[]) {
 #endif
 
   shutdown_phase_state.set(shutdown_phase::phase_e::session_history_shutdown);
-  session_history::shutdown();
+  rust_history_shutdown();
   session_history_shutdown_guard.disable();
 
   shutdown_phase_state.set(shutdown_phase::phase_e::main_cleanup_return);

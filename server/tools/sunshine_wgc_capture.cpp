@@ -2345,9 +2345,7 @@ void handle_ipc_message(std::span<const uint8_t> message) {
     // If log_level in config differs from current, update log filter
     if (INITIAL_LOG_LEVEL != g_config.log_level) {
       // Update log filter to new log level
-      boost::log::core::get()->set_filter(
-        severity >= g_config.log_level
-      );
+      rust_set_log_level(g_config.log_level);
       BOOST_LOG(info) << "Log level updated from config: " << g_config.log_level;
     }
     BOOST_LOG(info) << "Received config data: hdr: " << g_config.dynamic_range
@@ -2703,7 +2701,7 @@ int main(int argc, char *argv[]) {
   pipe_shared->stop();
 
   // Flush logs before exit
-  boost::log::core::get()->flush();
+  logging::log_flush();
 
   BOOST_LOG(info) << "WGC Helper process terminated";
 

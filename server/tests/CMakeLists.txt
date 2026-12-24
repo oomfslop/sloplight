@@ -137,8 +137,6 @@ set(_sunshine_test_boost_components
     crc
     format
     function
-    log
-    log_setup
     property_tree
     regex
     system
@@ -220,14 +218,6 @@ if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
             "${SUNSHINE_TEST_REPOSITORY_ROOT}"
             "${CMAKE_CXX_COMPILER}")
     set_tests_properties(test_component_windows_input_desktop PROPERTIES LABELS "component" TIMEOUT 30)
-    foreach(_metrics_boundary IN ITEMS windows_vram)
-        add_test(NAME test_component_hardware_metrics_${_metrics_boundary}
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_hardware_metrics_${_metrics_boundary}.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-                "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_hardware_metrics_${_metrics_boundary} PROPERTIES LABELS "component" TIMEOUT 30)
-    endforeach()
 endif()
 
 if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
@@ -421,11 +411,6 @@ sunshine_register_component(NAME test_component_network_policy TEST_SOURCE unit/
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/network_policy.cpp"
     LINK_LIBRARIES Boost::algorithm Boost::asio ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_process_policy TEST_SOURCE unit/test_process.cpp)
-sunshine_register_component(NAME test_component_hardware_metrics TEST_SOURCE unit/test_hardware_metrics.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/hardware_metrics.cpp"
-    LINK_LIBRARIES nlohmann_json::nlohmann_json)
-sunshine_register_component(NAME test_component_host_stats TEST_SOURCE unit/test_host_stats.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/host_stats_service.cpp")
 sunshine_register_component(NAME test_component_platform_common TEST_SOURCE unit/platform/test_common.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/common_services.cpp")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -613,12 +598,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 find_package(ZLIB REQUIRED)
-sunshine_register_component(NAME test_component_log_sessions TEST_SOURCE unit/test_log_sessions.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/logging.cpp" "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/logging_policy.cpp"
-    DEFINITIONS SUNSHINE_TESTS
-    LINK_LIBRARIES Boost::log Boost::asio Boost::crc Boost::format Boost::regex ZLIB::ZLIB ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-sunshine_register_component(NAME test_component_logging_policy TEST_SOURCE unit/test_logging.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/logging_policy.cpp")
 # Exercise the Windows SCM calls with a narrow API shim on non-Windows hosts.
 if(NOT WIN32)
     sunshine_register_component(NAME test_component_windows_service_startup
@@ -646,10 +625,9 @@ sunshine_register_component(NAME test_component_video_capture_source TEST_SOURCE
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/video_policy.cpp")
 sunshine_register_component(NAME test_component_video_colorspace TEST_SOURCE unit/test_video_colorspace.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/video_colorspace.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/logging.cpp"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/logging_policy.cpp"
+                    "${CMAKE_CURRENT_LIST_DIR}/support/log.cpp"
     INCLUDE_DIRECTORIES ${FFMPEG_INCLUDE_DIRS}
-    LINK_LIBRARIES Boost::log Boost::asio Boost::crc Boost::format Boost::process ZLIB::ZLIB ${FFMPEG_LIBRARIES}
+    LINK_LIBRARIES Boost::asio Boost::crc Boost::format Boost::process ZLIB::ZLIB ${FFMPEG_LIBRARIES}
                    ${SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES} ${SUNSHINE_TEST_SOCKET_LIBRARIES})
 sunshine_register_component(NAME test_component_wgc_monitor_selection TEST_SOURCE unit/test_wgc_monitor_selection.cpp)
 sunshine_register_component(NAME test_component_input_geometry_transport TEST_SOURCE unit/test_input_geometry_transport.cpp)
@@ -1120,13 +1098,14 @@ sunshine_register_component(NAME test_component_dualsense_usbip_gamepad_policy T
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/libvirtualgamepad/include")
 sunshine_register_component(NAME test_component_dualsense_usbip_gamepad TEST_SOURCE unit/platform/windows/test_dualsense_usbip_gamepad.cpp
     PRODUCT_SOURCES
+        "${CMAKE_CURRENT_LIST_DIR}/support/log.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/dualsense_usbip_gamepad.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/dualsense_usbip_protocol.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/vhf_gamepad_policy.cpp"
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/libvirtualgamepad/driver/src/dualsense.cpp"
     INCLUDE_DIRECTORIES ${_dualsense_protocol_test_adapter}
         "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/libvirtualgamepad/include"
-    LINK_LIBRARIES Boost::log Boost::process Boost::format sunshine_test_moonlight_headers Threads::Threads)
+    LINK_LIBRARIES Boost::process Boost::format sunshine_test_moonlight_headers Threads::Threads)
 if(TARGET test_component_dualsense_usbip_gamepad)
     set_tests_properties(test_component_dualsense_usbip_gamepad PROPERTIES TIMEOUT 30)
 endif()

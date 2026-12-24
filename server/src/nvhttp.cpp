@@ -43,7 +43,7 @@
 #include "display_helper_integration.h"
 #include "file_handler.h"
 #include "globals.h"
-#include "hardware_metrics.h"
+#include "rust_stats.h"
 #include "httpcommon.h"
 #include "virtual_display_scale.h"
 #include "hdr_request_policy.h"
@@ -480,7 +480,7 @@ namespace nvhttp {
       std::string_view adapter_identity,
       std::string_view reason
     ) {
-      if (!debug.open_record()) {
+      if (!rust_log_is_enabled(debug.severity)) {
         return;
       }
       const auto message = std::format(
@@ -793,9 +793,6 @@ namespace nvhttp {
 
   namespace {
     constexpr std::size_t clipboard_formats_max_bytes = 32U * 1024U * 1024U;
-
-    // Set while the servers run
-    std::optional<hardware_metrics::service_t> metrics_service;
 
     nlohmann::json call_desk(const std::string &input) {
       const auto args = nlohmann::json::parse(input);
@@ -1138,11 +1135,6 @@ namespace nvhttp {
       .has_running_video = [](rust_str_t client) {
         return rtsp_stream::has_running_video_for_client(to_view(client));
       },
-      .sample_metrics = [](int interval_ms, void *context, rust_write_bytes_t write) {
-        const auto sample = metrics_service->request(std::chrono::milliseconds(interval_ms));
-        if (sample) confighttp::pass_string(context, write, hardware_metrics::serialize(*sample, interval_ms).dump());
-        return sample.has_value();
-      },
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       .require_pin = system_tray::update_tray_require_pin,
 #else
@@ -1435,9 +1427,6 @@ namespace nvhttp {
     rust_desk_init(&desk_platform);
 #endif
     rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
-    metrics_service.emplace([] {
-      return platf::create_host_stats_provider();
-    });
 
     const auto port_http = net::map_port(PORT_HTTP);
     const auto port_https = net::map_port(PORT_HTTPS);
@@ -1474,7 +1463,7 @@ namespace nvhttp {
       rust_stop_service(servers);
     }
     rust_nvhttp_join();
-    metrics_service.reset();
+    rust_hardware_metrics_stop();
     {
       std::unique_lock<std::mutex> lifecycle_lock(stream_lifecycle_mutex());
       (void) stream::session::finalize_shared_runtime_if_idle("shutdown", {.force_display_revert_when_idle = true});

@@ -113,10 +113,6 @@ fn read_text(path: &Path) -> Vec<u8> {
     }
 }
 
-pub fn get_log_files(export: bool) -> Value {
-    call_json(platform().list_logs, &json!({ "export": export })).unwrap_or_default()
-}
-
 pub fn get_logs(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
@@ -126,7 +122,7 @@ pub fn get_logs(info: &RawRequest, _: &str) -> Option<Reply> {
         .map_or_else(|| "sunshine".into(), |source| source.to_ascii_lowercase());
     let mut content = match source.as_str() {
         "display_helper" | "wgc" if cfg!(windows) => crate::logs::read_helper_log(&source),
-        _ => read_text(Path::new(&get_text(&get_log_files(false), "current"))),
+        _ => read_text(&server_log::get_current_file()),
     };
     if let Some(tail) = get_param(info, "tail").and_then(|tail| parse_stoull(&tail)) {
         let lines = tail.min(10000);

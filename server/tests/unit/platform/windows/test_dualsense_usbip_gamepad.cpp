@@ -22,12 +22,6 @@ namespace config {
   input_t input {};
 }
 
-boost::log::sources::severity_logger<int> verbose;
-boost::log::sources::severity_logger<int> debug;
-boost::log::sources::severity_logger<int> info;
-boost::log::sources::severity_logger<int> warning;
-boost::log::sources::severity_logger<int> error;
-boost::log::sources::severity_logger<int> fatal;
 
 namespace fake_transport {
   struct endpoint {

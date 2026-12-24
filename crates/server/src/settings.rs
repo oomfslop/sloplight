@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::WriteBytes;
 use crate::config::{self, Vars};
-use crate::{process, state};
+use crate::{history, host_stats, process, state};
 
 /// Never freed, so C++ can keep a pointer across applies
 #[repr(transparent)]
@@ -433,11 +433,10 @@ pub struct Platform {
     get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
     /// Once the settings are installed: the web UI origin ACL, Windows' hotkeys, Linux's RTX HDR
     apply: extern "C" fn() -> *const c_char,
-    /// After a hot apply: the host stats sampler if it changed, session history, the log level if
-    /// it changed
-    reload: extern "C" fn(stats_changed: bool, log_level_changed: bool) -> *const c_char,
     /// A pending launch, an RTSP session, or a stream session running or tearing down
     has_stream_sessions: extern "C" fn() -> bool,
+    #[cfg(windows)]
+    set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
     #[cfg(windows)]
     notify_rtx_hdr: extern "C" fn() -> *const c_char,
     /// A virtual output while the lock screen is up and a physical display can be captured instead
@@ -755,15 +754,16 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
         unsafe { (*mirror()).sunshine.session_history_enabled = old.session_history_enabled };
         DEFERRED.store(true, Ordering::Release);
     }
-    let log_level_changed =
-        new.min_log_level != old.min_log_level && new.log_file.to_str() == old.log_file.to_str();
-    check_hook((platform().reload)(
-        new.realtime_stats_enabled != old.realtime_stats_enabled
-            || new.realtime_stats_poll_interval_ms != old.realtime_stats_poll_interval_ms,
-        log_level_changed,
-    ))?;
-    if log_level_changed {
-        crate::rust_set_log_level(new.min_log_level);
+    if new.realtime_stats_enabled != old.realtime_stats_enabled
+        || new.realtime_stats_poll_interval_ms != old.realtime_stats_poll_interval_ms
+    {
+        host_stats::reload_settings();
+    }
+    history::reload_settings();
+    if new.min_log_level != old.min_log_level && new.log_file.to_str() == old.log_file.to_str() {
+        server_log::set_min_severity(new.min_log_level);
+        #[cfg(windows)]
+        (platform().set_ffmpeg_log_level)(new.min_log_level);
     }
     #[cfg(windows)]
     {

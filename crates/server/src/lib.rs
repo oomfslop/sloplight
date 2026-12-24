@@ -44,6 +44,7 @@ mod focus;
 #[cfg(windows)]
 mod foreground;
 mod history;
+mod host_stats;
 #[cfg(windows)]
 mod hotkeys;
 mod http;
@@ -106,11 +107,9 @@ mod win;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
-type WriteLog = unsafe extern "C" fn(severity: c_int, message: *const c_char, length: usize);
-
 type WriteBytes = unsafe extern "C" fn(context: *mut c_void, data: *const u8, length: usize);
 
-struct Logger(WriteLog);
+struct Logger;
 
 impl Log for Logger {
     fn enabled(&self, metadata: &Metadata) -> bool {
@@ -130,23 +129,12 @@ impl Log for Logger {
             Level::Warn => 3,
             Level::Error => 4,
         };
-        let message = record.args().to_string();
-        unsafe { (self.0)(severity, message.as_ptr().cast(), message.len()) };
+        server_log::write(severity, record.args().to_string().into());
     }
 
-    fn flush(&self) {}
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_set_log_level(min_log_level: c_int) {
-    log::set_max_level(match min_log_level {
-        ..=0 => LevelFilter::Trace,
-        1 => LevelFilter::Debug,
-        2 => LevelFilter::Info,
-        3 => LevelFilter::Warn,
-        4 | 5 => LevelFilter::Error,
-        _ => LevelFilter::Off,
-    });
+    fn flush(&self) {
+        server_log::flush();
+    }
 }
 
 pub struct Service(#[allow(dead_code)] Box<dyn Any>);
@@ -156,8 +144,8 @@ fn into_handle(service: impl Any) -> *mut Service {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn rust_set_logger(write: WriteLog) {
-    if log::set_boxed_logger(Box::new(Logger(write))).is_ok() {
+extern "C" fn rust_set_logger() {
+    if log::set_logger(&Logger).is_ok() {
         log::set_max_level(LevelFilter::Trace);
         panic::set_hook(Box::new(|info| error!("{info}")));
     }
@@ -397,40 +385,6 @@ unsafe extern "C" fn rust_state_repair_permissions(config_file: *const c_char) {
 unsafe extern "C" fn rust_state_check_primary(json: *const c_char) -> bool {
     state::parse_tree(unsafe { CStr::from_ptr(json) }.to_bytes())
         .is_some_and(|tree| state::is_valid_snapshot(&tree, false))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_open(
-    path: *const c_char,
-    schema_version: c_int,
-) -> *mut history::Store {
-    history::Store::open(&to_str(path), schema_version)
-        .map_or(ptr::null_mut(), |store| Box::into_raw(Box::new(store)))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_close(store: *mut history::Store) {
-    drop(unsafe { Box::from_raw(store) });
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_exec(store: *const history::Store, sql: *const c_char) -> bool {
-    unsafe { &*store }.exec(&to_str(sql))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_apply(
-    store: *const history::Store,
-    command: *const c_char,
-) -> c_int {
-    let command =
-        serde_json::from_slice(unsafe { CStr::from_ptr(command) }.to_bytes()).unwrap_or_default();
-    unsafe { &*store }.apply(&command)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_restrict_permissions(path: *const c_char) {
-    history::restrict_permissions(std::path::Path::new(&*to_str(path)));
 }
 
 #[unsafe(no_mangle)]

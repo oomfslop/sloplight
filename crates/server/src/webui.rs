@@ -2,7 +2,7 @@
 //! session state comes from the C++ server through `Platform`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -20,7 +20,9 @@ use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
 use crate::http::{self, HttpRequest, RawRequest, RawStr};
-use crate::{WriteBytes, api, clients, history, logs, lutris, steam, streams, topology};
+use crate::{
+    WriteBytes, api, clients, history, host_stats, logs, lutris, steam, streams, topology,
+};
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
 const REFRESH_COOKIE: &str = "__Host-sunshine_refresh";
@@ -330,18 +332,26 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         Lane::Inline,
         |info, _| api::forward(info, Some(platform().get_session_status), "", None),
     ),
-    ("GET", "/api/host/stats", true, Lane::Inline, |info, _| {
-        api::forward(info, Some(platform().get_host_stats), "", None)
-    }),
-    ("GET", "/api/host/info", true, Lane::Inline, |info, _| {
-        api::forward(info, Some(platform().get_host_info), "", None)
-    }),
+    (
+        "GET",
+        "/api/host/stats",
+        true,
+        Lane::Inline,
+        host_stats::get_web_stats,
+    ),
+    (
+        "GET",
+        "/api/host/info",
+        true,
+        Lane::Inline,
+        host_stats::get_web_info,
+    ),
     (
         "GET",
         "/api/rtsp/sessions",
         true,
         Lane::Inline,
-        |info, _| api::forward(info, Some(platform().list_rtsp_sessions), "", None),
+        history::list_streams,
     ),
     (
         "GET",
@@ -355,7 +365,7 @@ const ROUTES: [(&str, &str, bool, Lane, Handler); 71] = [
         "/api/history/sessions/active",
         true,
         Lane::Inline,
-        |info, _| api::forward(info, Some(platform().list_active_sessions), "", None),
+        history::list_active,
     ),
     (
         "GET",
@@ -526,18 +536,8 @@ pub struct Platform {
     /// Returns whether they were applied now.
     pub apply_config: unsafe extern "C" fn(hot: bool) -> bool,
     pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool)>,
-    /// Takes {export}: {current, directory, recent}, flushed for an export
-    pub list_logs: Query,
-    /// {path, status}: the database the history reads, empty if none
-    pub get_history: Query,
-    /// Returns session_history::delete_result_e
-    pub delete_history_session: unsafe extern "C" fn(uuid: RawStr) -> c_int,
     pub get_metadata: Query,
     pub get_session_status: Query,
-    pub get_host_stats: Query,
-    pub get_host_info: Query,
-    pub list_rtsp_sessions: Query,
-    pub list_active_sessions: Query,
     pub close_app: Query,
     pub list_display_devices: Query,
     pub reset_display_persistence: Query,

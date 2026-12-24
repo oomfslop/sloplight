@@ -11,8 +11,6 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
 
 add_dependencies(sunshine rust_tools)
 
-target_compile_definitions(sunshine PRIVATE SUNSHINE_RECONFIGURE_AV_LOGGING)
-
 # Build lightweight uninstall UI executable (same UX as installer, no embedded MSI payload)
 set(SUNSHINE_UNINSTALL_UI_EXE "${CMAKE_BINARY_DIR}/uninstall.exe")
 add_custom_command(

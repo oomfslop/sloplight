@@ -25,7 +25,7 @@ extern "C" {
     bool tcp;
   };
 
-  void rust_set_logger(void (*write)(int severity, const char *message, std::size_t length));
+  void rust_set_logger();
   void rust_set_log_level(int min_log_level);
   void *rust_publish_service(const char *name, const char *host_name, std::uint16_t port);
   void *rust_map_ports(const rust_port_mapping_t *mappings, std::size_t count, bool open_ipv6);
@@ -52,8 +52,6 @@ extern "C" {
     bool (*disconnect_sessions)(rust_str_t client, bool graceful, void *context, rust_write_bytes_t write);
     void (*notify_monitor_unpair)(rust_str_t client);
     bool (*has_running_video)(rust_str_t client);
-    // Writes the hardware metrics sample as JSON, sampled at most every interval
-    bool (*sample_metrics)(int interval_ms, void *context, rust_write_bytes_t write);
     void (*require_pin)();  ///< null without a tray
     bool (*has_session)(rust_str_t client);  ///< an RTSP session
     // Returns how many of the client's sessions now stream at the bitrate
@@ -401,17 +399,6 @@ extern "C" {
   // Passes the clients as the web UI lists them
   void rust_clients_list(void *context, rust_write_bytes_t write);
 
-  // The session history database
-  struct rust_history_store_t;
-  // Creates the database or migrates it to schema_version, null if it can't be used
-  rust_history_store_t *rust_history_open(const char *path, int schema_version);
-  void rust_history_close(rust_history_store_t *store);
-  bool rust_history_exec(rust_history_store_t *store, const char *sql);
-  // Applies a writer command {kind, ...}: 1 if applied; for delete 0 deleted, 1 not found, 2 failed
-  int rust_history_apply(rust_history_store_t *store, const char *command);
-  // Owner-only on the database, its WAL files and its session_history directory
-  void rust_history_restrict_permissions(const char *path);
-
   // assets is SUNSHINE_ASSETS_DIR
   void rust_apps_init(const rust_apps_platform_t *platform, const char *assets);
 
@@ -432,15 +419,8 @@ extern "C" {
     // Returns whether they were applied now.
     bool (*apply_config)(bool hot);
     void (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
-    rust_webui_query_t list_logs;  ///< {export}: {current, directory, recent}, flushed for an export
-    rust_webui_query_t get_history;  ///< {path, status}: the database the history reads, empty if none
-    int (*delete_history_session)(rust_str_t uuid);  ///< session_history::delete_result_e
     rust_webui_query_t get_metadata;
     rust_webui_query_t get_session_status;
-    rust_webui_query_t get_host_stats;
-    rust_webui_query_t get_host_info;
-    rust_webui_query_t list_rtsp_sessions;
-    rust_webui_query_t list_active_sessions;
     rust_webui_query_t close_app;
     rust_webui_query_t list_display_devices;
     rust_webui_query_t reset_display_persistence;
@@ -505,11 +485,10 @@ extern "C" {
     const char *(*get_context)(void *context, rust_write_bytes_t write);
     // Once the settings are installed: the web UI origin ACL, Windows' hotkeys, Linux's RTX HDR
     const char *(*apply)();
-    // After a hot apply: the host stats sampler if it changed, session history, the log level if it changed
-    const char *(*reload)(bool stats_changed, bool log_level_changed);
     // A pending launch, an RTSP session, or a stream session running or tearing down
     bool (*has_stream_sessions)();
 #ifdef _WIN32
+    void (*set_ffmpeg_log_level)(int min_log_level);
     const char *(*notify_rtx_hdr)();
     // A virtual output while the lock screen is up and a physical display can be captured instead
     bool (*should_defer_output)(const char *output);

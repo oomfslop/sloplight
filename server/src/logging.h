@@ -4,94 +4,72 @@
  */
 #pragma once
 
-// lib includes
-#include <boost/log/common.hpp>
-#include <boost/log/expressions.hpp>
-#include <boost/log/sinks.hpp>
-#include <filesystem>
+// standard includes
+#include <functional>
+#include <memory>
 #include <optional>
-#include <vector>
-// Expose the severity attribute keyword to all translation units
-BOOST_LOG_ATTRIBUTE_KEYWORD(severity, "Severity", int)
+#include <sstream>
+#include <string>
+#include <string_view>
 
-using text_sink = boost::log::sinks::asynchronous_sink<boost::log::sinks::text_ostream_backend>;
-
-extern boost::log::sources::severity_logger<int> verbose;
-extern boost::log::sources::severity_logger<int> debug;
-extern boost::log::sources::severity_logger<int> info;
-extern boost::log::sources::severity_logger<int> warning;
-extern boost::log::sources::severity_logger<int> error;
-extern boost::log::sources::severity_logger<int> fatal;
-#ifdef SUNSHINE_TESTS
-extern boost::log::sources::severity_logger<int> tests;
-#endif
-
-#include "rust.h"
+// local includes
+#include "rust_stats.h"
 #include "stat_trackers.h"
 
+#define BOOST_LOG(logger) \
+  for (::logging::record_t log_record_ {logger}; log_record_; log_record_.write()) \
+  log_record_.get_stream()
+
 /**
- * @brief Handles the initialization and deinitialization of the logging system.
+ * @brief The C++ side of the log, which is written in Rust.
  */
 namespace logging {
-  class deinit_t {
-  public:
-    /**
-     * @brief A destructor that restores the initial state.
-     */
-    ~deinit_t();
+  struct logger_t {
+    int severity;
   };
 
-  /**
-   * @brief Deinitialize the logging system.
-   * @examples
-   * deinit();
-   * @examples_end
-   */
-  void deinit();
+  class record_t {
+  public:
+    explicit record_t(const logger_t &logger):
+        severity(logger.severity),
+        open(rust_log_is_enabled(logger.severity)) {
+      if (open) {
+        stream.emplace();
+        *stream << std::boolalpha;
+      }
+    }
 
-  void formatter(const boost::log::record_view &view, boost::log::formatting_ostream &os);
+    explicit operator bool() const {
+      return open;
+    }
 
-  /**
-   * @brief Initialize the logging system.
-   * @param min_log_level The minimum log level to output.
-   * @param log_file The log file to write to.
-   * @return An object that will deinitialize the logging system when it goes out of scope.
-   * @examples
-   * log_init(2, "sunshine.log");
-   * @examples_end
-   */
-  [[nodiscard]] std::unique_ptr<deinit_t> init(int min_log_level, const std::string &log_file);
-  [[nodiscard]] std::unique_ptr<deinit_t> init(int min_log_level, const char *log_file);
+    void write() {
+      const auto text = stream->view();
+      rust_log_write(severity, text.data(), text.size());
+      open = false;
+    }
 
-  /**
-   * @brief Initialize the logging system (filesystem path overload).
-   * @details Accepts a std::filesystem::path to correctly handle wide/UTF-8 paths on Windows.
-   */
-  [[nodiscard]] std::unique_ptr<deinit_t> init(int min_log_level, const std::filesystem::path &log_file);
+    std::ostream &get_stream() {
+      return *stream;
+    }
 
-  /**
-   * @brief Initialize logging in single-file mode (no session rotation). Intended for helper tools/tests.
-   */
-  [[nodiscard]] std::unique_ptr<deinit_t> init_single_file(int min_log_level, const std::string &log_file);
-  [[nodiscard]] std::unique_ptr<deinit_t> init_single_file(int min_log_level, const char *log_file);
-  [[nodiscard]] std::unique_ptr<deinit_t> init_single_file(int min_log_level, const std::filesystem::path &log_file);
+  private:
+    int severity;
+    bool open;
+    std::optional<std::ostringstream> stream;
+  };
 
-  /**
-   * @brief Initialize the logging system in append mode.
-   * @param min_log_level The minimum log level to output.
-   * @param log_file The log file to write to.
-   * @return An object that will deinitialize the logging system when it goes out of scope.
-   * @details Opens the file with append semantics to avoid truncation races when multiple
-   *          processes write to the same log. Writes a UTF-8 BOM only if the file is empty.
-   */
-  [[nodiscard]] std::unique_ptr<deinit_t> init_append(int min_log_level, const std::string &log_file);
-  [[nodiscard]] std::unique_ptr<deinit_t> init_append(int min_log_level, const char *log_file);
+  class deinit_t {
+  public:
+    ~deinit_t() {
+      rust_log_stop();
+    }
+  };
 
-  /**
-   * @brief Initialize the logging system in append mode (filesystem path overload).
-   * @details Accepts a std::filesystem::path to correctly handle wide/UTF-8 paths on Windows.
-   */
-  [[nodiscard]] std::unique_ptr<deinit_t> init_append(int min_log_level, const std::filesystem::path &log_file);
+  [[nodiscard]] inline std::unique_ptr<deinit_t> init(int min_log_level, const std::string &log_file) {
+    rust_log_init(min_log_level, log_file.c_str());
+    return std::make_unique<deinit_t>();
+  }
 
   /**
    * @brief Setup AV logging.
@@ -99,16 +77,9 @@ namespace logging {
    */
   void setup_av_logging(int min_log_level);
 
-  // Reapply log filters and subsystem logging based on a new minimum level.
-  void reconfigure_min_log_level(int min_log_level);
-
-  /**
-   * @brief Flush the log.
-   * @examples
-   * log_flush();
-   * @examples_end
-   */
-  void log_flush();
+  inline void log_flush() {
+    rust_log_flush();
+  }
 
   /**
    * @brief Print help to stdout.
@@ -118,27 +89,6 @@ namespace logging {
    * @examples_end
    */
   void print_help(const char *name);
-
-  /**
-   * @brief Get the currently active log file path.
-   */
-  [[nodiscard]] std::filesystem::path current_log_file();
-
-  /**
-   * @brief Get the directory containing Sunshine log files (session folder or log file parent).
-   */
-  [[nodiscard]] std::filesystem::path log_directory();
-
-  /**
-   * @brief Get the session log directory when session logging is enabled.
-   */
-  [[nodiscard]] std::optional<std::filesystem::path> session_log_directory();
-
-  /**
-   * @brief List the most recent session logs stored in the log directory.
-   * @param max_sessions Maximum number of sessions to include.
-   */
-  [[nodiscard]] std::vector<std::filesystem::path> recent_session_logs(std::size_t max_sessions = 30);
 
   /**
    * @brief A helper class for tracking and logging numerical values across a period of time
@@ -156,12 +106,12 @@ namespace logging {
   template<typename T>
   class min_max_avg_periodic_logger {
   public:
-    min_max_avg_periodic_logger(boost::log::sources::severity_logger<int> &severity, std::string_view message, std::string_view units, std::chrono::seconds interval_in_seconds = std::chrono::seconds(20)):
+    min_max_avg_periodic_logger(logger_t &severity, std::string_view message, std::string_view units, std::chrono::seconds interval_in_seconds = std::chrono::seconds(20)):
         severity(severity),
         message(message),
         units(units),
         interval(interval_in_seconds),
-        enabled(config::sunshine.min_log_level <= severity.default_severity()) {
+        enabled(config::sunshine.min_log_level <= severity.severity) {
     }
 
     void collect_and_log(const T &value) {
@@ -195,7 +145,7 @@ namespace logging {
     }
 
   private:
-    std::reference_wrapper<boost::log::sources::severity_logger<int>> severity;
+    std::reference_wrapper<logger_t> severity;
     std::string message;
     std::string units;
     std::chrono::seconds interval;
@@ -220,7 +170,7 @@ namespace logging {
    */
   class time_delta_periodic_logger {
   public:
-    time_delta_periodic_logger(boost::log::sources::severity_logger<int> &severity, std::string_view message, std::chrono::seconds interval_in_seconds = std::chrono::seconds(20)):
+    time_delta_periodic_logger(logger_t &severity, std::string_view message, std::chrono::seconds interval_in_seconds = std::chrono::seconds(20)):
         logger(severity, message, "ms", interval_in_seconds) {
     }
 
@@ -268,13 +218,15 @@ namespace logging {
    * @param input Input string.
    * @return Enclosed string.
    */
-  std::string bracket(const std::string &input);
-
-  /**
-   * @brief Enclose string in square brackets.
-   * @param input Input string.
-   * @return Enclosed string.
-   */
-  std::wstring bracket(const std::wstring &input);
+  inline std::string bracket(const std::string &input) {
+    return '[' + input + ']';
+  }
 
 }  // namespace logging
+
+inline logging::logger_t verbose {0};  // Dominating output
+inline logging::logger_t debug {1};  // Follow what is happening
+inline logging::logger_t info {2};  // Should be informed about
+inline logging::logger_t warning {3};  // Strange events
+inline logging::logger_t error {4};  // Recoverable errors
+inline logging::logger_t fatal {5};  // Unrecoverable errors
