@@ -186,6 +186,11 @@ pub fn finalize(reason: &str, options: Finalize) -> bool {
     SHARED.lock().restores_displays |= options.restores_displays;
 
     let has_capture = has_capture_owner(ignores_teardown);
+    // glibc keeps what the encoder's threads freed in their arenas
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if !has_capture {
+        unsafe { libc::malloc_trim(0) };
+    }
     // A paused app intentionally keeps its normal identity for Resume, but crash recovery has
     // authority only while capture is live. Retire each drained normal-only worker at the final
     // capture boundary. A Remote Monitor sharing that stable identity retains its worker, and any
