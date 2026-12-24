@@ -5,27 +5,18 @@ use std::fs::File;
 use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::{Component, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use log::{error, warn};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::build_info;
 use crate::frame_limiter::normalize_framegen_provider;
 use crate::remote_session;
 #[cfg(target_os = "linux")]
 use crate::secure_open::open_beneath;
 use crate::state::{self, Load, Paths, get_children, get_flag, get_integer, text};
-
-static ASSETS: OnceLock<String> = OnceLock::new();
-
-pub fn set_assets(assets: String) {
-    let _ = ASSETS.set(assets);
-}
-
-pub fn get_assets() -> &'static str {
-    ASSETS.get().map_or("", String::as_str)
-}
 
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const MAXIMUM_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -72,7 +63,7 @@ fn read_machine_image(path: &str, complete: bool) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
 
     let candidate = Path::new(path);
-    let assets = Path::new(get_assets());
+    let assets = Path::new(build_info::ASSETS);
     let covers = Path::new(&crate::config::get_appdata()).join("covers");
     if !candidate.is_absolute() {
         return None;
@@ -177,7 +168,7 @@ pub fn validate_image(path: &str) -> Option<String> {
     {
         return None;
     }
-    let asset = Path::new(get_assets())
+    let asset = Path::new(build_info::ASSETS)
         .join(path)
         .to_string_lossy()
         .into_owned();
@@ -186,7 +177,7 @@ pub fn validate_image(path: &str) -> Option<String> {
     }
     if path == "./assets/steam.png" {
         return Some(
-            Path::new(get_assets())
+            Path::new(build_info::ASSETS)
                 .join("steam.png")
                 .to_string_lossy()
                 .into_owned(),
@@ -297,7 +288,6 @@ pub struct LosslessOverrides {
     pub anime4k_vrs: Option<bool>,
 }
 
-/// Enums are their C++ values
 #[derive(Clone, Default)]
 pub struct App {
     pub configured_index: usize,

@@ -1,7 +1,6 @@
 //! The web UI's app endpoints. apps.json is kept in nlohmann's format: sorted keys, 4 spaces.
 
-use std::ffi::c_void;
-use std::{fs, slice};
+use std::fs;
 
 use log::warn;
 use parking_lot::{ReentrantMutex, ReentrantMutexGuard};
@@ -705,13 +704,6 @@ fn restore_app(key: &str, origin: &str) -> Result<Reply, String> {
     get_apps_mut(&mut tree)?.push(restored);
     save(&mut tree)?;
     Ok(send_json(&json!({ "status": true }), None, origin))
-}
-
-pub unsafe extern "C" fn write_bytes(context: *mut c_void, data: *const u8, length: usize) {
-    if length > 0 {
-        unsafe { &mut *context.cast::<Vec<u8>>() }
-            .extend_from_slice(unsafe { slice::from_raw_parts(data, length) });
-    }
 }
 
 fn get_cover(uuid: &str, expected_version: &str, origin: &str) -> Reply {

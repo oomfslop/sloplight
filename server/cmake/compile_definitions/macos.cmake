@@ -1,7 +1,5 @@
 # macos specific compile definitions
 
-add_compile_definitions(SUNSHINE_PLATFORM="macos")
-
 if (SUNSHINE_BUILD_HOMEBREW)
     set(SUNSHINE_ASSETS_DIR "${CMAKE_INSTALL_PREFIX}/${SUNSHINE_ASSETS_DIR}")
 else()

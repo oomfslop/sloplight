@@ -2,7 +2,6 @@
 
 mod broadcast;
 mod control;
-mod ffi;
 mod haptics;
 pub mod runtime;
 
@@ -28,7 +27,8 @@ use crate::rtsp::launches::Launch;
 use crate::stream::{self, SessionConfig, VideoConfig, qos};
 use crate::video::{self, Client, Request, Source, StreamConfig, VideoFormat};
 use crate::{
-    audio, history, host_stats, monitor, process, remote_session, settings, topology, tray, webui,
+    audio, build_info, history, host_stats, monitor, process, remote_session, settings, topology,
+    tray,
 };
 #[cfg(any(windows, target_os = "linux"))]
 use crate::frame_limiter;
@@ -508,11 +508,11 @@ impl Session {
     }
 
     fn record_start(&self) {
-        let mut server_version = webui::get_build_string(0);
-        let prerelease = webui::get_build_string(2);
-        if !prerelease.is_empty() {
-            server_version = format!("{server_version} {prerelease}");
-        }
+        let server_version = if build_info::PRERELEASE.is_empty() {
+            build_info::VERSION.into()
+        } else {
+            format!("{} {}", build_info::VERSION, build_info::PRERELEASE)
+        };
         let announce = &self.config.announce;
         history::begin_session(history::Session {
             uuid: self.history_uuid.clone(),

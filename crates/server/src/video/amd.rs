@@ -431,7 +431,7 @@ fn can_ffmpeg_replace_native(request: &Request) -> bool {
             amd.amd_av1_latency_mode,
         ]
         .iter()
-        .any(|option| option.get().is_some());
+        .any(|option| option.is_some());
     video.encoder.to_bytes().is_empty()
         && !uses_native_options
         && !stream.is_yuv444

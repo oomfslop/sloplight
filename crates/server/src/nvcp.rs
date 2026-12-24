@@ -565,8 +565,7 @@ impl Active {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_nvcp_restore_left_overrides() {
+pub fn restore_left_overrides_at_startup() {
     restore_left_overrides(&lock_state());
 }
 

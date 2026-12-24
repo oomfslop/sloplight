@@ -262,8 +262,7 @@ impl SurfaceTarget for LinuxDisplay {
 /// How many captures of managed virtual displays run
 static MANAGED_CAPTURES: AtomicU32 = AtomicU32::new(0);
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_capture_is_managed() -> bool {
+pub fn is_managed_capture_running() -> bool {
     MANAGED_CAPTURES.load(Ordering::Relaxed) != 0
 }
 

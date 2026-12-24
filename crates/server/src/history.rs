@@ -1,7 +1,7 @@
 //! The session history: running sessions are sampled into a database, which the web UI shows
 
 use std::collections::{HashMap, VecDeque};
-use std::ffi::{c_char, c_int};
+use std::ffi::c_int;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
@@ -18,8 +18,8 @@ use crate::apps::parse_int_prefix;
 use crate::host_stats::{self, Stats};
 use crate::http::RawRequest;
 use crate::rtsp::launches;
+use crate::settings;
 use crate::webui::{Reply, authenticate, reply_error, reply_json, reply_not_found_with};
-use crate::{settings, to_str};
 
 const SUMMARY_COLUMNS: &str = "uuid, protocol, client_name, device_name, app_name, width, height, \
     target_fps, encoder_bitrate_kbps, codec, hdr, yuv444, audio_channels, start_time_unix, \
@@ -1374,16 +1374,14 @@ impl Lifecycle {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_history_init(path: *const c_char) {
+pub fn init(path: PathBuf) {
     let mut lifecycle = Lifecycle::lock();
-    lifecycle.path = PathBuf::from(&*to_str(path));
+    lifecycle.path = path;
     lock_writer().settings = Settings::read();
     lifecycle.start();
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_history_shutdown() {
+pub fn shut_down() {
     let mut lifecycle = Lifecycle::lock();
     info!("session_history: shutting down");
     lifecycle.stop();

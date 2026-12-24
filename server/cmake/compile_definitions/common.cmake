@@ -1,36 +1,6 @@
 # common compile definitions
 # this file will also load platform specific definitions
 
-list(APPEND SUNSHINE_COMPILE_OPTIONS -Wall -Wno-sign-compare)
-# Wall - enable all warnings
-# Werror - treat warnings as errors
-# Wno-maybe-uninitialized/Wno-uninitialized - disable warnings for maybe uninitialized variables
-# Wno-sign-compare - disable warnings for signed/unsigned comparisons
-# Wno-restrict - disable warnings for memory overlap
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    # GCC specific compile options
-
-    # GCC 12 and higher will complain about maybe-uninitialized
-    if(CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12)
-        list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-maybe-uninitialized)
-
-        # Disable the bogus warning that may prevent compilation (only for GCC 12).
-        # See https://gcc.gnu.org/bugzilla/show_bug.cgi?id=105651.
-        if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 13)
-            list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-restrict)
-        endif()
-    endif()
-
-elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # Clang specific compile options
-
-    # Clang doesn't actually complain about this this, so disabling for now
-    # list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-uninitialized)
-endif()
-if(BUILD_WERROR)
-    list(APPEND SUNSHINE_COMPILE_OPTIONS -Werror)
-endif()
-
 # setup assets directory
 if(NOT SUNSHINE_ASSETS_DIR)
     set(SUNSHINE_ASSETS_DIR "assets")
@@ -49,83 +19,21 @@ elseif(UNIX)
     endif()
 endif()
 
-set(SUNSHINE_TARGET_FILES
-        "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Input.h"
-        "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Video.h"
-        "${CMAKE_SOURCE_DIR}/src/rust.h"
-        "${CMAKE_SOURCE_DIR}/src/rust_desk.h"
-        "${CMAKE_SOURCE_DIR}/src/rust_web.h"
-        "${CMAKE_SOURCE_DIR}/src/utility.h"
-        "${CMAKE_SOURCE_DIR}/src/entry_handler.cpp"
-        "${CMAKE_SOURCE_DIR}/src/entry_handler.h"
-        "${CMAKE_SOURCE_DIR}/src/entry_metadata.cpp"
-        "${CMAKE_SOURCE_DIR}/src/entry_metadata.h"
-        "${CMAKE_SOURCE_DIR}/src/globals.cpp"
-        "${CMAKE_SOURCE_DIR}/src/globals.h"
-        "${CMAKE_SOURCE_DIR}/src/logging.cpp"
-        "${CMAKE_SOURCE_DIR}/src/logging.h"
-        "${CMAKE_SOURCE_DIR}/src/main.cpp"
-        "${CMAKE_SOURCE_DIR}/src/main.h"
-        "${CMAKE_SOURCE_DIR}/src/nvhttp.cpp"
-        "${CMAKE_SOURCE_DIR}/src/nvhttp.h"
-        "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
-        "${CMAKE_SOURCE_DIR}/src/confighttp.h"
-        "${CMAKE_SOURCE_DIR}/src/rust_audio.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/common.h"
-        "${CMAKE_SOURCE_DIR}/src/thread_safe.h"
-        "${CMAKE_SOURCE_DIR}/src/stat_trackers.h"
-        "${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp"
-        "${CMAKE_SOURCE_DIR}/src/rswrapper.h"
-        ${PLATFORM_TARGET_FILES})
-if(NOT WIN32)
-    list(APPEND SUNSHINE_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/unix.cpp")
-endif()
-
 if(NOT SUNSHINE_ASSETS_DIR_DEF)
     set(SUNSHINE_ASSETS_DIR_DEF "${SUNSHINE_ASSETS_DIR}")
 endif()
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ASSETS_DIR="${SUNSHINE_ASSETS_DIR_DEF}")
-
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_TRAY=${SUNSHINE_TRAY})
-
-# Publisher metadata
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_NAME="${SUNSHINE_PUBLISHER_NAME}")
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_WEBSITE="${SUNSHINE_PUBLISHER_WEBSITE}")
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_PUBLISHER_ISSUE_URL="${SUNSHINE_PUBLISHER_ISSUE_URL}")
-list(APPEND SUNSHINE_DEFINITIONS SETUP_AV_LOGGING="1")
+list(APPEND SUNSHINE_BUILD_INFO
+        "ASSETS_DIR=${SUNSHINE_ASSETS_DIR_DEF}"
+        "PUBLISHER_NAME=${SUNSHINE_PUBLISHER_NAME}"
+        "PUBLISHER_WEBSITE=${SUNSHINE_PUBLISHER_WEBSITE}"
+        "PUBLISHER_ISSUE_URL=${SUNSHINE_PUBLISHER_ISSUE_URL}")
 
 include_directories(BEFORE "${CMAKE_SOURCE_DIR}")
-
-set(SUNSHINE_FFMPEG_INCLUDE_DIRS ${FFMPEG_INCLUDE_DIRS})
-
-if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    # The prepared FFmpeg headers must win over MSYS2's system FFmpeg headers
-    # (which can be older and lack macros like AV_HAS_ATTRIBUTE used by the
-    # bundled internal headers). Use -isystem with -iquote-style precedence so
-    # they are searched before /ucrt64/include.
-    set(SUNSHINE_FFMPEG_INCLUDE_DIRS "")
-    foreach(ffmpeg_dir IN LISTS FFMPEG_INCLUDE_DIRS)
-        add_compile_options("-isystem" "${ffmpeg_dir}")
-    endforeach()
-endif()
-
-include_directories(
-        BEFORE
-        SYSTEM
-        "${CMAKE_SOURCE_DIR}/third-party"
-        "${CMAKE_SOURCE_DIR}/.."
-        "${CMAKE_SOURCE_DIR}/../moonlight-common-c/enet/include"
-        ${SQLITE3_INCLUDE_DIRS}
-        ${SUNSHINE_FFMPEG_INCLUDE_DIRS}
-        ${Opus_INCLUDE_DIR}
-        ${Boost_INCLUDE_DIRS}  # has to be the last, or we get runtime error on macOS ffmpeg encoder
-)
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         rust_server
         ${CMAKE_THREAD_LIBS_INIT}
         ${SQLITE3_LIBRARIES}
-        nlohmann_json::nlohmann_json
         ${Opus_LIBRARY}
         ${FFMPEG_LIBRARIES}
         ${Boost_LIBRARIES}

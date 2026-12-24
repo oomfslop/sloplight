@@ -3,7 +3,7 @@ use std::ffi::c_int;
 use std::fs::File;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed};
-use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
@@ -28,33 +28,12 @@ use crate::rtsp::launches;
 use crate::session::runtime;
 use crate::spawn::{self, Child, Group};
 use crate::tracker::{Outcome, Tracker, is_path_within};
-use crate::{audio, nvhttp, settings, state, tray};
+use crate::{audio, nvhttp, settings, shutdown, state, tray};
 #[cfg(windows)]
 use crate::{dhhost, focus, lossless, rtss, win};
 
-/// The C++ the app's processes need
-#[repr(C)]
-pub struct Platform {
-    shutdown_requested: extern "C" fn() -> bool,
-}
-
 const RUNNING: c_int = 0;
 const ENDED: c_int = 1;
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_process_init was not called")
-}
-
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
-    LazyLock::force(&EPOCH);
-}
-
-pub fn is_shutdown_requested() -> bool {
-    (platform().shutdown_requested)()
-}
 
 #[derive(Default)]
 struct State {
@@ -758,11 +737,11 @@ impl Session {
             // Undo commands still run during shutdown, but their normal app-stop
             // timeout can outlast the process shutdown watchdog. Leave a running
             // command independent so display/audio teardown can finish in time.
-            while child.is_running() && !is_shutdown_requested() && Instant::now() < deadline {
+            while child.is_running() && !shutdown::is_requested() && Instant::now() < deadline {
                 sleep(Duration::from_millis(100));
             }
             if child.is_running() {
-                if is_shutdown_requested() {
+                if shutdown::is_requested() {
                     info!(
                         "Process shutdown requested; continuing teardown without waiting for undo command completion."
                     );
@@ -1495,6 +1474,7 @@ static MONITOR: Mutex<Option<(std::sync::mpsc::Sender<()>, thread::JoinHandle<()
 
 /// Starts checking every 3 s whether a paused app still runs
 pub fn start() {
+    LazyLock::force(&EPOCH);
     let (stop, stopped) = std::sync::mpsc::channel();
     let monitor = thread::spawn(move || {
         while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =

@@ -373,8 +373,7 @@ pub fn write_formats(encoded: &[u8]) -> bool {
 }
 
 /// The process read_as_user starts: writes the formats to stdout
-#[unsafe(no_mangle)]
-extern "C" fn rust_clipboard_run_reader(max_bytes: usize) -> i32 {
+pub fn run_reader(max_bytes: usize) -> i32 {
     let encoded = read_own(max_bytes);
     let mut stdout = io::stdout().lock();
     stdout

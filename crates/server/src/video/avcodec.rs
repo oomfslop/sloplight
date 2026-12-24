@@ -595,11 +595,15 @@ fn configure_bitrate(context: &mut Context, encoder: Encoder, request: &Request)
 
 /// Makes the device for images that are uploaded from memory
 fn create_device(kind: sys::AVHWDeviceType) -> Option<Buffer> {
-    let adapter = settings::get().video.adapter_name;
-    let is_named = matches!(
-        kind,
-        sys::AV_HWDEVICE_TYPE_VAAPI | sys::AV_HWDEVICE_TYPE_VULKAN
-    ) && !adapter.to_bytes().is_empty();
+    let adapter = Some(settings::get().video.adapter_name.to_bytes())
+        .filter(|name| !name.is_empty())
+        .filter(|_| {
+            matches!(
+                kind,
+                sys::AV_HWDEVICE_TYPE_VAAPI | sys::AV_HWDEVICE_TYPE_VULKAN
+            )
+        })
+        .and_then(|name| CString::new(name).ok());
     // AV_CUDA_USE_PRIMARY_CONTEXT
     let flags = i32::from(kind == sys::AV_HWDEVICE_TYPE_CUDA);
     let mut device = ptr::null_mut();
@@ -607,11 +611,7 @@ fn create_device(kind: sys::AVHWDeviceType) -> Option<Buffer> {
         sys::av_hwdevice_ctx_create(
             &mut device,
             kind,
-            if is_named {
-                adapter.as_ptr()
-            } else {
-                ptr::null()
-            },
+            adapter.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
             ptr::null_mut(),
             flags,
         )

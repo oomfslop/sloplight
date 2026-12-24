@@ -1,15 +1,6 @@
 # linux specific compile definitions
 
-if(FREEBSD)
-    add_compile_definitions(SUNSHINE_PLATFORM="freebsd")
-else()
-    add_compile_definitions(SUNSHINE_PLATFORM="linux")
-endif()
-
 # AppImage
-if(SUNSHINE_BUILD_STEAMOS)
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_STEAMOS=1)
-endif()
 if(${SUNSHINE_BUILD_APPIMAGE})
     # use relative assets path for AppImage
     string(REPLACE "${CMAKE_INSTALL_PREFIX}" ".${CMAKE_INSTALL_PREFIX}" SUNSHINE_ASSETS_DIR_DEF ${SUNSHINE_ASSETS_DIR})
@@ -49,19 +40,11 @@ list(APPEND PLATFORM_LIBRARIES ${WAYLAND_LIBRARIES} ${GIO_LIBRARIES} gbm)
 # tray icon
 if(${SUNSHINE_ENABLE_TRAY})
     set(SUNSHINE_TRAY_PREFIX "${PROJECT_FQDN}")
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_TRAY_PREFIX="${SUNSHINE_TRAY_PREFIX}")
+    list(APPEND SUNSHINE_BUILD_INFO "TRAY_PREFIX=${SUNSHINE_TRAY_PREFIX}")
 else()
     set(SUNSHINE_TRAY 0)
     message(STATUS "Tray icon disabled")
 endif()
-
-# AppImage and Flatpak
-if (${SUNSHINE_BUILD_APPIMAGE})
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_APPIMAGE=1)
-endif ()
-if (${SUNSHINE_BUILD_FLATPAK})
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_BUILD_FLATPAK=1)
-endif ()
 
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/libva_compat.c")

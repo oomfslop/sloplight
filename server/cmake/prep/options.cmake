@@ -9,7 +9,6 @@ set(SUNSHINE_PUBLISHER_ISSUE_URL "https://github.com/Nonary/vibeshine/issues"
 
 option(BUILD_DOCS "Build documentation" ON)
 option(BUILD_TESTS "Build unit tests." ON)
-option(BUILD_WERROR "Enable -Werror flag." OFF)
 
 # if this option is set, the build will exit after configuring special package configuration files
 option(SUNSHINE_CONFIGURE_ONLY "Configure special files only, then exit." OFF)

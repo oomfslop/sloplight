@@ -4,7 +4,7 @@
 mod windows;
 
 #[cfg(windows)]
-pub use windows::{get_sequence, read_formats, read_text, write_formats, write_text};
+pub use windows::{get_sequence, read_formats, read_text, run_reader, write_formats, write_text};
 
 #[cfg(not(windows))]
 pub fn read_text() -> String {

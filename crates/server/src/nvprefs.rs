@@ -439,8 +439,7 @@ impl Prefs {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_nvprefs_restore_undo() {
+pub fn restore_undo() {
     let mut prefs = lock_prefs();
     if prefs.load() {
         prefs.restore_left_undo_file();
@@ -449,8 +448,7 @@ extern "C" fn rust_nvprefs_restore_undo() {
 }
 
 /// Applies our driver settings, again when they were changed externally
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_nvprefs_apply() {
+pub fn apply() {
     let video = crate::settings::get().video;
     let mut prefs = lock_prefs();
     if !prefs.load() {
@@ -486,8 +484,7 @@ pub extern "C" fn rust_nvprefs_apply() {
 }
 
 /// Restores the global profile for good. On failure the undo file stays for the next startup.
-#[unsafe(no_mangle)]
-extern "C" fn rust_nvprefs_shutdown() {
+pub fn shut_down() {
     let mut prefs = lock_prefs();
     if prefs.shut_down {
         return;

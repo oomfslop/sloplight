@@ -6,7 +6,6 @@ mod atlas;
 #[cfg(windows)]
 mod display;
 #[cfg(windows)]
-mod ffi;
 #[cfg(windows)]
 mod hold;
 #[cfg(windows)]
@@ -50,7 +49,7 @@ pub use routes::{
 #[cfg(windows)]
 pub use state::{
     EnteredDesktop, POINTER_SHIFT, end_session, enter_input_desktop, get_input_origin, get_options,
-    start_session,
+    release_work_areas, rescue_stranded_windows, start_session,
 };
 
 /// The display of the client's open desk and the one its sessions capture

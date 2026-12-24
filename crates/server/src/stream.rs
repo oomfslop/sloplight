@@ -64,12 +64,17 @@ struct ReedSolomon {
     p: [u8; 0],
 }
 
-// Set by reed_solomon_init() to the variant for this CPU
 unsafe extern "C" {
+    fn reed_solomon_init();
     static mut reed_solomon_new_fn: Option<unsafe extern "C" fn(c_int, c_int) -> *mut ReedSolomon>;
     static mut reed_solomon_release_fn: Option<unsafe extern "C" fn(*mut ReedSolomon)>;
     static mut reed_solomon_encode_fn:
         Option<unsafe extern "C" fn(*mut ReedSolomon, *mut *mut u8, c_int, c_int) -> c_int>;
+}
+
+/// Before any stream: chooses the error correction for this CPU
+pub fn init() {
+    unsafe { reed_solomon_init() };
 }
 
 pub enum Event<'a> {

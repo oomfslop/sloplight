@@ -8,7 +8,6 @@ use windows::core::{PCWSTR, w};
 
 use super::Failure;
 use super::sdk::{self, Component, Interface, Property, Rate};
-use crate::settings::OptionalInt;
 use crate::video::backend::{EncodeParams, PixelFormat};
 use crate::video::get_pace;
 
@@ -47,7 +46,7 @@ pub struct Settings {
 impl Settings {
     pub fn get(video_format: c_int) -> Self {
         let amd = crate::settings::get().video.amd;
-        let select = |h264: OptionalInt, hevc: OptionalInt, av1: OptionalInt| {
+        let select = |h264: Option<i32>, hevc: Option<i32>, av1: Option<i32>| {
             match video_format {
                 0 => h264,
                 1 => hevc,

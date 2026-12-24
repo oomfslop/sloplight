@@ -1,7 +1,5 @@
 set(SUNSHINE_WEB_SOURCE_DIR "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/web")
 set(SUNSHINE_WEB_OUTPUT_DIR "${CMAKE_BINARY_DIR}/web_ui")
-set(SUNSHINE_WEB_EMBED_SOURCE "${CMAKE_BINARY_DIR}/generated/web_ui_files.cpp")
-set(SUNSHINE_WEB_EMBED_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/scripts/embed_web_ui.cmake")
 
 set(SUNSHINE_WEB_SOURCES)
 # npm ci creates and replaces node_modules while this target runs.  Do not use
@@ -32,18 +30,14 @@ if(NOT SUNSHINE_NPM_EXECUTABLE)
 endif()
 
 add_custom_command(
-    OUTPUT "${SUNSHINE_WEB_EMBED_SOURCE}"
+    OUTPUT "${SUNSHINE_WEB_OUTPUT_DIR}/index.html"
     COMMAND "${SUNSHINE_NPM_EXECUTABLE}" ci --ignore-scripts --no-audit --no-fund --prefer-offline
     COMMAND "${CMAKE_COMMAND}" -E env
             "SUNSHINE_WEB_OUTPUT_DIR=${SUNSHINE_WEB_OUTPUT_DIR}"
             "${SUNSHINE_NPM_EXECUTABLE}" run build
-    COMMAND "${CMAKE_COMMAND}"
-            "-DWEB_DIR=${SUNSHINE_WEB_OUTPUT_DIR}"
-            "-DOUT_FILE=${SUNSHINE_WEB_EMBED_SOURCE}"
-            -P "${SUNSHINE_WEB_EMBED_SCRIPT}"
     WORKING_DIRECTORY "${SUNSHINE_WEB_SOURCE_DIR}"
-    DEPENDS ${SUNSHINE_WEB_SOURCES} "${SUNSHINE_WEB_EMBED_SCRIPT}"
+    DEPENDS ${SUNSHINE_WEB_SOURCES}
     COMMENT "Building the Vibeshine browser interface"
     USES_TERMINAL
 )
-add_custom_target(web_ui DEPENDS "${SUNSHINE_WEB_EMBED_SOURCE}")
+add_custom_target(web_ui DEPENDS "${SUNSHINE_WEB_OUTPUT_DIR}/index.html")

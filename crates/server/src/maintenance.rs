@@ -1,6 +1,6 @@
 //! Maintenance commands of the native Linux packages, which run instead of the host
 
-use std::ffi::{CStr, OsStr, c_char, c_int};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
@@ -32,7 +32,7 @@ Native Linux package locations:
 
 /// The program and its arguments, fixed ones but for the user: no shell, PATH search, or
 /// privilege escalation. Administrative helpers enforce their own UID check.
-fn get_command<'a>(name: &'a str, arguments: &[&'a OsStr]) -> Option<Vec<&'a OsStr>> {
+fn get_command<'a>(name: &'a str, arguments: &'a [OsString]) -> Option<Vec<&'a OsStr>> {
     const MACHINE_HOST: &str = "/usr/libexec/vibeshine/vibeshine-machine-host";
     Some(match (name, arguments) {
         ("configure", [user]) if !matches!(user.as_bytes().first(), None | Some(b'-')) => {
@@ -75,7 +75,7 @@ fn get_command<'a>(name: &'a str, arguments: &[&'a OsStr]) -> Option<Vec<&'a OsS
 
 /// Returns the exit code, None if the arguments are those of the host. A command with invalid
 /// arguments must never start another host.
-pub fn run(arguments: &[&OsStr]) -> Option<i32> {
+pub fn run(arguments: &[OsString]) -> Option<i32> {
     let (name, arguments) = arguments.split_first()?;
     let name = name.to_str()?;
     if !matches!(
@@ -121,17 +121,7 @@ pub fn run(arguments: &[&OsStr]) -> Option<i32> {
     Some(1)
 }
 
-/// Returns the exit code, -1 if the arguments are those of the host
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_run_maintenance(argc: c_int, argv: *const *const c_char) -> c_int {
-    let arguments: Vec<_> = (1..argc.max(1) as usize)
-        .map(|index| OsStr::from_bytes(unsafe { CStr::from_ptr(*argv.add(index)) }.to_bytes()))
-        .collect();
-    run(&arguments).unwrap_or(-1)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_print_maintenance_help() {
+pub fn print_help() {
     if !cfg!(feature = "steamos") {
         println!("{HELP}");
     }

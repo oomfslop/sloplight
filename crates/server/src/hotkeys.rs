@@ -566,15 +566,13 @@ pub fn set_end_stream(key: i32, modifiers: u32) {
 }
 
 /// Registers the end-stream shortcut through a helper in the console session until stopped.
-#[unsafe(no_mangle)]
-extern "C" fn rust_hotkeys_start_end_stream() {
+pub fn start_end_stream() {
     let mut shortcut = lock_shortcut();
     shortcut.is_stopping = false;
     shortcut.worker = Some(thread::spawn(supervise));
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_hotkeys_stop_end_stream() {
+pub fn stop_end_stream() {
     let worker = {
         let mut shortcut = lock_shortcut();
         shortcut.is_stopping = true;

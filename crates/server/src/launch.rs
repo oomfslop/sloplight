@@ -19,6 +19,8 @@ use crate::rtsp::launches;
 use crate::session::runtime;
 use crate::settings::{self, Text};
 use crate::{audio, clients, monitor, network, nvhttp, topology, video};
+#[cfg(windows)]
+use crate::shutdown;
 
 const DISABLED: u8 = 0;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -524,7 +526,7 @@ pub fn is_virtual_display_selection(output: &str, accept_sudovda_alias: bool) ->
         || (accept_sudovda_alias && output.eq_ignore_ascii_case("sunshine:sudovda_virtual_display"))
 }
 
-/// What the C++ route passes of its request
+/// What the route passes of its request
 struct Request<'a> {
     args: HashMap<String, String>,
     identity: Option<clients::Client>,
@@ -2924,7 +2926,7 @@ pub mod win {
     use crate::vdbackend::{self, Created, Driver};
     use crate::displays::{self, OutputState};
     use crate::virtual_display::{self, DriverStatus};
-    use crate::{dhclient, dhhost, display_request, sudovda, sunshine_vd, vdisplay};
+    use crate::{dhhost, display_request, sudovda, sunshine_vd, vdisplay};
 
     const PER_CLIENT: u8 = 1;
 
@@ -2944,7 +2946,7 @@ pub mod win {
         }
 
         fn is_cancelled(&self) -> bool {
-            dhclient::is_shutdown_requested() || Instant::now() >= self.deadline
+            shutdown::is_requested() || Instant::now() >= self.deadline
         }
 
         /// Preflight, VDD admission and pre-APPLY share one attempt. A failed preflight must

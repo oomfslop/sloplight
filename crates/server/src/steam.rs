@@ -1352,6 +1352,7 @@ pub fn get_launch_command(app_id: u32) -> String {
 
 pub const SESSION_EXEC: &str = "/usr/libexec/vibeshine/vibeshine-session-exec";
 
+#[cfg(target_os = "linux")]
 #[derive(serde::Deserialize, Clone)]
 pub struct SessionLaunchPolicy {
     pub provider: String,
@@ -1367,6 +1368,7 @@ pub struct SessionLaunchPolicy {
     pub playstation_controller_attached: bool,
 }
 
+#[cfg(target_os = "linux")]
 fn is_valid_session_launch_policy(p: &SessionLaunchPolicy) -> bool {
     let overlay = p.provider == "mangohud" || p.provider == "mangohud-proton";
     let limited = overlay || p.provider == "proton";
@@ -1388,6 +1390,7 @@ fn is_valid_session_launch_policy(p: &SessionLaunchPolicy) -> bool {
 
 /// The one canonical machine-host command that delegates Steam metadata parsing and the
 /// direct launch to the selected desktop UID, empty for an invalid policy
+#[cfg(target_os = "linux")]
 pub fn get_session_launch_command(app_id: u32, p: &SessionLaunchPolicy) -> String {
     if app_id == 0 || !is_valid_session_launch_policy(p) {
         return String::new();
@@ -1569,6 +1572,7 @@ pub fn get_game_launch_command(game: &Game) -> String {
 }
 
 /// The installed games as JSON with their launch commands, for the session helpers
+#[cfg(target_os = "linux")]
 pub fn describe_games(games: &[Game]) -> Value {
     games
         .iter()

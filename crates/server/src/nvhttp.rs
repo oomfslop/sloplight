@@ -19,7 +19,7 @@ use crate::stream::route;
 use crate::video::{self, Modes};
 #[cfg(windows)]
 use crate::win::get_mac_address;
-use crate::{clipboard, config, frame_limiter, pairing, power, streams, webui};
+use crate::{build_info, clipboard, config, frame_limiter, pairing, power, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -338,10 +338,7 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.insert("appversion".into(), "7.1.431.-1".into());
     root.insert("GfeVersion".into(), "3.23.0.74".into());
     root.insert("ServerSoftware".into(), "Vibeshine".into());
-    root.insert(
-        "ServerSoftwareVersion".into(),
-        webui::get_build_string(0).into(),
-    );
+    root.insert("ServerSoftwareVersion".into(), build_info::VERSION.into());
     root.insert("SloplightVersion".into(), 1.into());
     root.insert("Permission".into(), permissions.to_string().into());
     root.insert("uniqueid".into(), clients::get_unique_id().into());

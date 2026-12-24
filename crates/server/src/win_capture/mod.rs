@@ -6,7 +6,6 @@ mod cursor;
 mod d3d;
 mod duplication;
 mod encode;
-mod ffi;
 pub mod image;
 mod monitor;
 mod output;
@@ -66,6 +65,7 @@ use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
 use output::to_string;
+pub use d3d::compile_shaders;
 pub use output::{
     find_capture_output, get_capture_adapter_name, get_last_wgc_adapter, is_output_hdr, note_wgc_adapter};
 use priority::Boost;

@@ -1,13 +1,16 @@
 //! Lutris catalog discovery, launch commands, catalog sync and the web UI's Lutris endpoints
 
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "linux")]
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use crate::artwork;
-use crate::providers::{self, AutoSync, Exclusion, Tracker, generic};
+#[cfg(target_os = "linux")]
+use crate::providers::Tracker;
+use crate::providers::{self, AutoSync, Exclusion, generic};
 use crate::steam::SESSION_EXEC;
 
 #[derive(Default, Clone)]
@@ -196,6 +199,7 @@ pub fn discover(database: Option<&Path>) -> Vec<Game> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
 fn get_fingerprint(games: &[Game]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for game in games {
@@ -485,6 +489,7 @@ fn sync(games: &mut [Game], settings: &Settings, skip_empty: bool) -> Result<Opt
 
 pub static AUTO_SYNC: AutoSync = AutoSync::new();
 
+#[cfg(target_os = "linux")]
 fn sync_automatically(tracker: &mut Tracker) -> Result<(), String> {
     let settings = get_settings();
     if !settings.enabled || !settings.auto_sync || !is_discovery_ready() {
@@ -498,6 +503,7 @@ fn sync_automatically(tracker: &mut Tracker) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub fn start_auto_sync() {
     AUTO_SYNC.start("Lutris", sync_automatically);
 }
@@ -610,6 +616,7 @@ pub fn launch_game(body: &[u8]) -> Result<Value, String> {
 }
 
 /// The install directory of a Steam or Lutris game, for the session's focus helper
+#[cfg(target_os = "linux")]
 pub fn get_directory(provider: &str, id: u64) -> PathBuf {
     if provider == "steam" {
         let roots = crate::steam::get_default_library_roots();

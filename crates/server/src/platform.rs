@@ -1,14 +1,11 @@
 //! System services of Linux and macOS
 
-use std::ffi::{c_char, c_int, c_void};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::c_int;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::{env, io};
 
 use log::{error, info, warn};
-
-use crate::{WriteBytes, to_str};
 
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]
@@ -22,9 +19,9 @@ pub use crate::focus::Focus;
 pub use system::Focus;
 #[cfg(target_os = "macos")]
 pub use system::focus::start as start_focus;
-pub use system::get_mac_address;
 #[cfg(target_os = "linux")]
 pub use system::start_focus;
+pub use system::{get_appdata, get_mac_address, init};
 
 /// The computer's name, or a placeholder if it has none
 pub fn get_host_name() -> String {
@@ -48,7 +45,7 @@ pub fn open_url(url: &str) {
 }
 
 /// Replaces this process with a new one of the same arguments, as an exit handler
-extern "C" fn restart_on_exit() {
+extern "C" fn exec_again() {
     let executable = match env::current_exe() {
         Ok(executable) => executable,
         Err(e) => {
@@ -71,8 +68,7 @@ extern "C" fn restart_on_exit() {
 }
 
 /// Makes the process start again once it exits
-#[unsafe(no_mangle)]
-extern "C" fn rust_platform_restart_on_exit() {
+pub fn restart_on_exit() {
     // The machine-service wrapper owns readiness and the controller owns
     // restart authority. Re-execing this private child would bypass the
     // wrapper's KMS/encoder gate and could leave a failed second startup
@@ -80,28 +76,5 @@ extern "C" fn rust_platform_restart_on_exit() {
     if env::var_os("VIBESHINE_MACHINE_HOST").is_some_and(|value| value == "1") {
         return;
     }
-    unsafe { libc::atexit(restart_on_exit) };
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_platform_init() -> bool {
-    system::init()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_platform_get_appdata(context: *mut c_void, write: WriteBytes) {
-    let path = system::get_appdata();
-    let path = path.as_os_str().as_bytes();
-    unsafe { write(context, path.as_ptr(), path.len()) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_platform_get_host_name(context: *mut c_void, write: WriteBytes) {
-    let name = get_host_name();
-    unsafe { write(context, name.as_ptr(), name.len()) };
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_platform_open_url(url: *const c_char) {
-    open_url(&to_str(url));
+    unsafe { libc::atexit(exec_again) };
 }

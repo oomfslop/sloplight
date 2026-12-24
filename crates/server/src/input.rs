@@ -240,8 +240,7 @@ impl Link {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_start() {
+pub fn start() {
     injector::start();
     tasks::start();
     if !platform::probe_gamepads() {
@@ -250,8 +249,7 @@ extern "C" fn rust_input_start() {
 }
 
 /// After the sessions ended
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_stop() {
+pub fn stop() {
     tasks::stop();
     injector::stop();
 }

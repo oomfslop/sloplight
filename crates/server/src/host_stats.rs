@@ -265,8 +265,7 @@ pub fn reload_settings() {
     SAMPLER_CHANGED.notify_all();
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_host_stats_start() {
+pub fn start() {
     lock_sampler().stopping = false;
     reload_settings();
     let (ready, started) = sync_channel(1);
@@ -287,8 +286,7 @@ extern "C" fn rust_host_stats_start() {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_host_stats_stop() {
+pub fn stop() {
     let thread = {
         let mut sampler = lock_sampler();
         sampler.stopping = true;
@@ -461,8 +459,7 @@ pub fn sample_for_client(interval: Duration) -> Option<Value> {
     sampler.latest.as_ref().map(|(_, sample)| sample.clone())
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_hardware_metrics_stop() {
+pub fn stop_client_sampler() {
     let thread = {
         let mut sampler = lock_client_sampler();
         sampler.stopping = true;

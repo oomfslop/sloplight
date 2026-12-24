@@ -13,9 +13,9 @@ use log::warn;
 use parking_lot::Mutex;
 
 use crate::rtsp::launches;
-use crate::{monitor, process, settings, topology};
+use crate::{admission, monitor, process, settings, streams, topology};
 #[cfg(windows)]
-use crate::{admission, dhhost, launch, sudovda};
+use crate::{dhhost, launch, sudovda};
 #[cfg(target_os = "linux")]
 use crate::linux_display;
 
@@ -444,4 +444,21 @@ fn end_everything() {
             "Host end-stream shortcut: display recovery did not confirm an active physical monitor."
         );
     }
+}
+
+/// After the GameStream and web servers stopped
+pub fn shut_down() {
+    {
+        let _lifecycle = admission::Lifecycle::lock();
+        finalize(
+            "shutdown",
+            Finalize {
+                restores_displays: true,
+                ..Default::default()
+            },
+        );
+    }
+    launches::terminate_all(false);
+    monitor::shutdown();
+    streams::cleanup_idle_display();
 }

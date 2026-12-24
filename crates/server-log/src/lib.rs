@@ -3,13 +3,12 @@
 
 mod file;
 
-use std::ffi::{CStr, c_char, c_int};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::{slice, thread};
+use std::thread;
 
 use chrono::Local;
 use log::LevelFilter;
@@ -161,40 +160,4 @@ pub fn list_session_files() -> Vec<PathBuf> {
         return Vec::new();
     };
     file::list_files(&root, &base)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_log_init(min_severity: c_int, log_file: *const c_char) {
-    let log_file = unsafe { CStr::from_ptr(log_file) }.to_string_lossy();
-    init(min_severity, Path::new(&*log_file));
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_log_stop() {
-    stop();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_log_flush() {
-    flush();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_set_log_level(min_severity: c_int) {
-    set_min_severity(min_severity);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_log_is_enabled(severity: c_int) -> bool {
-    is_enabled(severity)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_log_write(severity: c_int, text: *const u8, length: usize) {
-    let text = if length == 0 {
-        Vec::new()
-    } else {
-        unsafe { slice::from_raw_parts(text, length) }.to_vec()
-    };
-    write(severity, text);
 }

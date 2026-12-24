@@ -6,9 +6,10 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use log::{debug, error, warn};
 use windows::core::GUID;
 
+use crate::rtsp::launches;
 use crate::vdbackend::{self, Driver};
 use crate::win_capture::adapter;
-use crate::{dhclient, dhhost, displays, settings, sudovda, sunshine_vd, vdisplay, vdriver};
+use crate::{dhhost, displays, settings, shutdown, sudovda, sunshine_vd, vdisplay, vdriver};
 
 /// Values are in the web UI's metadata
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -254,9 +255,8 @@ pub fn keep_status<R>(function: impl FnOnce() -> R) -> R {
 }
 
 /// Removes the displays a previous run left behind while nothing streams
-#[unsafe(no_mangle)]
-extern "C" fn rust_virtual_display_clean_up_at_startup(is_streaming: extern "C" fn() -> bool) {
-    let is_busy = || dhclient::is_shutdown_requested() || is_streaming();
+pub fn clean_up_at_startup() {
+    let is_busy = || shutdown::is_requested() || launches::has_activity(true);
     let has_leftover = || {
         dhhost::enumerate_virtual_displays()
             .iter()
@@ -273,19 +273,12 @@ extern "C" fn rust_virtual_display_clean_up_at_startup(is_streaming: extern "C" 
 }
 
 /// Before the workers that could publish output overrides are joined
-#[unsafe(no_mangle)]
-extern "C" fn rust_virtual_display_stop_recovery() {
+pub fn stop_recovery() {
     sunshine_vd::request_recovery_shutdown();
     sudovda::request_recovery_shutdown();
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_virtual_display_join_recovery() {
+pub fn join_recovery() {
     sunshine_vd::join_recovery_monitors();
     sudovda::join_recovery_monitors();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_virtual_display_close() {
-    close();
 }

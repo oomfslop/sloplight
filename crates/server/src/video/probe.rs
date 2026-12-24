@@ -1,6 +1,6 @@
 //! Finds the encoder that works and what it can do, and remembers it for its GPU
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::atomic::Ordering;
@@ -19,15 +19,14 @@ use super::ffmpeg::sys;
 use super::request::{Request, Source};
 use super::session::{self, Error, Session, SessionInput};
 use super::{cbs, cpp};
-use crate::WriteBytes;
-#[cfg(windows)]
-use crate::dhclient;
-use crate::settings::{self, OptionalInt};
+use crate::settings;
 #[cfg(windows)]
 use crate::win_capture::{
     self,
     adapter::{self, Adapter},
 };
+#[cfg(windows)]
+use crate::{rtsp::launches, shutdown};
 
 /// What clients are told. The modes of HEVC and AV1 are 1 for unsupported, 2 for 8 bits and 3 for
 /// HDR too, that of PyroWave is 1 or 2, and 0 stands for unknown.
@@ -276,11 +275,8 @@ impl Key {
     fn new(target: &Target) -> Self {
         let video = settings::get().video;
         let amd = &video.amd;
-        let describe = |value: OptionalInt| {
-            value
-                .get()
-                .map_or_else(|| "auto".into(), |value| value.to_string())
-        };
+        let describe =
+            |value: Option<i32>| value.map_or_else(|| "auto".into(), |value| value.to_string());
         let mut settings = format!("{:?}", video.encoder.to_bytes());
         for value in [
             video.hevc_mode,
@@ -1221,40 +1217,8 @@ pub fn get_advertised_modes(probes: bool, adapter: &mut String) -> Option<Modes>
     modes
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_probe_encoders() -> bool {
-    probe_encoders()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_has_attempted_probe() -> bool {
-    has_attempted_probe()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_has_successful_probe() -> bool {
-    has_successful_probe()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_has_failed_probe() -> bool {
+pub fn has_failed_probe() -> bool {
     CACHE.lock().failure.is_some()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_video_get_advertised_modes(
-    probes: bool,
-    modes: *mut Modes,
-    context: *mut c_void,
-    write_adapter: WriteBytes,
-) -> bool {
-    let mut adapter = String::new();
-    let result = get_advertised_modes(probes, &mut adapter);
-    unsafe {
-        *modes = result.unwrap_or_default();
-        write_adapter(context, adapter.as_ptr(), adapter.len());
-    }
-    result.is_some()
 }
 
 /// Expects the encoders on this GPU until the lease is cleared or another set
@@ -1305,8 +1269,7 @@ pub fn clear_adapter_hint(lease: u64) {
 
 /// Returns whether the encoders are known
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_probe_at_startup(is_streaming: extern "C" fn() -> bool) -> bool {
+pub fn probe_at_startup() -> bool {
     const ATTEMPTS: u32 = 2;
     const DISABLED: i32 = 0;
     let hint = (settings::get().video.virtual_display_mode != DISABLED)
@@ -1324,13 +1287,13 @@ extern "C" fn rust_video_probe_at_startup(is_streaming: extern "C" fn() -> bool)
                 );
                 return true;
             }
-            if is_streaming() {
+            if launches::has_activity(true) {
                 debug!(
                     "Startup encoder probe stopped; a streaming session owns the runtime lifecycle."
                 );
                 return false;
             }
-            if dhclient::is_shutdown_requested() {
+            if shutdown::is_requested() {
                 return false;
             }
             if attempts == ATTEMPTS {

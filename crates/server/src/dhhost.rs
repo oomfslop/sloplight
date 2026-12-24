@@ -44,7 +44,9 @@ use crate::rtsp::launches;
 use crate::session::runtime::RUNNING;
 use crate::vdbackend::{self, Driver};
 use crate::win::{self, borrow, own};
-use crate::{config, displays, process, state, sudovda, sunshine_vd, vdisplay, virtual_display};
+use crate::{
+    config, displays, process, shutdown, state, sudovda, sunshine_vd, vdisplay, virtual_display,
+};
 
 const APPLY_BUDGET: Duration = Duration::from_secs(15);
 /// Clients abandon an RTSP session after ~10 s without video
@@ -747,7 +749,7 @@ fn wait_ipc_ready(cancel: Cancel, deadline: Deadline, shutdown_class: bool) -> b
     }
     let mut attempts = 0;
     while Instant::now() < end {
-        if dhclient::is_shutdown_requested() || is_cancelled(cancel) {
+        if shutdown::is_requested() || is_cancelled(cancel) {
             return false;
         }
         let ping = if cancel.is_some() {
@@ -788,7 +790,7 @@ fn ensure_helper_started(
     if !force_enable && !is_feature_enabled() {
         return false;
     }
-    let shutting_down = dhclient::is_shutdown_requested();
+    let shutting_down = shutdown::is_requested();
     let Some(mut helper) = lock_cancellable(&HELPER, cancel, deadline) else {
         return false;
     };
@@ -1023,7 +1025,7 @@ fn is_restore_expected_with_live_helper(cancel: Cancel, deadline: Deadline) -> b
         return false;
     }
     let running = is_helper_running(cancel, deadline);
-    if dhclient::is_shutdown_requested() || is_stopped(cancel, deadline) || running {
+    if shutdown::is_requested() || is_stopped(cancel, deadline) || running {
         return true;
     }
     RESTORE_EXPECTED.store(false, Ordering::Relaxed);
@@ -1031,7 +1033,7 @@ fn is_restore_expected_with_live_helper(cancel: Cancel, deadline: Deadline) -> b
 }
 
 fn disarm_if_running(cancel: Cancel, deadline: Deadline, reconnect_for_stream_start: bool) -> bool {
-    let stopped = || dhclient::is_shutdown_requested() || is_stopped(cancel, deadline);
+    let stopped = || shutdown::is_requested() || is_stopped(cancel, deadline);
     if stopped() {
         return false;
     }
@@ -2290,14 +2292,14 @@ pub fn disarm(cancel: Cancel, deadline: Deadline, reconnect_for_stream_start: bo
 
 /// The outstanding restore guard: shutdown fences mutation, interrupted probes keep a known one
 pub fn is_restore_in_progress(cancel: Cancel, deadline: Deadline) -> bool {
-    if dhclient::is_shutdown_requested() {
+    if shutdown::is_requested() {
         return true;
     }
     if is_stopped(cancel, deadline) {
         return RESTORE_EXPECTED.load(Ordering::Relaxed);
     }
     let restoring = is_restore_expected_with_live_helper(cancel, deadline);
-    dhclient::is_shutdown_requested() || restoring
+    shutdown::is_requested() || restoring
 }
 
 pub fn is_maintenance_available() -> bool {

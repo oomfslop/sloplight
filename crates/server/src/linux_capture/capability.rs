@@ -221,14 +221,6 @@ pub fn sanitize_at_startup() -> io::Result<()> {
     }
 }
 
-/// False if the process may not go on
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_sanitize_capabilities() -> bool {
-    sanitize_at_startup()
-        .inspect_err(|e| eprintln!("Vibeshine: failed to sanitize Linux startup capabilities: {e}"))
-        .is_ok()
-}
-
 /// Makes no capability effective when it goes out of scope, on the thread that made it
 pub struct Raised(PhantomData<*const ()>);
 

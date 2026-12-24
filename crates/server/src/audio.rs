@@ -612,14 +612,12 @@ fn assign_sink(
 
 /// Moves the default off the virtual speakers an interrupted session left it on
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_audio_recover() {
+pub fn recover() {
     imp::recover();
 }
 
 /// Stops restoring the default devices in the background
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_audio_stop_restore() {
+pub fn stop_restore() {
     imp::stop();
 }

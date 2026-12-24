@@ -115,7 +115,45 @@ fn compile_cuda_kernels() {
     assert!(status.success(), "compiling {kernels} failed");
 }
 
+/// Writes the files of the built web UI in $WEB_UI_DIR as `FILES`, none without it
+fn embed_web_ui() {
+    fn list_files(directory: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                list_files(&path, files);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    println!("cargo:rerun-if-env-changed=WEB_UI_DIR");
+    let mut entries = Vec::new();
+    if let Some(directory) = env::var_os("WEB_UI_DIR").map(PathBuf::from) {
+        println!("cargo:rerun-if-changed={}", directory.display());
+        let mut files = Vec::new();
+        list_files(&directory, &mut files);
+        for file in files {
+            let name = file.strip_prefix(&directory).unwrap().to_str().unwrap();
+            entries.push((name.replace('\\', "/"), file));
+        }
+        entries.sort();
+        assert!(
+            entries.iter().any(|(name, _)| name == "index.html"),
+            "no built web UI in {}",
+            directory.display()
+        );
+    }
+    let entries: String = entries
+        .iter()
+        .map(|(name, path)| format!("({name:?}, include_bytes!({path:?})),\n"))
+        .collect();
+    let code = format!("static FILES: &[(&str, &[u8])] = &[{entries}];\n");
+    fs::write(get_output("web_ui.rs"), code).unwrap();
+}
+
 fn main() {
+    embed_web_ui();
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
     let is_linux = env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux";
     check_ffmpeg_bindings(&server, is_linux);

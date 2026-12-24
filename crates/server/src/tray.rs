@@ -5,29 +5,19 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(not(windows))]
-use std::ffi::CString;
-use std::ffi::{c_char, c_int};
 use std::sync::mpsc::Sender;
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 #[cfg(any(windows, target_os = "linux"))]
 use std::time::{Duration, Instant};
 
 use log::info;
 
-use crate::{network, to_str};
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Platform {
-    #[cfg(not(windows))]
-    open_url: unsafe extern "C" fn(url: *const c_char),
-    restart: extern "C" fn(),
-    exit: extern "C" fn(code: c_int),
-}
+#[cfg(any(windows, target_os = "linux"))]
+use crate::build_info;
+use crate::{network, shutdown};
 
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -60,7 +50,6 @@ struct Worker {
     id: ThreadId,
 }
 
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
 /// Dropping it stops the worker
 static UPDATES: Mutex<Option<Sender<Update>>> = Mutex::new(None);
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
@@ -73,11 +62,7 @@ fn open_page(page: &str) {
     #[cfg(windows)]
     crate::launcher::open_url(&url);
     #[cfg(not(windows))]
-    let url = CString::new(url).unwrap_or_default();
-    #[cfg(not(windows))]
-    if let Some(platform) = PLATFORM.get() {
-        unsafe { (platform.open_url)(url.as_ptr()) };
-    }
+    crate::platform::open_url(&url);
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -89,9 +74,7 @@ fn open_ui() {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn restart() {
     info!("Restarting from system tray");
-    if let Some(platform) = PLATFORM.get() {
-        (platform.restart)();
-    }
+    shutdown::restart();
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -100,15 +83,13 @@ fn quit() {
     // The service respawns us unless the status tells it to terminate too
     #[cfg(windows)]
     let code = if std::env::var_os("SUNSHINE_LAUNCHED_BY_SERVICE").is_some() {
-        ::windows::Win32::Foundation::ERROR_SHUTDOWN_IN_PROGRESS.0 as c_int
+        ::windows::Win32::Foundation::ERROR_SHUTDOWN_IN_PROGRESS.0 as i32
     } else {
         0
     };
     #[cfg(not(windows))]
     let code = 0;
-    if let Some(platform) = PLATFORM.get() {
-        (platform.exit)(code);
-    }
+    shutdown::exit(code);
 }
 
 /// Drops the updates that come before the tray exists; true once it has to stop
@@ -189,14 +170,12 @@ pub fn show_pin_request() {
     });
 }
 
-/// icons: the folder of the icons on Windows, the prefix of their theme names on Linux
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_tray_start(platform: *const Platform, icons: *const c_char) {
-    let _ = PLATFORM.set(unsafe { *platform });
+pub fn start() {
     #[cfg(target_os = "macos")]
-    {
-        let _ = to_str(icons);
-        info!("system_tray() is not yet implemented for this platform.");
+    info!("system_tray() is not yet implemented for this platform.");
+    #[cfg(target_os = "linux")]
+    if build_info::TRAY_PREFIX.is_empty() {
+        return;
     }
     #[cfg(any(windows, target_os = "linux"))]
     {
@@ -204,13 +183,12 @@ unsafe extern "C" fn rust_tray_start(platform: *const Platform, icons: *const c_
         if worker.is_some() {
             return;
         }
-        let icons = to_str(icons).into_owned();
         let (sender, updates) = mpsc::channel();
         *UPDATES.lock().unwrap_or_else(PoisonError::into_inner) = Some(sender);
         #[cfg(windows)]
-        let run = move || windows::run(&icons, &updates);
+        let run = move || windows::run(&format!("{}/tray", build_info::ASSETS), &updates);
         #[cfg(target_os = "linux")]
-        let run = move || linux::run(&icons, &updates);
+        let run = move || linux::run(build_info::TRAY_PREFIX, &updates);
         let thread = thread::spawn(run);
         let id = thread.thread().id();
         *worker = Some(Worker { thread, id });
@@ -218,8 +196,7 @@ unsafe extern "C" fn rust_tray_start(platform: *const Platform, icons: *const c_
 }
 
 /// Waits for the tray to be gone, unless it's the tray that stops it
-#[unsafe(no_mangle)]
-extern "C" fn rust_tray_stop() {
+pub fn stop() {
     UPDATES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

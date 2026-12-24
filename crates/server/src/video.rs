@@ -37,9 +37,12 @@ pub use capture::{add_cursor_hide_request, toggle_cursor};
 pub use client::{Client, Packet, Replacement};
 pub use cpp::set_thread_priority;
 #[cfg(windows)]
-pub use probe::{clear_adapter_hint, mark_adapter_hint_ready, set_preferred_adapter_hint};
 pub use probe::{
-    Modes, get_advertised_modes, get_modes, has_successful_probe, probe_encoders,
+    clear_adapter_hint, mark_adapter_hint_ready, probe_at_startup, set_preferred_adapter_hint,
+};
+pub use probe::{
+    Modes, get_advertised_modes, get_modes, has_attempted_probe, has_failed_probe,
+    has_successful_probe, probe_encoders,
 };
 #[cfg(any(windows, target_os = "linux"))]
 pub use request::get_pace;

@@ -13,6 +13,8 @@ use crate::SERVICE_TYPE;
 
 pub struct Publication(*const DNS_SERVICE_INSTANCE);
 
+unsafe impl Send for Publication {}
+
 pub fn publish(name: &str, host_name: &str, port: u16) -> Option<Publication> {
     let name = HSTRING::from(format!("{name}.{SERVICE_TYPE}.local"));
     let host_name = HSTRING::from(format!("{host_name}.local"));

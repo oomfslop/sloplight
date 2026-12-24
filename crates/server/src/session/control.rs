@@ -17,7 +17,7 @@ use crate::input::feedback::{self, Pending};
 use crate::remote_session::Role;
 use crate::rtsp::launches;
 use crate::stream::{self, Event, Handler, Stream};
-use crate::{process, settings};
+use crate::{process, settings, shutdown};
 
 const GAMEPADS: usize = 16;
 const FEATURE_HAPTICS_PCM: i32 = 0x04;
@@ -78,7 +78,7 @@ impl<'a> Loop<'a> {
     // Check for both the full shutdown and the shutdown of this broadcast to ensure we can inform
     // connected clients of our graceful termination when we shut down
     fn is_stopping(&self) -> bool {
-        self.stopping.load(Ordering::Acquire) || process::is_shutdown_requested()
+        self.stopping.load(Ordering::Acquire) || shutdown::is_requested()
     }
 }
 

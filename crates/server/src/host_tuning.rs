@@ -325,7 +325,7 @@ pub fn start() {
     SCHEDULING.lock().unwrap().acquire();
     dhhost::start_watchdog();
     // They may have been changed since we started
-    nvprefs::rust_nvprefs_apply();
+    nvprefs::apply();
     *WLAN_STREAMING.lock().unwrap() = WlanStreaming::start();
     enable_mouse_keys();
 }

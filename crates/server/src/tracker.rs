@@ -543,8 +543,8 @@ mod session {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::desktop_helpers::{WriteBytes, to_str};
     use crate::http::RawStr;
-    use crate::{WriteBytes, to_str};
 
     /// The process's environment, bounded
     fn read_environment(pid: u32) -> Vec<u8> {

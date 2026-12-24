@@ -9,7 +9,7 @@
 #ifndef _GNU_SOURCE
   #define _GNU_SOURCE
 #endif
-#include "src/rust_games.h"
+#include "desktop-helpers.h"
 
 #include <nlohmann/json.hpp>
 

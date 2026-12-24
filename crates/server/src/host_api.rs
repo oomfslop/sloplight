@@ -6,8 +6,7 @@ use serde_json::{Value, json};
 pub use platform::*;
 
 use crate::rtsp::launches;
-use crate::webui::platform;
-use crate::{monitor, process};
+use crate::{monitor, process, video};
 
 pub fn close_app(_: &[u8]) -> Result<Value, String> {
     process::terminate(false, false, false, false);
@@ -29,7 +28,7 @@ pub fn get_session_status(_: &[u8]) -> Result<Value, String> {
         "appRunning": app_running,
         "appName": app_name,
         "paused": app_running && active == 0,
-        "lastEncoderProbeFailed": (platform().has_encoder_probe_failed)(),
+        "lastEncoderProbeFailed": video::has_failed_probe(),
         "status": true,
     }))
 }
@@ -137,8 +136,9 @@ mod platform {
 
     use super::refuse_maintenance;
     use crate::apps::parse_int_prefix;
-    use crate::webui::platform;
-    use crate::{dhhost, input, launcher, rtss, settings, spawn, vulkan_hdr_layer, win};
+    use crate::{
+        build_info, dhhost, input, launcher, rtss, settings, spawn, vulkan_hdr_layer, win,
+    };
 
     fn from_wide(text: &[u16]) -> String {
         let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
@@ -327,7 +327,7 @@ mod platform {
             "installed": version.is_some(),
             "version": version.unwrap_or_default(),
             "version_compatible": compatible,
-            "packaged_version": String::from_utf8_lossy(unsafe { platform().vigembus_version.as_bytes() }),
+            "packaged_version": build_info::VIGEMBUS_VERSION,
             // Drives whether the UI presents a missing ViGEmBus as a problem or as an
             // unused option: Vibeshine's own driver provides controllers without it.
             "required": !input::has_gamepad_driver(),

@@ -1,4 +1,4 @@
-use std::ffi::{OsString, c_void};
+use std::ffi::OsString;
 use std::net::IpAddr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -64,7 +64,6 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
-use crate::WriteBytes;
 
 pub fn own(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle.0) }
@@ -759,8 +758,7 @@ pub fn describe_version() -> Map<String, Value> {
     description
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_win_log_version() {
+pub fn log_version() {
     let build = get_build_number();
     info!(
         "Windows version: product={}, display_version={}, build={}",
@@ -926,8 +924,7 @@ pub fn get_mac_address(address: &IpAddr) -> Option<String> {
     None
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_win_get_host_name(context: *mut c_void, write: WriteBytes) {
+pub fn get_host_name() -> String {
     let mut name = [0; 256];
     let mut length = name.len() as u32;
     let name = match unsafe {
@@ -943,13 +940,20 @@ unsafe extern "C" fn rust_win_get_host_name(context: *mut c_void, write: WriteBy
             String::new()
         }
     };
-    let name = if name.is_empty() { "Vibeshine" } else { &name };
-    unsafe { write(context, name.as_ptr(), name.len()) };
+    if name.is_empty() {
+        "Vibeshine".into()
+    } else {
+        name
+    }
+}
+
+pub fn get_appdata() -> PathBuf {
+    let executable = std::env::current_exe().unwrap_or_default();
+    executable.parent().unwrap_or(Path::new("")).join("config")
 }
 
 /// Starts us again once we exit, unless the service does
-#[unsafe(no_mangle)]
-extern "C" fn rust_win_restart_on_exit() {
+pub fn restart_on_exit() {
     unsafe extern "C" {
         fn atexit(function: extern "C" fn()) -> i32;
     }

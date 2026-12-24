@@ -1,7 +1,6 @@
 //! Shuts us down when the user logs off, Windows shuts down or our console is closed
 
-use std::ffi::c_int;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 
 use log::{error, info, warn};
@@ -16,10 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, w};
 
-/// Requests the shutdown and returns
-type Exit = extern "C" fn(code: c_int);
+use crate::shutdown;
 
-static EXIT: OnceLock<Exit> = OnceLock::new();
 /// With the thread's ID
 static MONITOR: Mutex<Option<(u32, JoinHandle<()>)>> = Mutex::new(None);
 
@@ -34,7 +31,7 @@ unsafe extern "system" fn handle_message(
     }
     if wparam.0 != 0 {
         info!("Received WM_ENDSESSION");
-        EXIT.get().unwrap()(0);
+        shutdown::exit(0);
     }
     LRESULT(0)
 }
@@ -42,7 +39,7 @@ unsafe extern "system" fn handle_message(
 unsafe extern "system" fn handle_console_event(event: u32) -> BOOL {
     if event == CTRL_CLOSE_EVENT {
         info!("Console closed handler called");
-        EXIT.get().unwrap()(0);
+        shutdown::exit(0);
         // Windows ends the process once this returns
         loop {
             thread::park();
@@ -90,9 +87,7 @@ fn run() {
     let _ = unsafe { DestroyWindow(window) };
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_session_monitor_start(exit: Exit) {
-    let _ = EXIT.set(exit);
+pub fn start() {
     // Wait as long as possible to terminate Sunshine.exe during logoff/shutdown
     if let Err(e) = unsafe { SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY) } {
         warn!("Couldn't set the shutdown parameters: {e}");
@@ -116,8 +111,7 @@ extern "C" fn rust_session_monitor_start(exit: Exit) {
     }
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_session_monitor_stop() {
+pub fn stop() {
     let Some((id, thread)) = MONITOR.lock().unwrap().take() else {
         return;
     };

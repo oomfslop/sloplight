@@ -1,7 +1,7 @@
 /** Unprivileged managed-library focus worker, run in the bound desktop session. */
 #include "src/managed_app_focus.h"
 #include "managed_app_focus_kwin.h"
-#include "src/rust_games.h"
+#include "desktop-helpers.h"
 
 #include <charconv>
 #include <csignal>

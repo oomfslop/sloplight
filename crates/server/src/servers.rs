@@ -1,10 +1,10 @@
 //! Starts the web UI and GameStream servers with the host's identity, and makes them reachable
 
-use std::ffi::{c_char, c_void};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use igd_next::PortMappingProtocol::{TCP, UDP};
 use log::{error, info};
@@ -13,11 +13,18 @@ use crate::network::{
     self, AUDIO_PORT, CONTROL_PORT, HTTP_PORT, HTTPS_PORT, RTSP_PORT, Scope, VIDEO_PORT,
     WEB_UI_PORT, map_port,
 };
+use crate::discovery::{self, Publication};
+#[cfg(target_os = "linux")]
+use crate::linux_display;
+#[cfg(unix)]
+use crate::platform as system;
 use crate::port_mapping::{Mapping, PortMapper};
+use crate::session::runtime;
 use crate::{
-    Service, WriteBytes, auth, clients, discovery, http, into_handle, nvhttp, settings,
-    state, to_str, topology, webui,
+    auth, clients, host_stats, http, nvhttp, settings, shutdown, state, streams, topology, webui,
 };
+#[cfg(windows)]
+use crate::{hotkeys, win as system};
 
 const FRESH_STATE: u32 = 1 << 1;
 const UPNP: u32 = 1 << 3;
@@ -85,8 +92,7 @@ fn read_credentials() -> io::Result<(String, String)> {
 }
 
 /// Loads the host's certificate, or creates one, and the web UI credentials
-#[unsafe(no_mangle)]
-extern "C" fn rust_servers_init() -> bool {
+pub fn init() -> bool {
     let settings = settings::get();
     let fresh = settings.sunshine.flags & FRESH_STATE != 0;
     let (certificate, key) = if fresh {
@@ -125,8 +131,7 @@ extern "C" fn rust_servers_init() -> bool {
 }
 
 /// Loads the paired clients and the host's identity; true without doing anything under FRESH_STATE
-#[unsafe(no_mangle)]
-extern "C" fn rust_servers_load_state() -> bool {
+fn load_state() -> bool {
     if settings::get().sunshine.flags & FRESH_STATE != 0 {
         return true;
     }
@@ -159,9 +164,7 @@ extern "C" fn rust_servers_load_state() -> bool {
     true
 }
 
-/// Serves the web UI until the service is stopped, null if it can't
-#[unsafe(no_mangle)]
-extern "C" fn rust_webui_start() -> *mut Service {
+fn start_web_ui() -> Option<webui::Service> {
     let port = map_port(WEB_UI_PORT);
     let service = read_credentials()
         .map_err(Into::into)
@@ -173,18 +176,17 @@ extern "C" fn rust_webui_start() -> *mut Service {
                 "Configuration UI available at [{}]",
                 network::get_web_ui_url("")
             );
-            into_handle(service)
+            Some(service)
         }
         Err(e) => {
             error!("Couldn't start Configuration HTTPS server on port [{port}]: {e}");
-            std::ptr::null_mut()
+            None
         }
     }
 }
 
-/// The GameStream HTTP and HTTPS servers, null if either can't start
-#[unsafe(no_mangle)]
-extern "C" fn rust_nvhttp_start() -> *mut Service {
+/// The HTTPS and HTTP servers, none if either can't start
+fn start_gamestream() -> Option<(http::Server, http::Server)> {
     let (http_port, https_port) = (map_port(HTTP_PORT), map_port(HTTPS_PORT));
     let address = network::get_bind_address();
     let servers = read_credentials()
@@ -207,29 +209,69 @@ extern "C" fn rust_nvhttp_start() -> *mut Service {
             Ok((https, http))
         });
     match servers {
-        Ok(servers) => into_handle(servers),
+        Ok(servers) => Some(servers),
         Err(e) => {
             error!("Couldn't start http server on ports [{http_port}, {https_port}]: {e}");
-            std::ptr::null_mut()
+            None
         }
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_webui_get_url(path: *const c_char, context: *mut c_void, write: WriteBytes) {
-    let url = network::get_web_ui_url(&to_str(path));
-    unsafe { write(context, url.as_ptr(), url.len()) };
+pub fn run_web_ui() {
+    let service = start_web_ui();
+    if service.is_none() {
+        shutdown::request();
+    }
+    shutdown::wait();
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_webui_get_port() -> u16 {
-    map_port(network::WEB_UI_PORT)
+pub fn run_gamestream(is_machine_host: bool) {
+    // Do not expose a newly generated uniqueid when durable pairing state is
+    // unavailable, but do not exit either: that put the host in a service
+    // restart loop and took the Web UI down with it. Keep the rest of the
+    // host up and retry until the filesystem or profile issue is repaired.
+    let mut delay = Duration::from_secs(15);
+    while !load_state() {
+        error!(
+            "Pairing and streaming are unavailable because durable pairing state could not be loaded; retrying in {} seconds.",
+            delay.as_secs()
+        );
+        if shutdown::wait_for(delay) {
+            return;
+        }
+        delay = (delay * 2).min(Duration::from_secs(300));
+    }
+
+    let servers = start_gamestream();
+    if servers.is_none() {
+        shutdown::request();
+    }
+    #[cfg(windows)]
+    hotkeys::start_end_stream();
+    shutdown::wait();
+
+    #[cfg(target_os = "linux")]
+    {
+        streams::stop_admission();
+        if is_machine_host {
+            // Publish the handoff fence before any session destructor can recompose,
+            // restore, or disconnect a compositor-owned output.
+            linux_display::request_shutdown_preserve();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = is_machine_host;
+    #[cfg(windows)]
+    hotkeys::stop_end_stream();
+    drop(servers);
+    streams::join();
+    host_stats::stop_client_sampler();
+    runtime::shut_down();
 }
 
 /// Announces the host over mDNS
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_publish_service(host_name: *const c_char) -> *mut Service {
-    let host_name = to_str(host_name);
+pub fn publish() -> Option<Publication> {
+    let host_name = system::get_host_name();
     // At most 63 characters per RFC 6763 section 7.2
     let name: String = host_name
         .bytes()
@@ -239,15 +281,14 @@ unsafe extern "C" fn rust_publish_service(host_name: *const c_char) -> *mut Serv
         .map(char::from)
         .collect();
     let name = if name.is_empty() { "Vibeshine" } else { &name };
-    into_handle(discovery::publish(name, &host_name, map_port(HTTP_PORT)))
+    discovery::publish(name, &host_name, map_port(HTTP_PORT))
 }
 
-/// Maps the ports on the router until the service is stopped, null unless UPnP is on
-#[unsafe(no_mangle)]
-extern "C" fn rust_map_ports() -> *mut Service {
+/// Maps the ports on the router if UPnP is on
+pub fn map_ports() -> Option<PortMapper> {
     let settings = settings::get();
     if settings.sunshine.flags & UPNP == 0 {
-        return std::ptr::null_mut();
+        return None;
     }
     let mut mappings = vec![
         Mapping::new("Sunshine - RTSP", map_port(RTSP_PORT), TCP),
@@ -265,21 +306,5 @@ extern "C" fn rust_map_ports() -> *mut Service {
             TCP,
         ));
     }
-    into_handle(PortMapper::start(mappings, !network::is_ipv4_only()))
-}
-
-/// Whether the semantic version has prerelease identifiers, other than of the stable channel
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_is_prerelease(version: *const c_char) -> bool {
-    let version = to_str(version);
-    let version = version.strip_prefix(['v', 'V']).unwrap_or(&version);
-    let version = version.split('+').next().unwrap_or_default();
-    let Some((core, prerelease)) = version.split_once('-') else {
-        return false;
-    };
-    core.split('.').take(3).all(|part| part.parse::<u32>().is_ok())
-        && prerelease
-            .split('.')
-            .find(|identifier| !identifier.is_empty())
-            .is_some_and(|channel| !channel.eq_ignore_ascii_case("stable"))
+    Some(PortMapper::start(mappings, !network::is_ipv4_only()))
 }

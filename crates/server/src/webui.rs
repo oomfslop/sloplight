@@ -1,10 +1,8 @@
-//! The web UI server: its files, routes, authentication and CSRF checks. Live platform and
-//! session state comes from the C++ server through `Platform`.
+//! The web UI server: its files, routes, authentication and CSRF checks
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::c_void;
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,11 +17,11 @@ use crate::apps_api::{self, get_str};
 use crate::auth::{self, Issued};
 use tokio_rustls::TlsAcceptor;
 
-use crate::http::{self, HttpRequest, RawRequest, RawStr};
+use crate::http::{self, HttpRequest, RawRequest};
 use crate::network::Scope;
 use crate::{
-    WriteBytes, api, clients, history, host_api, host_stats, logs, lutris, monitor, settings,
-    steam, streams, topology,
+    api, clients, history, host_api, host_stats, logs, lutris, monitor, settings, shutdown, steam,
+    streams, topology,
 };
 
 const SESSION_COOKIE: &str = "__Host-sunshine_session";
@@ -515,35 +513,9 @@ const APPS_ROUTES: [(&str, &str); 6] = [
     ("DELETE", "/api/apps/([0-9]+)"),
 ];
 
-#[repr(C)]
-pub struct WebFile {
-    path: RawStr,
-    data: RawStr,
-}
+// The built web UI as FILES, sorted by path
+include!(concat!(env!("OUT_DIR"), "/web_ui.rs"));
 
-/// Takes the query parameters of a GET as a JSON object, else the body, and passes JSON. On
-/// failure it passes an error message and returns false.
-pub type Query =
-    unsafe extern "C" fn(input: RawStr, context: *mut c_void, write: WriteBytes) -> bool;
-
-#[repr(C)]
-pub struct Platform {
-    /// The built web UI, sorted by path
-    files: *const WebFile,
-    file_count: usize,
-    restart: unsafe extern "C" fn(),
-    pub config_file: RawStr,
-    /// Version, commit, prerelease, branch and release date
-    pub build: [RawStr; 5],
-    pub has_encoder_probe_failed: extern "C" fn() -> bool,
-    pub get_metadata: Query,
-    pub vigembus_version: RawStr,
-}
-
-unsafe impl Send for Platform {}
-unsafe impl Sync for Platform {}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static COMPILED_ROUTES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ROUTES
         .iter()
@@ -555,19 +527,6 @@ static METADATA_LANE: Mutex<()> = Mutex::new(());
 static CSRF_TOKENS: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(Mutex::default);
 static RELAY_TOKENS: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
-
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
-}
-
-pub fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_webui_init wasn't called")
-}
-
-/// The version, commit, prerelease, branch or release date
-pub fn get_build_string(index: usize) -> String {
-    String::from_utf8_lossy(unsafe { platform().build[index].as_bytes() }).into_owned()
-}
 
 pub struct Reply {
     pub status: u16,
@@ -929,11 +888,7 @@ fn get_extension(path: &str) -> Option<&str> {
 }
 
 fn serve_file(relative_path: &str) -> Reply {
-    let platform = platform();
-    let files = unsafe { std::slice::from_raw_parts(platform.files, platform.file_count) };
-    let Ok(index) = files
-        .binary_search_by(|file| unsafe { file.path.as_bytes() }.cmp(relative_path.as_bytes()))
-    else {
+    let Ok(index) = FILES.binary_search_by_key(&relative_path, |(path, _)| path) else {
         return reply_not_found();
     };
     let extension = get_extension(relative_path)
@@ -958,7 +913,7 @@ fn serve_file(relative_path: &str) -> Reply {
             ("X-Content-Type-Options", "nosniff".into()),
             ("X-Frame-Options", "DENY".into()),
         ],
-        body: unsafe { files[index].data.as_bytes() }.to_vec(),
+        body: FILES[index].1.into(),
     }
 }
 
@@ -1479,7 +1434,7 @@ fn restart(info: &RawRequest, _: &str) -> Option<Reply> {
     {
         return Some(reply);
     }
-    unsafe { (platform().restart)() };
+    shutdown::restart();
     None
 }
 

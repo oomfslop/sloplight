@@ -27,7 +27,7 @@ use super::framing::{
     PACKET_BOUNDARY, get_shard_payload, write_length_prefixed_frame, write_record_frame,
 };
 use super::sys::GpuBuffers;
-use crate::apps;
+use crate::build_info;
 use crate::rtx_hdr::{self, Runtime, TrueHdr};
 use crate::video::backend::{
     self, AdapterId, Colorspace, PyrowaveEncoder, PyrowaveFrame, PyrowaveParams,
@@ -390,7 +390,7 @@ impl Encoder {
             1 - rotation.0
         };
         let shader_path =
-            Path::new(apps::get_assets()).join("shaders/directx/convert_pyrowave_cs.hlsl");
+            Path::new(build_info::ASSETS).join("shaders/directx/convert_pyrowave_cs.hlsl");
         let core = Core::create(params, adapter, rotation, &shader_path)
             .inspect_err(|e| error!("PyroWave: encoder initialization failed: {e}"))
             .ok()?;

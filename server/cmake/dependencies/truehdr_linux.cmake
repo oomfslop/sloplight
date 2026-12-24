@@ -21,7 +21,6 @@ if(SUNSHINE_ENABLE_NV_TRUEHDR AND CUDA_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Lin
         endif()
     endforeach()
     set(SUNSHINE_TRUEHDR_RUNTIME_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/vibeshine/truehdr")
-    add_compile_definitions(SUNSHINE_ENABLE_NV_TRUEHDR=1)
     install(DIRECTORY "${SUNSHINE_TRUEHDR_LINUX_ROOT}/nvvfx/libs/"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/vibeshine/truehdr/nvvfx/libs"
         PATTERN "libnvVFXVideoFrameGeneration.so" EXCLUDE

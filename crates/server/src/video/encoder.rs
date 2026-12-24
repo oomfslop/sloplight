@@ -404,7 +404,7 @@ impl Encoder {
             }
             #[cfg(windows)]
             Quicksync => {
-                if let Some(preset) = video.qsv.qsv_preset.get() {
+                if let Some(preset) = video.qsv.qsv_preset {
                     set("preset", &preset);
                 }
                 set("forced_idr", &1);
@@ -416,7 +416,7 @@ impl Encoder {
                     set("pic_timing_sei", &0);
                 }
                 if is_h264 {
-                    if let Some(cavlc) = video.qsv.qsv_cavlc.get() {
+                    if let Some(cavlc) = video.qsv.qsv_cavlc {
                         set("cavlc", &cavlc);
                     }
                     set("vcm", &1);
@@ -441,7 +441,6 @@ impl Encoder {
                     VideoFormat::Av1 => (amd.amd_usage_av1, amd.amd_rc_av1, amd.amd_quality_av1),
                     _ => (amd.amd_usage_h264, amd.amd_rc_h264, amd.amd_quality_h264),
                 };
-                let rate_control = rate_control.get();
                 set("filler_data", &0);
                 set("forced_idr", &1);
                 set("async_depth", &1);
@@ -457,13 +456,13 @@ impl Encoder {
                 set("log_to_dbg", &u8::from(is_logged));
                 // QVBR, HQVBR and HQCBR need it
                 let has_preanalysis = rate_control.is_some_and(|mode| (4..=6).contains(&mode))
-                    || amd.amd_preanalysis.get().is_some_and(|on| on != 0);
+                    || amd.amd_preanalysis.is_some_and(|on| on != 0);
                 set("preanalysis", &u8::from(has_preanalysis));
                 // Doesn't go with a constant quantizer
                 let adaptive_quantization = if rate_control == Some(0) {
                     Some(0)
                 } else {
-                    amd.amd_vbaq.get()
+                    amd.amd_vbaq
                 };
                 if format == VideoFormat::Av1 {
                     set("latency", &"lowest_latency");
@@ -477,11 +476,11 @@ impl Encoder {
                     }
                 }
                 for (name, value) in [
-                    ("quality", quality.get()),
+                    ("quality", quality),
                     ("rc", rate_control),
-                    ("qvbr_quality_level", amd.amd_qvbr_quality_level.get()),
-                    ("usage", usage.get()),
-                    ("enforce_hrd", amd.amd_enforce_hrd.get()),
+                    ("qvbr_quality_level", amd.amd_qvbr_quality_level),
+                    ("usage", usage),
+                    ("enforce_hrd", amd.amd_enforce_hrd),
                 ] {
                     if let Some(value) = value {
                         set(name, &value);

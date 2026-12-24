@@ -204,8 +204,7 @@ pub fn set_registered(enabled: bool) -> bool {
 }
 
 /// Makes the registration match the settings: the installer always registers it, or failed to
-#[unsafe(no_mangle)]
-extern "C" fn rust_vulkan_hdr_layer_reconcile() {
+pub fn reconcile() {
     if win::is_running_as_system() {
         set_registered(settings::get().video.dd.vulkan_hdr_layer);
     }

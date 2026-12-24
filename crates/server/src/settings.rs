@@ -1,71 +1,53 @@
-//! The effective settings: the command line, applying the config, the C++ view of the result,
-//! and the runtime overrides apps and clients apply on top.
+//! The effective settings: the command line, applying the config, and the runtime overrides apps
+//! and clients apply on top.
 
-use std::cell::UnsafeCell;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, CString, OsString, c_char, c_int, c_void};
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock, RwLock};
-use std::{ptr, slice};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 use log::{info, warn};
 use parking_lot::RawRwLock;
 use parking_lot::lock_api::{RawRwLock as _, RawRwLockRecursive as _};
 use serde::{Deserialize, Deserializer};
-use serde_json::{Value, json};
 
-use crate::WriteBytes;
+use crate::build_info;
 use crate::config::{self, Vars};
+#[cfg(unix)]
+use crate::platform as system;
 #[cfg(windows)]
-use crate::{dhhost, hotkeys, launch, virtual_display, win};
+use crate::{dhhost, hotkeys, launch, virtual_display, win, win as system};
 use crate::rtsp::launches;
 use crate::{history, host_stats, state};
 
-/// Never freed, so C++ can keep a pointer across applies
-#[repr(transparent)]
-#[derive(Clone, Copy, PartialEq)]
-pub struct Text(*const c_char);
-
-unsafe impl Send for Text {}
-unsafe impl Sync for Text {}
+/// Never freed, so that the settings can be copied
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Text(&'static [u8]);
 
 impl Text {
     pub fn new(text: &[u8]) -> Text {
-        static STRINGS: Mutex<BTreeSet<&'static CStr>> = Mutex::new(BTreeSet::new());
-        let text = CString::new(text.split(|&c| c == 0).next().unwrap_or_default()).unwrap();
+        static STRINGS: Mutex<BTreeSet<&'static [u8]>> = Mutex::new(BTreeSet::new());
+        let text = text.split(|&c| c == 0).next().unwrap_or_default();
         let mut strings = STRINGS.lock().unwrap();
-        let text = match strings.get(text.as_c_str()) {
+        let text = match strings.get(text) {
             Some(text) => *text,
             None => {
-                let text: &'static CStr = Box::leak(text.into_boxed_c_str());
+                let text: &'static [u8] = Box::leak(text.into());
                 strings.insert(text);
                 text
             }
         };
-        Text(text.as_ptr())
-    }
-
-    pub fn as_ptr(self) -> *const c_char {
-        self.0
+        Text(text)
     }
 
     pub fn to_bytes(self) -> &'static [u8] {
-        if self.0.is_null() {
-            return &[];
-        }
-        unsafe { CStr::from_ptr(self.0) }.to_bytes()
+        self.0
     }
 
     pub fn to_str(self) -> String {
-        String::from_utf8_lossy(self.to_bytes()).into_owned()
-    }
-}
-
-impl Default for Text {
-    fn default() -> Self {
-        Text::new(b"")
+        String::from_utf8_lossy(self.0).into_owned()
     }
 }
 
@@ -75,47 +57,13 @@ impl<'de> Deserialize<'de> for Text {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct OptionalInt {
-    has_value: bool,
-    value: i32,
-}
-
-impl OptionalInt {
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn get(self) -> Option<i32> {
-        self.has_value.then_some(self.value)
-    }
-
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn unwrap_or(self, default: i32) -> i32 {
-        if self.has_value { self.value } else { default }
-    }
-}
-
-impl<'de> Deserialize<'de> for OptionalInt {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Option::<i32>::deserialize(deserializer)?;
-        Ok(OptionalInt {
-            has_value: value.is_some(),
-            value: value.unwrap_or_default(),
-        })
-    }
-}
-
-// The C++ view of the settings, rust_settings in rust.h: a field there for each one here, in order
-
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Sw {
     pub sw_preset: Text,
     pub sw_tune: Text,
-    pub svtav1_preset: OptionalInt,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Nv {
     /// 1 to 7, higher is slower
     pub quality_preset: i32,
@@ -140,64 +88,58 @@ pub struct NvLegacy {
     pub split_encode_mode: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Qsv {
-    pub qsv_preset: OptionalInt,
-    pub qsv_cavlc: OptionalInt,
+    pub qsv_preset: Option<i32>,
+    pub qsv_cavlc: Option<i32>,
     pub qsv_slow_hevc: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Amd {
-    pub amd_usage_h264: OptionalInt,
-    pub amd_usage_hevc: OptionalInt,
-    pub amd_usage_av1: OptionalInt,
-    pub amd_rc_h264: OptionalInt,
-    pub amd_rc_hevc: OptionalInt,
-    pub amd_rc_av1: OptionalInt,
-    pub amd_qvbr_quality_level: OptionalInt,
-    pub amd_enforce_hrd: OptionalInt,
-    pub amd_quality_h264: OptionalInt,
-    pub amd_quality_hevc: OptionalInt,
-    pub amd_quality_av1: OptionalInt,
-    pub amd_preanalysis: OptionalInt,
-    pub amd_vbaq: OptionalInt,
+    pub amd_usage_h264: Option<i32>,
+    pub amd_usage_hevc: Option<i32>,
+    pub amd_usage_av1: Option<i32>,
+    pub amd_rc_h264: Option<i32>,
+    pub amd_rc_hevc: Option<i32>,
+    pub amd_rc_av1: Option<i32>,
+    pub amd_qvbr_quality_level: Option<i32>,
+    pub amd_enforce_hrd: Option<i32>,
+    pub amd_quality_h264: Option<i32>,
+    pub amd_quality_hevc: Option<i32>,
+    pub amd_quality_av1: Option<i32>,
+    pub amd_preanalysis: Option<i32>,
+    pub amd_vbaq: Option<i32>,
     pub amd_coder: i32,
     pub amd_ltr_frames: i32,
     pub amd_input_queue_size: i32,
-    pub amd_smart_access_video: OptionalInt,
-    pub amd_lowlatency_mode: OptionalInt,
-    pub amd_high_motion_quality_boost: OptionalInt,
-    pub amd_av1_screen_content: OptionalInt,
-    pub amd_av1_latency_mode: OptionalInt,
+    pub amd_smart_access_video: Option<i32>,
+    pub amd_lowlatency_mode: Option<i32>,
+    pub amd_high_motion_quality_boost: Option<i32>,
+    pub amd_av1_screen_content: Option<i32>,
+    pub amd_av1_latency_mode: Option<i32>,
     pub amd_av1_tiles: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Vt {
     pub vt_allow_sw: i32,
     pub vt_require_sw: i32,
     pub vt_realtime: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Vaapi {
     pub strict_rc_buffer: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Vk {
     pub tune: i32,
     pub rc_mode: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct RtxHdr {
     pub enabled: bool,
     pub sdr_brightness: i32,
@@ -207,14 +149,12 @@ pub struct RtxHdr {
     pub peak_brightness: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Workarounds {
     pub dummy_plug_hdr10: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Dd {
     pub configuration_option: i32,
     pub refresh_rate_option: i32,
@@ -238,8 +178,7 @@ pub struct Dd {
     pub wayland_hdr_compatibility: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Video {
     pub qp: i32,
     pub hevc_mode: i32,
@@ -280,8 +219,7 @@ pub struct Video {
     pub wgc_direct_encoder_input: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Audio {
     pub sink: Text,
     pub virtual_sink: Text,
@@ -292,8 +230,7 @@ pub struct Audio {
     pub high_quality_audio: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Stream {
     pub ping_timeout: i64,
     pub fec_percentage: i32,
@@ -305,8 +242,7 @@ pub struct Stream {
     pub wan_encryption_mode: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Nvhttp {
     pub origin_web_ui_allowed: Text,
     pub pkey: Text,
@@ -317,8 +253,7 @@ pub struct Nvhttp {
     pub external_ip: Text,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Input {
     pub gamepad: Text,
     pub ds4_back_as_touchpad_click: bool,
@@ -332,8 +267,7 @@ pub struct Input {
     pub native_pen_touch: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct FrameLimiter {
     pub enable: bool,
     pub provider: Text,
@@ -377,41 +311,18 @@ impl FrameLimiter {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Rtss {
     pub frame_limit_type: Text,
     pub allow_virtual_display_override: bool,
 }
 
-/// A `--name` subcommand and the arguments after it
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Command {
-    pub name: Text,
-    pub argc: c_int,
-    pub argv: *mut *mut c_char,
-}
-
-impl Default for Command {
-    fn default() -> Self {
-        Command {
-            name: Text::default(),
-            argc: 0,
-            argv: ptr::null_mut(),
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Sunshine {
     pub min_log_level: i32,
     pub flags: u32,
     #[serde(skip)]
     pub config_file: Text,
-    #[serde(skip)]
-    pub cmd: Command,
     pub port: u16,
     pub address_family: Text,
     pub bind_address: Text,
@@ -424,16 +335,14 @@ pub struct Sunshine {
     pub realtime_stats_poll_interval_ms: i32,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct AppFocus {
     pub attempts: i32,
     pub timeout_secs: i32,
     pub exit_on_first: bool,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize)]
 pub struct Settings {
     pub video: Video,
     pub audio: Audio,
@@ -446,22 +355,7 @@ pub struct Settings {
     pub app_focus: AppFocus,
 }
 
-#[repr(transparent)]
-struct Mirror(UnsafeCell<Settings>);
-
-unsafe impl Sync for Mirror {}
-
-/// C++ reads it, and writes a few fields, without a lock, as it did its own settings; Text keeps
-/// every string valid
-#[unsafe(export_name = "rust_settings")]
-static MIRROR: Mirror = Mirror(UnsafeCell::new(unsafe { std::mem::zeroed() }));
-
-fn mirror() -> *mut Settings {
-    MIRROR.0.get()
-}
-
-/// Orders Rust's writes to the mirror and get(); C++ doesn't take it
-static WRITE: Mutex<()> = Mutex::new(());
+static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(Mutex::default);
 
 /// The settings a stream replaces until it ends, none to keep the configured ones
 #[cfg(windows)]
@@ -498,44 +392,27 @@ impl StreamSettings {
     }
 }
 
-/// The configured settings that the stream's replaced in the mirror; only accessed under WRITE
+/// The configured settings that the stream's replaced; only accessed under SETTINGS
 #[cfg(windows)]
 static REPLACED: Mutex<Option<StreamSettings>> = Mutex::new(None);
 
 /// Replaces settings until it's called with none. An apply in between keeps the stream's.
 #[cfg(windows)]
 pub fn set_stream_settings(stream: Option<StreamSettings>) {
-    let _write = WRITE.lock().unwrap();
+    let mut settings = SETTINGS.lock().unwrap();
     let mut replaced = REPLACED.lock().unwrap();
-    let settings = unsafe { &mut *mirror() };
     if let Some(mut configured) = replaced.take() {
-        configured.swap(settings);
+        configured.swap(&mut settings);
     }
     *replaced = stream.map(|mut stream| {
-        stream.swap(settings);
+        stream.swap(&mut settings);
         stream
     });
 }
 
-/// The settings of the last apply, as C++ sees them
+/// The settings of the last apply
 pub fn get() -> Settings {
-    let _write = WRITE.lock().unwrap();
-    unsafe { *mirror() }
-}
-
-/// The C++ side of applying the config
-#[repr(C)]
-pub struct Platform {
-    /// {appdata, assets, host_name, gamepads, default_gamepad, min_log_level}
-    get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
-    #[cfg(windows)]
-    set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_config_init wasn't called")
+    *SETTINGS.lock().unwrap()
 }
 
 /// Session start and resume read the settings under it while an apply holds it exclusively
@@ -571,22 +448,6 @@ struct OutputOverride {
     deferred_lease: u64,
 }
 
-/// The hooks return the message of the C++ exception they caught
-fn check_hook(error: *const c_char) -> Result<(), String> {
-    match error.is_null() {
-        true => Ok(()),
-        false => Err(crate::to_str(error).into_owned()),
-    }
-}
-
-fn get_context() -> Result<Value, String> {
-    let mut bytes = Vec::new();
-    check_hook(unsafe {
-        (platform().get_context)((&raw mut bytes).cast(), crate::apps_api::write_bytes)
-    })?;
-    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
-}
-
 fn read_vars() -> Vars {
     let path = config::to_path(get().sunshine.config_file.to_bytes());
     let mut vars = config::parse(&String::from_utf8_lossy(
@@ -598,43 +459,69 @@ fn read_vars() -> Vars {
 }
 
 /// True if it copied them
-fn copy_apps(assets: &str, path: &str) -> Result<bool, String> {
+fn copy_apps(path: &str) -> Result<bool, String> {
     if Path::new(path).exists() {
         return Ok(false);
     }
-    fs::copy(format!("{assets}/apps.json"), path)
+    fs::copy(format!("{}/apps.json", build_info::ASSETS), path)
         .map(|_| true)
         .map_err(|e| format!("couldn't copy the default apps to {path}: {e}"))
 }
 
 fn apply(vars: Vars) -> Result<(), String> {
-    let mut context = get_context()?;
-    let assets = context["assets"].as_str().unwrap_or_default().to_owned();
+    let appdata = system::get_appdata().to_string_lossy().into_owned();
     #[cfg(windows)]
-    {
-        let appdata = context["appdata"].as_str().unwrap_or_default();
-        copy_apps(&assets, &format!("{appdata}/apps.json"))?;
-    }
+    copy_apps(&format!("{appdata}/apps.json"))?;
+    let gamepads: &[&str] = if cfg!(windows) {
+        &[
+            "auto",
+            "x360",
+            "ds4",
+            "vhf",
+            "vhf_xbox",
+            "vhf_xbox_one",
+            "vhf_ds4",
+            "vhf_ds5",
+            "usbip_ds5",
+            "vhf_switch",
+            "vhf_steam",
+        ]
+    } else if cfg!(target_os = "macos") {
+        &[""]
+    } else {
+        &["auto", "xone", "ds4", "ds5", "switch"]
+    };
 
     let current = get();
     let nvhttp = &current.nvhttp;
-    context["vars"] = json!(vars);
-    context["nvhttp"] = json!({
-        "origin_web_ui_allowed": nvhttp.origin_web_ui_allowed.to_str(),
-        "pkey": nvhttp.pkey.to_str(),
-        "cert": nvhttp.cert.to_str(),
-        "sunshine_name": nvhttp.sunshine_name.to_str(),
-        "file_state": nvhttp.file_state.to_str(),
-        "vibeshine_file_state": nvhttp.vibeshine_file_state.to_str(),
-        "external_ip": nvhttp.external_ip.to_str(),
-    });
-    let context = serde_json::from_value(context).map_err(|e| e.to_string())?;
+    let context = config::Context {
+        vars,
+        nvhttp: [
+            ("origin_web_ui_allowed", nvhttp.origin_web_ui_allowed),
+            ("pkey", nvhttp.pkey),
+            ("cert", nvhttp.cert),
+            ("sunshine_name", nvhttp.sunshine_name),
+            ("file_state", nvhttp.file_state),
+            ("vibeshine_file_state", nvhttp.vibeshine_file_state),
+            ("external_ip", nvhttp.external_ip),
+        ]
+        .map(|(key, value)| (key.into(), value.to_str()))
+        .into(),
+        appdata,
+        host_name: system::get_host_name(),
+        gamepads,
+        default_gamepad: if cfg!(feature = "steamos") {
+            "xone"
+        } else {
+            gamepads[0]
+        },
+        min_log_level: if build_info::is_prerelease() { 1 } else { 2 },
+    };
     let resolved = config::resolve(context).map_err(|e| e.to_string_lossy().into_owned())?;
     let mut settings: Settings =
         serde_json::from_value(resolved.clone()).map_err(|e| e.to_string())?;
 
     settings.sunshine.config_file = current.sunshine.config_file;
-    settings.sunshine.cmd = current.sunshine.cmd;
     if resolved["virtual_display_mode_configured"] == false {
         // The virtual display needs Windows 11's capture, and Linux a provisioned connector
         #[cfg(windows)]
@@ -667,13 +554,13 @@ fn apply(vars: Vars) -> Result<(), String> {
         };
     }
     {
-        let _write = WRITE.lock().unwrap();
+        let mut applied = SETTINGS.lock().unwrap();
         #[cfg(windows)]
         if let Some(stream) = REPLACED.lock().unwrap().as_mut() {
-            stream.swap(&mut unsafe { mirror().read() });
+            stream.swap(&mut applied);
             stream.swap(&mut settings);
         }
-        unsafe { mirror().write(settings) };
+        *applied = settings;
     }
     #[cfg(target_os = "linux")]
     crate::video::linux::update_rtx_hdr_settings();
@@ -688,7 +575,7 @@ fn apply(vars: Vars) -> Result<(), String> {
     }
 
     let file_apps = resolved["stream"]["file_apps"].as_str().unwrap_or_default();
-    if copy_apps(&assets, file_apps)?
+    if copy_apps(file_apps)?
         && let Ok(metadata) = fs::metadata(file_apps)
     {
         let mut permissions = metadata.permissions();
@@ -715,43 +602,54 @@ fn apply(vars: Vars) -> Result<(), String> {
     Ok(())
 }
 
-/// Parses the command line and applies the config: 1 to print the help and exit, else 2 with
-/// --shortcut, 4 with --shortcut-admin, and the error if the config couldn't be applied
-pub fn init(platform: Platform, args: &[*mut c_char]) -> (c_int, Option<String>) {
-    let _ = PLATFORM.set(platform);
-    let appdata = match get_context() {
-        Ok(context) => context["appdata"].as_str().unwrap_or_default().to_owned(),
-        Err(e) => return (0, Some(e)),
-    };
+/// What the command line asks for
+#[derive(PartialEq)]
+pub enum Launch {
+    Server,
+    Help,
+    Command {
+        name: String,
+        arguments: Vec<String>,
+    },
+    /// Of the Start Menu
+    #[cfg(windows)]
+    Shortcut,
+    #[cfg(windows)]
+    ShortcutAdmin,
+}
+
+/// Parses the command line and applies the config, which can fail, unless the help is asked for
+pub fn init(arguments: &[OsString]) -> (Launch, Result<(), String>) {
+    let appdata = system::get_appdata();
     let name = if cfg!(target_os = "linux") {
         "vibeshine.conf"
     } else {
         "sunshine.conf"
     };
-    let mut config_file = Path::new(&appdata).join(name).into_os_string();
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    let mut launch = 0;
-    let mut command = Command::default();
+    let mut config_file = appdata.join(name).into_os_string();
+    let mut launch = Launch::Server;
     let mut command_line = Vars::new();
-    let arguments: Vec<OsString> = std::env::args_os().collect();
-    for (index, argument) in arguments.iter().enumerate().skip(1) {
+    for (index, argument) in arguments.iter().enumerate() {
         let arg = argument.as_encoded_bytes();
         match arg {
-            b"--help" => return (1, None),
+            b"--help" => return (Launch::Help, Ok(())),
             #[cfg(windows)]
-            b"--shortcut" => launch |= 2,
+            b"--shortcut" if launch != Launch::ShortcutAdmin => launch = Launch::Shortcut,
             #[cfg(windows)]
-            b"--shortcut-admin" => launch |= 4,
+            b"--shortcut" => {}
+            #[cfg(windows)]
+            b"--shortcut-admin" => launch = Launch::ShortcutAdmin,
             [b'-', b'-', name @ ..] => {
-                command = Command {
-                    name: Text::new(name),
-                    argc: args.len().saturating_sub(index + 1) as c_int,
-                    argv: args
-                        .get(index + 1..)
-                        .unwrap_or_default()
-                        .as_ptr()
-                        .cast_mut(),
-                };
+                // After a shortcut's flag it does nothing
+                if launch == Launch::Server && !name.is_empty() {
+                    let arguments = arguments[index + 1..].iter();
+                    launch = Launch::Command {
+                        name: String::from_utf8_lossy(name).into_owned(),
+                        arguments: arguments
+                            .map(|argument| argument.to_string_lossy().into_owned())
+                            .collect(),
+                    };
+                }
                 break;
             }
             [b'-', flags @ ..] => {
@@ -765,26 +663,20 @@ pub fn init(platform: Platform, args: &[*mut c_char]) -> (c_int, Option<String>)
                     .iter()
                     .for_each(|flag| warn!("config: Unrecognized flag: [{flag}]"));
                 if !unknown.is_empty() {
-                    return (1, None);
+                    return (Launch::Help, Ok(()));
                 }
             }
             _ if !arg.contains(&b'=') => config_file = argument.clone(),
             _ => {
                 let vars = config::parse(&String::from_utf8_lossy(arg));
                 if vars.is_empty() {
-                    return (1, None);
+                    return (Launch::Help, Ok(()));
                 }
                 command_line.extend(vars);
             }
         }
     }
-    {
-        let _write = WRITE.lock().unwrap();
-        unsafe {
-            (*mirror()).sunshine.config_file = Text::new(config_file.as_encoded_bytes());
-            (*mirror()).sunshine.cmd = command;
-        }
-    }
+    SETTINGS.lock().unwrap().sunshine.config_file = Text::new(config_file.as_encoded_bytes());
 
     let _ = fs::create_dir_all(&appdata);
     if !Path::new(&config_file).exists() {
@@ -796,7 +688,7 @@ pub fn init(platform: Platform, args: &[*mut c_char]) -> (c_int, Option<String>)
         // The display helper reads them at the next logon without the host
         state::save_display_settings();
     }
-    (launch, result.err())
+    (launch, result)
 }
 
 pub struct ReadGate(());
@@ -852,8 +744,7 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
         && launches::has_activity(true)
     {
         info!("Hot-apply: deferring session history enablement change until active sessions end.");
-        let _write = WRITE.lock().unwrap();
-        unsafe { (*mirror()).sunshine.session_history_enabled = old.session_history_enabled };
+        SETTINGS.lock().unwrap().sunshine.session_history_enabled = old.session_history_enabled;
         DEFERRED.store(true, Ordering::Release);
     }
     if new.realtime_stats_enabled != old.realtime_stats_enabled
@@ -865,7 +756,7 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
     if new.min_log_level != old.min_log_level && new.log_file.to_str() == old.log_file.to_str() {
         server_log::set_min_severity(new.min_log_level);
         #[cfg(windows)]
-        (platform().set_ffmpeg_log_level)(new.min_log_level);
+        crate::video::ffmpeg::log::init(new.min_log_level);
     }
     state::save_display_settings();
 
@@ -1387,64 +1278,4 @@ pub mod output_worker {
             let _ = thread.join();
         }
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_init(
-    settings_size: usize,
-    platform: *const Platform,
-    argc: c_int,
-    argv: *mut *mut c_char,
-    error: *mut c_void,
-    write: WriteBytes,
-) -> c_int {
-    if settings_size != size_of::<Settings>() {
-        let e = format!(
-            "C++ settings are {settings_size} bytes, Rust's {}",
-            size_of::<Settings>()
-        );
-        unsafe { write(error, e.as_ptr(), e.len()) };
-        return -1;
-    }
-    let args = match usize::try_from(argc) {
-        Ok(argc) if argc > 0 => unsafe { slice::from_raw_parts(argv, argc) },
-        _ => &[],
-    };
-    let (launch, result) = init(unsafe { ptr::read(platform) }, args);
-    if let Some(e) = result {
-        unsafe { write(error, e.as_ptr(), e.len()) };
-    }
-    launch
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_is_override_enabled(key: *const c_char) -> bool {
-    is_override_enabled(&crate::to_str(key))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_intern(text: *const u8, length: usize) -> *const c_char {
-    let text = if length == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(text, length) }
-    };
-    Text::new(text).as_ptr()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_get_active_output() -> *const c_char {
-    get_active_output().as_ptr()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_stop_output_worker() {
-    output_worker::stop();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_join_output_worker() {
-    output_worker::join();
 }

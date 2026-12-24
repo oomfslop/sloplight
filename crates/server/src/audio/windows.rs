@@ -52,7 +52,7 @@ use windows::core::{
 
 use super::timeline::Timeline;
 use super::{Request, SAMPLE_RATE, Sample};
-use crate::{config, dhclient, win};
+use crate::{config, shutdown, win};
 
 const STEREO: u32 = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
 const SURROUND_51: u32 =
@@ -866,7 +866,7 @@ impl Devices {
         if !is_current(epoch) {
             return FallBack::Superseded;
         }
-        if dhclient::is_shutdown_requested() {
+        if shutdown::is_requested() {
             info!("Skipping the Steam audio visibility fallback during shutdown");
             return FallBack::Failed;
         }
@@ -1021,7 +1021,7 @@ impl Devices {
                     // Steam's speakers aren't hidden again until another device arrives
                     FallBack::NoDevice => retry_fallback = false,
                     FallBack::Failed => {
-                        if dhclient::is_shutdown_requested() {
+                        if shutdown::is_requested() {
                             update(epoch, |registry| {
                                 roles.iter().for_each(|role| registry.forget(role));
                             });

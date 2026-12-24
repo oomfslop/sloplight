@@ -19,7 +19,7 @@ use crate::remote_session::Role;
 use crate::session::runtime::{self, Finalize, reserve_cleanup};
 use crate::session::{self, Config, Session, StartError, spawn_shared};
 use crate::stream::route;
-use crate::{audio, clients, network, process, settings, topology, video};
+use crate::{audio, clients, network, settings, shutdown, topology, video};
 
 pub struct Launch {
     pub session: LaunchSession,
@@ -961,8 +961,7 @@ fn finish_startup() {
 }
 
 /// Serves RTSP and ends the stopped sessions until the server shuts down, false if it can't
-#[unsafe(no_mangle)]
-extern "C" fn rust_rtsp_run() -> bool {
+pub fn run() -> bool {
     let server = match super::serve() {
         Ok(server) => server,
         Err(e) => {
@@ -978,7 +977,7 @@ extern "C" fn rust_rtsp_run() -> bool {
     let worker = spawn_shared("rtsp::startup", move || run_worker(&jobs));
     *WORKER.lock() = Some(sender);
 
-    while !process::is_shutdown_requested() {
+    while !shutdown::is_requested() {
         thread::sleep(Duration::from_millis(500));
         expire();
         reap_sessions();

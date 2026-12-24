@@ -12,7 +12,6 @@ use std::ptr;
 use std::sync::Mutex;
 
 use log::{error, info, warn};
-use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
@@ -536,16 +535,15 @@ pub fn canonicalize_encoder(encoder: &str) -> &str {
     }
 }
 
-#[derive(Deserialize)]
-pub struct Context {
-    vars: Vars,
+pub struct Context<'a> {
+    pub vars: Vars,
     /// The previous values, which persist for missing keys
-    nvhttp: BTreeMap<String, String>,
-    appdata: String,
-    host_name: String,
-    gamepads: Vec<String>,
-    default_gamepad: String,
-    min_log_level: i32,
+    pub nvhttp: BTreeMap<String, String>,
+    pub appdata: String,
+    pub host_name: String,
+    pub gamepads: &'a [&'a str],
+    pub default_gamepad: &'a str,
+    pub min_log_level: i32,
 }
 
 /// The effective settings, shaped like the server's `config::` structs.
@@ -586,21 +584,6 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
     let mut r = Reader(vars);
 
     let sw_preset = r.take("sw_preset");
-    let svtav1_preset = match sw_preset.as_deref() {
-        None | Some("") => 11,
-        Some(preset) => match preset {
-            "veryslow" => 1,
-            "slower" => 2,
-            "slow" => 4,
-            "medium" => 5,
-            "fast" => 7,
-            "faster" => 9,
-            "veryfast" => 10,
-            "ultrafast" => 12,
-            _ => 11,
-        },
-    };
-
     let two_pass = r.take_nonempty("nvenc_twopass").map_or(1, |value| {
         position(&value, &["disabled", "quarter_res", "full_res"]).unwrap_or_else(|| {
             warn!("config: unknown nvenc_twopass value: {value}");
@@ -772,7 +755,6 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         "sw": {
             "sw_preset": sw_preset.unwrap_or_else(|| "superfast".into()),
             "sw_tune": r.string("sw_tune", "zerolatency"),
-            "svtav1_preset": svtav1_preset,
         },
         "nv": {
             "quality_preset": r.int_between("nvenc_preset", 1..=7).unwrap_or(1),
@@ -1130,7 +1112,6 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         .int("key_repeat_delay")
         .filter(|delay| *delay >= 0)
         .unwrap_or(500);
-    let gamepad_names: Vec<&str> = gamepads.iter().map(String::as_str).collect();
     let input = json!({
         "keybindings": keybindings,
         "guide_button_key": guide_button_key,
@@ -1138,7 +1119,7 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
         "back_button_timeout": back_button_timeout,
         "key_repeat_delay": key_repeat_delay,
         "key_repeat_period": if key_repeat_frequency > 0.0 { 1.0 / key_repeat_frequency } else { 1.0 / 24.9 },
-        "gamepad": r.restricted("gamepad", &gamepad_names, &default_gamepad),
+        "gamepad": r.restricted("gamepad", gamepads, default_gamepad),
         "ds4_back_as_touchpad_click": r.bool("ds4_back_as_touchpad_click", true),
         "motion_as_ds4": r.bool("motion_as_ds4", true),
         "proton_dualsense_compatibility": r.bool("proton_dualsense_compatibility", true),

@@ -25,6 +25,8 @@ unsafe extern "C" {
 
 pub struct Publication(*mut c_void);
 
+unsafe impl Send for Publication {}
+
 /// Bonjour names the service and its host itself.
 pub fn publish(_name: &str, _host_name: &str, port: u16) -> Option<Publication> {
     let service_type = CString::new(SERVICE_TYPE).unwrap();

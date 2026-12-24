@@ -1,31 +1,15 @@
 # windows specific compile definitions
 
-add_compile_definitions(SUNSHINE_PLATFORM="windows")
-
 enable_language(RC)
 set(CMAKE_RC_COMPILER windres)
 set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
-
-# gcc complains about misleading indentation in some mingw includes
-list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-misleading-indentation)
-
-# Disable warnings for Windows ARM64
-if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64")
-    list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-dll-attribute-on-redeclaration)  # Boost
-    list(APPEND SUNSHINE_COMPILE_OPTIONS -Wno-unused-variable)  # Boost
-endif()
-
-# see gcc bug 98723
-add_definitions(-DUSE_BOOST_REGEX)
-
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
 
 # sunshine icon
 if(NOT DEFINED SUNSHINE_ICON_PATH)
     set(SUNSHINE_ICON_PATH "${CMAKE_SOURCE_DIR}/sunshine.ico")
 endif()
 
-list(APPEND SUNSHINE_DEFINITIONS PROJECT_APP_USER_MODEL_ID="${WINDOWS_APP_USER_MODEL_ID}")
+list(APPEND SUNSHINE_BUILD_INFO "APP_USER_MODEL_ID=${WINDOWS_APP_USER_MODEL_ID}")
 
 # Generate Windows fixed FILEVERSION metadata at build time.  The generator is
 # intentionally run for every build so dirty/local builds and post-tag rebuilds
@@ -98,16 +82,9 @@ add_dependencies(rust_tools generate_windows_versioninfo)
 # ViGEmBus version
 set(VIGEMBUS_PACKAGED_V "1.21.442")
 set(VIGEMBUS_PACKAGED_V_2 "${VIGEMBUS_PACKAGED_V}.0")
-list(APPEND SUNSHINE_DEFINITIONS VIGEMBUS_PACKAGED_VERSION="${VIGEMBUS_PACKAGED_V_2}")
-
-# NVIDIA TrueHDR (RTX HDR) SDR->HDR synthesis. The host code is SDK-free and loads the
-# MSVC-built shim (vibeshine_truehdr.dll, see tools/truehdr_shim) at runtime, so this is
-# always compiled in on Windows; it no-ops gracefully when the shim/runtime is absent.
-list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_NV_TRUEHDR=1)
+list(APPEND SUNSHINE_BUILD_INFO "VIGEMBUS_PACKAGED_VERSION=${VIGEMBUS_PACKAGED_V_2}")
 
 list(APPEND PLATFORM_LIBRARIES windowsapp)
-
-set(PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp")
 
 list(PREPEND PLATFORM_LIBRARIES
         advapi32

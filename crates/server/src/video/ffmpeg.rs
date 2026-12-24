@@ -19,6 +19,8 @@ pub mod sys;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
+pub mod log;
+
 pub fn describe_error(code: i32) -> String {
     let mut text = [0; 64];
     unsafe {

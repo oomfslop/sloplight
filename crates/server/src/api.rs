@@ -9,33 +9,20 @@ use log::warn;
 use percent_encoding::utf8_percent_encode;
 use serde_json::{Map, Value, json};
 
-use crate::apps_api::{get_str, write_bytes};
+use crate::apps_api::get_str;
 use crate::config;
 use crate::frame_limiter::{self, LinuxProvider};
 use crate::http::RawRequest;
 use crate::rtsp::launches;
+#[cfg(target_os = "linux")]
+use crate::video::linux::is_managed_capture_running;
 use crate::webui::{
-    COOKIE_SAFE, JSON, Query, Reply, authenticate, check_content_type, dump, get_origin,
-    parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json,
-    send_json_bytes,
+    COOKIE_SAFE, JSON, Reply, authenticate, check_content_type, dump, get_origin, parse_body,
+    reply_error, reply_json, reply_not_found_with, send_json, send_json_bytes,
 };
-use crate::{apps, artwork, clients};
+use crate::{apps, artwork, build_info, clients, settings, video};
 #[cfg(windows)]
 use crate::{vdbackend::Driver, virtual_display, win, win_capture::adapter};
-
-pub fn call(query: Query, input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut output = Vec::new();
-    if unsafe { query(input.into(), (&raw mut output).cast(), write_bytes) } {
-        Ok(output)
-    } else {
-        Err(String::from_utf8_lossy(&output).into_owned())
-    }
-}
-
-pub fn call_json(query: Query, input: &Value) -> Result<Value, String> {
-    let output = call(query, &serde_json::to_vec(input).unwrap())?;
-    serde_json::from_slice(&output).map_err(|e| e.to_string())
-}
 
 pub fn get_text(value: &Value, key: &str) -> String {
     value[key].as_str().unwrap_or_default().to_owned()
@@ -334,13 +321,15 @@ pub fn update_rtx_hdr_live(info: &RawRequest, _: &str) -> Option<Reply> {
     })
 }
 
+fn get_config_path() -> PathBuf {
+    config::to_path(settings::get().sunshine.config_file.to_bytes())
+}
+
 pub fn get_config(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let text = read_text(&config::to_path(unsafe {
-        platform().config_file.as_bytes()
-    }));
+    let text = read_text(&get_config_path());
     let mut output = Map::new();
     output.insert("status".into(), true.into());
     for (name, value) in config::parse(&String::from_utf8_lossy(&text)) {
@@ -370,7 +359,7 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
         .as_object()
         .map(|object| object.keys().cloned().collect())
         .unwrap_or_default();
-    let path = config::to_path(unsafe { platform().config_file.as_bytes() });
+    let path = get_config_path();
     config::save(&path, &String::from_utf8(dump(input)).unwrap(), patch)
         .map_err(|e| e.to_string_lossy().into_owned())?;
     #[cfg(windows)]
@@ -435,10 +424,36 @@ pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let mut output = match call_json(platform().get_metadata, &json!({})) {
-        Ok(output) => output,
-        Err(e) => return Some(reply_error(400, &e)),
-    };
+    let mut output = Value::default();
+    #[cfg(target_os = "linux")]
+    {
+        let settings = settings::get().video;
+        let is_managed = is_managed_capture_running();
+        output["capture_status"] = json!({
+            "configured_backend": settings.capture.to_str(),
+            "managed_event_driven": is_managed,
+            "observed_backend": if is_managed { "kms" } else { "unknown" },
+            "virtual_display_configured": settings.virtual_display_mode != 0,
+        });
+    }
+    // UI status reads must never start a capture or probe an encoder
+    let modes = video::get_advertised_modes(false, &mut String::new());
+    output["encoder_status"] = json!({
+        "av1": modes.is_some_and(|modes| modes.av1 >= 2),
+        "h264": modes.is_some(),
+        "hevc": modes.is_some_and(|modes| modes.hevc >= 2),
+        "state": if modes.is_some() {
+            "ready"
+        } else if video::has_attempted_probe() {
+            "failed"
+        } else {
+            "unknown"
+        },
+    });
+    #[cfg(target_os = "linux")]
+    {
+        output["rtx_hdr_supported"] = option_env!("TRUEHDR_RUNTIME_DIR").is_some().into();
+    }
     output["status"] = true.into();
     output["platform"] = crate::webui::PLATFORM_NAME.into();
     output["architecture"] = if cfg!(target_arch = "aarch64") {
@@ -449,11 +464,14 @@ pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
         "unknown"
     }
     .into();
-    for (index, key) in ["version", "commit", "prerelease", "branch", "release_date"]
-        .into_iter()
-        .enumerate()
-    {
-        output[key] = crate::webui::get_build_string(index).into();
+    for (key, value) in [
+        ("version", build_info::VERSION),
+        ("commit", build_info::COMMIT),
+        ("prerelease", build_info::PRERELEASE),
+        ("branch", build_info::BRANCH),
+        ("release_date", build_info::RELEASE_DATE),
+    ] {
+        output[key] = value.into();
     }
     #[cfg(windows)]
     {

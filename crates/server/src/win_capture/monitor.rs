@@ -125,7 +125,6 @@ impl Shared {
 
 pub struct Monitor {
     shared: Arc<Shared>,
-    keeps_capture: bool,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -164,7 +163,6 @@ impl Monitor {
         };
         Self {
             shared,
-            keeps_capture,
             worker: Some(thread::spawn(move || watch.run())),
         }
     }

@@ -359,6 +359,7 @@ fn run_reserved(id: u64) {
 }
 
 /// Refuses new mutations and ends the waiting start
+#[cfg(target_os = "linux")]
 pub fn stop_admission() {
     let mut guard = lock_admission();
     let admission = guard.get_or_insert_with(Admission::default);

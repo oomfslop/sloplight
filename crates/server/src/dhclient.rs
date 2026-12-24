@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use display::api::to_wide;
@@ -30,7 +30,7 @@ use windows::Win32::System::Pipes::{GetNamedPipeInfo, NAMED_PIPE_MODE, PIPE_SERV
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::PCWSTR;
 
-use crate::win;
+use crate::{shutdown, win};
 
 const CONNECT_TIMEOUT_MS: i32 = 2000;
 const SEND_TIMEOUT_MS: i32 = 5000;
@@ -41,20 +41,8 @@ const STALE_CONNECTION_RETIRE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_BUFFERED_RESPONSES: usize = 32;
 const RECEIVE_BUFFER: usize = 65536;
 
-static SHUTDOWN_REQUESTED: OnceLock<extern "C" fn() -> bool> = OnceLock::new();
-
-pub fn init(shutdown_requested: extern "C" fn() -> bool) {
-    let _ = SHUTDOWN_REQUESTED.set(shutdown_requested);
-}
-
-pub fn is_shutdown_requested() -> bool {
-    SHUTDOWN_REQUESTED
-        .get()
-        .is_some_and(|requested| requested())
-}
-
 fn get_connect_timeout() -> i32 {
-    if is_shutdown_requested() {
+    if shutdown::is_requested() {
         SHUTDOWN_IPC_TIMEOUT_MS
     } else {
         CONNECT_TIMEOUT_MS
@@ -62,7 +50,7 @@ fn get_connect_timeout() -> i32 {
 }
 
 fn get_send_timeout() -> i32 {
-    if is_shutdown_requested() {
+    if shutdown::is_requested() {
         SHUTDOWN_IPC_TIMEOUT_MS
     } else {
         SEND_TIMEOUT_MS
@@ -483,7 +471,7 @@ fn ensure_connected_locked(
     {
         return true;
     }
-    if is_shutdown_requested() {
+    if shutdown::is_requested() {
         return false;
     }
     if retire_locked(connection).is_some() {
@@ -1012,7 +1000,7 @@ pub fn send_apply(
     );
     let deadline = (timeout_ms > 0).then(|| after_ms(timeout_ms));
     let operation_cancelled = || cancelled() || is_expired(deadline);
-    if is_shutdown_requested() || operation_cancelled() {
+    if shutdown::is_requested() || operation_cancelled() {
         return None;
     }
     let wait_generation = match deadline {

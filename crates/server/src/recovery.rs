@@ -2,7 +2,7 @@
 //! touching the live state, and without parsing the host's profile
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::{OsStr, OsString, c_int};
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
@@ -736,14 +736,13 @@ fn reset_auxiliary(arguments: &[OsString]) -> Result<String> {
     Ok("Auxiliary RESET candidate prepared, not installed. No lost data was recovered. Original snapshots, pairing state and credentials were not changed. Review recovery.json before offline installation of both reset copies.\n".into())
 }
 
-/// The exit code of a recovery command, -1 for any other command line
-#[unsafe(no_mangle)]
-extern "C" fn rust_recovery_run() -> c_int {
+/// The exit code of a recovery command, none for any other command line
+pub fn run() -> Option<i32> {
     let mut arguments = std::env::args_os().skip(1);
     let run = match arguments.next() {
         Some(flag) if flag == "--pairing-recovery" => recover_pairing,
         Some(flag) if flag == "--auxiliary-recovery" => reset_auxiliary,
-        _ => return -1,
+        _ => return None,
     };
     let arguments: Vec<OsString> = arguments.collect();
     let is_unicode = cfg!(unix) || arguments.iter().all(|argument| argument.to_str().is_some());
@@ -752,11 +751,11 @@ extern "C" fn rust_recovery_run() -> c_int {
     match result {
         Ok(output) => {
             let _ = io::stdout().write_all(output.as_bytes());
-            0
+            Some(0)
         }
         Err(Failure(message)) => {
             let _ = writeln!(io::stderr(), "{message}");
-            2
+            Some(2)
         }
     }
 }

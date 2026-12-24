@@ -24,8 +24,4 @@ ${CMAKE_BINARY_DIR}/generated-src/${filename}.h")
     if(NOT ${EXIT_INT} EQUAL 0)
         message(FATAL_ERROR "wayland-scanner failed")
     endif()
-
-    list(APPEND PLATFORM_TARGET_FILES
-            ${CMAKE_BINARY_DIR}/generated-src/${filename}.c
-            ${CMAKE_BINARY_DIR}/generated-src/${filename}.h)
 endmacro()
