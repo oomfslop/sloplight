@@ -3,7 +3,7 @@
  * opened; no request supplies a pathname, ioctl number, or caller-owned fd.
  */
 #define _GNU_SOURCE
-#include "src/platform/linux/kms_capture_protocol.h"
+#include "kms_capture_protocol.h"
 
 #include <dirent.h>
 #include <errno.h>

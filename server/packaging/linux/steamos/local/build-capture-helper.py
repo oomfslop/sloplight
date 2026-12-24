@@ -18,7 +18,7 @@ def main():
     subprocess.run([
         args.cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
         '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2', '-fPIE', '-pie',
-        '-Wl,-z,relro,-z,now', '-I' + str(repo),
+        '-Wl,-z,relro,-z,now',
         '-I' + str(repo / 'third-party/libvirtualdisplay/linux/vibeshine-drm'),
         '-I' + str(args.drm_include),
         str(pathlib.Path(__file__).with_name('vibeshine-kms-capture.c')),
