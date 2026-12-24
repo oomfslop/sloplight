@@ -534,10 +534,8 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
-#ifndef SUNSHINE_EXTERNAL_PROCESS
   // Setup third-party library logging
   logging::setup_av_logging(config::sunshine.min_log_level);
-#endif
 
   // logging can begin at this point
   // if anything is logged prior to this point, it will appear in stdout, but not in the log viewer in the UI

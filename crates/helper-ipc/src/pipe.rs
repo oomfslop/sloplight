@@ -275,7 +275,8 @@ impl Pipe {
         }
     }
 
-    /// Waits for a client of this server's end
+    /// Waits for a client of this server's end. A client that left early occupies the pipe until
+    /// it's disconnected.
     pub fn connect(&self, timeout_ms: i32) {
         let raw = self.raw();
         let wait = if timeout_ms > 0 {
@@ -300,12 +301,14 @@ impl Pipe {
             Some(Io::Timeout) => false,
             Some(Io::Rejected(error)) => {
                 error!("ConnectNamedPipe failed, error={}", error.0);
+                self.disconnect();
                 false
             }
             Some(Io::Failed(error)) => {
                 if error != ERROR_OPERATION_ABORTED {
                     error!("GetOverlappedResult failed in connect, error={}", error.0);
                 }
+                self.disconnect();
                 false
             }
             Some(Io::WaitFailed) => {

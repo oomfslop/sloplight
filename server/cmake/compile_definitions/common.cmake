@@ -200,6 +200,3 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${Boost_LIBRARIES}
         ${OPENSSL_LIBRARIES}
         ${PLATFORM_LIBRARIES})
-if(TARGET libvirtualdisplay::driver)
-    list(APPEND SUNSHINE_EXTERNAL_LIBRARIES libvirtualdisplay::driver)
-endif()

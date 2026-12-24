@@ -252,7 +252,7 @@ pub fn run() -> Option<()> {
 
     info!("Starting Windows Graphics Capture helper process...");
     let pipe = Arc::new(connect(&name)?);
-    let (control, configs) = start_receiving(&pipe);
+    let (control, configs, receiving) = start_receiving(&pipe);
     let Ok(config) = configs.recv_timeout(Duration::from_secs(5)) else {
         error!("Timed out waiting for config data from main process (5000ms)");
         return None;
@@ -347,8 +347,11 @@ pub fn run() -> Option<()> {
     } else {
         info!("Main process disconnected, shutting down...");
     }
-    // The server restarts the capture once the pipe breaks
+    // The server restarts the capture once the pipe breaks, which closing the client's end does.
+    // Before the capture, which can hang in the graphics driver.
     pipe.disconnect();
+    let _ = receiving.join();
+    drop(pipe);
     drop(capture);
     info!("WGC Helper process terminated");
     logging::flush();

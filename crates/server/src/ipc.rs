@@ -64,7 +64,8 @@ enum Status {
     Ok,
     Reinit,
     Timeout,
-    Error = 4,
+    Interrupted,
+    Error,
 }
 
 #[repr(C)]
@@ -480,6 +481,9 @@ impl Capture {
                 }
             }
             if let Some(frame) = SharedFrame::read(&received) {
+                if received[size_of::<SharedFrame>()..].contains(&DESKTOP_SWITCH) {
+                    shared.note_desktop_switch();
+                }
                 return self.open_frame(helper, &frame);
             }
             if shared.is_stopped() {
@@ -606,6 +610,9 @@ impl Capture {
         };
         let deadline = Instant::now() + timeout;
         loop {
+            if shared.is_stopped() {
+                return Status::Interrupted;
+            }
             if self.get_new_frame(frame).is_some() {
                 return Status::Ok;
             }
@@ -643,7 +650,7 @@ impl Capture {
     fn take_frame(&mut self, id: i64) {
         self.last_frame_id = id;
         if let Some(frame) = &self.frame {
-            while unsafe { WaitForSingleObject(borrow(&frame.ready), 0) } == WAIT_OBJECT_0 {}
+            unsafe { WaitForSingleObject(borrow(&frame.ready), 0) };
         }
         self.frames += 1;
     }

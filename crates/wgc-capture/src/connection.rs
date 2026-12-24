@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use helper_ipc::pipe::{Pipe, open_client};
@@ -119,7 +120,7 @@ fn receive(pipe: &Pipe, control: &Control, configs: Sender<Config>) {
     }
 }
 
-pub fn start_receiving(pipe: &Arc<Pipe>) -> (Arc<Control>, Receiver<Config>) {
+pub fn start_receiving(pipe: &Arc<Pipe>) -> (Arc<Control>, Receiver<Config>, JoinHandle<()>) {
     let control = Arc::new(Control {
         cursor_visible: AtomicBool::new(true),
         admission_fps: AtomicI32::new(0),
@@ -127,6 +128,6 @@ pub fn start_receiving(pipe: &Arc<Pipe>) -> (Arc<Control>, Receiver<Config>) {
     });
     let (sender, receiver) = channel();
     let (pipe, shared) = (pipe.clone(), control.clone());
-    std::thread::spawn(move || receive(&pipe, &shared, sender));
-    (control, receiver)
+    let thread = std::thread::spawn(move || receive(&pipe, &shared, sender));
+    (control, receiver, thread)
 }
