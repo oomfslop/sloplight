@@ -577,7 +577,8 @@ pub fn prepare_app(
                 // applies this only if the launch is Proton
                 wayland_hdr_compatibility: has_wayland_hdr,
                 proton_dualsense_compatibility: is_dualsense_compatible,
-                playstation_controller_attached: session.has_playstation_gamepad(),
+                playstation_controller_attached: is_dualsense_compatible
+                    && session.has_playstation_gamepad(),
             },
         );
     }
