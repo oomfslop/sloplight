@@ -14,9 +14,6 @@
 	path = server/third-party/doxyconfig
 	url = https://github.com/LizardByte/doxyconfig.git
 	branch = master
-[submodule "server/third-party/glad"]
-	path = server/third-party/glad
-	url = https://github.com/Dav1dde/glad.git
 [submodule "server/third-party/googletest"]
 	path = server/third-party/googletest
 	url = https://github.com/google/googletest.git

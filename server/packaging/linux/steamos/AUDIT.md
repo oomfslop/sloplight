@@ -152,8 +152,6 @@ uses that fix only in the container; host packages have not been changed.
 No packet-bit workaround is shipped. Require a compatible SteamOS driver
 carrying the fix and rerun the decode tests before enabling HDR in Gaming Mode.
 
-`tests/run-hdr-smoke.py` fails on decoder stderr or missing decoded frames even
-when FFmpeg returns exit status zero. Capture-only results are labeled separately.
 Evidence, bitstreams, decoded pixel measurements and candidate artifacts are in
 `build/steamos-hdr-validation-20260904/`. Test compositor groups are stopped on
 both success and failure. No live session or Vibeshine service was replaced.

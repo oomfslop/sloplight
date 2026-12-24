@@ -28,9 +28,7 @@ cmake -S . -B build-steamos -G Ninja \
   -D SUNSHINE_BUILD_STEAMOS=ON \
   -D BUILD_DOCS=OFF \
   -D SUNSHINE_ENABLE_TRAY=OFF \
-  -D SUNSHINE_SYSTEM_VULKAN_HEADERS=ON \
-  -D SUNSHINE_ENABLE_CUDA=OFF \
-  -D SUNSHINE_ENABLE_DRM=OFF
+  -D SUNSHINE_ENABLE_CUDA=OFF
 cmake --build build-steamos
 cmake --install build-steamos
 ```

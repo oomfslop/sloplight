@@ -28,10 +28,9 @@ python3 packaging/linux/steamos/local/build-hdr-runtime.py \
 
 The result is `runtime/`, with a native driver, source
 metadata and `env.conf`. Native `ldd -r` and the expected libva entry point are
-checked before packaging succeeds. A successful package is not an encode test;
-run the HDR integration smoke test using this driver and the exact new payload.
-The test must decode the produced HEVC and verify its pixels, not just open the
-encoder. `../tests/run-hdr-smoke.py` owns a separate headless compositor.
+checked before packaging succeeds. A successful package is not an encode test:
+decode a stream from this driver and verify its pixels, not just that the encoder
+opens.
 
 `env.conf` contains only `LIBVA_DRIVERS_PATH`, `LIBVA_DRIVER_NAME` and
 `VIBESHINE_PRIVATE_VAAPI=1`. The marker tells the SteamOS host to remove those
@@ -107,8 +106,7 @@ helper; its backup records the previous service and installation state.
 
 ## Managed virtual displays in Desktop Mode
 
-The native host must be built with `SUNSHINE_ENABLE_DRM=ON` for this path.
-It remains an ordinary capability-free user bundle. A separate C helper uses
+The native host remains an ordinary capability-free user bundle. A separate C helper uses
 only system libc, libdrm and libcap, and is installed as immutable root-owned
 code with exactly `cap_sys_admin=p`. It accepts fixed requests for the managed
 `vibeshine_drm` device only; physical GPUs and arbitrary ioctl requests are

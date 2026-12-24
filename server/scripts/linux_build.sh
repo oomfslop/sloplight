@@ -286,8 +286,6 @@ function add_arch_deps() {
     'ninja'
     'numactl'
     'opus'
-    'python-jinja'  # glad OpenGL/EGL loader generator
-    'python-setuptools'  # glad OpenGL/EGL loader generated, v2.0.0
     'sqlite'
     'shaderc'
     'udev'
@@ -342,8 +340,6 @@ function add_debian_based_deps() {
     "libvulkan-dev"  # Vulkan
     "glslang-tools"  # Vulkan shader compiler
     "ninja-build"
-    "python3-jinja2"  # glad OpenGL/EGL loader generator
-    "python3-setuptools"  # glad OpenGL/EGL loader generated, v2.0.0
     "systemd"
     "udev"
     "wget"  # necessary for cuda install with `run` file
@@ -427,8 +423,6 @@ function add_fedora_deps() {
     "opus-devel"
     "pipewire-devel"
     "pulseaudio-libs-devel"
-    "python3-jinja2"  # glad OpenGL/EGL loader generator
-    "python3-setuptools"  # glad OpenGL/EGL loader generated, v2.0.0
     "sqlite-devel"
     "rpm-build"  # if you want to build an RPM binary package
     "vulkan-loader-devel"
@@ -653,7 +647,6 @@ function run_step_cmake() {
     "-DCMAKE_INSTALL_PREFIX=/usr"
     "-DSUNSHINE_ASSETS_DIR=share/vibeshine"
     "-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/vibeshine"
-    "-DSUNSHINE_ENABLE_DRM=ON"
   )
 
   if [[ "$appimage_build" == 1 ]]; then

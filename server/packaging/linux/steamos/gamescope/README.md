@@ -69,42 +69,6 @@ This staging command does not activate a system extension, set file capabilities
 or replace the live compositor. The [system-extension release requirements](../sysext/README.md)
 still apply before privileged Gaming Mode deployment.
 
-## Hardware validation
-
-Build Vibeshine first, then compile the integration probe from its actual
-objects, in the same SDK:
-
-```bash
-python3 packaging/linux/steamos/tests/build-hdr-probe.py \
-  /path/to/vibeshine-build /tmp/hdr-probe
-cc -O2 -I/tmp/gamescope-hdr-work/build/protocol \
-  packaging/linux/steamos/tests/hdr-pattern.c \
-  /tmp/gamescope-hdr-work/build/protocol/gamescope-swapchain-protocol.c \
-  -lwayland-client -lX11 -lm -o /tmp/hdr-pattern
-```
-
-Run on the Deck with its user PipeWire session:
-
-```bash
-python3 packaging/linux/steamos/tests/run-hdr-smoke.py \
-  --gamescope /tmp/gamescope-hdr-work/build/src/gamescope \
-  --scripts /tmp/gamescope-hdr-work/source/scripts \
-  --pattern /tmp/hdr-pattern --probe /tmp/hdr-probe/hdr-capture-probe \
-  --payload /path/to/vibeshine-payload --output /tmp/hdr-results
-```
-
-The test owns a separate headless compositor and cleans it up on success or
-failure. It checks captured PQ values for black, 100, 203, 1,000 and 4,000 nits
-and RGB primaries, then encodes the captured image through the product's GPU
-converter and HEVC encoder. It checks Main10/BT.2020/PQ signaling, decoded frame
-count and decoded RGB values. Decoder errors fail even when FFmpeg exits zero.
-Use `--mode sdr-source` for SDR white and `--mode stock --gamescope /usr/bin/gamescope`
-to verify stock HDR rejection and SDR availability. `--capture-only` explicitly
-skips encoding; it is not a stream-validation pass. `--encoder vulkan` selects
-the alternative hardware path. Encoding defaults to limited-range HEVC;
-`--full-range` verifies the full-range client option. Both consume the same
-full-range RGB capture buffers.
-
 ### SteamOS Mesa prerequisite
 
 The tested host's Mesa 26.1.2 produces malformed HEVC slice headers on this Deck.

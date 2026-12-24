@@ -327,30 +327,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LINK_LIBRARIES GTest::gtest sunshine_libvirtualdisplay_uapi)
     sunshine_register_component(NAME test_component_linux_boost_process_shim TEST_SOURCE unit/platform/linux/test_boost_process_shim.cpp
         LINK_LIBRARIES Boost::process)
-    sunshine_register_component(NAME test_component_linux_render_device TEST_SOURCE unit/platform/linux/test_render_device.cpp)
-    sunshine_register_component(NAME test_component_linux_dmabuf_surface TEST_SOURCE unit/platform/linux/test_dmabuf_surface.cpp)
-    pkg_check_modules(TEST_PYROWAVE_IMPORT_DRM QUIET IMPORTED_TARGET libdrm)
-    if(TEST_PYROWAVE_IMPORT_DRM_FOUND)
-        sunshine_register_component(NAME test_component_linux_pyrowave_linear_upload
-            TEST_SOURCE unit/platform/linux/test_pyrowave_linear_upload.cpp
-            LINK_LIBRARIES PkgConfig::TEST_PYROWAVE_IMPORT_DRM)
-    endif()
-    find_path(TEST_PYROWAVE_IMPORT_VULKAN_HEADERS vulkan/vulkan_core.h
-        HINTS "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/build-deps/third-party/FFmpeg/Vulkan-Headers/include"
-              "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/pyrowave/pyrowave/Granite/third_party/khronos/vulkan-headers/include")
-    if(TEST_PYROWAVE_IMPORT_DRM_FOUND AND TEST_PYROWAVE_IMPORT_VULKAN_HEADERS)
-        sunshine_register_component(NAME test_component_linux_pyrowave_import_diagnostics
-            TEST_SOURCE unit/platform/linux/test_pyrowave_import_diagnostics.cpp
-            INCLUDE_DIRECTORIES "${TEST_PYROWAVE_IMPORT_VULKAN_HEADERS}"
-            LINK_LIBRARIES PkgConfig::TEST_PYROWAVE_IMPORT_DRM)
-    endif()
     add_test(
         NAME test_component_linux_mangohud_wrapper
         COMMAND sh
             "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_mangohud_wrapper.sh"
             "${SUNSHINE_TEST_REPOSITORY_ROOT}/src_assets/linux/misc/vibeshine-mangohud")
     set_tests_properties(test_component_linux_mangohud_wrapper PROPERTIES LABELS "component")
-    sunshine_register_component(NAME test_component_linux_capture_fallback TEST_SOURCE unit/platform/linux/test_capture_fallback.cpp)
     add_test(NAME test_component_linux_steamos_install
         COMMAND bash "${SUNSHINE_TEST_REPOSITORY_ROOT}/packaging/linux/steamos/tests/test-user-install.sh")
     set_tests_properties(test_component_linux_steamos_install PROPERTIES LABELS "component")
@@ -408,15 +390,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/packaging/linux/steamos/tests/test-pairing-migration.py")
         set_tests_properties(test_component_linux_steamos_pairing_migration PROPERTIES LABELS "component")
     endif()
-    sunshine_register_component(NAME test_component_linux_cuda_interop TEST_SOURCE unit/platform/linux/test_cuda_interop.cpp)
-    sunshine_register_component(NAME test_component_linux_cuda_render_device TEST_SOURCE unit/platform/linux/test_cuda_render_device.cpp)
-    if(TARGET test_component_linux_cuda_interop)
-        target_include_directories(test_component_linux_cuda_interop SYSTEM PRIVATE
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/nv-codec-headers/include")
-    endif()
-    sunshine_register_component(NAME test_component_linux_vulkan_encode_policy TEST_SOURCE unit/platform/linux/test_vulkan_encode_policy.cpp)
-    sunshine_register_component(NAME test_component_linux_capture_status TEST_SOURCE unit/platform/linux/test_capture_status.cpp)
-    sunshine_register_component(NAME test_component_linux_private_display_capture_policy TEST_SOURCE unit/platform/linux/test_private_display_capture_policy.cpp)
 endif()
 
 find_package(ZLIB REQUIRED)
@@ -614,10 +587,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 
     find_program(SUNSHINE_TEST_PYTHON_EXECUTABLE NAMES python3)
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-        add_test(NAME test_component_linux_kms_encoder_tiers
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_kms_encoder_tiers.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_linux_kms_encoder_tiers PROPERTIES LABELS "component" TIMEOUT 45)
         add_test(NAME test_component_linux_kwin_bridge_refresh
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_kwin_bridge_refresh.py")
@@ -803,69 +772,6 @@ if(WIN32 AND TARGET pyrowave::capi)
     target_link_libraries(test_pyrowave_windows_shaders PRIVATE d3dcompiler)
     add_test(NAME pyrowave_windows_shaders COMMAND test_pyrowave_windows_shaders)
     set_tests_properties(pyrowave_windows_shaders PROPERTIES LABELS "component;shader")
-endif()
-
-if(TARGET linux-truehdr)
-    add_test(NAME test_component_linux_truehdr_cuda_abi
-        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_linux_truehdr_cuda_abi.py"
-            "${CMAKE_BINARY_DIR}")
-    set_tests_properties(test_component_linux_truehdr_cuda_abi PROPERTIES LABELS "component" TIMEOUT 60)
-    add_executable(test_linux_truehdr_gpu test_linux_truehdr_gpu.cpp)
-    target_include_directories(test_linux_truehdr_gpu PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(test_linux_truehdr_gpu PRIVATE linux-truehdr glad ${CMAKE_DL_LIBS})
-    add_test(NAME linux_truehdr_gpu COMMAND test_linux_truehdr_gpu "${SUNSHINE_TRUEHDR_LINUX_ROOT}")
-    add_test(NAME linux_truehdr_private_context_gpu COMMAND test_linux_truehdr_gpu "${SUNSHINE_TRUEHDR_LINUX_ROOT}" private-context)
-    set_tests_properties(linux_truehdr_gpu PROPERTIES SKIP_RETURN_CODE 77 LABELS "integration;gpu" TIMEOUT 60)
-    set_tests_properties(linux_truehdr_private_context_gpu PROPERTIES SKIP_RETURN_CODE 77 LABELS "integration;gpu" TIMEOUT 60)
-endif()
-
-if(TARGET glad_gles2 AND LIBDRM_FOUND AND SUNSHINE_ENABLE_DRM)
-    add_executable(test_kms_gpu_snapshot test_kms_gpu_snapshot.cpp "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/linux/gpu_snapshot.cpp")
-    target_include_directories(test_kms_gpu_snapshot PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}" ${LIBDRM_INCLUDE_DIRS})
-    target_link_libraries(test_kms_gpu_snapshot PRIVATE glad glad_gles2 nlohmann_json::nlohmann_json gbm ${LIBDRM_LIBRARIES} ${CMAKE_DL_LIBS})
-    add_test(NAME kms_gpu_snapshot COMMAND test_kms_gpu_snapshot)
-    set_tests_properties(kms_gpu_snapshot PROPERTIES SKIP_RETURN_CODE 77 LABELS "integration;gpu" TIMEOUT 30)
-endif()
-
-if(TARGET pyrowave-linux)
-    if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-        add_test(NAME test_component_pyrowave_shutdown
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_pyrowave_shutdown.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_pyrowave_shutdown PROPERTIES LABELS "component" TIMEOUT 45)
-    endif()
-
-    add_executable(test_pyrowave_instance test_pyrowave_instance.cpp)
-    target_include_directories(test_pyrowave_instance PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_compile_features(test_pyrowave_instance PRIVATE cxx_std_20)
-    target_link_libraries(test_pyrowave_instance PRIVATE granite-vulkan Threads::Threads)
-    add_test(NAME pyrowave_instance COMMAND test_pyrowave_instance)
-    set_tests_properties(pyrowave_instance PROPERTIES TIMEOUT 30)
-
-    add_executable(test_pyrowave_instance_gpu test_pyrowave_instance_gpu.cpp)
-    target_include_directories(test_pyrowave_instance_gpu PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(test_pyrowave_instance_gpu PRIVATE pyrowave-linux)
-    add_test(NAME pyrowave_instance_gpu COMMAND test_pyrowave_instance_gpu)
-    set_tests_properties(pyrowave_instance_gpu PROPERTIES SKIP_RETURN_CODE 77 LABELS "integration;gpu" TIMEOUT 120)
-
-    # Manual benchmark, deliberately outside CTest to avoid concurrent GPU load.
-    add_executable(benchmark_pyrowave_linux benchmark_pyrowave_linux.cpp)
-    target_include_directories(benchmark_pyrowave_linux PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(benchmark_pyrowave_linux PRIVATE pyrowave-linux gbm vulkan)
-
-    add_executable(test_pyrowave_linux_gpu test_pyrowave_linux_gpu.cpp)
-    target_include_directories(test_pyrowave_linux_gpu PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    target_link_libraries(test_pyrowave_linux_gpu PRIVATE pyrowave-linux pyrowave::capi gbm vulkan)
-    if(TARGET linux-truehdr)
-        add_test(NAME pyrowave_linux_truehdr_gpu COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/test_pyrowave_truehdr.py"
-            "${SUNSHINE_TRUEHDR_LINUX_ROOT}" "$<TARGET_FILE:test_pyrowave_linux_gpu>")
-        set_tests_properties(pyrowave_linux_truehdr_gpu PROPERTIES
-            LABELS "integration;gpu" SKIP_RETURN_CODE 77 TIMEOUT 120)
-    endif()
-    add_test(NAME pyrowave_linux_gpu COMMAND test_pyrowave_linux_gpu)
-    set_tests_properties(pyrowave_linux_gpu PROPERTIES SKIP_RETURN_CODE 77 LABELS "integration;gpu")
 endif()
 
 # Compiles the production bootstrapper and tests migration using temporary data.

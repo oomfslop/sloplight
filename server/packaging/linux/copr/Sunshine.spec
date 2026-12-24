@@ -64,8 +64,6 @@ BuildRequires: mesa-libgbm-devel
 BuildRequires: numactl-devel
 BuildRequires: opus-devel
 BuildRequires: pulseaudio-libs-devel
-BuildRequires: python3-jinja2
-BuildRequires: python3-setuptools
 BuildRequires: systemd-udev
 %{?sysusers_requires_compat}
 %endif
@@ -81,8 +79,6 @@ BuildRequires: libnuma-devel
 BuildRequires: libopus-devel
 BuildRequires: libpulse-devel
 BuildRequires: python311
-BuildRequires: python311-Jinja2
-BuildRequires: python311-setuptools
 %if !0%{?sle_version}
 BuildRequires: shaderc
 %endif
@@ -217,7 +213,6 @@ cmake_args=(
   "-DCMAKE_INSTALL_PREFIX=%{_prefix}"
   "-DSUNSHINE_ASSETS_DIR=%{_datadir}/vibeshine"
   "-DSUNSHINE_EXECUTABLE_PATH=%{_bindir}/vibeshine"
-  "-DSUNSHINE_ENABLE_DRM=ON"
   "-DSUNSHINE_PUBLISHER_NAME=Nonary"
   "-DSUNSHINE_PUBLISHER_WEBSITE=https://github.com/Nonary/vibeshine"
   "-DSUNSHINE_PUBLISHER_ISSUE_URL=https://github.com/Nonary/vibeshine/issues"

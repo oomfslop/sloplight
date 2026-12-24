@@ -108,11 +108,11 @@ class ComponentCompileGateTests(unittest.TestCase):
 
     def test_component_and_fast_policy_targets_are_built_without_host_target(self):
         from unittest.mock import patch
-        targets = ["sunshine", "test_fast_policy", "test_component_linux_dmabuf_surface", "test_component_new_interface", "test_component_new_interface", "test_unrelated_tool"]
+        targets = ["sunshine", "test_fast_policy", "test_component_linux_boost_process_shim", "test_component_new_interface", "test_component_new_interface", "test_unrelated_tool"]
         self.model(targets)
         with patch.object(self.helper.subprocess, "run") as build:
             self.helper.main(self.build)
-        build.assert_called_once_with(["cmake", "--build", str(self.build), "--target", "test_component_linux_dmabuf_surface", "test_component_new_interface", "test_fast_policy"], check=True)
+        build.assert_called_once_with(["cmake", "--build", str(self.build), "--target", "test_component_linux_boost_process_shim", "test_component_new_interface", "test_fast_policy"], check=True)
 
     def test_absent_model_or_required_component_fails_closed(self):
         with self.assertRaises(ValueError):
@@ -123,7 +123,7 @@ class ComponentCompileGateTests(unittest.TestCase):
 
     def test_actual_component_compile_failure_propagates(self):
         from unittest.mock import patch
-        self.model(["test_component_linux_dmabuf_surface"])
+        self.model(["test_component_linux_boost_process_shim"])
         with patch.object(self.helper.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "cmake")):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.helper.main(self.build)

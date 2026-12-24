@@ -16,7 +16,6 @@ test ! -e "$build_root/profile/vibeshine-drm-install"
 test ! -e "$build_root/profile/postinst"
 grep -qx 'BUILD_VIBESHINE_KWIN_GPU_BRIDGE:BOOL=OFF' "$build_root/profile/CMakeCache.txt"
 grep -qx 'SUNSHINE_ENABLE_CUDA:BOOL=OFF' "$build_root/profile/CMakeCache.txt"
-grep -qx 'SUNSHINE_ENABLE_DRM:BOOL=OFF' "$build_root/profile/CMakeCache.txt"
 
 # Exercise the shared Unix path handling: an absolute build prefix must not
 # leak into either the installed assets or the SteamOS runtime definition.
