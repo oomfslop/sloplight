@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 use crate::http::{HttpRequest, RawRequest};
 use crate::nvhttp::put_status;
-use crate::{clients, config, nvhttp};
+use crate::{clients, config, nvhttp, tray};
 
 type Error = &'static CStr;
 
@@ -378,9 +378,7 @@ pub fn pair(info: &RawRequest, mut request: Box<HttpRequest>) {
                 // Falls through to the steps, so the reply ends up a 404
                 answer_server_cert(pending, &mut root, pin);
             } else {
-                if let Some(require_pin) = nvhttp::platform().require_pin {
-                    unsafe { require_pin() };
-                }
+                tray::show_pin_request();
                 pending.response = Some(request);
                 return;
             }

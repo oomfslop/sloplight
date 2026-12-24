@@ -504,18 +504,6 @@ if(${SUNSHINE_TRAY} STREQUAL 1)
     install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/common/assets/tray/sunshine-locked.svg"
             DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/icons/hicolor/scalable/status"
             RENAME "${PROJECT_FQDN}-locked.svg")
-
-    set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
-                    ${CPACK_DEBIAN_PACKAGE_DEPENDS}, \
-                    libayatana-appindicator3-1, \
-                    libnotify4")
-    set(CPACK_RPM_PACKAGE_REQUIRES "\
-                    ${CPACK_RPM_PACKAGE_REQUIRES}, \
-                    libappindicator-gtk3 >= 12.10.0")
-    list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
-            devel/libayatana-appindicator
-            devel/libnotify
-    )
 endif()
 
 # desktop file

@@ -20,7 +20,7 @@ use crate::launch::{self, LaunchSession};
 use crate::mangohud;
 use crate::spawn::{self, Child, Group};
 use crate::tracker::{Outcome, Tracker, is_path_within};
-use crate::{audio, nvhttp, settings, state};
+use crate::{audio, nvhttp, settings, state, tray};
 #[cfg(windows)]
 use crate::{dhhost, focus, lossless, rtss, win};
 
@@ -50,7 +50,6 @@ pub struct Platform {
     has_shared_owner: extern "C" fn() -> bool,
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
-    show_stopped: unsafe extern "C" fn(name: RawStr),
     get_session_count: extern "C" fn() -> c_int,
 }
 
@@ -1293,7 +1292,7 @@ pub fn terminate(
     // A draining capture or retained Remote Monitor keeps the revert pending until it's released
     let other_streaming_session_active = (platform.has_shared_owner)();
     if should_dispatch_revert {
-        unsafe { (platform.show_stopped)(name.as_str().into()) };
+        tray::show_stopped(&name);
     }
     if should_dispatch_revert && skip_display_revert {
         #[cfg(windows)]

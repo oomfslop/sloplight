@@ -70,7 +70,6 @@
 #include "rust_desk.h"
 #include "app_launcher.h"
 #include "stream.h"
-#include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
 #include "video.h"
@@ -1101,11 +1100,6 @@ namespace nvhttp {
       .has_running_video = [](rust_str_t client) {
         return rtsp_stream::has_running_video_for_client(to_view(client));
       },
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-      .require_pin = system_tray::update_tray_require_pin,
-#else
-      .require_pin = nullptr,
-#endif
       .has_session = [](rust_str_t client) {
         const auto connected = rtsp_stream::get_all_session_client_uuids();
         return std::ranges::find(connected, std::string_view {client.data, client.length}) != connected.end();
@@ -1257,11 +1251,6 @@ namespace nvhttp {
       },
       .release_cleanup = [](void *reservation) {
         delete static_cast<stream::session::cleanup_reservation_t *>(reservation);
-      },
-      .show_stopped = []([[maybe_unused]] rust_str_t name) {
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-        system_tray::update_tray_stopped(to_string(name));
-#endif
       },
       .get_session_count = rtsp_stream::session_count_no_cleanup,
     };

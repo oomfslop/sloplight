@@ -55,7 +55,6 @@ list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
 set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Input.h"
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Video.h"
-        "${CMAKE_SOURCE_DIR}/third-party/tray/src/tray.h"
         "${CMAKE_SOURCE_DIR}/src/discovery.cpp"
         "${CMAKE_SOURCE_DIR}/src/discovery.h"
         "${CMAKE_SOURCE_DIR}/src/rust.h"
@@ -130,8 +129,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/network_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/network_policy.h"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
-        "${CMAKE_SOURCE_DIR}/src/system_tray.cpp"
-        "${CMAKE_SOURCE_DIR}/src/system_tray.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_safe.h"

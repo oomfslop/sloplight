@@ -64,7 +64,7 @@ extern "C" {
 #include "stream.h"
 #include "stream_broadcast_runtime.h"
 #include "sync.h"
-#include "system_tray.h"
+#include "rust_web.h"
 #include "thread_safe.h"
 #include "utility.h"
 #include "uuid.h"
@@ -1884,7 +1884,7 @@ namespace stream {
         if (rust_process_get_app_id() > 0) {
           std::string app_name;
           rust_process_get_app_name(&app_name, rust_write_string);
-          system_tray::update_tray_pausing(app_name);
+          rust_tray_show_pausing(app_name.c_str());
         }
 #endif
 
@@ -2119,12 +2119,12 @@ namespace stream {
         if (first_rtsp_session) {
           std::string app_name;
           rust_process_get_app_name(&app_name, rust_write_string);
-          system_tray::update_tray_playing(app_name);
+          rust_tray_show_playing(app_name.c_str());
   #if defined(_WIN32)
           // Notify only when neither virtual-gamepad backend is installed and usable.
           try {
             if (!platf::is_vigem_installed(nullptr) && !platf::is_virtual_gamepad_driver_available()) {
-              system_tray::update_tray_vigem_missing();
+              rust_tray_show_vigem_missing();
             }
           } catch (...) {
             // best-effort: ignore any unexpected errors while checking

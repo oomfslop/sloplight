@@ -34,7 +34,6 @@ modules:
   - "modules/nlohmann_json.json"
 
   # Runtime dependencies
-  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
   - "modules/boost.json"
   - "modules/libevdev.json"
   - "modules/numactl.json"

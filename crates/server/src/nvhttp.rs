@@ -505,7 +505,6 @@ pub struct Platform {
     pub notify_monitor_unpair: unsafe extern "C" fn(client: RawStr),
     pub has_running_video: unsafe extern "C" fn(client: RawStr) -> bool,
     /// Tells the tray a PIN is awaited, null without one
-    pub require_pin: Option<unsafe extern "C" fn()>,
     /// Whether the client has an RTSP session
     has_session: unsafe extern "C" fn(client: RawStr) -> bool,
     /// Returns how many of the client's sessions now stream at the bitrate

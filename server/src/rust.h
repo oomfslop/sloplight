@@ -51,7 +51,6 @@ extern "C" {
     bool (*disconnect_sessions)(rust_str_t client, bool graceful, void *context, rust_write_bytes_t write);
     void (*notify_monitor_unpair)(rust_str_t client);
     bool (*has_running_video)(rust_str_t client);
-    void (*require_pin)();  ///< null without a tray
     bool (*has_session)(rust_str_t client);  ///< an RTSP session
     // Returns how many of the client's sessions now stream at the bitrate
     int (*set_bitrate)(rust_str_t client, int kbps);
@@ -651,7 +650,6 @@ extern "C" {
     bool (*has_shared_owner)();
     void *(*reserve_cleanup)();
     void (*release_cleanup)(void *reservation);
-    void (*show_stopped)(rust_str_t name);
     int (*get_session_count)();
   };
   void rust_process_init(const rust_process_platform_t *platform);

@@ -60,9 +60,7 @@ pkg install -y \
   devel/cmake \
   devel/evdev-proto \
   devel/git \
-  devel/libayatana-appindicator \
   devel/libevdev \
-  devel/libnotify \
   devel/ninja \
   devel/pkgconf \
   ftp/curl \

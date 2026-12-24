@@ -41,10 +41,6 @@
 	path = server/third-party/plasma-wayland-protocols
 	url = https://github.com/KDE/plasma-wayland-protocols.git
 	branch = master
-[submodule "server/third-party/tray"]
-	path = server/third-party/tray
-	url = https://github.com/Nonary/tray
-	branch = master
 [submodule "server/third-party/libvirtualdisplay"]
 	path = server/third-party/libvirtualdisplay
 	url = https://github.com/Nonary/libvirtualdisplay.git

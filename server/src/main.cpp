@@ -32,7 +32,6 @@
 #include "nvhttp.h"
 #include "pyrowave_host.h"
 #include "rtsp.h"
-#include "system_tray.h"
 #include "version_compare.h"
 #include "video.h"
 #include "shutdown_phase.h"
@@ -272,6 +271,10 @@ WINAPI BOOL ConsoleCtrlHandler(DWORD type) {
 #endif
 
 int main(int argc, char *argv[]) {
+#ifndef _WIN32
+  // A write to a connection that the peer closed raises it
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
 #ifdef __linux__
   #ifdef SUNSHINE_BUILD_STEAMOS
   if (platf::linux_cli::command(argc, argv)) {
@@ -757,7 +760,7 @@ int main(int argc, char *argv[]) {
       shutdown_event->raise(true);
   #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
       if (config::sunshine.system_tray) {
-        system_tray::end_tray();
+        rust_tray_stop();
       }
   #endif
       termination_signal_monitor_finished.store(true, std::memory_order_release);
@@ -934,12 +937,27 @@ int main(int argc, char *argv[]) {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   // Keep tray shutdown inside main's lifetime, including early startup returns.
   if (config::sunshine.system_tray) {
-    system_tray::run_tray();
+    static const rust_tray_platform_t tray_platform {
+      .open_url = [](const char *url) {
+        platf::open_url(url);
+      },
+      .restart = platf::restart,
+      .exit = [](int code) {
+        lifetime::exit_sunshine(code, true);
+      },
+    };
+#ifdef _WIN32
+    rust_tray_start(&tray_platform, SUNSHINE_ASSETS_DIR "/tray");
+#elif defined(SUNSHINE_TRAY_PREFIX)
+    rust_tray_start(&tray_platform, SUNSHINE_TRAY_PREFIX);
+#else
+    rust_tray_start(&tray_platform, "");
+#endif
   }
 #ifdef _WIN32
   auto tray_shutdown_guard = util::fail_guard([&shutdown_deadline]() {
     shutdown_deadline.arm();
-    system_tray::end_tray();
+    rust_tray_stop();
   });
 #endif
 #endif
@@ -955,7 +973,7 @@ int main(int argc, char *argv[]) {
     shutdown_event->raise(true);
   #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     if (config::sunshine.system_tray) {
-      system_tray::end_tray();
+      rust_tray_stop();
     }
   #endif
   });
@@ -968,7 +986,7 @@ int main(int argc, char *argv[]) {
     shutdown_event->raise(true);
   #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
     if (config::sunshine.system_tray) {
-      system_tray::end_tray();
+      rust_tray_stop();
     }
   #endif
   });
@@ -1378,7 +1396,7 @@ int main(int argc, char *argv[]) {
   // stop system tray
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   shutdown_phase_state.set(shutdown_phase::phase_e::system_tray_stop);
-  system_tray::end_tray();
+  rust_tray_stop();
 #ifdef _WIN32
   tray_shutdown_guard.disable();
 #endif

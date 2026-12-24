@@ -69,6 +69,7 @@ mod lutris;
 mod macos;
 #[cfg(target_os = "linux")]
 mod mangohud;
+mod network;
 #[cfg(windows)]
 mod nvapi;
 #[cfg(windows)]
@@ -114,6 +115,7 @@ mod sudovda;
 mod sunshine_vd;
 mod topology;
 mod tracker;
+mod tray;
 mod value_tracker;
 #[cfg(windows)]
 mod vdbackend;

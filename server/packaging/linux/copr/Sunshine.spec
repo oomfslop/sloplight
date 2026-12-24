@@ -38,7 +38,6 @@ BuildRequires: libcurl-devel
 BuildRequires: libdrm-devel
 BuildRequires: cargo
 BuildRequires: libevdev-devel
-BuildRequires: libnotify-devel
 BuildRequires: libva-devel
 BuildRequires: libX11-devel
 BuildRequires: libxcb-devel
@@ -62,7 +61,6 @@ BuildRequires: appstream
 BuildRequires: glslc
 BuildRequires: libappstream-glib
 BuildRequires: vulkan-loader-devel
-BuildRequires: libayatana-appindicator3-devel
 BuildRequires: libgudev
 BuildRequires: mesa-libGL-devel
 BuildRequires: mesa-libgbm-devel
@@ -79,7 +77,6 @@ BuildRequires: systemd-udev
 # OpenSUSE-specific BuildRequires
 BuildRequires: AppStream
 BuildRequires: appstream-glib
-BuildRequires: libappindicator3-devel
 BuildRequires: libgudev-1_0-devel
 BuildRequires: Mesa-libGL-devel
 BuildRequires: libgbm-devel
@@ -160,7 +157,6 @@ Recommends: make
 %if 0%{?fedora}
 # Fedora runtime requirements
 Requires: python3 >= 3.9
-Requires: libayatana-appindicator3 >= 0.5.3
 Requires: libcap >= 2.22
 Requires: libcurl >= 7.0
 Requires: libdrm > 2.4.97
@@ -179,7 +175,6 @@ Requires: vulkan-loader
 %if 0%{?suse_version}
 # OpenSUSE runtime requirements
 Requires: python311
-Requires: libappindicator3-1
 Requires: libcap2
 Requires: libcurl4
 Requires: libdrm2
