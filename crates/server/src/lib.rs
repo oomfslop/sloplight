@@ -93,7 +93,10 @@ mod process;
 mod provider_scan;
 mod providers;
 #[cfg(feature = "pyrowave")]
-#[allow(dead_code, reason = "the encoders are still in C++")]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "the encoder is still in C++")
+)]
 mod pyrowave;
 mod recovery;
 mod remote_session;

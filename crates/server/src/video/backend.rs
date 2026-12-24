@@ -549,6 +549,10 @@ pub struct PyrowaveParams {
     pub min_parity_shards: usize,
 }
 
+#[cfg_attr(
+    all(windows, not(feature = "pyrowave")),
+    allow(dead_code, reason = "nothing encodes it")
+)]
 pub enum PyrowaveFrame {
     Encoded {
         /// Through the coarsest wavelet level, 0 if the framing doesn't tell

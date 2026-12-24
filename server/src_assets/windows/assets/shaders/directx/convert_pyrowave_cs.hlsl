@@ -1,4 +1,4 @@
-// RGB -> Y'CbCr planes for the PyroWave encoder (src/platform/windows/pyrowave_d3d11_core.cpp).
+// RGB -> Y'CbCr planes for the PyroWave encoder.
 //
 // Ported from dimizago's Vibepollo PyroWave converter (itself built on andygrundman's
 // Windows PyroWave host); display rotation and the SDR-to-PQ variant were added here.

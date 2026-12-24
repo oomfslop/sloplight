@@ -23,7 +23,7 @@ pub fn set_assets(assets: String) {
     let _ = ASSETS.set(assets);
 }
 
-fn get_assets() -> &'static str {
+pub fn get_assets() -> &'static str {
     ASSETS.get().map_or("", String::as_str)
 }
 

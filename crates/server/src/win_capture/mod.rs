@@ -57,6 +57,11 @@ use crate::video::backend::{
 };
 use crate::win::get_build_number;
 use crate::{ipc, settings, sunshine_vd, vdbackend};
+#[cfg(feature = "pyrowave")]
+use crate::{
+    pyrowave,
+    video::backend::{PyrowaveEncoder, PyrowaveParams},
+};
 use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
@@ -578,6 +583,14 @@ impl Display for WinDisplay {
             return None;
         }
         Some(Box::new(AmdInput::new(&self.base.source, params)))
+    }
+
+    #[cfg(feature = "pyrowave")]
+    fn create_pyrowave_encoder(&self, params: &PyrowaveParams) -> Option<Box<dyn PyrowaveEncoder>> {
+        let source = &self.base.source;
+        let encoder =
+            pyrowave::Encoder::new(params, &source.adapter, source.rect, source.rotation)?;
+        Some(Box::new(encoder))
     }
 }
 

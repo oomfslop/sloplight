@@ -149,13 +149,7 @@ list(PREPEND PLATFORM_LIBRARIES
         wsock32
 )
 
-# PyroWave host encoder: D3D11 colour conversion into the Vulkan encoder. Without
-# it, src/pyrowave_host.cpp provides the unavailable stub.
 if(SUNSHINE_ENABLE_PYROWAVE)
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/pyrowave_d3d11_core.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/pyrowave_d3d11_core.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/pyrowave_encode.cpp")
     if(SUNSHINE_EXPERIMENTAL_PYROWAVE_D3D12)
         list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_EXPERIMENTAL_PYROWAVE_D3D12=1)
         list(APPEND PLATFORM_LIBRARIES d3d12)

@@ -61,6 +61,7 @@ namespace video {
 #endif
 
   namespace {
+#ifndef _WIN32
     std::optional<platf::adapter_id_t> to_adapter(const rust_video_adapter_t *adapter) {
       if (!adapter) {
         return std::nullopt;
@@ -68,7 +69,6 @@ namespace video {
       return platf::adapter_id_t {adapter->high, adapter->low};
     }
 
-#ifndef _WIN32
     using clock = std::chrono::steady_clock;
 
     config_t to_config(const rust_video_config_t &raw) {
@@ -412,7 +412,6 @@ namespace video {
           self->encoder->on_frame(clock::now() - std::chrono::nanoseconds {ago_ns});
         },
       },
-#endif
       .probe_pyrowave = []([[maybe_unused]] const rust_video_adapter_t *adapter, [[maybe_unused]] void *context, [[maybe_unused]] rust_write_bytes_t write) {
 #ifdef SUNSHINE_ENABLE_PYROWAVE
         std::string reason;
@@ -423,6 +422,7 @@ namespace video {
         return false;
 #endif
       },
+#endif
       .map_output_name = [](rust_str_t name, void *context, rust_write_bytes_t write) {
         const auto mapped = display_device::map_output_name({name.data, name.length});
         write(context, reinterpret_cast<const std::uint8_t *>(mapped.data()), mapped.size());

@@ -2,14 +2,11 @@
  * @file src/pyrowave_host.cpp
  * @brief PyroWave host encoder for builds and platforms without an implementation.
  *
- * Windows builds with SUNSHINE_ENABLE_PYROWAVE use
- * src/platform/windows/pyrowave_encode.cpp instead.
- *
- * Linux builds use src/platform/linux/pyrowave_encode.cpp.
+ * Windows builds don't need one, and Linux builds use src/platform/linux/pyrowave_encode.cpp.
  */
 #include "pyrowave_host.h"
 
-#if !((defined(_WIN32) || defined(__linux__)) && defined(SUNSHINE_ENABLE_PYROWAVE))
+#if !defined(_WIN32) && !(defined(__linux__) && defined(SUNSHINE_ENABLE_PYROWAVE))
 
   #include "platform/common.h"
 

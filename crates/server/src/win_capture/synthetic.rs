@@ -20,6 +20,11 @@ use crate::video::backend::{
     AdapterId, AmfInput, AvcodecInput, CaptureEnd, Display, EncodeParams, Frame, FrameSink,
     Geometry, HdrMetadata, Image, Memory, NvencInput, StreamConfig,
 };
+#[cfg(feature = "pyrowave")]
+use crate::{
+    pyrowave,
+    video::backend::{PyrowaveEncoder, PyrowaveParams},
+};
 
 /// Black frames in the size and at the rate of the stream, for one without video or to probe an
 /// encoder
@@ -200,5 +205,13 @@ impl Display for Synthetic {
     fn create_amf_input(&self, params: &EncodeParams) -> Option<Box<dyn AmfInput>> {
         let (source, _) = self.video.as_ref()?;
         Some(Box::new(AmdInput::new(source, params)))
+    }
+
+    #[cfg(feature = "pyrowave")]
+    fn create_pyrowave_encoder(&self, params: &PyrowaveParams) -> Option<Box<dyn PyrowaveEncoder>> {
+        let (source, _) = self.video.as_ref()?;
+        let encoder =
+            pyrowave::Encoder::new(params, &source.adapter, source.rect, source.rotation)?;
+        Some(Box::new(encoder))
     }
 }

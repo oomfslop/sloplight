@@ -1,10 +1,12 @@
 //! The capture and encode backends still in C++
 
 use std::ffi::{c_int, c_void};
+#[cfg(not(windows))]
+use std::ptr;
+use std::slice;
 #[cfg(windows)]
 use std::sync::Arc;
 use std::sync::OnceLock;
-use std::{ptr, slice};
 
 use super::backend::{AdapterId, StreamConfig, VideoFormat};
 #[cfg(windows)]
@@ -107,6 +109,7 @@ pub struct Backends {
     #[cfg(not(windows))]
     displays: display::Displays,
     /// Writes why not
+    #[cfg(not(windows))]
     probe_pyrowave: unsafe extern "C" fn(*const AdapterId, *mut c_void, WriteBytes) -> bool,
 
     map_output_name: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes),
@@ -171,7 +174,17 @@ pub fn is_output_active(name: &str) -> bool {
     unsafe { (backends().is_output_active)(name.into()) }
 }
 
+#[cfg(all(windows, feature = "pyrowave"))]
+pub use crate::pyrowave::probe as probe_pyrowave;
+
 /// Err is why not, empty if it's not built
+#[cfg(all(windows, not(feature = "pyrowave")))]
+pub fn probe_pyrowave(_: Option<AdapterId>) -> Result<(), String> {
+    Err(String::new())
+}
+
+/// Err is why not, empty if it's not built
+#[cfg(not(windows))]
 pub fn probe_pyrowave(adapter: Option<AdapterId>) -> Result<(), String> {
     let mut reason = Vec::new();
     let is_supported = unsafe {

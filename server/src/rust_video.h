@@ -158,9 +158,9 @@ extern "C" {
   struct rust_video_backends_t {
 #ifndef _WIN32
     rust_video_displays_t displays;
-#endif
     // Writes why not
     bool (*probe_pyrowave)(const rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write);
+#endif
 
     void (*map_output_name)(rust_str_t name, void *context, rust_write_bytes_t write);
     bool (*is_output_active)(rust_str_t name);
