@@ -165,6 +165,7 @@ impl Lease {
             .stdin(Stdio::null())
             .stdout(Stdio::piped());
         display_power::prevent_descriptor_inheritance(&mut command);
+        spawn::reset_signal_mask(&mut command);
         let mut process = match command.spawn() {
             Ok(process) => process,
             Err(e) => {

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::providers::{generic, get_file_time};
+use crate::spawn::reset_signal_mask;
 use crate::{lutris, steam};
 
 const SCHEMA: &str = "vibeshine.provider-catalog";
@@ -302,11 +303,10 @@ pub fn capture_command(executable: &Path, verb: &str, maximum_bytes: usize) -> O
     {
         return None;
     }
-    let mut child = Command::new(executable)
-        .arg(verb)
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
+    let mut command = Command::new(executable);
+    command.arg(verb).stdout(Stdio::piped());
+    reset_signal_mask(&mut command);
+    let mut child = command.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {

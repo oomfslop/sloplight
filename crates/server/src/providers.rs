@@ -136,6 +136,7 @@ pub fn spawn_detached(program: &str, args: &[&str], new_session: bool) -> bool {
     use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(program);
     command.args(args);
+    crate::spawn::reset_signal_mask(&mut command);
     // The intermediate child exits at once. Its exec error pipe stays open in the
     // grandchild until it execs, so spawning still reports a failed exec.
     unsafe {

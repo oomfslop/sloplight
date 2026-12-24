@@ -149,11 +149,14 @@ pub fn start_focus(provider: &str, id: &str, _dirs: &[&str]) -> Option<Focus> {
     } else {
         ("vibeshine-app-focus", "--managed")
     };
-    Command::new(Path::new("/usr/libexec/vibeshine").join(helper))
+    let mut command = Command::new(Path::new("/usr/libexec/vibeshine").join(helper));
+    command
         .args([mode, provider, id])
         .args([options.attempts, options.timeout_secs].map(|value| value.to_string()))
         .arg(if options.exit_on_first { "1" } else { "0" })
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    spawn::reset_signal_mask(&mut command);
+    command
         .spawn()
         .inspect_err(|e| warn!("Managed application focus could not start: {e}"))
         .ok()

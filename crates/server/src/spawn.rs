@@ -158,6 +158,20 @@ mod platform {
         reaped: bool,
     }
 
+    /// For the termination signals: the server blocks them, and a child would inherit that
+    pub fn reset_signal_mask(command: &mut Command) {
+        unsafe {
+            command.pre_exec(|| {
+                let mut signals = std::mem::zeroed();
+                libc::sigemptyset(&mut signals);
+                match libc::sigprocmask(libc::SIG_SETMASK, &signals, std::ptr::null_mut()) {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                }
+            })
+        };
+    }
+
     static DETACHED: LazyLock<Mutex<Vec<std::process::Child>>> = LazyLock::new(Default::default);
 
     /// Collects the exit status of detached children that have exited
@@ -386,6 +400,7 @@ mod platform {
         if group.is_some() {
             command.process_group(0);
         }
+        reset_signal_mask(&mut command);
         let child = command.spawn()?;
         if let Some(group) = group {
             group.0 = child.id() as libc::pid_t;

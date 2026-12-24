@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use log::error;
 
+use crate::spawn::reset_signal_mask;
 use crate::topology::{Mutation, fence_mutations};
 
 const SESSION_EXEC: &str = "/usr/libexec/vibeshine/vibeshine-session-exec";
@@ -31,7 +32,7 @@ pub struct Reply {
     pub stderr: String,
 }
 
-/// Descriptors opened by C++ code (e.g. Boost.Asio sockets) lack CLOEXEC
+/// Libraries open descriptors without CLOEXEC
 pub fn prevent_descriptor_inheritance(command: &mut Command) {
     use std::os::unix::process::CommandExt;
     unsafe {
@@ -50,6 +51,7 @@ pub fn spawn(argv: &[&str], stderr: bool) -> std::io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(if stderr { Stdio::piped() } else { Stdio::null() });
     prevent_descriptor_inheritance(&mut command);
+    reset_signal_mask(&mut command);
     command.spawn()
 }
 

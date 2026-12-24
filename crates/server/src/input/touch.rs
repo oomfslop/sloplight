@@ -13,6 +13,7 @@ use super::uinput::TouchDevice;
 use super::{
     Contact, TOUCH_CANCEL, TOUCH_CANCEL_ALL, TOUCH_DOWN, TOUCH_HOVER, TOUCH_MOVE, TOUCH_UP,
 };
+use crate::spawn::reset_signal_mask;
 
 const TOUCH_HOVER_LEAVE: u8 = 0x06;
 
@@ -186,6 +187,7 @@ impl Mapping {
         } else {
             Command::new("/usr/libexec/vibeshine/vibeshine-touch-map")
         };
+        reset_signal_mask(&mut command);
         let result = command
             .args([&node, output])
             .stdin(Stdio::null())
