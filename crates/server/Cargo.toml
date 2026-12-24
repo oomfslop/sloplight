@@ -137,8 +137,12 @@ objc2-foundation = "0.3"
 rtrb = "0.3"
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+gbm = { version = "0.18", default-features = false }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 x11rb = { version = "0.13", features = ["randr", "shm", "xfixes"] }
 zbus = "5.19"
 

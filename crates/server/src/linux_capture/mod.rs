@@ -1,13 +1,16 @@
 //! Screen capture on Linux
 
 use std::ffi::{c_char, c_int, c_void};
+use std::os::fd::{IntoRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant};
 use std::{panic, ptr, thread};
 
-use log::{Level, debug, log_enabled};
+use log::{Level, debug, info, log_enabled};
 
 use crate::{WriteBytes, to_str};
 
+mod wayland;
+mod wlr;
 mod x11;
 
 #[repr(C)]
@@ -24,17 +27,21 @@ pub enum Status {
 #[allow(dead_code, reason = "C++ constructs them")]
 pub enum Source {
     X11,
+    Wlr,
 }
 
 #[repr(C)]
 pub struct RawConfig {
     display_name: *const c_char,
+    /// The GPU that allocates buffers for the compositor
+    render_device: *const c_char,
     rate_numerator: c_int,
     rate_denominator: c_int,
 }
 
 pub struct Config {
     display_name: String,
+    render_device: String,
     rate: (i32, i32),
 }
 
@@ -42,6 +49,7 @@ impl Config {
     fn new(raw: &RawConfig) -> Self {
         Self {
             display_name: to_str(raw.display_name).into_owned(),
+            render_device: to_str(raw.render_device).into_owned(),
             rate: (raw.rate_numerator, raw.rate_denominator),
         }
     }
@@ -49,8 +57,19 @@ impl Config {
     /// None for an invalid rate
     fn get_interval(&self) -> Option<Duration> {
         let (numerator, denominator) = self.rate;
-        (numerator > 0 && denominator > 0)
-            .then(|| Duration::from_nanos(denominator as u64 * 1_000_000_000 / numerator as u64))
+        (numerator > 0 && denominator > 0).then(|| {
+            Duration::from_nanos(denominator as u64 * 1_000_000_000 / numerator as u64)
+        })
+    }
+
+    fn log_rate(&self, source: &str) {
+        match self.rate {
+            (rate, 1) => info!("[{source}] Requested frame rate [{rate}fps]"),
+            (numerator, denominator) => info!(
+                "[{source}] Requested frame rate [{numerator}/{denominator}, approx. {:.4} fps]",
+                f64::from(numerator) / f64::from(denominator)
+            ),
+        }
     }
 }
 
@@ -73,6 +92,8 @@ pub struct Geometry {
 #[repr(C)]
 pub struct RawInfo {
     geometry: Geometry,
+    /// Of the compositor that fills surfaces
+    wayland_display: *mut c_void,
 }
 
 pub struct Display {
@@ -80,9 +101,15 @@ pub struct Display {
     source: Box<dyn Capture>,
 }
 
-#[derive(Default)]
 struct Info {
     geometry: Geometry,
+    wayland_display: *mut c_void,
+}
+
+impl Default for Info {
+    fn default() -> Self {
+        Self { geometry: Geometry::default(), wayland_display: ptr::null_mut() }
+    }
 }
 
 trait Capture: Send + Sync {
@@ -93,13 +120,62 @@ trait Capture: Send + Sync {
 #[derive(Default)]
 pub struct Pixels(Vec<u8>);
 
+#[derive(Default)]
+struct Plane {
+    fd: Option<OwnedFd>,
+    pitch: u32,
+    offset: u32,
+}
+
+/// A DMA-BUF
+#[derive(Default)]
+struct Surface {
+    width: u32,
+    height: u32,
+    fourcc: u32,
+    modifier: u64,
+    planes: [Plane; 4],
+}
+
+#[derive(Default)]
+struct SurfaceFrame {
+    surface: Surface,
+    timestamp_ns: u64,
+}
+
 #[repr(C)]
 struct RawFrame {
     /// The image's previous ones after the call
     pixels: *mut Pixels,
     data: *const u8,
     row_pitch: c_int,
+    /// The image takes these; -1 for none
+    fds: [RawFd; 4],
+    pitches: [u32; 4],
+    offsets: [u32; 4],
+    width: c_int,
+    height: c_int,
+    fourcc: u32,
+    modifier: u64,
     timestamp_ns: u64,
+}
+
+impl Default for RawFrame {
+    fn default() -> Self {
+        Self {
+            pixels: ptr::null_mut(),
+            data: ptr::null(),
+            row_pitch: 0,
+            fds: [-1; 4],
+            pitches: [0; 4],
+            offsets: [0; 4],
+            width: 0,
+            height: 0,
+            fourcc: 0,
+            modifier: 0,
+            timestamp_ns: 0,
+        }
+    }
 }
 
 #[repr(C)]
@@ -137,19 +213,34 @@ impl Frames<'_> {
             data,
             row_pitch: row_pitch as c_int,
             timestamp_ns,
+            ..RawFrame::default()
         };
         let status = unsafe { (self.0.fill)(self.0.context, &mut frame) };
         *pixels = unsafe { Box::from_raw(frame.pixels) };
         status
     }
+
+    /// Hands the surface to the pulled image, or copies it there
+    fn fill_surface(&self, frame: SurfaceFrame) -> Status {
+        let Surface { width, height, fourcc, modifier, planes } = frame.surface;
+        let mut raw = RawFrame {
+            pitches: planes.each_ref().map(|plane| plane.pitch),
+            offsets: planes.each_ref().map(|plane| plane.offset),
+            fds: planes.map(|plane| plane.fd.map_or(-1, IntoRawFd::into_raw_fd)),
+            width: width as c_int,
+            height: height as c_int,
+            fourcc,
+            modifier,
+            timestamp_ns: frame.timestamp_ns,
+            ..RawFrame::default()
+        };
+        unsafe { (self.0.fill)(self.0.context, &mut raw) }
+    }
 }
 
 /// `steady_clock` of the C++ code
 fn get_now_ns() -> u64 {
-    let mut now = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
@@ -269,15 +360,32 @@ fn catch<T>(run: impl FnOnce() -> T) -> Option<T> {
     panic::catch_unwind(panic::AssertUnwindSafe(run)).ok()
 }
 
+/// Until when to look for outputs
+#[repr(C)]
+struct RawBound {
+    deadline_ns: u64,
+    context: *mut c_void,
+    is_allowed: unsafe extern "C" fn(context: *mut c_void) -> bool,
+}
+
 /// Passes every name separately
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_linux_capture_names(
     source: Source,
+    bound: *const RawBound,
     context: *mut c_void,
     write: WriteBytes,
 ) {
+    let bound = unsafe { bound.as_ref() };
+    let is_allowed = || bound.is_none_or(|bound| unsafe { (bound.is_allowed)(bound.context) });
+    let bound = bound.map(|bound| wayland::Bound {
+        deadline: Instant::now()
+            + Duration::from_nanos(bound.deadline_ns.saturating_sub(get_now_ns())),
+        is_allowed: &is_allowed,
+    });
     let names = catch(|| match source {
         Source::X11 => x11::get_names(),
+        Source::Wlr => wlr::get_names(bound.as_ref()),
     });
     for name in names.unwrap_or_default() {
         unsafe { write(context, name.as_ptr(), name.len()) };
@@ -293,6 +401,7 @@ unsafe extern "C" fn rust_linux_capture_open(
     let config = Config::new(unsafe { &*config });
     let display = catch(|| match source {
         Source::X11 => x11::open(&config),
+        Source::Wlr => wlr::open(&config),
     });
     let Some(display) = display.flatten() else {
         return ptr::null_mut();
@@ -300,6 +409,7 @@ unsafe extern "C" fn rust_linux_capture_open(
     unsafe {
         *info = RawInfo {
             geometry: display.info.geometry,
+            wayland_display: display.info.wayland_display,
         };
     }
     Box::into_raw(Box::new(display))
