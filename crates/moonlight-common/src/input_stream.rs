@@ -852,6 +852,9 @@ pub extern "C" fn LiSendMousePositionEvent(
     if !is_initialized() {
         return -2;
     }
+    if reference_width <= 1 || reference_height <= 1 {
+        return -1;
+    }
 
     let mut state = lock_state();
 
