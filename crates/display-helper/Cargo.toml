@@ -11,11 +11,10 @@ name = "sunshine_display_helper"
 path = "src/main.rs"
 
 [target.'cfg(windows)'.dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
 display = { path = "../display" }
-log = { version = "0.4.34", features = ["std"] }
+helper-ipc = { path = "../helper-ipc" }
+log = "0.4.34"
 serde_json = "1.0.154"
-server-log = { path = "../server-log" }
 windows = { version = "0.62", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",

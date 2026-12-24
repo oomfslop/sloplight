@@ -14,8 +14,6 @@ mod fsm;
 #[cfg(windows)]
 mod ledger;
 #[cfg(windows)]
-mod logging;
-#[cfg(windows)]
 mod model;
 #[cfg(windows)]
 mod ops;

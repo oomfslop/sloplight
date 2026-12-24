@@ -16,7 +16,6 @@
 // local includes
 #include "src/rust.h"
 #include "ipc/ipc_session.h"
-#include "ipc/misc_utils.h"
 #include "src/logging.h"
 #include "src/platform/windows/display.h"
 #include "src/platform/windows/display_vram.h"

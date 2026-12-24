@@ -23,9 +23,6 @@ add_definitions(-DCURL_STATICLIB)
 include_directories(SYSTEM ${CURL_STATIC_INCLUDE_DIRS})
 link_directories(${CURL_STATIC_LIBRARY_DIRS})
 
-# extra tools/binaries for audio/display devices
-add_subdirectory(tools)  # todo - this is temporary, only tools for Windows are needed, for now
-
 # nvidia
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nvapi")
 file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
@@ -89,49 +86,8 @@ set_target_properties(sunshine_rc_object PROPERTIES
     INCLUDE_DIRECTORIES "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
 )
 
-function(sunshine_add_windows_versioninfo target_name)
-    if(NOT TARGET "${target_name}")
-        message(FATAL_ERROR "sunshine_add_windows_versioninfo: target not found: ${target_name}")
-    endif()
-
-    string(MAKE_C_IDENTIFIER "${target_name}" _target_id)
-    set(_rc_target "sunshine_${_target_id}_rc_object")
-    set(_rc_file "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}/${_target_id}_versioninfo.rc")
-
-    if(NOT TARGET "${_rc_target}")
-        set(_versioninfo_file_description "${target_name}")
-        set(_versioninfo_internal_name "${target_name}")
-        set(_versioninfo_original_filename "${target_name}.exe")
-        set(_versioninfo_product_name "${target_name}")
-        configure_file(
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/tool_version.rc.in"
-            "${_rc_file}"
-            @ONLY
-        )
-        set_source_files_properties("${_rc_file}" PROPERTIES
-            GENERATED TRUE
-            OBJECT_DEPENDS "${SUNSHINE_WINDOWS_VERSIONINFO_HEADER};${SUNSHINE_WINDOWS_VERSIONINFO_STAMP}"
-        )
-        add_library("${_rc_target}" OBJECT "${_rc_file}")
-        add_dependencies("${_rc_target}" generate_windows_versioninfo)
-        set_target_properties("${_rc_target}" PROPERTIES
-            INCLUDE_DIRECTORIES "${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-        )
-    endif()
-
-    target_sources("${target_name}" PRIVATE "$<TARGET_OBJECTS:${_rc_target}>")
-endfunction()
-
-foreach(_sunshine_versioned_tool IN ITEMS
-        sunshine_wgc_capture)
-    if(TARGET "${_sunshine_versioned_tool}")
-        sunshine_add_windows_versioninfo("${_sunshine_versioned_tool}")
-    endif()
-endforeach()
-unset(_sunshine_versioned_tool)
-
-# The small tools and the display helper are written in Rust (crates/windows-tools, crates/display-helper)
-set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_display_helper sunshine_end_stream_hotkey sunshinesvc)
+# The small tools and the helpers are written in Rust (crates/windows-tools, crates/display-helper, crates/wgc-capture)
+set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_display_helper sunshine_end_stream_hotkey sunshine_wgc_capture sunshinesvc)
 set(_rust_tool_files "")
 foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
     set(_versioninfo_file_description "${_rust_tool}")
@@ -144,7 +100,7 @@ foreach(_rust_tool IN LISTS SUNSHINE_RUST_TOOLS)
 endforeach()
 add_custom_target(rust_tools ALL
     COMMAND ${CMAKE_COMMAND} -E env "SUNSHINE_VERSIONINFO_DIR=${SUNSHINE_WINDOWS_VERSIONINFO_DIR}"
-            "${CARGO_EXECUTABLE}" build -p windows-tools -p display-helper ${SUNSHINE_CARGO_ARGUMENTS}
+            "${CARGO_EXECUTABLE}" build -p windows-tools -p display-helper -p wgc-capture ${SUNSHINE_CARGO_ARGUMENTS}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/tools/sunshinesvc.exe" "${CMAKE_BINARY_DIR}/wix_payload/tools"
@@ -169,12 +125,6 @@ list(APPEND PLATFORM_LIBRARIES windowsapp)
 set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/pipes.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/pipes.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/misc_utils.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/misc_utils.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_output_monitor.cpp"
@@ -198,7 +148,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h"
         # Native AMD AMF encoder (D3D11), implemented in crates/server
@@ -212,14 +161,6 @@ set(PLATFORM_TARGET_FILES
 if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)
     list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE=1)
     list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_io.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_io.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_windows_io.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_windows_io.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_transport.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_transport.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_d3d11.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_d3d11.h"
             "${CMAKE_SOURCE_DIR}/src/platform/windows/display_frame_push.cpp"
             "${CMAKE_SOURCE_DIR}/src/platform/windows/display_frame_push.h"
             "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_capture_policy.h")

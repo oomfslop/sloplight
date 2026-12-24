@@ -16,11 +16,11 @@ use windows::Win32::Foundation::{
     WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenSessionId, TokenUser,
+    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+    TokenSessionId,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND, ReadFile,
@@ -253,12 +253,11 @@ impl Drop for PendingIo<'_> {
 
 /// The user's SID, if the token belongs to the session
 fn get_user_sid(token: &OwnedHandle, session: u32) -> io::Result<String> {
-    let token = borrow(token);
     let mut token_session = 0u32;
     let mut size = 0;
     unsafe {
         GetTokenInformation(
-            token,
+            borrow(token),
             TokenSessionId,
             Some((&raw mut token_session).cast()),
             4,
@@ -268,22 +267,7 @@ fn get_user_sid(token: &OwnedHandle, session: u32) -> io::Result<String> {
     if token_session != session {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    let _ = unsafe { GetTokenInformation(token, TokenUser, None, 0, &mut size) };
-    let mut user = vec![0u64; (size as usize).div_ceil(8).max(size_of::<TOKEN_USER>() / 8)];
-    let mut text = PWSTR::null();
-    unsafe {
-        GetTokenInformation(
-            token,
-            TokenUser,
-            Some(user.as_mut_ptr().cast()),
-            size,
-            &mut size,
-        )?;
-        ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text)?;
-        let sid = text.to_string();
-        LocalFree(Some(HLOCAL(text.0.cast())));
-        sid.map_err(|_| io::ErrorKind::InvalidData.into())
-    }
+    Ok(win::get_token_user_sid(token)?)
 }
 
 /// A pipe only the user can write to

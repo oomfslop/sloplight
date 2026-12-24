@@ -43,12 +43,16 @@ mod displays;
 mod focus;
 #[cfg(windows)]
 mod foreground;
+#[cfg(windows)]
+mod frame_push;
 mod history;
 mod host_stats;
 #[cfg(windows)]
 mod hotkeys;
 mod http;
 mod input;
+#[cfg(windows)]
+mod ipc;
 #[cfg(windows)]
 mod keyboard_language;
 mod launch;

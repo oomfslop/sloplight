@@ -1,0 +1,23 @@
+[package]
+name = "helper-ipc"
+version = "0.1.0"
+edition = "2024"
+description = "What the server shares with its Windows helper processes: pipes, the WGC capture protocol and logs"
+license = "GPL-3.0-or-later"
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+log = { version = "0.4.34", features = ["std"] }
+server-log = { path = "../server-log" }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+] }

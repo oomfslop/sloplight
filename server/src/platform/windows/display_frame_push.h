@@ -1,8 +1,7 @@
 #pragma once
 
 #include "display_vram.h"
-#include "frame_push_d3d11.h"
-#include "frame_push_windows_io.h"
+#include "src/rust_ipc.h"
 
 #include <atomic>
 #include <chrono>
@@ -29,10 +28,7 @@ namespace platf::dxgi {
     void stop_session();
 
     std::atomic<bool> stop_requested_ {false};
-    std::shared_ptr<frame_push::AsyncIo> io_ {};
-    std::unique_ptr<frame_push::BoundedTransactionTransport> transport_ {};
-    std::unique_ptr<frame_push::Session> session_ {};
-    std::optional<frame_push::Frame> first_frame_ {};
+    std::unique_ptr<rust_frame_push_t, decltype(&rust_frame_push_free)> session_ {nullptr, rust_frame_push_free};
     std::chrono::steady_clock::time_point last_frame_at_ {};
   };
 }

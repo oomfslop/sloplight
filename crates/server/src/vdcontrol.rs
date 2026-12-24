@@ -39,11 +39,11 @@ pub const CREATE_FLAG_REQUESTED_RESOLUTION_ONLY: u32 = 2;
 pub const STATE_FLAG_REQUESTED_RESOLUTION_ONLY: u32 = 4;
 pub const FRAME_TRANSPORT_KEYED_MUTEX_RING: u64 = 1;
 pub const FRAME_RING_SLOTS: u32 = 4;
-const FRAME_WIRE_VERSION: u32 = 1;
+pub const FRAME_WIRE_VERSION: u32 = 1;
 const IO_TIMEOUT_MS: u32 = 30_000;
 const IO_CANCEL_WAIT_MS: u32 = 1_000;
 
-const fn ioctl_code(function: u32, access: u32) -> u32 {
+pub const fn ioctl_code(function: u32, access: u32) -> u32 {
     (0x22 << 16) | (access << 14) | (function << 2)
 }
 
@@ -407,7 +407,7 @@ impl<T> Reply<T> {
     }
 }
 
-fn as_bytes<T: Copy>(value: &T) -> &[u8] {
+pub fn as_bytes<T: Copy>(value: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts(ptr::from_ref(value).cast(), size_of::<T>()) }
 }
 
@@ -415,6 +415,10 @@ fn as_bytes<T: Copy>(value: &T) -> &[u8] {
 pub struct Transport(OwnedHandle);
 
 impl Transport {
+    pub fn into_handle(self) -> OwnedHandle {
+        self.0
+    }
+
     pub fn cancel_pending_io(&self) {
         let _ = unsafe { CancelIoEx(borrow(&self.0), None) };
     }
@@ -771,12 +775,17 @@ fn open_path(path: &[u16], flags: FILE_FLAGS_AND_ATTRIBUTES) -> Option<OwnedHand
     .map(own)
 }
 
+/// The device at the NUL-terminated path
+pub fn open(path: &[u16]) -> Option<Transport> {
+    open_path(path, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED).map(Transport)
+}
+
 /// The first device that opens with its NUL-terminated path, else the Win32 error
 pub fn open_first() -> Result<(Transport, Vec<u16>), u32> {
     let (paths, mut error) = enumerate_device_paths();
     for path in paths {
-        match open_path(&path, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED) {
-            Some(handle) => return Ok((Transport(handle), path)),
+        match open(&path) {
+            Some(transport) => return Ok((transport, path)),
             None => error = get_last_error(),
         }
     }

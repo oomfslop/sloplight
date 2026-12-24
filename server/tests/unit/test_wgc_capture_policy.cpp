@@ -1,94 +1,12 @@
 /**
- * @file tests/unit/test_wgc_monitor_selection.cpp
- * @brief Capture target selection across monitor topology changes.
+ * @file tests/unit/test_wgc_capture_policy.cpp
+ * @brief Input geometry and direct encoder input of WGC captures.
  */
 #include "../tests_common.h"
 
 #include <src/platform/windows/wgc_capture_policy.h>
 
-#include <algorithm>
 #include <limits>
-#include <vector>
-
-namespace {
-  struct monitor_topology {
-    int primary = 1;
-    std::vector<int> requested {16};
-    std::size_t enumeration = 0;
-    int primary_queries = 0;
-    int waits = 0;
-    int retry_budget = 3;
-
-    int select(const bool explicit_target = true) {
-      return platf::dxgi::wgc_policy::select_monitor(
-        explicit_target,
-        [&] {
-          const auto index = std::min(enumeration++, requested.size() - 1);
-          return requested[index];
-        },
-        [&] {
-          ++primary_queries;
-          return primary;
-        },
-        [&] {
-          if (waits >= retry_budget) {
-            return false;
-          }
-          ++waits;
-          return true;
-        }
-      );
-    }
-  };
-}  // namespace
-
-TEST(WgcMonitorSelection, ExplicitTargetDoesNotQueryPrimary) {
-  monitor_topology topology;
-  EXPECT_EQ(topology.select(), 16);
-  EXPECT_EQ(topology.primary_queries, 0);
-  EXPECT_EQ(topology.waits, 0);
-}
-
-TEST(WgcMonitorSelection, MissingExplicitTargetDoesNotCaptureAvailablePrimary) {
-  monitor_topology topology;
-  topology.requested = {0};
-  EXPECT_EQ(topology.select(), 0);
-  EXPECT_EQ(topology.primary_queries, 0);
-  EXPECT_EQ(topology.waits, topology.retry_budget);
-}
-
-TEST(WgcMonitorSelection, TargetCanReappearDuringTopologySettle) {
-  monitor_topology topology;
-  topology.requested = {0, 0, 16};
-  EXPECT_EQ(topology.select(), 16);
-  EXPECT_EQ(topology.primary_queries, 0);
-  EXPECT_EQ(topology.waits, 2);
-}
-
-TEST(WgcMonitorSelection, ReselectionDoesNotKeepADisconnectedHandle) {
-  monitor_topology topology;
-  topology.requested = {16, 0};
-  EXPECT_EQ(topology.select(), 16);
-  EXPECT_EQ(topology.select(), 0);
-  EXPECT_EQ(topology.primary_queries, 0);
-}
-
-TEST(WgcMonitorSelection, EmptyTargetUsesPrimaryWithoutWaitingOrEnumeration) {
-  monitor_topology topology;
-  EXPECT_EQ(topology.select(false), 1);
-  EXPECT_EQ(topology.primary_queries, 1);
-  EXPECT_EQ(topology.enumeration, 0u);
-  EXPECT_EQ(topology.waits, 0);
-}
-
-TEST(WgcMonitorSelection, EmptyTargetReportsUnavailablePrimary) {
-  monitor_topology topology;
-  topology.primary = 0;
-  EXPECT_EQ(topology.select(false), 0);
-  EXPECT_EQ(topology.primary_queries, 1);
-  EXPECT_EQ(topology.enumeration, 0u);
-  EXPECT_EQ(topology.waits, 0);
-}
 
 TEST(WgcInputGeometry, RefreshOnlyChangeKeepsInputMapping) {
   using namespace platf::dxgi::wgc_policy;
@@ -338,15 +256,6 @@ TEST(WgcGeometryUpdatePolicy, OnlyTheSameAttachedDxgiTargetPassesTheContinuation
   }
 }
 
-TEST(WgcHelperPublication, DirectPublishOnlyWhenNothingOlderIsInFlight) {
-  using platf::dxgi::wgc_policy::may_publish_directly;
-  EXPECT_TRUE(may_publish_directly(false, false, false));
-  // A queued or mid-delivery scratch frame is older and must be published first.
-  EXPECT_FALSE(may_publish_directly(false, true, false));
-  EXPECT_FALSE(may_publish_directly(false, false, true));
-  EXPECT_FALSE(may_publish_directly(true, false, false));
-}
-
 TEST(WgcDirectEncoderInput, EncodesEachSharedFrameOnce) {
   using platf::dxgi::wgc_policy::direct_frame_cursor_t;
   using platf::dxgi::wgc_policy::take_direct_frame;
@@ -389,11 +298,11 @@ TEST(WgcDirectEncoderInput, RestartedHelperRestartsFrameIds) {
 
 TEST(WgcDirectEncoderInput, KeepsTheCopyPathForSourcesThatNeedAStableImage) {
   using platf::dxgi::wgc_policy::direct_encoder_input_allowed;
-  EXPECT_TRUE(direct_encoder_input_allowed(true, false, false));
-  EXPECT_FALSE(direct_encoder_input_allowed(false, false, false));
+  EXPECT_TRUE(direct_encoder_input_allowed(true, false, false, false));
+  EXPECT_FALSE(direct_encoder_input_allowed(false, false, false, false));
   // Constant frame rate capture re-sends its cached image on a timeout; the
   // frame cursor would drop that as a repeat.
-  EXPECT_FALSE(direct_encoder_input_allowed(true, true, false));
+  EXPECT_FALSE(direct_encoder_input_allowed(true, true, false, false));
   // PyroWave reads the capture image's own texture and keyed mutex.
-  EXPECT_FALSE(direct_encoder_input_allowed(true, false, true));
+  EXPECT_FALSE(direct_encoder_input_allowed(true, false, true, false));
 }

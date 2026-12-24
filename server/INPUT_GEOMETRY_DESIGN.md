@@ -36,7 +36,7 @@ Direct build/run from the candidate:
 
 ```sh
 g++ -std=c++23 -Wall -Wextra -I . -I src \
-  tests/tests_main.cpp tests/unit/test_wgc_monitor_selection.cpp \
+  tests/tests_main.cpp tests/unit/test_wgc_capture_policy.cpp \
   tests/unit/test_input_geometry_transport.cpp tests/unit/test_thread_safe.cpp \
   -lgtest -pthread -o /tmp/test_issue301_geometry_integration_v9
 /tmp/test_issue301_geometry_integration_v9

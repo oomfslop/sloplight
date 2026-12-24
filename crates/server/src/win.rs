@@ -10,9 +10,9 @@ use windows::Win32::Foundation::{
     ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW,
-    SetNamedSecurityInfoW, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_IS_USER,
-    TRUSTEE_TYPE, TRUSTEE_W,
+    ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
+    SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_GROUP, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN,
+    TRUSTEE_IS_USER, TRUSTEE_TYPE, TRUSTEE_W,
 };
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
@@ -90,6 +90,27 @@ pub fn get_elevated_user_token() -> Option<OwnedHandle> {
         return None;
     }
     Some(own(linked.LinkedToken))
+}
+
+/// The SID of the token's user as a string
+pub fn get_token_user_sid(token: &OwnedHandle) -> windows::core::Result<String> {
+    let mut buffer = [0u64; (SECURITY_MAX_SID_SIZE as usize + size_of::<TOKEN_USER>()) / 8 + 2];
+    let mut length = 0;
+    let mut text = PWSTR::null();
+    unsafe {
+        GetTokenInformation(
+            borrow(token),
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            size_of_val(&buffer) as u32,
+            &mut length,
+        )?;
+        let user = (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+        ConvertSidToStringSidW(user, &mut text)?;
+        let sid = text.to_string();
+        LocalFree(Some(HLOCAL(text.0.cast())));
+        Ok(sid?)
+    }
 }
 
 fn is_admin(token: &OwnedHandle) -> bool {

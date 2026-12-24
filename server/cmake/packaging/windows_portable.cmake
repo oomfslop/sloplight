@@ -1,11 +1,7 @@
 # ZIP packages use the same installed runtime as the MSI, with an as-caller
 # launcher and a clean profile for physical-display capture.
-set(SUNSHINE_PORTABLE_EXECUTABLES sunshine.exe tools/dxgi-info.exe tools/audio-info.exe tools/sunshine_display_helper.exe)
-foreach(_portable_target IN ITEMS sunshine_wgc_capture)
-    if(TARGET "${_portable_target}")
-        list(APPEND SUNSHINE_PORTABLE_EXECUTABLES "tools/${_portable_target}.exe")
-    endif()
-endforeach()
+set(SUNSHINE_PORTABLE_EXECUTABLES sunshine.exe tools/dxgi-info.exe tools/audio-info.exe tools/sunshine_display_helper.exe
+    tools/sunshine_wgc_capture.exe)
 
 set(SUNSHINE_PORTABLE_LIBRARIES)
 set(_portable_runtime_files "${ZLIB}" ${SUNSHINE_TRUEHDR_RUNTIME_FILES})

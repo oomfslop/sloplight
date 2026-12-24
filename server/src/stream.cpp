@@ -71,7 +71,6 @@ extern "C" {
 #ifdef _WIN32
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/display.h"
-  #include "platform/windows/ipc/misc_utils.h"
   #include "platform/windows/misc.h"
   #include "rust_games.h"
   #include "platform/windows/virtual_display.h"
@@ -640,7 +639,7 @@ namespace stream {
   }
 
   bool user_session_ready() {
-    HANDLE user_token = platf::dxgi::retrieve_users_token(false);
+    HANDLE user_token = platf::retrieve_users_token(false);
     if (!user_token) {
       return false;
     }

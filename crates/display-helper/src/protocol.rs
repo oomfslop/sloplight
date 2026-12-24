@@ -523,7 +523,7 @@ fn handle_frame(shared: &Shared, epoch: u64, peer_pid: Option<u32>, frame: &[u8]
         LOG_LEVEL => {
             if let Some(&level) = payload.first() {
                 let level = i32::from(level).min(6);
-                crate::logging::set_min_level(level);
+                helper_ipc::logging::set_min_level(level);
                 info!("Display helper log level updated to {level}");
             }
         }
@@ -558,7 +558,7 @@ pub fn run() -> i32 {
         let _ = unsafe { windows::Win32::System::Console::FreeConsole() };
         paths::hide_console_window();
     }
-    crate::logging::init(
+    helper_ipc::logging::init(
         log_level.unwrap_or(2),
         &paths::compute_log_dir().join("sunshine_display_helper.log"),
     );
@@ -570,7 +570,7 @@ pub fn run() -> i32 {
         warn!(
             "Display helper: another instance is already running (singleton conflict). Exiting with code 3."
         );
-        crate::logging::flush();
+        helper_ipc::logging::flush();
         return 3;
     }
     let endpoint = if restore_mode {
@@ -757,7 +757,7 @@ pub fn run() -> i32 {
         drop(pump);
         let code = shared.exit_code.load(Ordering::Acquire);
         info!("Display helper v2 restore mode completed with exit code {code}.");
-        crate::logging::flush();
+        helper_ipc::logging::flush();
         return code;
     };
     while shared.running.load(Ordering::Acquire) {
@@ -845,6 +845,6 @@ pub fn run() -> i32 {
     drop(pump);
     let code = shared.exit_code.load(Ordering::Acquire);
     info!("Display helper v2 shutting down with exit code {code}.");
-    crate::logging::flush();
+    helper_ipc::logging::flush();
     code
 }

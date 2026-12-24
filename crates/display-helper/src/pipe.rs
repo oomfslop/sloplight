@@ -1,28 +1,23 @@
 //! The client end of the server's private control pipe: length-prefixed frames over an
 //! overlapped byte pipe
 
+use std::os::windows::io::IntoRawHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread::{JoinHandle, sleep};
-use std::time::{Duration, Instant};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-use log::{debug, error, warn};
+use log::{error, warn};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_BUSY, ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE,
-    WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_OPERATION_ABORTED,
+    ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES, FILE_READ_ATTRIBUTES,
-    FILE_READ_DATA, FILE_SHARE_NONE, FILE_WRITE_DATA, OPEN_EXISTING, ReadFile,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, SYNCHRONIZE, WriteFile,
-};
+use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
+use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::PCWSTR;
 
-use display::api::to_wide;
 use display::protocol::MAX_FRAME;
 
 pub struct Endpoint {
@@ -73,51 +68,10 @@ impl Drop for Handle {
     }
 }
 
-/// Connects within 500 ms, as an identification-only client of the expected server process
+/// Connects within 500 ms to the expected server process
 fn connect(endpoint: &Endpoint) -> Option<Handle> {
-    let name = to_wide(&format!(r"\\.\pipe\{}", endpoint.pipe_name));
-    let deadline = Instant::now() + Duration::from_millis(500);
-    let mut retries = 0;
-    let handle = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let result = unsafe {
-            CreateFileW(
-                PCWSTR(name.as_ptr()),
-                FILE_READ_DATA.0 | FILE_WRITE_DATA.0 | FILE_READ_ATTRIBUTES.0 | SYNCHRONIZE.0,
-                FILE_SHARE_NONE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAG_OVERLAPPED
-                    | FILE_FLAGS_AND_ATTRIBUTES(
-                        SECURITY_SQOS_PRESENT.0 | SECURITY_IDENTIFICATION.0,
-                    ),
-                None,
-            )
-        };
-        let error = match result {
-            Ok(handle) => break Handle(handle),
-            Err(_) => unsafe { GetLastError() },
-        };
-        retries += 1;
-        let wait = remaining.as_millis() as u32;
-        if error == ERROR_PIPE_BUSY {
-            if retries == 1 || retries % 20 == 0 {
-                debug!("Pipe busy, waiting... (retry {retries})");
-            }
-            let _ = unsafe { WaitNamedPipeW(PCWSTR(name.as_ptr()), wait.min(250)) };
-        } else if error == ERROR_FILE_NOT_FOUND {
-            if retries == 1 {
-                debug!("Pipe not found, waiting for server to create it...");
-            }
-            sleep(Duration::from_millis(u64::from(wait.min(50))));
-        } else {
-            error!("CreateFileW failed ({})", error.0);
-            return None;
-        }
-    };
+    let pipe = helper_ipc::pipe::open_client(&endpoint.pipe_name, Duration::from_millis(500))?;
+    let handle = Handle(HANDLE(pipe.into_raw_handle()));
     let mut server_pid = 0;
     let available = unsafe { GetNamedPipeServerProcessId(handle.0, &mut server_pid) }.is_ok();
     if !available || server_pid != endpoint.parent_pid {

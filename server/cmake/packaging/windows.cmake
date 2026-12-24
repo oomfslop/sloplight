@@ -84,13 +84,11 @@ install(PROGRAMS "${CMAKE_BINARY_DIR}/tools/audio-info.exe" DESTINATION "tools" 
 # - WGC capture helper used by the WGC display backend
 # - Display helper used for applying/reverting display settings
 
-if (TARGET sunshine_wgc_capture)
-    install(TARGETS sunshine_wgc_capture RUNTIME DESTINATION "tools" COMPONENT application)
-endif()
 install(PROGRAMS
         "${CMAKE_BINARY_DIR}/tools/sloplight_launchables.exe"
         "${CMAKE_BINARY_DIR}/tools/sunshine_display_helper.exe"
         "${CMAKE_BINARY_DIR}/tools/sunshine_end_stream_hotkey.exe"
+        "${CMAKE_BINARY_DIR}/tools/sunshine_wgc_capture.exe"
         DESTINATION "tools" COMPONENT application)
 install(FILES "${CMAKE_BINARY_DIR}/uninstall.exe" DESTINATION "." COMPONENT application)
 

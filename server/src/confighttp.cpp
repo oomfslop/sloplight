@@ -37,7 +37,6 @@
   #include "platform/windows/display_restore_task.h"
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/image_convert.h"
-  #include "platform/windows/ipc/misc_utils.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/service_startup.h"
   #include "platform/windows/virtual_display.h"
@@ -372,11 +371,15 @@ namespace confighttp {
     nlohmann::json get_folders(const std::string &) {
       nlohmann::json out;
       try {
-        platf::dxgi::safe_token user_token;
-        user_token.reset(platf::dxgi::retrieve_users_token(false));
+        const HANDLE user_token = platf::retrieve_users_token(false);
+        auto close_token = util::fail_guard([&]() {
+          if (user_token) {
+            CloseHandle(user_token);
+          }
+        });
         for (const auto &[id, key] : {std::pair {&FOLDERID_RoamingAppData, "user_roaming"}, std::pair {&FOLDERID_LocalAppData, "user_local"}}) {
           PWSTR path = nullptr;
-          if (SUCCEEDED(SHGetKnownFolderPath(*id, 0, user_token.get(), &path)) && path) {
+          if (SUCCEEDED(SHGetKnownFolderPath(*id, 0, user_token, &path)) && path) {
             out[key] = platf::to_utf8(path);
           }
           CoTaskMemFree(path);

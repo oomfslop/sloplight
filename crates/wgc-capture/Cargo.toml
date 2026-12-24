@@ -1,0 +1,37 @@
+[package]
+name = "wgc-capture"
+version = "0.1.0"
+edition = "2024"
+description = "The server's helper that captures a monitor as the user through Windows Graphics Capture"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "sunshine_wgc_capture"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+helper-ipc = { path = "../helper-ipc" }
+log = "0.4.34"
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX_Direct3D11",
+    "Wdk_Graphics_Direct3D",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_Memory",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }

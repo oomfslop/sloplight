@@ -29,12 +29,6 @@ add_custom_command(
 add_custom_target(build_uninstall_ui ALL DEPENDS "${SUNSHINE_UNINSTALL_UI_EXE}")
 
 set(SUNSHINE_WINDOWS_PACKAGED_TARGETS sunshine rust_tools)
-foreach(_packaged_target IN ITEMS
-        sunshine_wgc_capture)
-    if(TARGET "${_packaged_target}")
-        list(APPEND SUNSHINE_WINDOWS_PACKAGED_TARGETS "${_packaged_target}")
-    endif()
-endforeach()
 
 # Convenience target to build MSI via CPack (WiX)
 add_custom_target(package_msi

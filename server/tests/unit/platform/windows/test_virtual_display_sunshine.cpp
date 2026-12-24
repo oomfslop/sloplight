@@ -6,7 +6,6 @@
 
 #ifdef _WIN32
   #include <src/platform/windows/virtual_display.h>
-  #include <src/platform/windows/wgc_capture_policy.h>
 
   #include <cstring>
 
@@ -86,29 +85,6 @@ TEST(SunshineVirtualDisplay, AcceptsVirtualDisplaySentinel) {
   EXPECT_FALSE(VDISPLAY::policy::is_virtual_display_selection("sunshine:sudovda_virtual_display", false));
   EXPECT_TRUE(VDISPLAY::policy::is_virtual_display_selection("sunshine:sudovda_virtual_display", true));
   EXPECT_FALSE(VDISPLAY::policy::is_virtual_display_selection("DISPLAY1", true));
-}
-
-TEST(SunshineWgcCapture, UsesFp16ForAdvancedColorTargets) {
-  using namespace platf::dxgi::wgc_policy;
-  EXPECT_EQ(select_capture_surface_format(true, false, true, false), capture_surface_format::rgba16_float);
-  EXPECT_EQ(select_capture_surface_format(true, false, false, true), capture_surface_format::rgba16_float);
-  EXPECT_EQ(select_capture_surface_format(true, true, true, true), capture_surface_format::bgra8);
-  EXPECT_EQ(select_capture_surface_format(false, false, true, true), capture_surface_format::bgra8);
-}
-
-TEST(SunshineWgcCapture, HelperStartupAndStopAreBounded) {
-  EXPECT_EQ(platf::dxgi::wgc_policy::helper_stop_timeout_ms, 3000u);
-}
-
-TEST(SunshineWgcCapture, FramePoolStartsLowLatencyAndCanAdapt) {
-  using namespace platf::dxgi::wgc_policy;
-  EXPECT_EQ(low_latency_initial_buffer_size, 1u);
-  EXPECT_EQ(maximum_buffer_size(false), 2u);
-  EXPECT_EQ(maximum_buffer_size(true), 1u);
-  EXPECT_TRUE(buffer_pool_is_quiet(true, false, false, 1, 2));
-  EXPECT_TRUE(buffer_pool_is_quiet(true, false, false, 0, 1));
-  EXPECT_FALSE(buffer_pool_is_quiet(true, false, true, 1, 2));
-  EXPECT_FALSE(buffer_pool_is_quiet(true, true, false, 1, 2));
 }
 
 #endif

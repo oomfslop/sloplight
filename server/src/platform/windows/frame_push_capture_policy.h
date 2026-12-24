@@ -25,11 +25,6 @@ namespace platf::frame_push::policy {
     return capture_mode == kCaptureMode;
   }
 
-  constexpr bool supports_required_capability(std::uint64_t capabilities, std::uint32_t max_ring_slots, std::uint64_t required_capabilities, std::uint32_t required_ring_slots) noexcept {
-    return (capabilities & required_capabilities) == required_capabilities &&
-           max_ring_slots == required_ring_slots;
-  }
-
   constexpr bool target_matches_capture_output(
     std::uint32_t target_width, std::uint32_t target_height,
     std::uint32_t target_luid_low, std::int32_t target_luid_high,

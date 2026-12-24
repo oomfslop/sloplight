@@ -10,37 +10,25 @@ use std::time::{Duration, Instant};
 use display::api::to_wide;
 use display::protocol::*;
 use display::types::SingleDisplayConfiguration;
+use helper_ipc::pipe::{CLIENT_ACCESS, Pipe as BytePipe, create_server};
 use log::{debug, error, info, warn};
 use parking_lot::{Mutex as TimedMutex, MutexGuard};
 use serde_json::{Value, json};
 use windows::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-    ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, GetLastError, HANDLE,
-    HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
+    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    SE_KERNEL_OBJECT, SetSecurityInfo,
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_KERNEL_OBJECT,
+    SetSecurityInfo,
 };
 use windows::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-    TOKEN_USER, TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, PROTECTED_DACL_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, TOKEN_QUERY,
 };
-use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_TYPE_PIPE, GetFileType,
-    PIPE_ACCESS_DUPLEX, ReadFile, WRITE_DAC, WriteFile,
-};
-use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
-    GetNamedPipeInfo, NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_SERVER_END, PIPE_TYPE_BYTE, PIPE_WAIT,
-};
-use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject,
-};
-use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+use windows::Win32::System::Pipes::{GetNamedPipeInfo, NAMED_PIPE_MODE, PIPE_SERVER_END};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::PCWSTR;
 
 use crate::win;
 
@@ -52,10 +40,6 @@ const SNAPSHOT_RESULT_TIMEOUT: Duration = Duration::from_millis(3000);
 const STALE_CONNECTION_RETIRE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_BUFFERED_RESPONSES: usize = 32;
 const RECEIVE_BUFFER: usize = 65536;
-/// FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE: CreateFileW adds
-/// FILE_READ_ATTRIBUTES for pipe clients anyway, and GENERIC_WRITE would also grant
-/// FILE_CREATE_PIPE_INSTANCE
-const CLIENT_DATA_ACCESS: u32 = 0x0010_0083;
 
 static SHUTDOWN_REQUESTED: OnceLock<extern "C" fn() -> bool> = OnceLock::new();
 
@@ -137,147 +121,15 @@ enum Received {
 
 /// One connected instance of the endpoint, framed like the helper's end
 struct Pipe {
-    handle: OwnedHandle,
-    connected: AtomicBool,
+    bytes: BytePipe,
     received: Mutex<Vec<u8>>,
 }
 
-// Overlapped I/O on the handle is safe from several threads, each with its own OVERLAPPED
-unsafe impl Send for Pipe {}
-unsafe impl Sync for Pipe {}
-
-enum Io {
-    Done(u32),
-    Timeout,
-    /// The operation didn't start
-    Rejected(WIN32_ERROR),
-    Failed(WIN32_ERROR),
-    WaitFailed,
-}
-
 impl Pipe {
-    fn raw(&self) -> HANDLE {
-        win::borrow(&self.handle)
-    }
-
-    /// One overlapped operation; a timed out one is cancelled and its result dropped
-    fn run_io(
-        &self,
-        timeout_ms: u32,
-        start: impl FnOnce(*mut OVERLAPPED) -> windows::core::Result<()>,
-    ) -> Option<Io> {
-        let event = win::own(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.ok()?);
-        let mut overlapped = OVERLAPPED {
-            hEvent: win::borrow(&event),
-            ..Default::default()
-        };
-        let mut transferred = 0;
-        if start(&mut overlapped).is_ok() {
-            let _ =
-                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, false) };
-            return Some(Io::Done(transferred));
-        }
-        let error = unsafe { GetLastError() };
-        if error != ERROR_IO_PENDING {
-            return Some(Io::Rejected(error));
-        }
-        let status = unsafe { WaitForSingleObject(win::borrow(&event), timeout_ms) };
-        if status == WAIT_TIMEOUT {
-            let _ = unsafe { CancelIoEx(self.raw(), Some(&overlapped)) };
-            let _ = unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) };
-            return Some(Io::Timeout);
-        }
-        if status != WAIT_OBJECT_0 {
-            let _ = unsafe { CancelIoEx(self.raw(), Some(&overlapped)) };
-            let _ = unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) };
-            return Some(Io::WaitFailed);
-        }
-        Some(
-            match unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, false) } {
-                Ok(()) => Io::Done(transferred),
-                Err(_) => Io::Failed(unsafe { GetLastError() }),
-            },
-        )
-    }
-
     fn send(&self, message: &[u8], timeout_ms: i32) -> bool {
-        if !self.connected.load(Ordering::Acquire) {
-            return false;
-        }
         let mut frame = (message.len() as u32).to_le_bytes().to_vec();
         frame.extend_from_slice(message);
-        let raw = self.raw();
-        let Some(result) = self.run_io(timeout_ms.max(0) as u32, |overlapped| unsafe {
-            WriteFile(raw, Some(&frame), None, Some(overlapped))
-        }) else {
-            error!(
-                "Failed to create I/O context for send operation, error={}",
-                unsafe { GetLastError() }.0
-            );
-            return false;
-        };
-        match result {
-            Io::Done(written) => written as usize == frame.len(),
-            Io::Timeout => {
-                warn!("Send operation timed out after {timeout_ms}ms");
-                false
-            }
-            Io::Rejected(error) | Io::Failed(error) if error == ERROR_BROKEN_PIPE => {
-                warn!("Pipe broken during WriteFile (ERROR_BROKEN_PIPE)");
-                self.connected.store(false, Ordering::Release);
-                false
-            }
-            Io::Rejected(error) => {
-                error!("WriteFile failed ({}) in WinPipe::send", error.0);
-                false
-            }
-            Io::Failed(error) => {
-                if error != ERROR_OPERATION_ABORTED {
-                    error!("GetOverlappedResult failed in send, error={}", error.0);
-                }
-                false
-            }
-            Io::WaitFailed => false,
-        }
-    }
-
-    fn receive_bytes(&self, buffer: &mut [u8], timeout_ms: i32) -> Option<Result<usize, ()>> {
-        if !self.connected.load(Ordering::Acquire) {
-            return Some(Err(()));
-        }
-        let raw = self.raw();
-        let result = self.run_io(timeout_ms.max(0) as u32, |overlapped| unsafe {
-            ReadFile(raw, Some(buffer), None, Some(overlapped))
-        });
-        match result? {
-            Io::Done(count) => Some(Ok(count as usize)),
-            Io::Timeout => None,
-            Io::Rejected(error) if error == ERROR_BROKEN_PIPE => {
-                warn!("Pipe broken during ReadFile (ERROR_BROKEN_PIPE)");
-                self.connected.store(false, Ordering::Release);
-                Some(Err(()))
-            }
-            // Unlike after a wait, these keep the pipe connected
-            Io::Rejected(error) => {
-                error!("ReadFile failed in receive, error={}", error.0);
-                Some(Err(()))
-            }
-            Io::Failed(error)
-                if [ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED, ERROR_NO_DATA]
-                    .contains(&error) =>
-            {
-                warn!("IPC pipe connection to helper process was lost.");
-                self.connected.store(false, Ordering::Release);
-                Some(Err(()))
-            }
-            Io::Failed(error) => {
-                if error != ERROR_OPERATION_ABORTED {
-                    error!("GetOverlappedResult failed in receive, error={}", error.0);
-                }
-                Some(Err(()))
-            }
-            Io::WaitFailed => Some(Err(())),
-        }
+        self.bytes.send(&frame, timeout_ms)
     }
 
     /// Frames over 64 KiB never fit the receive buffer and stay queued, like the C++ client's
@@ -307,7 +159,7 @@ impl Pipe {
         let mut buffer = vec![0u8; RECEIVE_BUFFER];
         let mut timeout_ms = timeout_ms;
         loop {
-            match self.receive_bytes(&mut buffer, timeout_ms) {
+            match self.bytes.receive(&mut buffer, timeout_ms) {
                 Some(Ok(0)) | Some(Err(())) => return Received::Failed,
                 Some(Ok(count)) => {
                     received.extend_from_slice(&buffer[..count]);
@@ -322,68 +174,6 @@ impl Pipe {
                 }
             }
         }
-    }
-
-    fn connect(&self, timeout_ms: i32) {
-        let raw = self.raw();
-        let wait = if timeout_ms > 0 {
-            timeout_ms as u32
-        } else {
-            5000
-        };
-        let result = self.run_io(wait, |overlapped| unsafe {
-            ConnectNamedPipe(raw, Some(overlapped))
-        });
-        let connected = match result {
-            None => {
-                error!(
-                    "Failed to create I/O context for connection, error={}",
-                    unsafe { GetLastError() }.0
-                );
-                false
-            }
-            Some(Io::Done(_)) => true,
-            Some(Io::Rejected(error)) if error == ERROR_PIPE_CONNECTED => true,
-            // Expected while polling for the helper
-            Some(Io::Timeout) => false,
-            Some(Io::Rejected(error)) => {
-                error!("ConnectNamedPipe failed, error={}", error.0);
-                false
-            }
-            Some(Io::Failed(error)) => {
-                if error != ERROR_OPERATION_ABORTED {
-                    error!("GetOverlappedResult failed in connect, error={}", error.0);
-                }
-                false
-            }
-            Some(Io::WaitFailed) => {
-                error!(
-                    "ConnectNamedPipe wait failed, error={}",
-                    unsafe { GetLastError() }.0
-                );
-                false
-            }
-        };
-        if connected {
-            self.connected.store(true, Ordering::Release);
-        }
-    }
-
-    fn get_peer_process_id(&self) -> Option<u32> {
-        let mut pid = 0;
-        unsafe { GetNamedPipeClientProcessId(self.raw(), &mut pid) }.ok()?;
-        (pid != 0).then_some(pid)
-    }
-
-    fn is_connected(&self) -> bool {
-        self.connected.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for Pipe {
-    fn drop(&mut self) {
-        let _ = unsafe { CancelIoEx(self.raw(), None) };
-        let _ = unsafe { DisconnectNamedPipe(self.raw()) };
     }
 }
 
@@ -436,15 +226,14 @@ fn accept_client(
             return None;
         }
         let pipe = Pipe {
-            handle: win::own(duplicate),
-            connected: AtomicBool::new(false),
+            bytes: BytePipe::new(win::own(duplicate), false),
             received: Mutex::default(),
         };
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .as_millis();
-        pipe.connect(remaining.clamp(1, 100) as i32);
-        if pipe.is_connected() && pipe.get_peer_process_id() == Some(expected_pid) {
+        pipe.bytes.connect(remaining.clamp(1, 100) as i32);
+        if pipe.bytes.is_connected() && pipe.bytes.get_peer_process_id() == Some(expected_pid) {
             return Some(pipe);
         }
     }
@@ -539,55 +328,12 @@ pub fn clear_endpoint() {
 /// Preclaims the named endpoint as its first instance; SYSTEM alone may open it until
 /// `authorize_client`
 pub fn create_endpoint(name: &str) -> bool {
-    let full_name = to_wide(&format!(r"\\.\pipe\{name}"));
-    let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    let system = win::is_running_as_system();
-    if system {
-        let sddl = to_wide("D:(A;;GA;;;SY)");
-        if unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                PCWSTR(sddl.as_ptr()),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                None,
-            )
-        }
-        .is_err()
-        {
-            error!("Failed to init security descriptor");
-            clear_endpoint();
-            return false;
-        }
-    }
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor.0,
-        bInheritHandle: false.into(),
-    };
-    let handle = unsafe {
-        CreateNamedPipeW(
-            PCWSTR(full_name.as_ptr()),
-            PIPE_ACCESS_DUPLEX
-                | FILE_FLAG_OVERLAPPED
-                | FILE_FLAG_FIRST_PIPE_INSTANCE
-                | windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(WRITE_DAC.0),
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            1,
-            65536,
-            65536,
-            0,
-            system.then_some(&attributes as *const _),
-        )
-    };
-    if system {
-        unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
-    }
-    if handle.is_invalid() {
-        error!("CreateNamedPipeW failed ({})", unsafe { GetLastError() }.0);
+    let sddl = win::is_running_as_system().then_some("D:(A;;GA;;;SY)");
+    let Some(server) = create_server(name, sddl) else {
         clear_endpoint();
         return false;
-    }
-    set_endpoint(name.to_owned(), Some(win::own(handle)));
+    };
+    set_endpoint(name.to_owned(), Some(server));
     true
 }
 
@@ -601,36 +347,10 @@ pub fn authorize_client(child: HANDLE) -> bool {
         return false;
     }
     let token = win::own(token);
-    let mut size = 0;
-    let _ = unsafe { GetTokenInformation(win::borrow(&token), TokenUser, None, 0, &mut size) };
-    if size == 0 {
+    let Ok(user) = win::get_token_user_sid(&token) else {
         return false;
-    }
-    let mut user = vec![0u64; (size as usize).div_ceil(8)];
-    if unsafe {
-        GetTokenInformation(
-            win::borrow(&token),
-            TokenUser,
-            Some(user.as_mut_ptr().cast()),
-            size,
-            &mut size,
-        )
-    }
-    .is_err()
-    {
-        return false;
-    }
-    let mut sid = PWSTR::null();
-    if unsafe { ConvertSidToStringSidW((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut sid) }
-        .is_err()
-    {
-        return false;
-    }
-    let sddl = format!(
-        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_DATA_ACCESS:x};;;{})",
-        unsafe { sid.to_string() }.unwrap_or_default()
-    );
-    unsafe { LocalFree(Some(HLOCAL(sid.0.cast()))) };
+    };
+    let sddl = format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x{CLIENT_ACCESS:x};;;{user})");
     let sddl = to_wide(&sddl);
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
     if unsafe {
@@ -758,7 +478,7 @@ fn ensure_connected_locked(
     };
     if expected_pid != 0
         && connection.as_ref().is_some_and(|session| {
-            session.pipe.is_connected() && session.endpoint_generation == endpoint_generation
+            session.pipe.bytes.is_connected() && session.endpoint_generation == endpoint_generation
         })
     {
         return true;
@@ -877,7 +597,7 @@ fn get_cached_session_within(deadline: Instant) -> Option<Arc<Session>> {
     CONNECTION
         .try_lock_for(Duration::from_millis(remaining as u64))?
         .clone()
-        .filter(|session| session.pipe.is_connected())
+        .filter(|session| session.pipe.bytes.is_connected())
 }
 
 fn lock_reader<'a>(
@@ -1872,7 +1592,7 @@ fn exchange_borrow(
         }
         let result = decode_result(&frame[1..])?;
         (result.token.request == request
-            && session.pipe.get_peer_process_id() == Some(result.token.helper.pid))
+            && session.pipe.bytes.get_peer_process_id() == Some(result.token.helper.pid))
         .then_some(result)
     };
     while Instant::now() < deadline && !stopped() {

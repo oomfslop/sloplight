@@ -602,9 +602,8 @@ fn launch_as_system_in_console(
     launched.is_some()
 }
 
-/// Launches the helper hidden and outside our job, as the console user when we run as SYSTEM.
-/// Its process object grants only SYSTEM and Administrators access: it takes privileged commands
-/// with the user's token. Refuses while the previous helper still runs.
+/// Launches the helper outside our job, access to its process restricted: it takes privileged
+/// commands with the user's token. Refuses while the previous helper still runs.
 fn start_helper(
     helper: &mut Option<OwnedHandle>,
     path: &Path,
@@ -614,7 +613,18 @@ fn start_helper(
     if helper.as_ref().is_some_and(is_alive) {
         return false;
     }
-    *helper = None;
+    *helper = launch_tool(path, arguments, true, allow_system_fallback).map(|(process, _)| process);
+    helper.is_some()
+}
+
+/// Launches a tool hidden, as the console user when we run as SYSTEM; its process and ID.
+/// A detached one is outside our job and only SYSTEM and Administrators can open its process.
+pub fn launch_tool(
+    path: &Path,
+    arguments: &str,
+    detached: bool,
+    allow_system_fallback: bool,
+) -> Option<(OwnedHandle, u32)> {
     let label = path.display();
     debug!("Launching process: {label} with arguments (hidden, detached)");
     let mut command: Vec<u16> = format!("\"{label}\" {arguments}")
@@ -638,7 +648,8 @@ fn start_helper(
     };
     let system = win::is_running_as_system();
     let mut descriptor = PSECURITY_DESCRIPTOR::default();
-    if system
+    let restricted = system && detached;
+    if restricted
         && unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 w!("O:SYG:SYD:P(A;;GA;;;SY)(A;;GA;;;BA)"),
@@ -653,15 +664,18 @@ fn start_helper(
             "Unable to build restricted child process security descriptor, error={}",
             unsafe { GetLastError() }.0
         );
-        return false;
+        return None;
     }
     let security = SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: descriptor.0,
         bInheritHandle: false.into(),
     };
-    let attributes = system.then_some(&raw const security);
-    let flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB;
+    let attributes = restricted.then_some(&raw const security);
+    let mut flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+    if detached {
+        flags |= CREATE_BREAKAWAY_FROM_JOB;
+    }
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -726,7 +740,7 @@ fn start_helper(
         if !descriptor.0.is_null() {
             unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
         }
-        return false;
+        return None;
     };
     let launch_error = unsafe { GetLastError() }.0;
     if !descriptor.0.is_null() {
@@ -734,12 +748,11 @@ fn start_helper(
     }
     if !launched {
         error!("Failed to launch process: {label}, error: {launch_error}");
-        return false;
+        return None;
     }
     drop(own(info.hThread));
     debug!("Process started successfully (pid={})", info.dwProcessId);
-    *helper = Some(own(info.hProcess));
-    true
+    Some((own(info.hProcess), info.dwProcessId))
 }
 
 fn wait_ipc_ready(cancel: Cancel, deadline: Deadline, shutdown_class: bool) -> bool {
