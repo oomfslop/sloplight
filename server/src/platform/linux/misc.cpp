@@ -73,11 +73,9 @@
 #ifdef SUNSHINE_BUILD_STEAMOS
   #include "private_vaapi_environment.h"
 #endif
-#ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "capture_fallback.h"
   #include "gamescopegrab.h"
   #include "src/rust_linux_capture.h"
-#endif
 
 #ifdef __GNUC__
   #define SUNSHINE_GNUC_EXTENSION __extension__
@@ -714,38 +712,26 @@ namespace platf {
 
   namespace source {
     enum source_e : std::size_t {
-#ifdef SUNSHINE_BUILD_GAMESCOPE
       GAMESCOPE,  ///< Gamescope compositor-owned PipeWire stream
-#endif
 #ifdef SUNSHINE_BUILD_CUDA
       NVFBC,  ///< NvFBC
 #endif
-#ifdef SUNSHINE_BUILD_WAYLAND
       WAYLAND,  ///< Wayland
-#endif
 #ifdef SUNSHINE_BUILD_DRM
       KMS,  ///< KMS
 #endif
-#ifdef SUNSHINE_BUILD_X11
       X11,  ///< X11
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
       KWIN,  ///< KWin ScreenCast
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
       PORTAL,  ///< XDG PORTAL
-#endif
       MAX_FLAGS  ///< The maximum number of flags
     };
   }  // namespace source
 
   static std::bitset<source::MAX_FLAGS> sources;
 
-#ifdef SUNSHINE_BUILD_GAMESCOPE
   bool gamescope_capture_selected() {
     return sources[source::GAMESCOPE];
   }
-#endif
 
 #ifdef SUNSHINE_BUILD_CUDA
   std::vector<std::string> nvfbc_display_names();
@@ -756,7 +742,6 @@ namespace platf {
   }
 #endif
 
-#ifdef SUNSHINE_BUILD_WAYLAND
   std::vector<std::string> wl_display_names();
   std::vector<std::string> wl_display_names_for_restore(std::chrono::steady_clock::time_point deadline, const std::function<bool()> &allowed);
   std::shared_ptr<display_t> wl_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
@@ -764,7 +749,6 @@ namespace platf {
   bool verify_wl() {
     return window_system == window_system_e::WAYLAND && !wl_display_names().empty();
   }
-#endif
 
 #ifdef SUNSHINE_BUILD_DRM
   std::vector<std::string> kms_display_names(mem_type_e hwdevice_type);
@@ -775,25 +759,20 @@ namespace platf {
   }
 #endif
 
-#ifdef SUNSHINE_BUILD_X11
   std::vector<std::string> x11_display_names();
   std::shared_ptr<display_t> x11_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_x11() {
     return window_system == window_system_e::X11 && !x11_display_names().empty();
   }
-#endif
 
-#ifdef SUNSHINE_BUILD_PORTAL
   std::vector<std::string> portal_display_names();
   std::shared_ptr<display_t> portal_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config);
 
   bool verify_portal() {
     return !portal_display_names().empty();
   }
-#endif
 
-#ifdef SUNSHINE_BUILD_KWIN
   bool kwin_available();
   std::vector<std::string> kwin_display_names();
   std::vector<std::string> kwin_display_names_for_restore(std::chrono::steady_clock::time_point deadline, const std::function<bool()> &allowed);
@@ -804,7 +783,6 @@ namespace platf {
     // dummy KWin name while CAP_SYS_ADMIN is awaiting its normal permanent drop.
     return window_system == window_system_e::WAYLAND && kwin_available() && !kwin_display_names().empty();
   }
-#endif
 
   bool pyrowave_capture_supported() {
 #ifdef SUNSHINE_BUILD_CUDA
@@ -815,44 +793,34 @@ namespace platf {
   }
 
   std::vector<std::string> display_names(mem_type_e hwdevice_type) {
-#ifdef SUNSHINE_BUILD_GAMESCOPE
     if (sources[source::GAMESCOPE]) {
       // Preserve the session's logical target even if Gamescope discovery now
       // fails, so capture creation can reach the regular-display fallback.
       return {"gamescope"};
     }
-#endif
 #ifdef SUNSHINE_BUILD_CUDA
     // display using NvFBC only supports mem_type_e::cuda
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       return nvfbc_display_names();
     }
 #endif
-#ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       return wl_display_names();
     }
-#endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       return kms_display_names(hwdevice_type);
     }
 #endif
-#ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
       return x11_display_names();
     }
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
       return portal_display_names();
     }
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
       return kwin_display_names();
     }
-#endif
     return {};
   }
 
@@ -865,29 +833,22 @@ namespace platf {
       return std::chrono::steady_clock::now() < deadline && (!allowed || allowed());
     };
     if (!valid()) return {};
-#ifdef SUNSHINE_BUILD_GAMESCOPE
     if (sources[source::GAMESCOPE]) return {};
-#endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) return {};
 #endif
     std::vector<std::string> outputs;
-#ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       outputs = wl_display_names_for_restore(deadline, allowed);
     } else
-#endif
 #ifdef SUNSHINE_BUILD_DRM
     if (sources[source::KMS]) {
       outputs = kms_display_names(hwdevice_type);
     } else
 #endif
-#ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
       outputs = x11_display_names();
     } else
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
       // Preserve backend precedence without opening an interactive session.
       static std::atomic_bool warned {false};
@@ -896,12 +857,9 @@ namespace platf {
       }
       return {};
     } else
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
       outputs = kwin_display_names_for_restore(deadline, allowed);
     } else
-#endif
     {
       // Portal enumeration can wait for consent indefinitely. A cleanup
       // observation must neither open that dialog nor guess capture readiness.
@@ -919,7 +877,6 @@ namespace platf {
     return true;
   }
 
-#ifdef SUNSHINE_BUILD_GAMESCOPE
   static std::shared_ptr<display_t> gamescope_capture_fallback(mem_type_e hwdevice_type, const video::config_t &config) {
     // Keep the Gamescope session's existing-scene ownership. Falling back in
     // capture must not activate a saved Desktop Mode virtual connector.
@@ -946,7 +903,6 @@ namespace platf {
       return result;
     }
 #endif
-#ifdef SUNSHINE_BUILD_X11
     // Verified Gamescope discovery imports its Xwayland DISPLAY at startup.
     // X11 supplies the ordinary SDR path on rootless SteamOS installations.
     if (!hdr_required && std::getenv("DISPLAY")) {
@@ -954,11 +910,9 @@ namespace platf {
         return result;
       }
     }
-#endif
     BOOST_LOG(error) << "Gamescope and regular display capture are unavailable for the requested format.";
     return nullptr;
   }
-#endif
 
   std::shared_ptr<display_t> display(
     mem_type_e hwdevice_type,
@@ -1025,7 +979,7 @@ namespace platf {
       bool retain_kms_capability = platf::linux_private_display_capture::retain_kms_capability(
         config::video.capture.empty() && rust_linux_display_is_kernel_pool_available()
       );
-#if defined(SUNSHINE_BUILD_GAMESCOPE) && defined(SUNSHINE_BUILD_DRM)
+#ifdef SUNSHINE_BUILD_DRM
       retain_kms_capability = retain_kms_capability || sources[source::GAMESCOPE];
 #endif
       if (retain_kms_capability) {
@@ -1042,44 +996,34 @@ namespace platf {
       }
     }
 
-#ifdef SUNSHINE_BUILD_GAMESCOPE
     if (sources[source::GAMESCOPE]) {
       if (auto result = gamescope_display(hwdevice_type, display_name, config)) {
         return result;
       }
       return gamescope_capture_fallback(hwdevice_type, config);
     }
-#endif
 #ifdef SUNSHINE_BUILD_CUDA
     if (sources[source::NVFBC] && hwdevice_type == mem_type_e::cuda) {
       BOOST_LOG(info) << "Screencasting with NvFBC"sv;
       return nvfbc_display(hwdevice_type, display_name, config);
     }
 #endif
-#ifdef SUNSHINE_BUILD_WAYLAND
     if (sources[source::WAYLAND]) {
       BOOST_LOG(info) << "Screencasting with Wayland's protocol"sv;
       return wl_display(hwdevice_type, display_name, config);
     }
-#endif
-#ifdef SUNSHINE_BUILD_X11
     if (sources[source::X11]) {
       BOOST_LOG(info) << "Screencasting with X11"sv;
       return x11_display(hwdevice_type, display_name, config);
     }
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
     if (sources[source::PORTAL]) {
       BOOST_LOG(info) << "Screencasting with XDG portal"sv;
       return portal_display(hwdevice_type, display_name, config);
     }
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
     if (sources[source::KWIN]) {
       BOOST_LOG(info) << "Screencasting with KWin ScreenCast"sv;
       return kwin_display(hwdevice_type, display_name, config);
     }
-#endif
 
     return nullptr;
   }
@@ -1107,12 +1051,9 @@ namespace platf {
     gbm::init();
 
     window_system = window_system_e::NONE;
-#ifdef SUNSHINE_BUILD_WAYLAND
     if (std::getenv("WAYLAND_DISPLAY")) {
       window_system = window_system_e::WAYLAND;
     }
-#endif
-#if defined(SUNSHINE_BUILD_X11) || defined(SUNSHINE_BUILD_CUDA)
     if (std::getenv("DISPLAY") && window_system != window_system_e::WAYLAND) {
       if (std::getenv("WAYLAND_DISPLAY")) {
         BOOST_LOG(warning) << "Wayland detected, yet sunshine will use X11 for screencasting, screencasting will only work on XWayland applications"sv;
@@ -1120,9 +1061,7 @@ namespace platf {
 
       window_system = window_system_e::X11;
     }
-#endif
 
-#ifdef SUNSHINE_BUILD_GAMESCOPE
     if ((config::video.capture.empty() || config::video.capture == "gamescope") && gamescope_available()) {
       sources[source::GAMESCOPE] = true;
       // SteamOS publishes DISPLAY in gamescope-environment rather than in
@@ -1131,9 +1070,6 @@ namespace platf {
       BOOST_LOG(info) << "Using Gamescope compositor capture for the current session."sv;
     }
     bool native_compositor_selected = sources[source::GAMESCOPE];
-#else
-    bool native_compositor_selected = false;
-#endif
 #ifdef SUNSHINE_BUILD_DRM
     if (config::video.capture.empty() && sources.none() &&
         config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
@@ -1142,7 +1078,7 @@ namespace platf {
       BOOST_LOG(info) << "Preferring KMS for managed virtual-display compatibility and low-latency capture."sv;
     }
 #endif
-#if defined(SUNSHINE_BUILD_STEAMOS) && defined(SUNSHINE_BUILD_KWIN)
+#ifdef SUNSHINE_BUILD_STEAMOS
     // Desktop Mode provides KWin's native screencast interface. Select it
     // before portal enumeration, which can open an interactive consent dialog.
     // Gaming Mode keeps the Gamescope backend selected above.
@@ -1157,11 +1093,9 @@ namespace platf {
       sources[source::NVFBC] = true;
     }
 #endif
-#ifdef SUNSHINE_BUILD_WAYLAND
     if (((config::video.capture.empty() && sources.none()) || config::video.capture == "wlr") && verify_wl()) {
       sources[source::WAYLAND] = true;
     }
-#endif
 #ifdef SUNSHINE_BUILD_DRM
     if ((config::video.capture.empty() && sources.none()) || config::video.capture == "kms") {
       const bool outputs_available = verify_kms();
@@ -1175,14 +1109,11 @@ namespace platf {
       }
     }
 #endif
-#ifdef SUNSHINE_BUILD_X11
     // We enumerate this capture backend regardless of other suitable sources,
     // since it may be needed as a NvFBC fallback for software encoding on X11.
     if (((config::video.capture.empty() && !native_compositor_selected) || config::video.capture == "x11") && verify_x11()) {
       sources[source::X11] = true;
     }
-#endif
-#ifdef SUNSHINE_BUILD_PORTAL
     if (linux_private_display_capture::probe_portal(
           config::video.capture.empty(), config::video.capture == "portal",
           native_compositor_selected,
@@ -1194,12 +1125,9 @@ namespace platf {
         ) && verify_portal()) {
       sources[source::PORTAL] = true;
     }
-#endif
-#ifdef SUNSHINE_BUILD_KWIN
     if (((config::video.capture.empty() && sources.none()) || config::video.capture == "kwin") && verify_kwin()) {
       sources[source::KWIN] = true;
     }
-#endif
 
     if (sources.none()) {
       BOOST_LOG(error) << "Unable to initialize capture method"sv;
