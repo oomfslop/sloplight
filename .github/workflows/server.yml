@@ -1,8 +1,8 @@
 name: Server
 
-# Fork CI: unsigned x64 builds for Windows 10/11 (portable ZIP + MSI) on every
-# push and pull request; tagged pushes (server-v*) also get a GitHub release
-# with the artifacts attached.
+# Fork CI: unsigned x64 builds for Windows 10/11 (portable ZIP + MSI) and a DEB
+# without CUDA on every push and pull request; tagged pushes (server-v*) also get
+# a GitHub release with the Windows artifacts attached.
 on:
   push:
     branches: ["**"]
@@ -10,14 +10,26 @@ on:
     paths:
       - server/**
       - moonlight-common-c/**
-      - crates/windows-tools/**
+      - crates/**
+      - "!crates/deskwm/**"
+      - "!crates/launcher/**"
+      - "!crates/moonlight-common/**"
+      - "!crates/stream-helper/**"
+      - .cargo/**
+      - Cargo.toml
       - Cargo.lock
       - .github/workflows/server.yml
   pull_request:
     paths:
       - server/**
       - moonlight-common-c/**
-      - crates/windows-tools/**
+      - crates/**
+      - "!crates/deskwm/**"
+      - "!crates/launcher/**"
+      - "!crates/moonlight-common/**"
+      - "!crates/stream-helper/**"
+      - .cargo/**
+      - Cargo.toml
       - Cargo.lock
       - .github/workflows/server.yml
   workflow_dispatch:
@@ -27,7 +39,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   NODE_VERSION: "22"
@@ -113,7 +125,8 @@ jobs:
           key: ccache-windows-${{ github.sha }}
           restore-keys: ccache-windows-
 
-      - name: Resolve version
+      - &version
+        name: Resolve version
         id: version
         shell: bash
         run: |
@@ -166,9 +179,6 @@ jobs:
           ls -la build/cpack_artifacts/
 
       - name: Package MSI
-        # Needs WiX; kept best-effort so a packaging regression upstream
-        # doesn't hide the portable build.
-        continue-on-error: true
         run: |
           export PATH="$PATH:$(cygpath -u "$NODEJS_PATH")"
           cmake --build build --target package_msi
@@ -183,11 +193,76 @@ jobs:
             server/build/cpack_artifacts/*.msi
           if-no-files-found: error
 
+  linux:
+    name: Linux x64 DEB
+    # Oldest supported release, so that the package installs on the newer ones too
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> server/build/cargo
+
+      - name: Set up Node.js (web UI)
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: server/src_assets/common/assets/web/package-lock.json
+
+      - *version
+
+      - name: Dependencies
+        run: ./scripts/linux_build.sh --step=deps --skip-cuda
+
+      - name: Configure
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+          SUNSHINE_BUILD_TESTS: "OFF"
+        run: >-
+          ./scripts/linux_build.sh --step=cmake --skip-cuda
+          --publisher-name="${GITHUB_REPOSITORY_OWNER}"
+          --publisher-website="https://github.com/${GITHUB_REPOSITORY}"
+          --publisher-issue-url="https://github.com/${GITHUB_REPOSITORY}/issues"
+
+      - name: Validate
+        run: ./scripts/linux_build.sh --step=validation --skip-cuda
+
+      - name: Server
+        run: ./scripts/linux_build.sh --step=build --skip-cuda
+
+      - name: Package DEB
+        run: |
+          ./scripts/linux_build.sh --step=package --skip-cuda
+          ls -la build/cpack_artifacts/
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: sloplight-server-linux-x64
+          path: server/build/cpack_artifacts/*.deb
+          if-no-files-found: error
+
   release:
     name: Attach to release
     if: startsWith(github.ref, 'refs/tags/server-v')
     needs: [windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:

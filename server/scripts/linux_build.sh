@@ -661,13 +661,13 @@ function run_step_cmake() {
 
   # Publisher metadata
   if [[ -n "$publisher_name" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME='${publisher_name}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_NAME=${publisher_name}")
   fi
   if [[ -n "$publisher_website" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE='${publisher_website}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_WEBSITE=${publisher_website}")
   fi
   if [[ -n "$publisher_issue_url" ]]; then
-    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL='${publisher_issue_url}'")
+    cmake_args+=("-DSUNSHINE_PUBLISHER_ISSUE_URL=${publisher_issue_url}")
   fi
 
   # Handle doxygen docs flag
@@ -684,6 +684,11 @@ function run_step_cmake() {
     fi
   else
     cmake_args+=("-DSUNSHINE_ENABLE_CUDA=OFF")
+  fi
+
+  # Older versions of libdrm can't describe the virtual display's faux bus
+  if ! grep -q DRM_BUS_FAUX "$(pkg-config --variable=includedir libdrm)/xf86drm.h"; then
+    cmake_args+=("-DBUILD_VIBESHINE_KWIN_GPU_BRIDGE=OFF")
   fi
 
   # Cmake stuff here
