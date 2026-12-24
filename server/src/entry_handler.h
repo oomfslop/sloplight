@@ -72,7 +72,6 @@ namespace args {
  * @brief Functions for handling the lifetime of Sunshine.
  */
 namespace lifetime {
-  extern char **argv;
   extern std::atomic_int desired_exit_code;
 
   /**
@@ -86,11 +85,6 @@ namespace lifetime {
    * @brief Breaks into the debugger or terminates Sunshine if no debugger is attached.
    */
   void debug_trap();
-
-  /**
-   * @brief Get the argv array passed to main().
-   */
-  char **get_argv();
 }  // namespace lifetime
 
 /**

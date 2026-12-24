@@ -65,7 +65,6 @@ namespace args {
 }  // namespace args
 
 namespace lifetime {
-  char **argv;
   std::atomic_int desired_exit_code;
 
   void exit_sunshine(int exit_code, bool async) {
@@ -99,10 +98,6 @@ namespace lifetime {
 #else
     std::raise(SIGTRAP);
 #endif
-  }
-
-  char **get_argv() {
-    return argv;
   }
 }  // namespace lifetime
 

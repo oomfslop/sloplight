@@ -244,8 +244,6 @@ int main(int argc, char *argv[]) {
   constexpr bool supervised_machine_host = false;
 #endif
 
-  lifetime::argv = argv;
-
   // Staged packages must report their version before assets or a user profile
   // exist. Keep this query independent of configuration and host startup.
   if (argc == 2 && argv[1] == "--version"sv) {
