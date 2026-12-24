@@ -42,17 +42,13 @@ namespace platf {
 
     bool query_dmabufs(void *context, void *wayland_display, const std::uint32_t *fourccs, std::size_t count, void *formats, rust_linux_add_dmabuf_t add);
 
-    using capture_config_t = std::pair<std::string, rust_linux_capture_config_t>;
-
-    // The first keeps the active output of the second
-    capture_config_t make_config(mem_type_e type) {
-      capture_config_t config {config::get_active_output_name(), {.display_name = "", .render_device = "", .application_id = PROJECT_FQDN}};
-      config.second.kms = {
+    rust_linux_capture_config_t make_config(mem_type_e type) {
+      rust_linux_capture_config_t config {.display_name = "", .render_device = "", .application_id = PROJECT_FQDN, .query_dmabufs = query_dmabufs};
+      config.kms = {
         .needs_cuda_import = type == mem_type_e::cuda,
-        .is_nvenc_forced = config::video.encoder == "nvenc" || config::video.encoder == "nvenc_legacy",
         .skips_nvidia = type == mem_type_e::vaapi,
 #ifdef SUNSHINE_BUILD_X11
-        .avoids_non_atomic = window_system == window_system_e::X11 && config::video.capture != "kms",
+        .is_x11_session = window_system == window_system_e::X11,
 #endif
 #if defined(SUNSHINE_BUILD_FLATPAK) || defined(SUNSHINE_BUILD_APPIMAGE)
         .is_sandboxed = true,
@@ -63,13 +59,11 @@ namespace platf {
           return writer.available();
         },
       };
-      config.second.query_dmabufs = query_dmabufs;
       return config;
     }
 
     std::vector<std::string> get_names(source_e source, mem_type_e type = mem_type_e::unknown, const rust_linux_capture_bound_t *bound = nullptr) {
-      auto [active_output, config] = make_config(type);
-      config.kms.active_output = active_output.c_str();
+      auto config = make_config(type);
       config.is_elevated = source == source_e::portal && has_elevated_privileges(true);
       std::vector<std::string> names;
       rust_linux_capture_names(source, &config, bound, &names, [](void *context, const std::uint8_t *data, std::size_t length) {
@@ -107,8 +101,7 @@ namespace platf {
           rate = video::framerateX100_to_rational(config.framerateX100);
         }
         const auto render_device = source == source_e::wlr || source == source_e::kms ? resolve_render_device() : ""s;
-        auto [active_output, raw_config] = make_config(type);
-        raw_config.kms.active_output = active_output.c_str();
+        auto raw_config = make_config(type);
         raw_config.display_name = display_name.c_str();
         raw_config.render_device = render_device.c_str();
         raw_config.wants_hdr = config.dynamicRange && !config.force_sdr;

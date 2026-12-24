@@ -26,11 +26,9 @@ extern "C" {
   };
 
   struct rust_linux_kms_config_t {
-    const char *active_output;
     bool needs_cuda_import;
-    bool is_nvenc_forced;
     bool skips_nvidia;
-    bool avoids_non_atomic;  ///< Another capture works better for drivers without atomic mode-setting
+    bool is_x11_session;
     bool is_sandboxed;  ///< AppImage and Flatpak can't have the capability
     // Writes to the video timing trace, false if it can't
     bool (*trace)(const char *record, std::size_t length);

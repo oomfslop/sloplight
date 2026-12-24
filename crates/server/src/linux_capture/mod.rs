@@ -8,7 +8,7 @@ use std::{panic, ptr, slice, thread};
 
 use log::{Level, debug, info, log_enabled};
 
-use crate::{WriteBytes, to_str};
+use crate::{WriteBytes, settings, to_str};
 
 #[cfg(target_os = "linux")]
 mod capability;
@@ -61,11 +61,9 @@ impl Trace {
 
 #[repr(C)]
 pub struct RawKmsConfig {
-    active_output: *const c_char,
     needs_cuda_import: bool,
-    is_nvenc_forced: bool,
     skips_nvidia: bool,
-    avoids_non_atomic: bool,
+    is_x11_session: bool,
     is_sandboxed: bool,
     trace: WriteTrace,
 }
@@ -131,6 +129,7 @@ pub struct Config {
 
 impl Config {
     fn new(raw: &RawConfig) -> Self {
+        let video = settings::get().video;
         Self {
             display_name: to_str(raw.display_name).into_owned(),
             render_device: to_str(raw.render_device).into_owned(),
@@ -143,11 +142,11 @@ impl Config {
             context: raw.context,
             query_dmabufs: raw.query_dmabufs,
             kms: KmsConfig {
-                active_output: to_str(raw.kms.active_output).into_owned(),
+                active_output: settings::get_active_output().to_str(),
                 needs_cuda_import: raw.kms.needs_cuda_import,
-                is_nvenc_forced: raw.kms.is_nvenc_forced,
+                is_nvenc_forced: matches!(video.encoder.to_bytes(), b"nvenc" | b"nvenc_legacy"),
                 skips_nvidia: raw.kms.skips_nvidia,
-                avoids_non_atomic: raw.kms.avoids_non_atomic,
+                avoids_non_atomic: raw.kms.is_x11_session && video.capture.to_bytes() != b"kms",
                 is_sandboxed: raw.kms.is_sandboxed,
                 trace: Trace(raw.kms.trace),
             },
