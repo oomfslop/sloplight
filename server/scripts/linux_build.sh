@@ -280,6 +280,7 @@ function add_arch_deps() {
     'ninja'
     'numactl'
     'opus'
+    'python'
     'sqlite'
     'shaderc'
     'udev'
@@ -330,6 +331,7 @@ function add_debian_based_deps() {
     "libvulkan-dev"  # Vulkan
     "glslang-tools"  # Vulkan shader compiler
     "ninja-build"
+    "python3"
     "systemd"
     "udev"
     "wget"  # necessary for cuda install with `run` file
@@ -411,6 +413,7 @@ function add_fedora_deps() {
     "opus-devel"
     "pipewire-devel"
     "pulseaudio-libs-devel"
+    "python3"
     "sqlite-devel"
     "rpm-build"  # if you want to build an RPM binary package
     "vulkan-loader-devel"

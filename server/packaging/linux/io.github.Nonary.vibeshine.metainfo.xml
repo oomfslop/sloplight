@@ -32,7 +32,7 @@
   </description>
 
   <releases>
-    <release version="@PROJECT_VERSION@" date="@PROJECT_YEAR@-@PROJECT_MONTH@-@PROJECT_DAY@">
+    <release version="@PROJECT_VERSION@" date="@PROJECT_RELEASE_DAY@">
       <url>https://github.com/Nonary/vibeshine/releases/tag/@PROJECT_VERSION_FULL@</url>
       <description>
         <p>See the changelog on GitHub</p>

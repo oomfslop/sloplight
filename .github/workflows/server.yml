@@ -78,6 +78,7 @@ jobs:
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-onevpl
             mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-sqlite3
 
       - name: Install Rust

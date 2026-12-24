@@ -128,6 +128,7 @@ dependencies=(
   "mingw-w64-${TOOLCHAIN}-cmake"
   "mingw-w64-${TOOLCHAIN}-onevpl"
   "mingw-w64-${TOOLCHAIN}-opus"
+  "mingw-w64-${TOOLCHAIN}-python"
   "mingw-w64-${TOOLCHAIN}-toolchain"
 )
 if [[ "${MSYSTEM}" == "UCRT64" ]]; then

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 get_filename_component(repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 # Exercise the actual WiX version calculation without configuring the application.
 file(READ "${repo}/cmake/packaging/windows_wix.cmake" wix)
-string(FIND "${wix}" "set(_RAW_VER" start)
+string(FIND "${wix}" "if(PROJECT_VERSION_PATCH GREATER 654)" start)
 string(FIND "${wix}" "# Merge our custom actions" finish)
 if(start LESS 0 OR finish LESS start)
   message(FATAL_ERROR "WiX version calculation could not be located; review the daily version contract.")

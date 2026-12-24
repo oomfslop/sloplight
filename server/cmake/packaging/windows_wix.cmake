@@ -152,75 +152,11 @@ set(CPACK_WIX_TEMPLATE "${CMAKE_SOURCE_DIR}/packaging/windows/wix/WIX.template.i
 # transaction.  The human-readable version is preserved for ARP via the
 # VibeshineSemVer candle define below; a third field >= 100 is also how the
 # bootstrapper detects a payload that supports transactional downgrades.
-set(_RAW_VER "${PROJECT_VERSION_NUMERIC}")
-set(_WIX_MAJ 0)
-set(_WIX_MIN 0)
-set(_WIX_PAT 0)
-set(_WIX_REV 0)
-
-if(_RAW_VER MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)$")
-  set(_WIX_MAJ "${CMAKE_MATCH_1}")
-  set(_WIX_MIN "${CMAKE_MATCH_2}")
-  set(_WIX_PAT "${CMAKE_MATCH_3}")
-  set(_WIX_REV 0)
-else()
-  # Fallback: try separate vars or leave 0.0.0.0
-  if(DEFINED CMAKE_PROJECT_VERSION_MAJOR)
-    set(_WIX_MAJ "${CMAKE_PROJECT_VERSION_MAJOR}")
-  endif()
-  if(DEFINED CMAKE_PROJECT_VERSION_MINOR)
-    set(_WIX_MIN "${CMAKE_PROJECT_VERSION_MINOR}")
-  endif()
-  if(DEFINED CMAKE_PROJECT_VERSION_PATCH)
-    set(_WIX_PAT "${CMAKE_PROJECT_VERSION_PATCH}")
-  endif()
-  set(_WIX_REV 0)
-endif()
-
-# Derive the prerelease ordinal from the full version (e.g. 1.18.0-beta.2).
-set(_WIX_PRERELEASE_ORDINAL 99)
-if(PROJECT_VERSION_FULL MATCHES "-([A-Za-z]+)(\\.([0-9]+))?")
-  set(_pre_tag "${CMAKE_MATCH_1}")
-  set(_pre_num "${CMAKE_MATCH_3}")
-  string(TOLOWER "${_pre_tag}" _pre_tag)
-  if(_pre_num STREQUAL "")
-    set(_pre_num 1)
-  endif()
-  if(_pre_num GREATER 29)
-    message(WARNING "Prerelease number ${_pre_num} exceeds the encodable range (1..29); clamping to 29. ProductVersion ordering vs later ${_pre_tag} builds is no longer guaranteed.")
-    set(_pre_num 29)
-  endif()
-  if(_pre_tag STREQUAL "alpha")
-    set(_WIX_PRERELEASE_ORDINAL "${_pre_num}")
-  elseif(_pre_tag STREQUAL "beta")
-    math(EXPR _WIX_PRERELEASE_ORDINAL "30 + ${_pre_num}")
-  elseif(_pre_tag STREQUAL "rc")
-    math(EXPR _WIX_PRERELEASE_ORDINAL "60 + ${_pre_num}")
-  elseif(_pre_tag STREQUAL "stable")
-    # Stable respins remain in the stable channel. Their sortable ProductCodes
-    # distinguish packages in setup UI only; the unbounded Upgrade table
-    # authored by AllowDowngrades enables transactional equal-version replacement.
-    set(_WIX_PRERELEASE_ORDINAL 99)
-  else()
-    # Unknown prerelease tag: rank below stable but above rc.
-    set(_WIX_PRERELEASE_ORDINAL 90)
-  endif()
-endif()
-
-if(_WIX_PAT GREATER 654)
+if(PROJECT_VERSION_PATCH GREATER 654)
   # 654 * 100 + 99 = 65499 <= 65534 (WiX field limit); anything larger overflows.
-  message(FATAL_ERROR "Patch version ${_WIX_PAT} cannot be ordinal-encoded into the WiX ProductVersion third field (max 654).")
+  message(FATAL_ERROR "Patch version ${PROJECT_VERSION_PATCH} cannot be ordinal-encoded into the WiX ProductVersion third field (max 654).")
 endif()
-math(EXPR _WIX_PAT "${_WIX_PAT} * 100 + ${_WIX_PRERELEASE_ORDINAL}")
-
-# Clamp to WiX allowed maximum 65534
-foreach(_v IN ITEMS _WIX_MAJ _WIX_MIN _WIX_PAT _WIX_REV)
-  if(${_v} GREATER 65534)
-    set(${_v} 65534)
-  endif()
-endforeach()
-
-set(CPACK_WIX_PRODUCT_VERSION "${_WIX_MAJ}.${_WIX_MIN}.${_WIX_PAT}.${_WIX_REV}")
+set(CPACK_WIX_PRODUCT_VERSION "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_BUILD}.0")
 
 # Ensure WiX uses a valid numeric version; some templates reference CPACK_PACKAGE_VERSION
 set(CPACK_PACKAGE_VERSION "${CPACK_WIX_PRODUCT_VERSION}")
