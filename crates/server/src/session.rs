@@ -751,6 +751,11 @@ impl Session {
         drop(own_gate);
         drop(self.transport.lock().take());
         drop(resources);
+        // glibc keeps what the encoder's threads freed in their arenas
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        if !runtime::has_capture_owner(false) {
+            unsafe { libc::malloc_trim(0) };
+        }
     }
 
     fn join_threads(&self, resources: &mut Resources) {
