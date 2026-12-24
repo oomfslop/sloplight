@@ -25,8 +25,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Power::{ES_DISPLAY_REQUIRED, SetThreadExecutionState};
 use windows::core::{Interface as _, Result};
 
-use super::ffi::host;
-use super::sync_thread_desktop;
+use super::{adapter, sync_thread_desktop};
 use crate::settings;
 use crate::video::backend::AdapterId;
 
@@ -226,6 +225,13 @@ pub fn enumerate_capture_outputs(
     })
 }
 
+/// The first output that can be captured, of the adapter if one is required
+pub fn find_capture_output(required_adapter: Option<AdapterId>) -> Option<(String, AdapterId)> {
+    let mut outputs = enumerate_capture_outputs(false, true, required_adapter);
+    let output = outputs.pop()?;
+    Some((output.name, output.adapter))
+}
+
 /// None for no or more than one output of the name, and if its color space can't be told
 pub fn is_output_hdr(name: &str) -> Option<bool> {
     if name.is_empty() {
@@ -278,22 +284,6 @@ pub fn get_capture_adapter_name() -> String {
     find().unwrap_or_default()
 }
 
-/// Whether adapters came or went since the last call, true for the first one
-pub fn have_adapters_changed() -> bool {
-    static FACTORY: Mutex<Option<IDXGIFactory1>> = Mutex::new(None);
-    let mut factory = FACTORY.lock();
-    if factory
-        .as_ref()
-        .is_some_and(|factory| unsafe { factory.IsCurrent() }.as_bool())
-    {
-        return false;
-    }
-    *factory = None;
-    *factory = create_factory();
-    info!("Encoder reenumeration is required");
-    true
-}
-
 pub struct Selected {
     pub adapter: IDXGIAdapter1,
     pub adapter_description: DXGI_ADAPTER_DESC1,
@@ -319,8 +309,12 @@ pub fn select(
     let selected_luid = if pnp_id.is_empty() {
         required_adapter.or(wgc_adapter)
     } else {
-        match host().resolve_adapter(video.adapter_name, video.adapter_pnp_id) {
-            Ok((adapter, description)) => {
+        match adapter::resolve_configured() {
+            Ok(adapter::Adapter {
+                id: adapter,
+                description,
+                ..
+            }) => {
                 if required_adapter.is_some_and(|required| required != adapter) {
                     error!(
                         "Required encoder-probe adapter does not match configured persistent PnP identity '{pnp_id}'. Capture will not switch adapters."
@@ -338,9 +332,10 @@ pub fn select(
                 configured_description = description;
                 Some(adapter)
             }
-            Err(status) => {
+            Err(reason) => {
                 error!(
-                    "Configured adapter_pnp_id '{pnp_id}' could not be resolved uniquely (status={status}). Capture will not fall back to a same-name or higher-memory GPU."
+                    "Configured adapter_pnp_id '{pnp_id}' could not be resolved uniquely (status={}). Capture will not fall back to a same-name or higher-memory GPU.",
+                    reason.get_name()
                 );
                 return None;
             }

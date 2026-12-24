@@ -246,10 +246,6 @@ impl Component {
         call!(self.0.0, 17, format => i32, width => i32, height => i32; i32)
     }
 
-    pub fn drain(&self) -> i32 {
-        call!(self.0.0, 20; i32)
-    }
-
     pub fn submit(&self, surface: &Surface) -> i32 {
         call!(self.0.0, 22, surface.0.0.as_ptr() => *mut c_void; i32)
     }

@@ -30,10 +30,8 @@
 // local includes
 #include "capture.h"
 #include "src/controller_speaker_pcm.h"
-#include "src/input_geometry_snapshot.h"
 #include "src/boost_process_shim.h"
 #include "src/rust.h"
-#include "src/amf/amf_initialization_policy.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
@@ -59,10 +57,6 @@ namespace video {
 
 namespace nvenc {
   class nvenc_base;
-}
-
-namespace amf {
-  class amf_encoder;
 }
 
 namespace platf {
@@ -584,11 +578,7 @@ namespace platf {
     bool rtx_hdr_active = false;
 
     virtual bool supports_rtx_hdr() const {
-#ifdef _WIN32
-      return true;
-#else
       return false;
-#endif
     }
 
     // Authoritative HDR metadata for the stream, resolved once at device creation so the
@@ -605,14 +595,6 @@ namespace platf {
 
     virtual bool initialize_hardware_device() {
       return true;
-    }
-
-    virtual std::shared_ptr<display_t> release_display_lease_for_initialization() {
-      return {};
-    }
-
-    virtual void restore_display_lease_after_initialization(std::shared_ptr<display_t> display) {
-      (void) display;
     }
 
     virtual bool is_codec_supported(std::string_view name, const video::config_t &config) {
@@ -668,35 +650,6 @@ namespace platf {
     nvenc::nvenc_base *nvenc = nullptr;
   };
 
-  struct amf_encode_device_t: encode_device_t {
-    // Set only by the AMF runtime/component boundary; D3D/capture preparation
-    // failures must never authorize an implementation fallback.
-    ::amf::lifecycle::initialization_failure_e initialization_failure = ::amf::lifecycle::initialization_failure_e::device_or_capture;
-    // Native backends prepare only non-driver state on the capture thread.
-    // D3D/AMF construction is invoked by the bounded initialization worker.
-    virtual bool initialize_hardware_device() {
-      return true;
-    }
-    virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
-    virtual bool finish_encoder_initialization(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) {
-      (void) client_config;
-      (void) colorspace;
-      return true;
-    }
-
-    // Native AMF initialization is watchdog-bounded. A timed-out worker must not
-    // retain the capture display generation forever; Windows detaches this lease
-    // while Init runs and restores it only after successful ownership transfer.
-    virtual std::shared_ptr<display_t> release_display_lease_for_initialization() {
-      return {};
-    }
-    virtual void restore_display_lease_after_initialization(std::shared_ptr<display_t> display) {
-      (void) display;
-    }
-
-    amf::amf_encoder *amf = nullptr;
-  };
-
   class display_t {
   public:
     /**
@@ -716,13 +669,6 @@ namespace platf {
      * @retval false When capture has been interrupted, img_out contains nullptr
      */
     using pull_free_image_cb_t = std::function<bool(std::shared_ptr<img_t> &img_out)>;
-
-    // Capture backends that can preserve frames while absolute-input geometry
-    // changes publish their latest immutable mapping here. Other backends keep
-    // using the ordinary display fields and their existing reinit behavior.
-    virtual std::optional<input_geometry_snapshot_t> input_geometry_snapshot() const {
-      return std::nullopt;
-    }
 
     display_t() noexcept:
         offset_x {0},
@@ -796,17 +742,7 @@ namespace platf {
       return nullptr;
     }
 
-    // Windows legacy AMF alone needs D3D creation deferred into its watchdog.
-    // Other AVCodec backends retain their established synchronous behavior.
-    virtual std::unique_ptr<avcodec_encode_device_t> make_deferred_avcodec_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
     virtual std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-    virtual std::unique_ptr<amf_encode_device_t> make_amf_encode_device(pix_fmt_e pix_fmt) {
       return nullptr;
     }
 
@@ -918,12 +854,6 @@ namespace platf {
   // A list of names accepted as display_name. Omitting the memory type asks
   // the active platform capture backend for its unfiltered/default view.
   std::vector<std::string> display_names(mem_type_e hwdevice_type = mem_type_e::unknown);
-
-  /**
-   * @brief Check if GPUs/drivers have changed since the last call to this function.
-   * @return `true` if a change has occurred or if it is unknown whether a change occurred.
-   */
-  bool needs_encoder_reenumeration();
 
   namespace bp = boost_process_shim;
 

@@ -35,7 +35,6 @@
 // prevent clang format from "optimizing" the header include order
 // clang-format off
 #include <dwmapi.h>
-#include <dxgi1_6.h>
 #include <iphlpapi.h>
 #include <iterator>
 #include <timeapi.h>
@@ -43,12 +42,10 @@
 #include <WinSock2.h>
 #include <Windows.h>
 #include <WinUser.h>
-#include <setupapi.h>
 #include <wlanapi.h>
 #include <WS2tcpip.h>
 #include <WtsApi32.h>
 #include <sddl.h>
-#include <wrl/client.h>
 // clang-format on
 
 // Boost overrides NTDDI_VERSION, so we re-override it here
@@ -1936,220 +1933,32 @@ namespace platf {
   }
 
   namespace {
-    struct enumerated_adapter_t {
-      DXGI_ADAPTER_DESC1 desc {};
-      std::optional<std::string> pnp_id;
-    };
-
-    struct adapter_enumeration_t {
-      std::vector<enumerated_adapter_t> adapters;
-      bool enumeration_complete = true;
-      bool identity_complete = true;
-    };
-
-    std::optional<std::string> query_adapter_pnp_id(const LUID &adapter_luid) {
-      DISPLAYCONFIG_ADAPTER_NAME adapter_name {};
-      adapter_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME;
-      adapter_name.header.size = sizeof(adapter_name);
-      adapter_name.header.adapterId = adapter_luid;
-      adapter_name.header.id = 0;
-      if (DisplayConfigGetDeviceInfo(&adapter_name.header) != ERROR_SUCCESS ||
-          adapter_name.adapterDevicePath[0] == L'\0' ||
-          std::find(
-            std::begin(adapter_name.adapterDevicePath),
-            std::end(adapter_name.adapterDevicePath),
-            L'\0'
-          ) == std::end(adapter_name.adapterDevicePath)) {
-        return std::nullopt;
-      }
-
-      HDEVINFO device_info_set = SetupDiCreateDeviceInfoList(nullptr, nullptr);
-      if (device_info_set == INVALID_HANDLE_VALUE) {
-        return std::nullopt;
-      }
-      const auto destroy_device_info_set = util::fail_guard([&]() {
-        SetupDiDestroyDeviceInfoList(device_info_set);
-      });
-
-      SP_DEVICE_INTERFACE_DATA interface_data {};
-      interface_data.cbSize = sizeof(interface_data);
-      if (!SetupDiOpenDeviceInterfaceW(
-            device_info_set,
-            adapter_name.adapterDevicePath,
-            0,
-            &interface_data
-          )) {
-        return std::nullopt;
-      }
-
-      DWORD detail_size = 0;
-      SetLastError(ERROR_SUCCESS);
-      if (SetupDiGetDeviceInterfaceDetailW(
-            device_info_set,
-            &interface_data,
-            nullptr,
-            0,
-            &detail_size,
-            nullptr
-          ) ||
-          GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
-          detail_size < offsetof(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath) + sizeof(wchar_t)) {
-        return std::nullopt;
-      }
-
-      // SetupAPI requires an aligned variable-sized detail structure. Leave
-      // enough headroom for std::align() instead of relying on byte-vector
-      // element alignment.
-      std::vector<std::byte> detail_storage(
-        static_cast<std::size_t>(detail_size) +
-        alignof(SP_DEVICE_INTERFACE_DETAIL_DATA_W) - 1
-      );
-      void *detail_pointer = detail_storage.data();
-      std::size_t detail_space = detail_storage.size();
-      if (!std::align(
-            alignof(SP_DEVICE_INTERFACE_DETAIL_DATA_W),
-            static_cast<std::size_t>(detail_size),
-            detail_pointer,
-            detail_space
-          )) {
-        return std::nullopt;
-      }
-
-      auto *detail = static_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W *>(detail_pointer);
-      detail->cbSize = sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W);
-      SP_DEVINFO_DATA device_info {};
-      device_info.cbSize = sizeof(device_info);
-      if (!SetupDiGetDeviceInterfaceDetailW(
-            device_info_set,
-            &interface_data,
-            detail,
-            detail_size,
-            nullptr,
-            &device_info
-          )) {
-        return std::nullopt;
-      }
-
-      const auto path_character_count =
-        (static_cast<std::size_t>(detail_size) -
-         offsetof(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath)) /
-        sizeof(wchar_t);
-      if (std::find(
-            detail->DevicePath,
-            detail->DevicePath + path_character_count,
-            L'\0'
-          ) == detail->DevicePath + path_character_count) {
-        return std::nullopt;
-      }
-
-      DWORD instance_id_size = 0;
-      SetLastError(ERROR_SUCCESS);
-      if (SetupDiGetDeviceInstanceIdW(
-            device_info_set,
-            &device_info,
-            nullptr,
-            0,
-            &instance_id_size
-          ) ||
-          GetLastError() != ERROR_INSUFFICIENT_BUFFER ||
-          instance_id_size < 2) {
-        return std::nullopt;
-      }
-
-      std::vector<wchar_t> instance_id(instance_id_size, L'\0');
-      if (!SetupDiGetDeviceInstanceIdW(
-            device_info_set,
-            &device_info,
-            instance_id.data(),
-            instance_id_size,
-            nullptr
-          )) {
-        return std::nullopt;
-      }
-
-      const auto terminator = std::find(instance_id.begin(), instance_id.end(), L'\0');
-      if (terminator == instance_id.begin() || terminator == instance_id.end()) {
-        return std::nullopt;
-      }
-
-      auto result = to_utf8(std::wstring(instance_id.begin(), terminator));
-      if (result.empty()) {
-        return std::nullopt;
-      }
+    adapter_resolution_t get_resolution(auto &&resolve) {
+      adapter_resolution_t result;
+      result.status = static_cast<adapter_resolution_status_e>(resolve(&result, [](void *context, const rust_win_adapter_info_t *adapter) {
+        auto &result = *static_cast<adapter_resolution_t *>(context);
+        result.luid = LUID {.LowPart = adapter->id.low, .HighPart = adapter->id.high};
+        result.description = {adapter->description.data, adapter->description.length};
+        result.pnp_id = {adapter->pnp_id.data, adapter->pnp_id.length};
+        result.vendor_id = adapter->vendor_id;
+        result.dedicated_video_memory = adapter->dedicated_video_memory;
+        result.shared_system_memory = adapter->shared_system_memory;
+      }));
       return result;
-    }
-
-    adapter_enumeration_t enumerate_dxgi_adapters() {
-      adapter_enumeration_t result;
-
-      Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-      if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
-        result.enumeration_complete = false;
-        result.identity_complete = false;
-        return result;
-      }
-
-      for (UINT index = 0;; ++index) {
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-        const HRESULT enum_result = factory->EnumAdapters1(index, adapter.GetAddressOf());
-        if (enum_result == DXGI_ERROR_NOT_FOUND) {
-          break;
-        }
-        if (FAILED(enum_result) || !adapter) {
-          result.enumeration_complete = false;
-          result.identity_complete = false;
-          break;
-        }
-
-        DXGI_ADAPTER_DESC1 desc {};
-        if (FAILED(adapter->GetDesc1(&desc))) {
-          result.enumeration_complete = false;
-          result.identity_complete = false;
-          continue;
-        }
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-          continue;
-        }
-
-        auto pnp_id = query_adapter_pnp_id(desc.AdapterLuid);
-        if (!pnp_id) {
-          result.identity_complete = false;
-        }
-        result.adapters.push_back(enumerated_adapter_t {
-          .desc = desc,
-          .pnp_id = std::move(pnp_id),
-        });
-      }
-
-      return result;
-    }
-
-    adapter_resolution_t resolved_adapter(const enumerated_adapter_t &adapter) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::resolved,
-        .luid = adapter.desc.AdapterLuid,
-        .description = to_utf8(adapter.desc.Description),
-        .pnp_id = adapter.pnp_id.value_or(std::string {}),
-        .vendor_id = adapter.desc.VendorId,
-        .dedicated_video_memory = adapter.desc.DedicatedVideoMemory,
-        .shared_system_memory = adapter.desc.SharedSystemMemory,
-      };
     }
   }  // namespace
 
   std::vector<gpu_info_t> enumerate_gpus() {
     std::vector<gpu_info_t> result;
-
-    for (const auto &adapter : enumerate_dxgi_adapters().adapters) {
-      gpu_info_t info {};
-      info.description = to_utf8(adapter.desc.Description);
-      info.pnp_id = adapter.pnp_id.value_or(std::string {});
-      info.vendor_id = adapter.desc.VendorId;
-      info.device_id = adapter.desc.DeviceId;
-      info.dedicated_video_memory = adapter.desc.DedicatedVideoMemory;
-      result.emplace_back(std::move(info));
-    }
-
+    rust_win_capture_list_adapters(&result, [](void *context, const rust_win_adapter_info_t *adapter) {
+      static_cast<std::vector<gpu_info_t> *>(context)->push_back({
+        .description = {adapter->description.data, adapter->description.length},
+        .pnp_id = {adapter->pnp_id.data, adapter->pnp_id.length},
+        .vendor_id = adapter->vendor_id,
+        .device_id = adapter->device_id,
+        .dedicated_video_memory = adapter->dedicated_video_memory,
+      });
+    });
     return result;
   }
 
@@ -2163,174 +1972,34 @@ namespace platf {
     return false;
   }
 
-  adapter_resolution_t resolve_adapter(
-    const std::string_view adapter_name,
-    const std::string_view adapter_pnp_id
-  ) {
-    if (adapter_name.empty() && adapter_pnp_id.empty()) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::automatic,
-      };
-    }
-    const auto enumeration = enumerate_dxgi_adapters();
-    if (adapter_pnp_id.empty()) {
-      const auto wanted_name = from_utf8(std::string(adapter_name));
-      for (const auto &adapter : enumeration.adapters) {
-        if (std::wstring_view(adapter.desc.Description) == wanted_name) {
-          return resolved_adapter(adapter);
-        }
-      }
-      return adapter_resolution_t {
-        .status = enumeration.enumeration_complete ?
-                    adapter_resolution_status_e::not_found :
-                    adapter_resolution_status_e::unknown,
-      };
-    }
-
-    const enumerated_adapter_t *match = nullptr;
-    std::size_t match_count = 0;
-    bool identity_unknown =
-      !enumeration.enumeration_complete ||
-      !enumeration.identity_complete;
-    for (const auto &adapter : enumeration.adapters) {
-      if (!adapter.pnp_id) {
-        identity_unknown = true;
-        continue;
-      }
-      if (!boost::iequals(*adapter.pnp_id, adapter_pnp_id)) {
-        continue;
-      }
-      ++match_count;
-      if (!match) {
-        match = &adapter;
-      }
-    }
-
-    if (match_count > 1) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::ambiguous,
-      };
-    }
-    if (match_count == 1 && match) {
-      // A unique exact match is conclusive even if another adapter failed an
-      // unrelated identity query or enumeration ended incompletely.
-      return resolved_adapter(*match);
-    }
-    if (identity_unknown) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::unknown,
-      };
-    }
-    return adapter_resolution_t {
-      .status = adapter_resolution_status_e::not_found,
-    };
+  adapter_resolution_t resolve_adapter() {
+    return get_resolution([](void *context, rust_win_write_adapter_t write) {
+      return rust_win_capture_resolve_adapter(false, context, write);
+    });
   }
 
   adapter_resolution_t resolve_output_adapter(const std::string_view output_name) {
-    if (output_name.empty()) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::not_found,
-      };
-    }
-
-    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::unknown,
-      };
-    }
-
-    const auto wanted_output = from_utf8(std::string(output_name));
-    bool enumeration_incomplete = false;
-    for (UINT adapter_index = 0;; ++adapter_index) {
-      Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-      const auto adapter_status = factory->EnumAdapters1(adapter_index, adapter.GetAddressOf());
-      if (adapter_status == DXGI_ERROR_NOT_FOUND) {
-        break;
-      }
-      if (FAILED(adapter_status) || !adapter) {
-        enumeration_incomplete = true;
-        break;
-      }
-
-      DXGI_ADAPTER_DESC1 adapter_desc {};
-      if (FAILED(adapter->GetDesc1(&adapter_desc))) {
-        enumeration_incomplete = true;
-        continue;
-      }
-      if (adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-        continue;
-      }
-
-      for (UINT output_index = 0;; ++output_index) {
-        Microsoft::WRL::ComPtr<IDXGIOutput> output;
-        const auto output_status = adapter->EnumOutputs(output_index, output.GetAddressOf());
-        if (output_status == DXGI_ERROR_NOT_FOUND) {
-          break;
-        }
-        if (FAILED(output_status) || !output) {
-          enumeration_incomplete = true;
-          break;
-        }
-
-        DXGI_OUTPUT_DESC output_desc {};
-        if (FAILED(output->GetDesc(&output_desc))) {
-          enumeration_incomplete = true;
-          continue;
-        }
-        if (_wcsicmp(output_desc.DeviceName, wanted_output.c_str()) != 0) {
-          continue;
-        }
-
-        return adapter_resolution_t {
-          .status = adapter_resolution_status_e::resolved,
-          .luid = adapter_desc.AdapterLuid,
-          .description = to_utf8(adapter_desc.Description),
-          .pnp_id = query_adapter_pnp_id(adapter_desc.AdapterLuid).value_or(std::string {}),
-          .vendor_id = adapter_desc.VendorId,
-          .dedicated_video_memory = adapter_desc.DedicatedVideoMemory,
-          .shared_system_memory = adapter_desc.SharedSystemMemory,
-        };
-      }
-    }
-
-    return adapter_resolution_t {
-      .status = enumeration_incomplete ?
-                  adapter_resolution_status_e::unknown :
-                  adapter_resolution_status_e::not_found,
-    };
+    return get_resolution([&](void *context, rust_win_write_adapter_t write) {
+      return rust_win_capture_resolve_output_adapter({output_name.data(), output_name.size()}, context, write);
+    });
   }
 
-  adapter_resolution_t resolve_preferred_render_adapter(
-    const std::string_view adapter_name,
-    const std::string_view adapter_pnp_id
-  ) {
-    if (!adapter_name.empty() || !adapter_pnp_id.empty()) {
-      return resolve_adapter(adapter_name, adapter_pnp_id);
-    }
+  adapter_resolution_t resolve_preferred_render_adapter() {
+    return get_resolution([](void *context, rust_win_write_adapter_t write) {
+      return rust_win_capture_resolve_adapter(true, context, write);
+    });
+  }
 
-    const auto enumeration = enumerate_dxgi_adapters();
-    if (!enumeration.enumeration_complete) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::unknown,
-      };
-    }
+  std::vector<std::string> display_names(mem_type_e) {
+    std::vector<std::string> names;
+    rust_win_capture_list_outputs(&names, rust_write_strings);
+    return names;
+  }
 
-    const enumerated_adapter_t *best = nullptr;
-    for (const auto &adapter : enumeration.adapters) {
-      if (!best ||
-          adapter.desc.DedicatedVideoMemory > best->desc.DedicatedVideoMemory ||
-          (adapter.desc.DedicatedVideoMemory == best->desc.DedicatedVideoMemory &&
-           adapter.desc.SharedSystemMemory > best->desc.SharedSystemMemory)) {
-        best = &adapter;
-      }
-    }
-    if (!best) {
-      return adapter_resolution_t {
-        .status = adapter_resolution_status_e::not_found,
-      };
-    }
-    return resolved_adapter(*best);
+  std::string get_capture_adapter_name() {
+    std::string name;
+    rust_win_capture_get_adapter_name(&name, rust_write_string);
+    return name;
   }
 
   std::string_view adapter_resolution_status_name(const adapter_resolution_status_e status) {
@@ -2457,10 +2126,7 @@ namespace platf {
       }
     };
 
-    const auto adapter = resolve_adapter(
-      config::video.adapter_name,
-      config::video.adapter_pnp_id
-    );
+    const auto adapter = resolve_adapter();
     if (!adapter) {
       log_once(2, [&]() {
         BOOST_LOG(warning)
@@ -3306,15 +2972,11 @@ namespace platf {
     return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 1;
   }
 
-  namespace dxgi {
-    int init();
-  }
-
   static adapter_resolution_t resolve_stream_adapter(bool uses_virtual_display) {
     // A configured identity is authoritative, including resolution failure.
     // Never let an unrelated adapter rescue a stale or ambiguous selection.
     if (!config::video.adapter_name.empty() || !config::video.adapter_pnp_id.empty()) {
-      return resolve_adapter(config::video.adapter_name, config::video.adapter_pnp_id);
+      return resolve_adapter();
     }
 
     const auto output_name = display_device::map_output_name(config::get_active_output_name());
@@ -3329,12 +2991,11 @@ namespace platf {
     // output publication. Use the same render preference as the VDD, rather
     // than a sticky adapter from the previous capture session.
     if (uses_virtual_display) {
-      return resolve_preferred_render_adapter({}, {});
+      return resolve_preferred_render_adapter();
     }
-    if (const auto output = dxgi::resolve_automatic_capture_output(mem_type_e::dxgi)) {
-      return resolve_output_adapter(output->output_name);
-    }
-    return {};
+    std::string output;
+    rust_win_capture_find_output(&output, rust_write_string);
+    return output.empty() ? adapter_resolution_t {} : resolve_output_adapter(output);
   }
 
   std::unique_ptr<deinit_t> init() {
@@ -3366,18 +3027,7 @@ namespace platf {
       }
     };
 
-    const rust_win_capture_host_t capture_host {
-      .resolve_adapter = [](rust_str_t name, rust_str_t pnp_id, rust_win_adapter_t *id, void *context, rust_write_bytes_t write) {
-        const auto adapter = resolve_adapter({name.data, name.length}, {pnp_id.data, pnp_id.length});
-        if (!adapter) {
-          return adapter_resolution_status_name(adapter.status).data();
-        }
-        *id = {adapter.luid->HighPart, adapter.luid->LowPart};
-        write(context, reinterpret_cast<const std::uint8_t *>(adapter.description.data()), adapter.description.size());
-        return static_cast<const char *>(nullptr);
-      },
-    };
-    if (dxgi::init() || !rust_win_capture_init(&capture_host, SUNSHINE_ASSETS_DIR "/shaders/directx")) {
+    if (!rust_win_capture_init(SUNSHINE_ASSETS_DIR "/shaders/directx")) {
       return nullptr;
     }
     return std::make_unique<platform_t>();

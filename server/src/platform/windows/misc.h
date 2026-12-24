@@ -206,6 +206,7 @@ namespace platf {
     std::uint64_t dedicated_video_memory = 0;
   };
 
+  // Values cross the C ABI
   enum class adapter_resolution_status_e {
     automatic,
     resolved,
@@ -248,16 +249,13 @@ namespace platf {
   bool has_nvidia_gpu();
 
   /**
-   * Resolve a configured capture-adapter pair to the current DXGI LUID.
+   * Resolve the configured capture-adapter pair to the current DXGI LUID.
    *
    * A non-empty PnP ID is authoritative and must match exactly one adapter.
    * An empty PnP ID preserves legacy behavior by selecting the first adapter
    * whose DXGI description exactly matches adapter_name.
    */
-  adapter_resolution_t resolve_adapter(
-    std::string_view adapter_name,
-    std::string_view adapter_pnp_id
-  );
+  adapter_resolution_t resolve_adapter();
 
   /**
    * Resolve a current GDI output name (for example, \\.\DISPLAY1) to the
@@ -277,10 +275,11 @@ namespace platf {
    * selection keeps first-match behavior, and an empty pair selects the
    * hardware adapter with the greatest dedicated (then shared) memory.
    */
-  adapter_resolution_t resolve_preferred_render_adapter(
-    std::string_view adapter_name,
-    std::string_view adapter_pnp_id
-  );
+  adapter_resolution_t resolve_preferred_render_adapter();
+
+  // The GPU of the last WGC capture, empty if there was none
+  std::string get_capture_adapter_name();
+
   std::string_view adapter_resolution_status_name(adapter_resolution_status_e status);
   bool adapter_luid_equal(const LUID &lhs, const LUID &rhs);
 

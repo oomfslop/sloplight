@@ -40,6 +40,5 @@ namespace input {
     std::uint64_t capture_generation = 0;
     std::uint64_t geometry_sequence = 0;
     bool geometry_valid = true;
-    platf::input_geometry_target_identity_t geometry_target;
   };
 }  // namespace input

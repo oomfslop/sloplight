@@ -157,9 +157,4 @@ namespace platf {
     rust_macos_display_names(&names, rust_write_strings);
     return names;
   }
-
-  bool needs_encoder_reenumeration() {
-    // We don't track GPU state, so we will always reenumerate. Fortunately, it is fast on macOS.
-    return true;
-  }
 }  // namespace platf

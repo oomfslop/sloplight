@@ -2,7 +2,7 @@
  * @file src/nvenc/nvenc_encoder.cpp
  * @brief Forwards the native NVENC encoder interface to crates/server.
  */
-#if defined(_WIN32) || (defined(__linux__) && defined(SUNSHINE_BUILD_CUDA))
+#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
 
   #include "nvenc_encoder.h"
 

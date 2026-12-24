@@ -102,6 +102,7 @@ impl Frame {
         (!frame.is_null()).then_some(Self(frame))
     }
 
+    #[cfg(not(windows))]
     pub fn into_raw(self) -> *mut sys::AVFrame {
         std::mem::ManuallyDrop::new(self).0
     }

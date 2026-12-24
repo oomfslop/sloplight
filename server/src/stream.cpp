@@ -68,7 +68,6 @@ extern "C" {
 #include "utility.h"
 #include "uuid.h"
 #ifdef _WIN32
-  #include "platform/windows/display.h"
   #include "platform/windows/misc.h"
   #include "rust_games.h"
   #include "platform/windows/virtual_display.h"
@@ -579,7 +578,7 @@ namespace stream {
         info.device_name = !session->history_device_name.empty() ? session->history_device_name : session->device_name;
 #ifdef _WIN32
         if (session->stream_gpu_model.empty()) {
-          session->stream_gpu_model = platf::dxgi::current_display_adapter_name();
+          session->stream_gpu_model = platf::get_capture_adapter_name();
         }
 #endif
         info.stream_gpu_model = session->stream_gpu_model;
@@ -1917,7 +1916,7 @@ namespace stream {
 #ifdef _WIN32
       // The capture's adapter wasn't known yet when the session started
       if (rust_history_is_available()) {
-        stream_gpu_model = platf::dxgi::current_display_adapter_name();
+        stream_gpu_model = platf::get_capture_adapter_name();
       }
 #endif
       rust_history_end_session(session.history_uuid.c_str(), stream_gpu_model.c_str());
@@ -1960,7 +1959,7 @@ namespace stream {
 
 
 #ifdef _WIN32
-      const auto stream_gpu_model = platf::dxgi::current_display_adapter_name();
+      const auto stream_gpu_model = platf::get_capture_adapter_name();
       {
         std::lock_guard lg {session.metadata_mutex};
         session.stream_gpu_model = stream_gpu_model;

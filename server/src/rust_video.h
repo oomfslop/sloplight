@@ -17,11 +17,6 @@ struct AVHWFramesContext;
 
 // The capture and encode backends still in C++, as the Rust code calls them
 extern "C" {
-  struct rust_video_display_t;
-  struct rust_video_image_t;
-  struct rust_video_converter_t;  ///< an encode device
-  struct rust_video_pyrowave_t;
-
   struct rust_video_config_t {
     int width;
     int height;
@@ -48,6 +43,18 @@ extern "C" {
     std::uint32_t low;
   };
 
+#ifndef _WIN32
+  struct rust_video_display_t;
+  struct rust_video_image_t;
+  struct rust_video_converter_t;  ///< an encode device
+  struct rust_video_pyrowave_t;
+
+  struct rust_video_color_t {
+    int colorspace;  ///< video::colorspace_e
+    bool full_range;
+    unsigned bit_depth;
+  };
+
   struct rust_video_geometry_t {
     int offset_x;
     int offset_y;
@@ -59,22 +66,6 @@ extern "C" {
     int height;
     int logical_width;
     int logical_height;
-  };
-
-  struct rust_video_input_geometry_t {
-    std::uint64_t generation;
-    std::uint64_t sequence;
-    bool valid;
-    int offset_x;
-    int offset_y;
-    int desktop_width;
-    int desktop_height;
-  };
-
-  struct rust_video_color_t {
-    int colorspace;  ///< video::colorspace_e
-    bool full_range;
-    unsigned bit_depth;
   };
 
   // How long ago, -1 for unknown
@@ -108,25 +99,19 @@ extern "C" {
     void *context;
     bool (*has_cursor)(void *context);
     rust_video_image_t *(*pull)(void *context);  ///< null once the capture has to end
-    // The image as rust_video_image_info_t::address. False once the capture has to end.
-    bool (*push)(void *context, const void *address, const rust_video_timestamps_t *timestamps, bool placeholder);
+    // The image as the address from create_image. False once the capture has to end.
+    bool (*push)(void *context, const void *address, const rust_video_timestamps_t *timestamps);
     bool (*report_idle)(void *context);
   };
 
-  struct rust_video_image_info_t {
-    const void *address;
-    bool shared_with_devices;
-  };
-
   // What is returned by pointer is freed by its free_ function; null is a failure
-  struct rust_video_backends_t {
+  struct rust_video_displays_t {
     void (*get_display_names)(int mem_type, void *context, rust_write_bytes_t write);
     rust_video_display_t *(*open_display)(int mem_type, rust_str_t name, const rust_video_config_t *config, const rust_video_adapter_t *adapter, bool pad_output);
     // A display without a screen, for encoder probes or black frames; null where there is none
     rust_video_display_t *(*open_synthetic_display)(int mem_type, const rust_video_config_t *config, const rust_video_adapter_t *adapter, bool black);
     void (*free_display)(rust_video_display_t *display);
     void (*get_geometry)(const rust_video_display_t *display, rust_video_geometry_t *geometry);
-    bool (*get_input_geometry)(const rust_video_display_t *display, rust_video_input_geometry_t *geometry);
     void (*get_input_output)(const rust_video_display_t *display, void *context, rust_write_bytes_t write);
     bool (*get_refresh_rate)(const rust_video_display_t *display, int *numerator, int *denominator);
     bool (*get_adapter)(const rust_video_display_t *display, rust_video_adapter_t *adapter);
@@ -135,12 +120,11 @@ extern "C" {
     int (*capture)(rust_video_display_t *display, const rust_video_sink_t *sink);  ///< platf::capture_e
     bool (*is_event_driven)(const rust_video_display_t *display);
     void (*request_refresh)(rust_video_display_t *display);
-    void (*request_stop)(rust_video_display_t *display);
     void (*prepare_for_reinit)(rust_video_display_t *display);
     bool (*commit_pending_metadata)(rust_video_display_t *display);
     bool (*is_codec_supported)(rust_video_display_t *display, rust_str_t codec, const rust_video_config_t *config);
 
-    rust_video_image_t *(*create_image)(rust_video_display_t *display, rust_video_image_info_t *info);
+    rust_video_image_t *(*create_image)(rust_video_display_t *display, const void **address);
     void (*free_image)(rust_video_image_t *image);
     bool (*fill_placeholder)(rust_video_display_t *display, rust_video_image_t *image);
     const std::uint8_t *(*get_pixels)(const rust_video_image_t *image, std::size_t *length, std::size_t *row_pitch);
@@ -150,12 +134,10 @@ extern "C" {
     // in_memory is set and null returned if the CPU converts the images
     rust_video_converter_t *(*create_avcodec)(rust_video_display_t *display, const rust_video_encode_params_t *params, bool *in_memory);
     rust_video_converter_t *(*create_nvenc)(rust_video_display_t *display, const rust_video_encode_params_t *params);
-    rust_video_converter_t *(*create_amf)(rust_video_display_t *display, const rust_video_encode_params_t *params);
     void (*free_converter)(rust_video_converter_t *converter);
-    // 0, or for AMF its lifecycle::initialization_failure_e
-    int (*initialize)(rust_video_converter_t *converter);
+    bool (*initialize)(rust_video_converter_t *converter);
     bool (*convert)(rust_video_converter_t *converter, rust_video_image_t *image, rust_video_timestamps_t *timestamps, bool *repeat);
-    void *(*get_encoder)(rust_video_converter_t *converter);  ///< rust_nvenc_encoder_t or rust_amf_encoder_t
+    void *(*get_encoder)(rust_video_converter_t *converter);  ///< rust_nvenc_encoder_t
     bool (*close)(rust_video_converter_t *converter);
     bool (*is_converter_codec_supported)(rust_video_converter_t *converter, rust_str_t codec, const rust_video_config_t *config);
     AVBufferRef *(*create_device_context)(rust_video_converter_t *converter, int derived_type);
@@ -170,7 +152,13 @@ extern "C" {
     int (*encode_pyrowave)(rust_video_pyrowave_t *encoder, rust_video_image_t *image, void *context, rust_write_bytes_t write, std::size_t *critical_bytes);
     void (*set_pyrowave_bitrate)(rust_video_pyrowave_t *encoder, int bitrate_kbps);
     void (*start_pyrowave_frame)(rust_video_pyrowave_t *encoder, std::int64_t ago_ns);
+  };
+#endif
 
+  struct rust_video_backends_t {
+#ifndef _WIN32
+    rust_video_displays_t displays;
+#endif
     // Writes why not
     bool (*probe_pyrowave)(const rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write);
 
@@ -186,13 +174,6 @@ extern "C" {
 #endif
 #ifdef _WIN32
     bool (*has_active_physical_display)();
-    // The GPU the last WGC capture ran on and its output
-    bool (*get_wgc_adapter)(rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output);
-    bool (*resolve_output_adapter)(rust_str_t output, rust_video_adapter_t *adapter);
-    // The output a stream would capture
-    bool (*resolve_automatic_output)(const rust_video_adapter_t *required, rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write_output);
-    // The configured GPU. prefer_any takes the one with the most memory if none is configured.
-    void (*resolve_adapter)(bool prefer_any, void *context, void (*write)(void *context, const rust_video_adapter_t *adapter, rust_str_t status, rust_str_t description, rust_str_t pnp_id));
 #endif
   };
 

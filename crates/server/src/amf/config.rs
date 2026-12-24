@@ -80,7 +80,6 @@ impl Settings {
     }
 }
 
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Stream {
     pub width: c_int,

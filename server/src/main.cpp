@@ -1081,10 +1081,7 @@ int main(int argc, char *argv[]) {
     std::optional<LUID> required_adapter_luid;
     std::optional<std::uint64_t> adapter_hint_lease;
     if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled) {
-      const auto preferred_adapter = platf::resolve_preferred_render_adapter(
-        config::video.adapter_name,
-        config::video.adapter_pnp_id
-      );
+      const auto preferred_adapter = platf::resolve_preferred_render_adapter();
       if (preferred_adapter) {
         required_adapter_luid = *preferred_adapter.luid;
         adapter_hint_lease = rust_video_set_adapter_hint({preferred_adapter.luid->HighPart, preferred_adapter.luid->LowPart});

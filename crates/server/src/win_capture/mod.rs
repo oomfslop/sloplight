@@ -1,5 +1,6 @@
 //! Capturing the screen on Windows and converting it for the encoders
 
+pub mod adapter;
 mod convert;
 mod cursor;
 mod d3d;
@@ -24,7 +25,6 @@ use std::time::{Duration, Instant};
 use helper_ipc::desktop::is_secure;
 use log::{debug, info, warn};
 use parking_lot::Mutex;
-use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_FLAG, D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext,
@@ -42,7 +42,6 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIOutput, IDXGIOutput6,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -56,12 +55,13 @@ use crate::video::backend::{
     AdapterId, AmfInput, AvcodecInput, CaptureEnd, Display, EncodeParams, Frame, FrameSink,
     Geometry, HdrMetadata, Image, InputGeometry, Memory, NvencInput, Rational, StreamConfig,
 };
+use crate::win::get_build_number;
 use crate::{ipc, settings, sunshine_vd, vdbackend};
 use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
-pub use output::note_wgc_adapter;
 use output::to_string;
+pub use output::{find_capture_output, get_last_wgc_adapter, is_output_hdr, note_wgc_adapter};
 use priority::Boost;
 use pushed::Pushed;
 pub use synthetic::open_synthetic_display;
@@ -709,6 +709,8 @@ pub fn open_display(
         }
     }
     let is_wgc_required = is_pushed || mode.starts_with("wgc");
+    // Since Windows 11 23H2
+    let is_wgc_default = || get_build_number().is_some_and(|build| build >= 22631);
     if is_wgc_required || mode != "ddx" && is_wgc_default() {
         let display = open_wgc(&options);
         if display.is_some() || is_wgc_required {
@@ -723,14 +725,4 @@ pub fn get_display_names() -> Vec<String> {
         .into_iter()
         .map(|output| output.name)
         .collect()
-}
-
-/// Since Windows 11 23H2
-fn is_wgc_default() -> bool {
-    let mut version = OSVERSIONINFOW {
-        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    let _ = unsafe { RtlGetVersion(&mut version) };
-    version.dwBuildNumber >= 22631
 }

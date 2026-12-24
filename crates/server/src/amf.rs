@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
 };
-use windows::core::{GUID, HRESULT, Interface as _, PCWSTR, w};
+use windows::core::{GUID, HRESULT, PCWSTR, w};
 
 mod config;
 mod sdk;
@@ -39,21 +39,18 @@ const PROGRESS_TIMEOUT: Duration = Duration::from_secs(2);
 
 static ACTIVE_ENCODERS: AtomicI32 = AtomicI32::new(0);
 
-#[repr(i32)]
 #[derive(Clone, Copy)]
 pub enum Failure {
-    None = 0,
-    EncoderCreate = 1,
-    EncoderInit = 2,
-    UnsupportedFormat = 3,
-    DeviceOrCapture = 4,
-    Conversion = 5,
+    EncoderCreate,
+    EncoderInit,
+    UnsupportedFormat,
+    DeviceOrCapture,
+    Conversion,
 }
 
 impl Failure {
     pub fn get_name(self) -> &'static str {
         match self {
-            Failure::None => "none",
             Failure::EncoderCreate => "encoder creation",
             Failure::EncoderInit => "encoder initialization",
             Failure::UnsupportedFormat => "unsupported format or settings",
@@ -124,8 +121,6 @@ struct State {
 
     poll_requested: bool,
     poll_waiters: usize,
-    drain_requested: bool,
-    drain_complete: bool,
     stop: bool,
     fatal: bool,
 }
@@ -246,7 +241,6 @@ impl Drop for Observers {
 enum QueryKind {
     Produced,
     NoOutput { needs_input: bool },
-    Eof,
     Failed,
 }
 
@@ -326,14 +320,10 @@ impl Reader {
 
         match result {
             sdk::EOF => {
-                query.kind = QueryKind::Eof;
+                query.kind = QueryKind::Failed;
                 let mut state = self.shared.state.lock();
-                if state.drain_requested {
-                    state.drain_complete = !state.fatal;
-                } else {
-                    error!("AMF: output query reached EOF without a drain request");
-                    state.fatal = true;
-                }
+                error!("AMF: output query reached EOF");
+                state.fatal = true;
                 query.fatal = state.fatal;
                 self.shared.changed.notify_all();
             }
@@ -344,10 +334,7 @@ impl Reader {
                 failures.query = 0;
                 let mut state = self.shared.state.lock();
                 query.has_waiter = state.poll_waiters != 0;
-                if !query.has_waiter
-                    && !state.drain_requested
-                    && queried_through == state.accepted_count
-                {
+                if !query.has_waiter && queried_through == state.accepted_count {
                     state.poll_requested = false;
                     query.disarmed = true;
                 }
@@ -403,10 +390,7 @@ impl Reader {
         state.last_completed = state.last_completed.max(frame.index);
         state.last_progress = Some(Instant::now());
         state.completed.push_back(frame);
-        if self.lookahead == 0
-            && !state.drain_requested
-            && state.completed_count >= state.accepted_count
-        {
+        if self.lookahead == 0 && state.completed_count >= state.accepted_count {
             state.poll_requested = false;
         }
     }
@@ -429,7 +413,7 @@ impl Reader {
             let query = self.query_locked(&mut failures);
             match query.kind {
                 _ if query.fatal => return,
-                QueryKind::Eof | QueryKind::Failed => return,
+                QueryKind::Failed => return,
                 QueryKind::NoOutput { .. } if !self.has_query_timeout => thread::yield_now(),
                 _ => {}
             }
@@ -443,7 +427,7 @@ impl Reader {
             {
                 let mut state = state.lock();
                 changed.wait_while(&mut state, |state| {
-                    !(state.stop || state.poll_requested || state.drain_requested || state.fatal)
+                    !(state.stop || state.poll_requested || state.fatal)
                 });
                 if state.stop || state.fatal {
                     return;
@@ -454,7 +438,7 @@ impl Reader {
                 let mut failures = self.query.lock();
                 let state = state.lock();
                 // The encode thread may have queried while this waited for the lock
-                if state.fatal || !(state.poll_requested || state.drain_requested) {
+                if state.fatal || !state.poll_requested {
                     continue;
                 }
                 drop(state);
@@ -464,7 +448,6 @@ impl Reader {
             match query.kind {
                 _ if query.fatal => return,
                 QueryKind::Produced => {}
-                QueryKind::Eof => return,
                 QueryKind::NoOutput { .. } if query.disarmed => {}
                 QueryKind::NoOutput { needs_input } => {
                     if self.has_query_timeout && !needs_input {
@@ -475,7 +458,7 @@ impl Reader {
                     } else {
                         changed.wait_while_for(
                             &mut state.lock(),
-                            |state| !(state.stop || state.fatal || state.drain_requested),
+                            |state| !(state.stop || state.fatal),
                             pause,
                         );
                     }
@@ -1328,15 +1311,10 @@ impl Encoder {
     pub fn drain_output(&self, timeout: Duration) -> Output {
         let mut output = Output::default();
         let mut state = self.shared.state.lock();
-        if !state.fatal
-            && !state.drain_complete
-            && (state.drain_requested || state.accepted_count > state.completed_count)
-        {
+        if !state.fatal && state.accepted_count > state.completed_count {
             if state.completed.is_empty() && !timeout.is_zero() {
                 self.shared
-                    .wait_for_output(&mut state, Instant::now() + timeout, |state| {
-                        state.drain_complete
-                    });
+                    .wait_for_output(&mut state, Instant::now() + timeout, |_| false);
             } else if !mem::replace(&mut state.poll_requested, true) {
                 self.shared.changed.notify_all();
             }
@@ -1344,44 +1322,6 @@ impl Encoder {
         state.take_completed(&mut output.frames);
         output.fatal = state.fatal;
         output
-    }
-
-    fn begin_drain(&self) -> bool {
-        {
-            let mut state = self.shared.state.lock();
-            if state.drain_requested {
-                return true;
-            }
-            state.drain_requested = true;
-            state.drain_complete = false;
-            state.poll_requested = true;
-        }
-        self.shared.changed.notify_all();
-
-        let mut retries = 0;
-        let result = loop {
-            let result = self.reader.component.drain();
-            if !matches!(result, sdk::INPUT_FULL | sdk::REPEAT) || retries == 100 {
-                break result;
-            }
-            retries += 1;
-            let mut state = self.shared.state.lock();
-            self.shared
-                .changed
-                .wait_for(&mut state, Duration::from_millis(1));
-            if state.fatal {
-                break result;
-            }
-        };
-        if matches!(result, sdk::OK | sdk::EOF) {
-            return true;
-        }
-        let mut state = self.shared.state.lock();
-        state.drain_requested = false;
-        state.poll_requested = false;
-        self.shared.changed.notify_all();
-        error!("AMF: failed to begin delayed-output drain, error: {result}");
-        false
     }
 
     pub fn invalidate(&mut self, first: u64, last: u64) -> bool {
@@ -1502,7 +1442,6 @@ impl Drop for Encoder {
     }
 }
 
-#[repr(C)]
 pub struct HdrMetadata {
     chromaticities: [[u16; 2]; 4],
     max_display_luminance: u16,
@@ -1522,144 +1461,4 @@ impl From<&crate::video::backend::HdrMetadata> for HdrMetadata {
             max_frame_average_light_level: metadata.max_frame_average_light_level,
         }
     }
-}
-
-type WriteFrame = unsafe extern "C" fn(
-    context: *mut c_void,
-    data: *const u8,
-    length: usize,
-    index: u64,
-    idr: bool,
-    after_rfi: bool,
-);
-
-#[repr(C)]
-struct EncodeResult {
-    accepted: bool,
-    fatal: bool,
-    since_accepted_ns: i64,
-}
-
-impl Output {
-    fn pass(self, context: *mut c_void, write: WriteFrame) -> EncodeResult {
-        for frame in &self.frames {
-            unsafe {
-                write(
-                    context,
-                    frame.data.as_ptr(),
-                    frame.data.len(),
-                    frame.index,
-                    frame.idr,
-                    frame.after_rfi,
-                );
-            }
-        }
-        EncodeResult {
-            accepted: self.accepted_at.is_some(),
-            fatal: self.fatal,
-            since_accepted_ns: self
-                .accepted_at
-                .map_or(0, |accepted| accepted.elapsed().as_nanos() as i64),
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_create(
-    device: *mut c_void,
-    stream: *const Stream,
-    failure: *mut Failure,
-) -> *mut Encoder {
-    let created = unsafe { ID3D11Device::from_raw_borrowed(&device) }
-        .ok_or(Failure::DeviceOrCapture)
-        .and_then(|device| Encoder::create(device, unsafe { *stream }));
-    unsafe { failure.write(*created.as_ref().err().unwrap_or(&Failure::None)) };
-    created.map_or(ptr::null_mut(), |encoder| Box::into_raw(Box::new(encoder)))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_destroy(encoder: *mut Encoder) {
-    if !encoder.is_null() {
-        drop(unsafe { Box::from_raw(encoder) });
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_encode(
-    encoder: *mut Encoder,
-    frame: u64,
-    force_idr: bool,
-    context: *mut c_void,
-    write: WriteFrame,
-) -> EncodeResult {
-    let encoder = unsafe { &mut *encoder };
-    encoder.encode(frame, force_idr).pass(context, write)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_drain_output(
-    encoder: *mut Encoder,
-    timeout_ms: u32,
-    context: *mut c_void,
-    write: WriteFrame,
-) -> EncodeResult {
-    let encoder = unsafe { &*encoder };
-    encoder
-        .drain_output(Duration::from_millis(timeout_ms.into()))
-        .pass(context, write)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_has_output_due(encoder: *mut Encoder) -> bool {
-    unsafe { &*encoder }.has_output_due()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_has_completed_output(encoder: *mut Encoder) -> bool {
-    unsafe { &*encoder }.has_completed_output()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_has_retained_tail(encoder: *mut Encoder) -> bool {
-    unsafe { &*encoder }.has_retained_tail()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_begin_drain(encoder: *mut Encoder) -> bool {
-    unsafe { &*encoder }.begin_drain()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_invalidate(encoder: *mut Encoder, first: u64, last: u64) -> bool {
-    unsafe { &mut *encoder }.invalidate(first, last)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_set_bitrate(encoder: *mut Encoder, bitrate_kbps: c_int) -> bool {
-    unsafe { &*encoder }.set_bitrate(bitrate_kbps)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_set_hdr_metadata(
-    encoder: *mut Encoder,
-    metadata: *const HdrMetadata,
-) -> bool {
-    unsafe { (&*encoder).set_hdr_metadata(metadata.as_ref()) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_get_input_texture(encoder: *mut Encoder) -> *mut c_void {
-    unsafe { &*encoder }.pool.textures[0].as_raw()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_acquire_input(encoder: *mut Encoder) -> *mut c_void {
-    unsafe { &mut *encoder }
-        .acquire_input()
-        .map_or(ptr::null_mut(), |texture| texture.as_raw())
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_amf_cancel_input(encoder: *mut Encoder) {
-    unsafe { &mut *encoder }.cancel_input();
 }

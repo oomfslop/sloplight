@@ -12,22 +12,28 @@ extern "C" {
     std::uint32_t low;
   };
 
-  struct rust_win_capture_host_t {
-    // platf::resolve_adapter: writes the description, and returns the status if it's not a unique one
-    const char *(*resolve_adapter)(rust_str_t name, rust_str_t pnp_id, rust_win_adapter_t *adapter, void *context, rust_write_bytes_t write);
+  struct rust_win_adapter_info_t {
+    rust_win_adapter_t id;
+    rust_str_t description;
+    rust_str_t pnp_id;  ///< empty if it isn't known
+    std::uint32_t vendor_id;
+    std::uint32_t device_id;
+    std::uint64_t dedicated_video_memory;
+    std::uint64_t shared_system_memory;
   };
 
-  // Compiles the shaders in the folder, too
-  bool rust_win_capture_init(const rust_win_capture_host_t *host, const char *shaders);
-  // The first output that can be captured, of the adapter if it isn't null
-  bool rust_win_capture_find_output(const rust_win_adapter_t *required, rust_win_adapter_t *adapter, void *context, rust_write_bytes_t write);
+  using rust_win_write_adapter_t = void (*)(void *context, const rust_win_adapter_info_t *adapter);
+
+  // Compiles the shaders in the folder
+  bool rust_win_capture_init(const char *shaders);
+  void rust_win_capture_list_adapters(void *context, rust_win_write_adapter_t write);
+  // The configured one, or with prefer_any the one with the most memory if none is.
+  // Returns a platf::adapter_resolution_status_e and writes a resolved one.
+  int rust_win_capture_resolve_adapter(bool prefer_any, void *context, rust_win_write_adapter_t write);
+  int rust_win_capture_resolve_output_adapter(rust_str_t output, void *context, rust_win_write_adapter_t write);
+  // Writes the name of the first output that can be captured, if there is one
+  void rust_win_capture_find_output(void *context, rust_write_bytes_t write);
   // One write for each output that can be captured
   void rust_win_capture_list_outputs(void *context, rust_write_bytes_t write);
-  // -1 if it isn't known
-  int rust_win_capture_is_output_hdr(const char *output);
-  // The one the WGC helper last captured on, with the output it was for
-  bool rust_win_capture_get_last_wgc_adapter(rust_win_adapter_t *adapter, void *context, rust_write_bytes_t write);
   void rust_win_capture_get_adapter_name(void *context, rust_write_bytes_t write);
-  bool rust_win_capture_have_adapters_changed();
-  bool rust_win_capture_uses_wgc_by_default();
 }

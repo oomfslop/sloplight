@@ -590,7 +590,7 @@ fn get_exact_output(client: &str, mode: &Mode) -> Option<String> {
     // A user HDR preference is not proof of the effective DXGI capture
     // color state. Wait briefly for the exact target to settle.
     for _ in 0..30 {
-        if launch::get_capture_output_hdr_state(&output) == Some(mode.hdr) {
+        if crate::win_capture::is_output_hdr(&output) == Some(mode.hdr) {
             return Some(output);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

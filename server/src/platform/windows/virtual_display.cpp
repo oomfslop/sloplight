@@ -232,10 +232,7 @@ namespace VDISPLAY {
   }
 
   bool applyConfiguredRenderAdapterPreference(const std::string_view context) {
-    const auto adapter = platf::resolve_preferred_render_adapter(
-      config::video.adapter_name,
-      config::video.adapter_pnp_id
-    );
+    const auto adapter = platf::resolve_preferred_render_adapter();
     if (!adapter) {
       BOOST_LOG(error)
         << "Virtual-display render-adapter preference could not be resolved for "
@@ -266,10 +263,7 @@ namespace VDISPLAY {
     const GUID &guid,
     const std::string_view context
   ) {
-    const auto desired = platf::resolve_preferred_render_adapter(
-      config::video.adapter_name,
-      config::video.adapter_pnp_id
-    );
+    const auto desired = platf::resolve_preferred_render_adapter();
     if (!desired) {
       BOOST_LOG(error)
         << "Cannot validate virtual-display render-adapter request provenance for "

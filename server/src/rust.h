@@ -156,7 +156,6 @@ extern "C" {
       bool (*should_auto_enable_virtual_display)();
       void (*set_client_scale_percent)(int percent);
       void (*request_capture_reinit)();
-      int (*get_capture_output_hdr_state)(rust_str_t output);  ///< 1 HDR, 0 SDR, -1 unknown
     } windows;
 #endif
   };

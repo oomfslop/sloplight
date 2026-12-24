@@ -40,7 +40,6 @@
 #include "managed_app_focus.h"
 #include "rust_games.h"
 #ifdef _WIN32
-  #include "platform/windows/display.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
 #elif defined(__linux__)
@@ -116,10 +115,7 @@ namespace nvhttp {
       std::optional<LUID> idle_virtual_required_adapter;
       if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
           !has_stream_session_activity()) {
-        const auto intended_adapter = platf::resolve_preferred_render_adapter(
-          config::video.adapter_name,
-          config::video.adapter_pnp_id
-        );
+        const auto intended_adapter = platf::resolve_preferred_render_adapter();
         if (intended_adapter) {
           idle_virtual_required_adapter = *intended_adapter.luid;
           idle_virtual_adapter_hint =
@@ -393,10 +389,6 @@ namespace nvhttp {
         .set_client_scale_percent = VDISPLAY::set_client_scale_percent,
         .request_capture_reinit = [] {
           rust_video_switch_display(-1);
-        },
-        .get_capture_output_hdr_state = [](rust_str_t output) {
-          const auto hdr = platf::dxgi::capture_output_hdr_state(std::string {to_view(output)});
-          return hdr ? int {*hdr} : -1;
         },
       },
 #endif

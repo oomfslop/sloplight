@@ -21,6 +21,11 @@ use super::session::{self, Error, Session, SessionInput};
 use super::{cbs, cpp};
 use crate::WriteBytes;
 use crate::settings::{self, OptionalInt};
+#[cfg(windows)]
+use crate::win_capture::{
+    self,
+    adapter::{self, Adapter},
+};
 
 /// What clients are told. The modes of HEVC and AV1 are 1 for unsupported, 2 for 8 bits and 3 for
 /// HDR too, that of PyroWave is 1 or 2, and 0 stands for unknown.
@@ -141,13 +146,13 @@ impl Target {
     fn find(opens_output: bool) -> Self {
         let output = cpp::map_output_name(&settings::get_active_output().to_str());
         let is_active = !output.is_empty() && cpp::is_output_active(&output);
-        let captured = cpp::get_wgc_adapter()
+        let captured = win_capture::get_last_wgc_adapter()
             .filter(|(_, name)| is_active && name.eq_ignore_ascii_case(&output))
             .map(|(adapter, _)| adapter);
-        let has_output =
-            |adapter: AdapterId| is_active && cpp::resolve_output_adapter(&output) == Some(adapter);
+        let find_adapter = |output: &str| Some(adapter::resolve_output(output).ok()?.id);
+        let has_output = |adapter: AdapterId| is_active && find_adapter(&output) == Some(adapter);
         let find_output = |adapter: AdapterId| {
-            cpp::resolve_automatic_output(Some(adapter))
+            win_capture::find_capture_output(Some(adapter))
                 .map(|(name, _)| name)
                 .unwrap_or_default()
         };
@@ -162,7 +167,7 @@ impl Target {
             // The output may still be the one that is replaced
             let observed = captured
                 .map(|adapter| (adapter, "wgc"))
-                .or_else(|| Some((cpp::resolve_output_adapter(&output)?, "dxgi")));
+                .or_else(|| Some((find_adapter(&output)?, "dxgi")));
             let Some((observed, source)) = observed else {
                 let origin = if hint.is_published {
                     "pending-virtual-display-adapter-awaiting-observation"
@@ -191,15 +196,17 @@ impl Target {
         let video = settings::get().video;
         if !video.adapter_name.to_bytes().is_empty() || !video.adapter_pnp_id.to_bytes().is_empty()
         {
-            let configured = cpp::resolve_adapter(false);
-            let Some(adapter) = configured.adapter else {
-                return Self {
-                    output,
-                    adapter: None,
-                    identity: format!("unresolved-configured-adapter={}", configured.status),
-                    origin: "configured-adapter-unresolved".into(),
-                    is_resolved: false,
-                };
+            let adapter = match adapter::resolve_configured() {
+                Ok(adapter) => adapter.id,
+                Err(reason) => {
+                    return Self {
+                        output,
+                        adapter: None,
+                        identity: format!("unresolved-configured-adapter={}", reason.get_name()),
+                        origin: "configured-adapter-unresolved".into(),
+                        is_resolved: false,
+                    };
+                }
             };
             if !opens_output {
                 return Self::new(String::new(), adapter, "configured-adapter-cache-lookup");
@@ -225,15 +232,15 @@ impl Target {
         if let Some(adapter) = captured {
             return Self::new(output, adapter, "current-output-wgc");
         }
-        if is_active && let Some(adapter) = cpp::resolve_output_adapter(&output) {
+        if is_active && let Some(adapter) = find_adapter(&output) {
             return Self::new(output, adapter, "current-output-dxgi");
         }
         // The one a stream would capture
-        if let Some((output, adapter)) = cpp::resolve_automatic_output(None) {
+        if let Some((output, adapter)) = win_capture::find_capture_output(None) {
             return Self::new(output, adapter, "automatic-output-dxgi");
         }
         // Before the login or without a screen
-        if let Some(adapter) = cpp::resolve_adapter(true).adapter {
+        if let Ok(Adapter { id: adapter, .. }) = adapter::resolve_preferred() {
             let origin = "preferred-render-adapter-without-capture-output";
             return Self::new(String::new(), adapter, origin);
         }
@@ -961,15 +968,18 @@ pub fn probe_encoders() -> bool {
 #[cfg(windows)]
 fn log_target(target: &Target, key: &Key) {
     let video = settings::get().video;
-    let configured = cpp::resolve_adapter(false);
-    let wgc = cpp::get_wgc_adapter();
+    let (status, name, pnp_id) = match adapter::resolve_configured() {
+        Ok(adapter) => ("resolved", adapter.description, adapter.pnp_id),
+        Err(reason) => (reason.get_name(), String::new(), String::new()),
+    };
+    let wgc = win_capture::get_last_wgc_adapter();
     info!(
         "Encoder probe adapter identity: configured_name='{}', configured_pnp_id='{}', resolution={}, resolved_name='{}', resolved_pnp_id='{}', configured_output='{}', probe_output='{}', wgc_luid={}, effective_cache_adapter='{}', effective_cache_source={}.",
         video.adapter_name.to_str(),
         video.adapter_pnp_id.to_str(),
-        configured.status,
-        configured.description,
-        configured.pnp_id,
+        status,
+        name,
+        pnp_id,
         settings::get_active_output().to_str(),
         target.output,
         wgc.map_or_else(
@@ -1264,16 +1274,15 @@ extern "C" fn rust_video_set_adapter_hint(adapter: AdapterId) -> u64 {
 /// Expects them where a virtual display will be
 #[cfg(windows)]
 pub fn set_preferred_adapter_hint() -> Option<u64> {
-    let resolution = cpp::resolve_adapter(true);
-    if resolution.adapter.is_none() {
-        warn!(
-            "Cannot publish the pending virtual-display adapter identity before creation (status={}).",
-            resolution.status
-        );
-    }
-    resolution
-        .adapter
-        .map(|adapter| rust_video_set_adapter_hint(adapter))
+    adapter::resolve_preferred()
+        .inspect_err(|reason| {
+            warn!(
+                "Cannot publish the pending virtual-display adapter identity before creation (status={}).",
+                reason.get_name()
+            );
+        })
+        .ok()
+        .map(|adapter| rust_video_set_adapter_hint(adapter.id))
 }
 
 /// The virtual display is there, so its GPU can be checked

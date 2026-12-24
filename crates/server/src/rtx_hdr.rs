@@ -1,6 +1,5 @@
 //! NVIDIA's RTX HDR: the settings for the app on the captured display, and the conversion
 
-mod ffi;
 mod profile;
 mod truehdr;
 
@@ -147,8 +146,6 @@ fn resolve_values(profiles: Option<&Profiles>) -> Values {
 /// How often the peak changed in the high half, the peak in the low one
 static LIVE_PEAK: AtomicU64 = AtomicU64::new(0);
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LivePeak {
     /// 0 until the settings were first resolved for an image
     pub generation: u32,

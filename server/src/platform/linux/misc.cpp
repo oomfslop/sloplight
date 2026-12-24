@@ -868,15 +868,6 @@ namespace platf {
     return valid() ? outputs : std::vector<std::string> {};
   }
 
-  /**
-   * @brief Returns if GPUs/drivers have changed since the last call to this function.
-   * @return `true` if a change has occurred or if it is unknown whether a change occurred.
-   */
-  bool needs_encoder_reenumeration() {
-    // We don't track GPU state, so we will always reenumerate. Fortunately, it is fast on Linux.
-    return true;
-  }
-
   static std::shared_ptr<display_t> gamescope_capture_fallback(mem_type_e hwdevice_type, const video::config_t &config) {
     // Keep the Gamescope session's existing-scene ownership. Falling back in
     // capture must not activate a saved Desktop Mode virtual connector.

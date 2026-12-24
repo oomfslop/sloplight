@@ -67,8 +67,6 @@ struct WindowsPlatform {
     should_auto_enable_virtual_display: extern "C" fn() -> bool,
     set_client_scale_percent: extern "C" fn(percent: i32),
     request_capture_reinit: extern "C" fn(),
-    /// 1 HDR, 0 SDR, -1 when the output's effective color state is unknown
-    get_capture_output_hdr_state: unsafe extern "C" fn(output: RawStr) -> i32,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -3127,7 +3125,7 @@ mod linux {
 
 #[cfg(windows)]
 pub use win::{
-    create_monitor_display, get_capture_output_hdr_state, get_stable_guid, remove_virtual_display,
+    create_monitor_display, get_stable_guid, remove_virtual_display,
     resolve_stable_device_id,
 };
 
@@ -4103,13 +4101,6 @@ mod win {
             })
             .collect();
         (!rates.is_empty()).then_some(rates)
-    }
-
-    pub fn get_capture_output_hdr_state(output: &str) -> Option<bool> {
-        match unsafe { (windows().get_capture_output_hdr_state)(output.into()) } {
-            -1 => None,
-            state => Some(state != 0),
-        }
     }
 
     pub fn create_monitor_display(client: &str, label: &str, mode: &topology::Mode) -> bool {
