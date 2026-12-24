@@ -163,14 +163,13 @@ namespace proc {
     int current_app_id() { return os.paused ? 1 : 0; }
   } proc;
 }
-struct {
-  bool load() { return false; }
-  bool owning_undo_file() { return false; }
-  void restore_from_and_delete_undo_file_if_exists() {}
-  void modify_application_profile() {}
-  void modify_global_profile() {}
-  void unload() {}
-} nvprefs_instance;
+namespace config {
+  struct {
+    bool nv_opengl_vulkan_on_dxgi = true;
+    bool nv_sunshine_high_power_mode = true;
+  } video;
+}
+void rust_nvprefs_apply(bool, bool) {}
 
 #include "production.inc"
 

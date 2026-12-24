@@ -39,9 +39,6 @@
 #include "rust.h"
 #include "confighttp.h"
 #include "host_stream_control.h"
-#ifdef _WIN32
-  #include "platform/windows/hotkey_manager.h"
-#endif
 #include "display_device.h"
 #include "display_helper_integration.h"
 #include "file_handler.h"
@@ -59,11 +56,10 @@
 #include "pyrowave_protocol.h"
 #include "session_display_policy.h"
 #include "managed_app_focus.h"
-#include "steam_process_tracker.h"
+#include "rust_games.h"
 #ifdef _WIN32
   #include "platform/windows/display.h"
   #include "platform/windows/dualsense_usbip_gamepad.h"
-  #include "platform/windows/focus_utils.h"
   #include "platform/windows/frame_limiter.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
@@ -72,7 +68,6 @@
   #include "platform/linux/frame_limiter.h"
   #include "platform/linux/routed_link.h"
   #include "platform/linux/mangohud_policy.h"
-  #include "platform/linux/mangohud_state.h"
 #endif
 
 #include "rtsp.h"
@@ -1254,8 +1249,6 @@ namespace nvhttp {
   }  // namespace
 
   void init_process() {
-    static platf::steam::lifecycle::tracker game_tracker;
-    static platf::steam::lifecycle::tracker launcher_tracker;
     static std::unique_ptr<managed_app_focus::session> focus;
     static constexpr auto to_string = [](rust_str_t value) {
       return std::string {value.data, value.length};
@@ -1265,54 +1258,11 @@ namespace nvhttp {
       for (std::size_t i = 0; i < count; ++i) paths.emplace_back(to_string(dirs[i]));
       return paths;
     };
-    static constexpr auto get_tracker = [](bool launcher) -> platf::steam::lifecycle::tracker & {
-      return launcher ? launcher_tracker : game_tracker;
-    };
     struct refresh_gates_t {
       std::unique_lock<std::mutex> lifecycle;
       std::unique_lock<std::recursive_mutex> apps_file;
     };
     static const rust_process_platform_t platform {
-      .begin_tracking = [](bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing) {
-        return get_tracker(launcher).begin(to_paths(dirs, count), {.adopt_existing = adopt_existing});
-      },
-      .finish_tracking = [](bool launcher, void *context, rust_write_bytes_t write) {
-        auto &tracker = get_tracker(launcher);
-        const auto result = tracker.finish();
-        for (const auto &[pid, _] : tracker.tree().processes) {
-          const auto id = static_cast<std::uint32_t>(pid);
-          write(context, reinterpret_cast<const std::uint8_t *>(&id), sizeof(id));
-        }
-        return result.associated() ? 0 : result.reason.find("unavailable") == std::string::npos ? 1 : 2;
-      },
-      .tracked_alive = [](bool launcher) {
-        return get_tracker(launcher).retained_processes_alive();
-      },
-      .clear_tracking = [](bool launcher) {
-        get_tracker(launcher).clear();
-      },
-      .stop_tracked = [](std::uint64_t grace_ms, rust_process_stop_t *result) {
-        if (game_tracker.tree().empty()) {
-          return false;
-        }
-        const auto stopped = platf::steam::lifecycle::stop_tree(
-          game_tracker.tree(),
-          *platf::steam::lifecycle::native_process_controller(),
-          {.grace_period = std::chrono::milliseconds(grace_ms)}
-        );
-        *result = {stopped.terminate_sent, stopped.kill_sent, stopped.skipped, stopped.complete};
-        return true;
-      },
-      .path_is_within = [](rust_str_t path, rust_str_t directory) {
-        return platf::steam::lifecycle::path_is_within(to_string(path), to_string(directory));
-      },
-      .shows_windows = []([[maybe_unused]] rust_str_t directory) {
-#ifdef _WIN32
-        return !platf::focus::discover_game_windows(std::filesystem::path(to_string(directory)).wstring()).empty();
-#else
-        return false;
-#endif
-      },
       .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
         focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, {config::app_focus.attempts, config::app_focus.timeout_secs, config::app_focus.exit_on_first});
       },
@@ -1382,11 +1332,6 @@ namespace nvhttp {
       .stop_frame_limiter = [] {
 #ifdef __linux__
         platf::frame_limiter_streaming_stop(platf::frame_limiter_owner::application);
-#endif
-      },
-      .remove_limiter_state = []([[maybe_unused]] rust_str_t steam_id) {
-#ifdef __linux__
-        platf::mangohud::remove_state(to_string(steam_id));
 #endif
       },
       .set_application_active = []([[maybe_unused]] bool active) {
@@ -1503,8 +1448,10 @@ namespace nvhttp {
       shutdown_event->raise(true);
     }
 #ifdef _WIN32
-    platf::hotkey::start_end_stream_hotkey();
-    auto stop_hotkey = util::fail_guard([] { platf::hotkey::stop_end_stream_hotkey(); });
+    rust_hotkeys_start_end_stream([](const void *context, bool (*is_authorized)(const void *context)) {
+      terminate_all_streams_from_host([&] { return is_authorized(context); });
+    });
+    auto stop_hotkey = util::fail_guard([] { rust_hotkeys_stop_end_stream(); });
 #endif
 
     // Wait for any event
@@ -1520,7 +1467,7 @@ namespace nvhttp {
 #endif
 
 #ifdef _WIN32
-    platf::hotkey::stop_end_stream_hotkey();
+    rust_hotkeys_stop_end_stream();
     stop_hotkey.disable();
 #endif
     if (servers) {

@@ -70,20 +70,15 @@ struct Logger {
 struct Nvprefs {
   bool fail_init = false;
   int shutdowns = 0;
-  bool load() { return true; }
-  void unload() {}
-  void restore_from_and_delete_undo_file_if_exists() {}
-  void modify_application_profile() {}
-  void modify_global_profile() {
-    if (fail_init) { throw std::runtime_error("fixture initialization failure"); }
-  }
-  bool shutdown() noexcept {
-    assert(logging_alive);
-    ++shutdowns;
-    events.push_back(3);
-    return true;
-  }
-} nvprefs_instance;
+} nvprefs;
+void rust_nvprefs_apply(bool, bool) {
+  if (nvprefs.fail_init) { throw std::runtime_error("fixture initialization failure"); }
+}
+void rust_nvprefs_shutdown() noexcept {
+  assert(logging_alive);
+  ++nvprefs.shutdowns;
+  events.push_back(3);
+}
 struct ShutdownEvent { bool peek() { return true; } } shutdown;
 auto shutdown_event = &shutdown;
 struct Thread { void join() { events.push_back(2); } } configThread;
@@ -93,7 +88,7 @@ struct NullLog {
   template<class T> NullLog &operator<<(const T &) { return *this; }
 };
 #define BOOST_LOG(level) NullLog{}
-namespace config { struct { struct { std::string name; int argc = 0; char **argv = nullptr; } cmd; } sunshine; }
+namespace config { struct { bool nv_opengl_vulkan_on_dxgi = true; bool nv_sunshine_high_power_mode = true; } video; struct { struct { std::string name; int argc = 0; char **argv = nullptr; } cmd; } sunshine; }
 std::map<std::string_view, std::function<int(const char *, int, char **)>> cmd_to_func {
   {"version", [](const char *, int, char **) { return 23; }}
 };
@@ -110,8 +105,8 @@ PRODUCTION_CLEANUP
   return lifetime::desired_exit_code;
 }
 void check(int selected, bool fail_init = false) {
-  nvprefs_instance = {};
-  nvprefs_instance.fail_init = fail_init;
+  nvprefs = {};
+  nvprefs.fail_init = fail_init;
   config::sunshine.cmd.name = selected == 6 ? "missing" : selected == 7 ? "version" : "";
   events.clear();
   bool threw = false;
@@ -122,7 +117,7 @@ void check(int selected, bool fail_init = false) {
     threw = true;
   }
   assert(threw == fail_init);
-  assert(nvprefs_instance.shutdowns == 1);
+  assert(nvprefs.shutdowns == 1);
   assert(!logging_alive && events.front() == 1 && events.back() == 9);
   if (!threw) {
     if (selected == 0) {

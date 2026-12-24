@@ -32,14 +32,7 @@
 #include "src/utility.h"
 #include "src/video.h"
 
-namespace platf::game_activity {
-  class refresh_target_t;
-}
-
 namespace platf::dxgi {
-  namespace present_timing {
-    class capture_stamper_t;
-  }
 
   extern const char *format_str[];
   struct img_d3d_t;
@@ -250,7 +243,7 @@ namespace platf::dxgi {
     LUID captured_adapter_luid {};
     bool captured_hdr_state {false};
     bool captured_hdr_state_valid {false};
-    std::shared_ptr<platf::game_activity::refresh_target_t> game_refresh_target;
+    std::shared_ptr<void> game_refresh_target;
 
     DXGI_MODE_ROTATION display_rotation = DXGI_MODE_ROTATION_UNSPECIFIED;
     int width_before_rotation;
@@ -575,7 +568,7 @@ namespace platf::dxgi {
     std::shared_ptr<platf::img_t> _last_cached_frame;
     std::chrono::steady_clock::time_point _wgc_stall_start {};  ///< Start of the current frame-wait stall (zero when frames are flowing).
     std::chrono::steady_clock::time_point _last_secure_desktop_probe {};  ///< Last secure-desktop probe performed during a stall.
-    std::shared_ptr<present_timing::capture_stamper_t> _present_stamper;  ///< Refines composition-quantized RTP timestamps at send time.
+    std::shared_ptr<void> _present_stamper;  ///< Refines composition-quantized RTP timestamps at send time.
   };
 
   class display_wgc_ipc_ram_t: public display_ram_t {
@@ -683,7 +676,7 @@ namespace platf::dxgi {
     /**
      * @brief Refines composition-quantized RTP timestamps at send time.
      */
-    std::shared_ptr<present_timing::capture_stamper_t> _present_stamper;
+    std::shared_ptr<void> _present_stamper;
   };
 
   /**

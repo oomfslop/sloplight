@@ -19,7 +19,7 @@
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
-#include "rust.h"
+#include "rust_games.h"
 
 extern "C" {
 #ifdef _WIN32
@@ -59,10 +59,7 @@ namespace args {
 
 #ifdef _WIN32
   int restore_nvprefs_undo() {
-    if (nvprefs_instance.load()) {
-      nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
-      nvprefs_instance.unload();
-    }
+    rust_nvprefs_restore_undo();
     return 0;
   }
 #endif

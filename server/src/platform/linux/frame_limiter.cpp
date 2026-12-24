@@ -1,13 +1,12 @@
 #include "frame_limiter.h"
 
 #include "mangohud_policy.h"
-#include "mangohud_state.h"
 #include "misc.h"
 #include "smooth_motion_policy.h"
 #include "wayland_hdr_compatibility.h"
 #include "src/logging.h"
 #include "src/rtsp.h"
-#include "src/rust.h"
+#include "src/rust_games.h"
 #include "src/boost_process_shim.h"
 #ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "gamescopegrab.h"
@@ -510,6 +509,17 @@ namespace platf {
       }
     }
     const auto existing_preload = values["LD_PRELOAD"];
+    const auto write_state = [&](std::string_view provider, bool always_show_graph) {
+      const auto &preset = config::frame_limiter.mangohud_preset;
+      const rust_mangohud_limit_t limit {
+        .provider = {provider.data(), provider.size()},
+        .limit = {mangohud_policy.limit.data(), mangohud_policy.limit.size()},
+        .preset = {preset.data(), preset.size()},
+        .always_show_graph = always_show_graph,
+        .early = config::frame_limiter.mangohud_limiter_method == "early",
+      };
+      return rust_mangohud_write_state({steam_id.data(), steam_id.size()}, &limit, false);
+    };
     const auto disable_mangohud = [&] {
       set("MANGOHUD", "");
       set("MANGOHUD_CONFIG", "");
@@ -546,15 +556,10 @@ namespace platf {
                           << steam_id
                           << (proton_overlay_enabled ? " with the MangoHUD overlay." : ".");
         } else {
-          const auto state_path = mangohud::write_state(
-            steam_id,
-            proton_overlay_enabled ? "mangohud-proton" : "proton",
-            mangohud_policy.limit,
-            config::frame_limiter.mangohud_preset,
-            proton_overlay_enabled && config::frame_limiter.mangohud_always_show_graph,
-            config::frame_limiter.mangohud_limiter_method
-          );
-          if (state_path.empty()) {
+          if (!write_state(
+                proton_overlay_enabled ? "mangohud-proton" : "proton",
+                proton_overlay_enabled && config::frame_limiter.mangohud_always_show_graph
+              )) {
             BOOST_LOG(warning) << "Could not write the Steam Proton limiter handoff state for app "
                                << steam_id << ".";
           } else {
@@ -593,15 +598,7 @@ namespace platf {
             BOOST_LOG(info) << "Steam MangoHUD handoff delegated for app "
                             << steam_id << ".";
           } else {
-            const auto state_path = mangohud::write_state(
-              steam_id,
-              "mangohud",
-              mangohud_policy.limit,
-              config::frame_limiter.mangohud_preset,
-              config::frame_limiter.mangohud_always_show_graph,
-              config::frame_limiter.mangohud_limiter_method
-            );
-            if (state_path.empty()) {
+            if (!write_state("mangohud", config::frame_limiter.mangohud_always_show_graph)) {
               BOOST_LOG(warning) << "Could not write the Steam MangoHUD handoff state for app "
                                  << steam_id << ".";
             } else {

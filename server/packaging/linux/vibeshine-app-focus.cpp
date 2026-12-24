@@ -1,13 +1,12 @@
 /** Unprivileged managed-library focus worker, run in the bound desktop session. */
 #include "src/managed_app_focus.h"
 #include "managed_app_focus_kwin.h"
-#include "src/managed_app_focus_candidates.h"
-#include "src/rust.h"
-#include "src/steam_process_tracker.h"
+#include "src/rust_games.h"
 
 #include <charconv>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <gio/gio.h>
 #include <iostream>
@@ -22,6 +21,16 @@ namespace {
     std::string directory;
     rust_provider_get_directory(provider.c_str(), id, &directory, rust_write_string);
     return directory;
+  }
+
+  std::vector<std::uint64_t> find_processes(const std::string &provider, const std::string &id, const std::filesystem::path &directory) {
+    std::vector<std::uint64_t> pids;
+    rust_games_find_processes(provider.c_str(), id.c_str(), directory.c_str(), &pids, [](void *context, const std::uint8_t *data, std::size_t length) {
+      std::uint32_t pid = 0;
+      std::memcpy(&pid, data, length);
+      static_cast<std::vector<std::uint64_t> *>(context)->push_back(pid);
+    });
+    return pids;
   }
 
   void cancel(int) {
@@ -164,10 +173,8 @@ int main(int argc, char **argv) {
       std::uint64_t id=0;
       std::from_chars(identity.data(),identity.data()+identity.size(),id);
       const auto directory=std::to_string(id)==identity ? get_directory(provider,id) : std::filesystem::path{};
-      if (auto snapshot=directory.empty() ? std::nullopt : platf::steam::lifecycle::snapshot_processes()) {
-        const auto pids=managed_app_focus::candidates({provider,identity,{directory}},*snapshot);
-        matches=std::find(pids.begin(),pids.end(),pid)!=pids.end();
-      }
+      const auto pids=find_processes(provider,identity,directory);
+      matches=std::find(pids.begin(),pids.end(),pid)!=pids.end();
     }
     std::cout<<(matches?"1\n":"0\n");
     return observed.is_object()?0:1;
@@ -207,17 +214,7 @@ int main(int argc, char **argv) {
   }
   kwin_focus focus;
   while (!cancelled && budget.active(managed_app_focus::budget::clock::now())) {
-    std::vector<std::uint64_t> pids;
-    if (auto snapshot = platf::steam::lifecycle::snapshot_processes()) {
-      if (provider == "steam") {
-        for (auto &[pid, process] : snapshot->processes) {
-          if (numeric_id <= UINT32_MAX && steam_identity(pid, id)) {
-            process.steam_app_id = static_cast<std::uint32_t>(numeric_id);
-          }
-        }
-      }
-      pids = managed_app_focus::candidates({provider, id, {directory}}, *snapshot);
-    }
+    const auto pids = find_processes(provider, id, directory);
     const auto observed = focus.apply(pids);
     if (observed.is_object() && observed.contains("windows") && observed["windows"].is_array()) {
       for (const auto &window : observed["windows"]) {

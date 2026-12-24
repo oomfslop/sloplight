@@ -110,7 +110,6 @@ namespace platf {
 #include <vector>
 #include "src/rust.h"
 #include "src/platform/windows/frame_limiter.h"
-#include "src/platform/windows/frame_limiter_nvcp.h"
 #include "src/platform/windows/misc.h"
 namespace {
  struct call { int fps; bool limit; bool disable_limit; bool vsync; };
@@ -127,15 +126,11 @@ extern "C" {
  bool rust_rtss_hooks_stalled() { return stalled; }
  void rust_rtss_streaming_stop(bool) {}
  bool rust_rtss_warm_up() { return true; }
-}
-namespace platf {
- namespace frame_limiter_nvcp {
-  bool is_available() { return true; }
-  bool streaming_start(int fps, bool limit, bool disable_limit, bool vsync, bool, bool) {
-   calls.push_back({fps,limit,disable_limit,vsync}); return true;
-  }
-  void streaming_stop() { ++stops; }
+ bool rust_nvcp_is_available() { return true; }
+ bool rust_nvcp_streaming_start(int fps, bool limit, bool disable_limit, bool vsync, bool) {
+  calls.push_back({fps,limit,disable_limit,vsync}); return true;
  }
+ void rust_nvcp_streaming_stop() { ++stops; }
 }
 int main() {
  int scenarios=0;

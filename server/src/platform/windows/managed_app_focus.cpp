@@ -1,43 +1,57 @@
 #include "src/managed_app_focus.h"
 
-#include "src/platform/windows/focus_utils.h"
+#include "src/rust_games.h"
 
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
 namespace managed_app_focus {
   namespace {
+    std::string get_window_identity(std::uint64_t window) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(reinterpret_cast<HWND>(window), &pid);
+      return std::to_string(pid) + ':' + std::to_string(window);
+    }
+
     class windows_session final: public session {
     public:
       windows_session(target app, policy options):
           worker_([this, app = std::move(app), options] {
             budget remaining(options, budget::clock::now());
             while (!cancelled_ && remaining.active(budget::clock::now())) {
-              std::vector<HWND> windows;
+              std::vector<std::uint64_t> windows;
               for (const auto &dir : app.install_dirs) {
-                const auto found = platf::focus::discover_game_windows(dir.wstring());
-                windows.insert(windows.end(), found.begin(), found.end());
+                const auto directory = dir.u8string();
+                rust_focus_find_game_windows({reinterpret_cast<const char *>(directory.data()), directory.size()}, &windows, [](void *context, const std::uint8_t *data, std::size_t length) {
+                  std::uint64_t window = 0;
+                  std::memcpy(&window, data, length);
+                  static_cast<std::vector<std::uint64_t> *>(context)->push_back(window);
+                });
               }
               for (auto window : windows) {
-                remaining.observe(platf::focus::window_identity(window), budget::clock::now());
+                remaining.observe(get_window_identity(window), budget::clock::now());
               }
               // An expired activation allowance does not invalidate an already
               // focused game. Additional windows must not displace it.
-              if (!cancelled_ && platf::focus::find_foreground_game_window(windows)) {
+              if (!cancelled_ && std::any_of(windows.begin(), windows.end(), rust_focus_is_foreground)) {
                 remaining.confirmed();
               } else {
                 for (auto window : windows) {
-                  const auto identity = platf::focus::window_identity(window);
-                  const auto cancel = [&] { return cancelled_ || !remaining.can_focus(identity, budget::clock::now()); };
+                  const auto identity = get_window_identity(window);
+                  auto cancel = [&] { return cancelled_ || !remaining.can_focus(identity, budget::clock::now()); };
                   if (cancelled_) {
                     break;
                   }
                   if (cancel()) {
                     continue;
                   }
-                  if (platf::focus::focus_game_window(window, cancel)) {
+                  const auto is_cancelled = [](void *context) {
+                    return (*static_cast<decltype(cancel) *>(context))();
+                  };
+                  if (rust_focus_activate(window, &cancel, is_cancelled)) {
                     remaining.confirmed();
                     break;
                   }

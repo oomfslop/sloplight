@@ -11,6 +11,8 @@ use log::{Level, LevelFilter, Log, Metadata, Record, error};
 use serde::Serialize;
 
 #[cfg(windows)]
+mod activity;
+#[cfg(windows)]
 mod amf;
 mod api;
 mod apps;
@@ -37,7 +39,13 @@ mod display_power;
 mod display_request;
 #[cfg(windows)]
 mod displays;
+#[cfg(windows)]
+mod focus;
+#[cfg(windows)]
+mod foreground;
 mod history;
+#[cfg(windows)]
+mod hotkeys;
 mod http;
 mod input;
 mod launch;
@@ -49,10 +57,20 @@ mod lossless;
 mod lutris;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+mod mangohud;
+#[cfg(windows)]
+mod nvapi;
+#[cfg(windows)]
+mod nvcp;
 mod nvhttp;
+#[cfg(windows)]
+mod nvprefs;
 mod pairing;
 mod port_mapping;
 mod power;
+#[cfg(windows)]
+mod present_timing;
 mod probe;
 mod process;
 #[cfg(target_os = "linux")]
@@ -73,6 +91,7 @@ mod sudovda;
 #[cfg(windows)]
 mod sunshine_vd;
 mod topology;
+mod tracker;
 #[cfg(windows)]
 mod vdbackend;
 #[cfg(windows)]
@@ -675,27 +694,6 @@ unsafe extern "C" fn rust_process_update_live_overrides(
         serde_json::from_str(&to_str(overrides)).ok();
     overrides
         .is_some_and(|overrides| process::update_live_overrides(&to_str(uuid), Some(&overrides)))
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_get_running_app(
-    trackable: *mut bool,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let Some((name, known)) = process::get_running_app() else {
-        return false;
-    };
-    unsafe { *trackable = known };
-    write_text(context, write, &name);
-    true
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_contains_pid(pid: u32) -> bool {
-    process::is_app_process(pid)
 }
 
 #[cfg(target_os = "linux")]
@@ -2016,16 +2014,6 @@ unsafe extern "C" fn rust_display_get_framegen_support(
     let targets: Vec<i32> = serde_json::from_str(&to_str(targets)).unwrap_or_default();
     let support = dhhost::get_framegen_support(&to_str(hint), &targets);
     unsafe { write_string(support.map(|support| support.to_string()), context, write) }
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_display_helper_set_refresh_rate(
-    device_id: *const c_char,
-    numerator: u32,
-    denominator: u32,
-) -> bool {
-    dhclient::send_refresh_rate(&to_str(device_id), numerator, denominator)
 }
 
 #[cfg(windows)]

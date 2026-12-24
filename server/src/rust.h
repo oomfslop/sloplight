@@ -666,24 +666,8 @@ extern "C" {
   void rust_stream_send_video(const rust_stream_session_t *session, const rust_video_frame_t *frame);
   void rust_stream_video_stats(const rust_stream_session_t *session, rust_stream_video_stats_t *stats);
 
-  struct rust_process_stop_t {
-    std::size_t terminate_sent;
-    std::size_t kill_sent;
-    std::size_t skipped;
-    bool complete;
-  };
   // What the app's processes need
   struct rust_process_platform_t {
-    // Captures the processes before the game, or its launcher, starts in its directories
-    bool (*begin_tracking)(bool launcher, const rust_str_t *dirs, std::size_t count, bool adopt_existing);
-    // 0 if associated, 2 if not because the processes were unavailable, else 1; writes the tracked PIDs, 4 bytes each
-    int (*finish_tracking)(bool launcher, void *context, rust_write_bytes_t write);
-    bool (*tracked_alive)(bool launcher);
-    void (*clear_tracking)(bool launcher);
-    // False if no game process is tracked
-    bool (*stop_tracked)(std::uint64_t grace_ms, rust_process_stop_t *result);
-    bool (*path_is_within)(rust_str_t path, rust_str_t directory);
-    bool (*shows_windows)(rust_str_t directory);
     void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
     void (*stop_focus)();
     bool (*shutdown_requested)();
@@ -707,7 +691,6 @@ extern "C" {
     void (*show_stopped)(rust_str_t name);
     // The app no longer owns the Linux frame limiter's Proton hook
     void (*stop_frame_limiter)();
-    void (*remove_limiter_state)(rust_str_t steam_id);
     void (*set_application_active)(bool active);
     int (*get_session_count)();
     // Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix, gen2_framegen_fix,
@@ -736,11 +719,7 @@ extern "C" {
   void rust_process_get_app_name(void *context, rust_write_bytes_t write);
   // Applies the app's RTX HDR overrides (a JSON object) to the session running it
   bool rust_process_update_live_overrides(const char *uuid, const char *overrides);
-#ifdef _WIN32
-  // Whether an app runs; writes its name. trackable is whether its processes are known.
-  bool rust_process_get_running_app(bool *trackable, void *context, rust_write_bytes_t write);
-  bool rust_process_contains_pid(std::uint32_t pid);
-#elif defined(__linux__)
+#ifdef __linux__
   // Writes [provider, identity] of the running app, false while its state is busy
   bool rust_process_get_focus_identity(void *context, rust_write_bytes_t write);
 #endif
@@ -853,9 +832,6 @@ extern "C" {
   bool rust_display_apply_remote_topology(const char *topology);
   // The EDID refresh validation of the JSON array of target rates; false if no device matches
   bool rust_display_get_framegen_support(const char *device_hint, const char *targets, void *context, rust_write_bytes_t write);
-
-  // Changes only one display's refresh rate
-  bool rust_display_helper_set_refresh_rate(const char *device_id, std::uint32_t numerator, std::uint32_t denominator);
 
   // Borrows the display helper, or reuses the live borrow, and runs observe under it; null unless
   // observe succeeded. fence_unknown closes the target leases for good.

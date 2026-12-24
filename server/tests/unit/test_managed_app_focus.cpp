@@ -1,5 +1,5 @@
 #include "src/managed_app_focus.h"
-#include "src/managed_app_focus_candidates.h"
+#include "src/managed_app_focus.h"
 
 #include <gtest/gtest.h>
 
@@ -40,23 +40,6 @@ TEST(ManagedAppFocus, FirstSuccessAndHardDiscoveryLimitStopFocus) {
   EXPECT_FALSE(timeout.active(start + std::chrono::seconds(180)));
   budget disabled({0, 15, false}, start);
   EXPECT_FALSE(disabled.active(start));
-}
-
-TEST(ManagedAppFocus, SteamIdentitySelectsProtonAndExcludesOtherGamesAndSteam) {
-  platf::steam::lifecycle::process_snapshot snapshot;
-  snapshot.processes[1] = {.pid = 1, .executable = "/usr/bin/wine", .steam_app_id = 42};
-  snapshot.processes[2] = {.pid = 2, .executable = "/games/game/game", .steam_app_id = 43};
-  snapshot.processes[3] = {.pid = 3, .executable = "/usr/bin/steam", .steam_app_id = 42};
-  EXPECT_EQ(managed_app_focus::candidates({"steam", "42", {"/games/game"}}, snapshot), (std::vector<std::uint64_t> {1}));
-}
-
-TEST(ManagedAppFocus, LutrisAcceptsGameWorkingDirectoryButRejectsOtherAppsAndBroadPaths) {
-  platf::steam::lifecycle::process_snapshot snapshot;
-  snapshot.processes[1] = {.pid = 1, .executable = "/usr/bin/wine", .cwd = "/games/game"};
-  snapshot.processes[2] = {.pid = 2, .executable = "/games/game-other/game", .cwd = "/games/game-other"};
-  EXPECT_EQ(managed_app_focus::candidates({"lutris", "42", {"/games/game"}}, snapshot), (std::vector<std::uint64_t> {1}));
-  EXPECT_TRUE(managed_app_focus::candidates({"lutris", "42", {"/"}}, snapshot).empty());
-  EXPECT_TRUE(managed_app_focus::candidates({"unknown", "42", {"/games/game"}}, snapshot).empty());
 }
 
 TEST(ManagedAppFocus, LateFirstWindowGetsConfiguredFocusTime) {

@@ -280,7 +280,7 @@ fn set_privilege(name: PCWSTR, enable: bool) -> bool {
         && unsafe { GetLastError() } == ERROR_SUCCESS
 }
 
-fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Sid> {
+pub fn create_sid(kind: WELL_KNOWN_SID_TYPE) -> Option<Sid> {
     let mut sid = [0u8; SECURITY_MAX_SID_SIZE as usize];
     let mut size = sid.len() as u32;
     unsafe { CreateWellKnownSid(kind, None, Some(PSID(sid.as_mut_ptr().cast())), &mut size) }

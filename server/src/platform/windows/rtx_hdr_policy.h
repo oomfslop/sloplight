@@ -64,6 +64,7 @@ namespace platf::rtx_hdr {
       std::string active_app_exe;
       std::string active_app_name;
       std::string source;
+      bool fullscreen_on_capture_display {false};
     };
 
     struct scheduler_frame_t: runtime_values_t {

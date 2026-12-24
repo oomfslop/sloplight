@@ -21,62 +21,6 @@ def block(source, marker):
     return source[begin:end]
 
 
-def windows_helpers(root, compiler):
-    source = (root / 'src/platform/windows/focus_utils.cpp').read_text()
-    production = '\n'.join(block(source, marker) + (';' if marker.startswith('struct ') else '') for marker in (
-        'bool is_candidate_window(', 'struct window_search', 'BOOL CALLBACK collect_window_proc(',
-        'std::vector<HWND> discover_game_windows(',
-        'std::string window_identity(', 'bool focus_game_window('))
-    harness = r'''
-#include <algorithm>
-#include <cassert>
-#include <chrono>
-#include <cstdint>
-#include <functional>
-#include <iostream>
-#include <map>
-#include <string>
-#include <thread>
-#include <vector>
-using namespace std::chrono_literals;
-using DWORD=uint32_t;using HWND=void*;using LPARAM=intptr_t;using BOOL=int;
-#define CALLBACK
-constexpr BOOL TRUE=1;
-constexpr int GW_OWNER=4;
-HWND handle(uintptr_t n){return reinterpret_cast<HWND>(n);}
-struct Window{DWORD pid;bool visible=true,owned=false;};
-std::map<HWND,Window> windows{{handle(11),{7}},{handle(12),{7}},{handle(13),{7,false}},{handle(14),{7,true,true}},{handle(21),{8}}};
-HWND foreground=0;int activations=0;std::function<void()> during_activate;
-DWORD GetWindowThreadProcessId(HWND w,DWORD *pid){if(pid)*pid=windows.at(w).pid;return 1;}
-BOOL IsWindowVisible(HWND w){return windows.at(w).visible;}
-HWND GetWindow(HWND w,int){return windows.at(w).owned?handle(100):0;}
-HWND GetForegroundWindow(){return foreground;}
-void EnumWindows(BOOL (*callback)(HWND,LPARAM),LPARAM p){for(auto &[w,info]:windows)if(!callback(w,p))break;}
-namespace platf::focus {
-std::vector<DWORD> find_pids_under_install_dir_sorted(const std::wstring&){return {7};}
-bool confirm_foreground_pid(DWORD pid){return foreground&&windows.at(foreground).pid==pid;}
-bool is_eligible_game_window(HWND w){return windows.at(w).visible&&!windows.at(w).owned;}
-bool try_focus_hwnd(HWND w){++activations;foreground=w;if(during_activate)during_activate();return true;}
-PRODUCTION
-}
-int main(){using namespace platf::focus;
-assert((discover_game_windows(L"C:/game")==std::vector<HWND>{handle(11),handle(12)}));
-assert(window_identity(handle(11))!=""&&window_identity(handle(11))!=window_identity(handle(12))&&window_identity(handle(12))!=window_identity(handle(21)));
-foreground=handle(12);assert(focus_game_window(handle(12),{})&&activations==0);
-foreground=0;assert(!focus_game_window(handle(11),[]{return true;})&&activations==0);
-assert(!focus_game_window(handle(13),{})&&activations==0);assert(!focus_game_window(handle(14),{})&&activations==0);
-bool stopped=false;during_activate=[&]{stopped=true;};assert(!focus_game_window(handle(11),[&]{return stopped;})&&activations==1);
-std::cout<<"production Windows discovery/focus helpers with OS ports: passed\n";
-}
-'''.replace('PRODUCTION', production)
-    with tempfile.TemporaryDirectory(prefix='managed-focus-helpers-') as directory:
-        directory = Path(directory)
-        cpp = directory / 'helpers.cpp'
-        cpp.write_text(harness)
-        subprocess.run([compiler, '-std=c++23', '-pthread', str(cpp), '-o', str(directory / 'helpers')], check=True)
-        subprocess.run([str(directory / 'helpers')], check=True)
-
-
 def linux_rtx_hdr_foreground(root, compiler):
     source = (root / 'packaging/linux/vibeshine-session-broker.c').read_text()
     route = block(source, 'case RTX_HDR_FOREGROUND:')
@@ -124,7 +68,6 @@ def main():
     args = parser.parse_args()
     root = args.repo.resolve()
     linux_rtx_hdr_foreground(root, args.compiler)
-    windows_helpers(root, args.compiler)
     header = (root / 'packaging/linux/managed_app_focus_kwin.h').read_text()
     script = re.search(r'R"JS\((.*?)\)JS"', header, re.S).group(1)
     script = script[:script.index('callDBus(')]

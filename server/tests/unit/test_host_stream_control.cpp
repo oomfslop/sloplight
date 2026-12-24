@@ -1,5 +1,4 @@
 #include "src/host_stream_control.h"
-#include "src/platform/windows/end_stream_hotkey_protocol.h"
 
 #include <atomic>
 #include <chrono>
@@ -8,29 +7,6 @@
 #include <thread>
 
 using namespace std::chrono_literals;
-using namespace platf::hotkey::end_stream;
-
-TEST(EndStreamHotkey, RequiresAnExplicitSupportedBinding) {
-  EXPECT_FALSE(valid_binding(0, 7));
-  EXPECT_FALSE(valid_binding('Q', 0));
-  EXPECT_FALSE(valid_binding('Q', 0x4007));
-  EXPECT_FALSE(valid_binding(0x1B, 7));
-  EXPECT_TRUE(valid_binding('Q', 7));
-  EXPECT_TRUE(valid_binding('0', 1));
-  EXPECT_TRUE(valid_binding(0x70, 2));
-  EXPECT_TRUE(valid_binding(0x87, 8));
-  EXPECT_FALSE(valid_binding(0x88, 7));
-}
-
-TEST(EndStreamHotkey, RejectsOtherProcessesAndStaleConsoleSessions) {
-  EXPECT_TRUE(authorized_sender(123, 123, 2, 2, 2));
-  EXPECT_FALSE(authorized_sender(123, 124, 2, 2, 2));
-  EXPECT_FALSE(authorized_sender(123, 123, 2, 3, 2));
-  EXPECT_FALSE(authorized_sender(123, 123, 2, 2, 3));
-  EXPECT_FALSE(authorized_sender(123, 123, 0, 0, 0));
-  EXPECT_FALSE(authorized_sender(123, 123, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF));
-  EXPECT_FALSE(authorized_sender(0, 0, 2, 2, 2));
-}
 
 TEST(HostStreamControl, DrainsAdmittedStartsBeforeTermination) {
   host_stream_control::start_guard_t in_flight {host_stream_control::request_ticket()};

@@ -31,8 +31,7 @@ add_subdirectory(tools)  # todo - this is temporary, only tools for Windows are 
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nvapi")
 file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
         "${CMAKE_SOURCE_DIR}/third-party/nvapi/*.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.h")
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.cpp")
 
 # vigem
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include")
@@ -201,17 +200,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/misc_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/process_handler.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/hotkey_manager.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/hotkey_manager.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/end_stream_hotkey.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/game_activity_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/game_activity_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/foreground_app.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/foreground_app.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/fullscreen_detector.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/fullscreen_detector.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/game_activity.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/game_activity.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
@@ -227,18 +215,12 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_runtime.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing_policy.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
         ${SUNSHINE_WINDOWS_VDISPLAY_SOURCES}
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter_nvcp.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_limiter_nvcp.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/focus_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.h"

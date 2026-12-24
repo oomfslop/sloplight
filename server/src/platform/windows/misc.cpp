@@ -64,15 +64,14 @@
 // local includes
 #include "misc.h"
 #include "src/platform/common_services.h"
-#include "nvprefs/nvprefs_interface.h"
 #include "src/boost_process_shim.h"
 #include "src/display_helper_integration.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
-#include "src/rust.h"
 #include "src/rust_audio.h"
+#include "src/rust_games.h"
 #include "src/utility.h"
 #include "image_convert.h"
 #include "utf_utils.h"
@@ -1533,14 +1532,7 @@ namespace platf {
     display_helper_integration::start_watchdog();
 
     // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
-    if (nvprefs_instance.load()) {
-      if (!nvprefs_instance.owning_undo_file()) {
-        nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
-      }
-      nvprefs_instance.modify_application_profile();
-      nvprefs_instance.modify_global_profile();
-      nvprefs_instance.unload();
-    }
+    rust_nvprefs_apply(config::video.nv_opengl_vulkan_on_dxgi, config::video.nv_sunshine_high_power_mode);
 
     // Enable low latency mode on all connected WLAN NICs if wlanapi.dll is available
     if (fn_WlanOpenHandle) {

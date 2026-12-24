@@ -10,9 +10,7 @@
   #define _GNU_SOURCE
 #endif
 #include "src/platform/linux/mangohud_policy.h"
-#include "src/platform/linux/mangohud_state.h"
-#include "src/rust.h"
-#include "src/steam_big_picture_policy.h"
+#include "src/rust_games.h"
 
 #include <nlohmann/json.hpp>
 
@@ -562,17 +560,18 @@ namespace {
     }
 
     if (policy.provider == "disabled") {
-      platf::mangohud::remove_runtime_state(std::to_string(app_id));
+      rust_mangohud_remove_session_state(app_id);
     } else {
-      const auto state = platf::mangohud::write_runtime_state(
-        std::to_string(app_id),
-        policy.provider,
-        platf::mangohud::format_limit(policy.limit_millihz),
-        policy.preset,
-        policy.always_show_graph,
-        policy.limiter_method
-      );
-      if (state.empty()) {
+      const auto id = std::to_string(app_id);
+      const auto limit = platf::mangohud::format_limit(policy.limit_millihz);
+      const rust_mangohud_limit_t state {
+        .provider = {policy.provider.data(), policy.provider.size()},
+        .limit = {limit.data(), limit.size()},
+        .preset = {policy.preset.data(), policy.preset.size()},
+        .always_show_graph = policy.always_show_graph,
+        .early = policy.limiter_method == "early",
+      };
+      if (!rust_mangohud_write_state({id.data(), id.size()}, &state, true)) {
         report(LOG_ERR, "could not create limiter state");
         return 1;
       }
@@ -617,30 +616,6 @@ namespace {
 }  // namespace
 
 namespace {
-  std::optional<platf::steam::lifecycle::process_snapshot> big_picture_snapshot() {
-    auto result = platf::steam::lifecycle::snapshot_processes();
-    if (!result) return result;
-    for (auto &[pid, process] : result->processes) {
-      std::ifstream environment("/proc/" + std::to_string(pid) + "/environ", std::ios::binary);
-      // Bound reads and retain only the numeric game ID, never other values.
-      std::string bytes(128 * 1024, '\0');
-      environment.read(bytes.data(), bytes.size());
-      bytes.resize(environment.gcount());
-      process.steam_app_id = platf::steam::lifecycle::big_picture_app_id(bytes);
-    }
-    return result;
-  }
-
-  std::uint64_t current_boot_ticks() {
-    const long ticks_per_sec = sysconf(_SC_CLK_TCK);
-    if (ticks_per_sec <= 0) return 0;
-    timespec boot {};
-    if (clock_gettime(CLOCK_BOOTTIME, &boot) != 0) return 0;
-    return static_cast<std::uint64_t>(boot.tv_sec) * static_cast<std::uint64_t>(ticks_per_sec) +
-           static_cast<std::uint64_t>(boot.tv_nsec) *
-             static_cast<std::uint64_t>(ticks_per_sec) / 1000000000ULL;
-  }
-
   int lock_big_picture_state(const char *path) {
     const int state = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (state < 0) return -1;
@@ -697,21 +672,9 @@ namespace {
           }
         }
         if (close_games) {
-          const auto started_after_ticks = current_boot_ticks();
-          const auto baseline = big_picture_snapshot();
-          if (!baseline) throw std::runtime_error("baseline unavailable");
-          if (!started_after_ticks && !baseline->complete) {
-            throw std::runtime_error("complete baseline unavailable");
-          }
-          nlohmann::json saved = {
-            {"version", 2},
-            {"started_after_ticks", started_after_ticks},
-            {"pids", nlohmann::json::array()}
-          };
-          for (const auto &[pid, process] : baseline->processes) {
-            saved["pids"].push_back({pid, process.steam_app_id});
-          }
-          const auto bytes = saved.dump();
+          std::string bytes;
+          rust_games_save_big_picture_baseline(&bytes, rust_write_string);
+          if (bytes.empty()) throw std::runtime_error("baseline unavailable");
           if (bytes.size() > 4 * 1024 * 1024 ||
               write(state, bytes.data(), bytes.size()) != static_cast<ssize_t>(bytes.size())) {
             throw std::runtime_error("cannot write baseline");
@@ -727,27 +690,12 @@ namespace {
         }
         if (ftruncate(state, 0) != 0) throw std::runtime_error("cannot consume baseline");
         if (!bytes.empty()) {
-          const auto saved = nlohmann::json::parse(bytes);
-          const auto version = saved.at("version").get<int>();
-          if (version != 1 && version != 2) throw std::runtime_error("unknown baseline version");
-          platf::steam::lifecycle::process_snapshot baseline;
-          for (const auto &value : saved.at("pids")) {
-            const auto pid = value.at(0).get<platf::steam::lifecycle::process_id_t>();
-            baseline.processes[pid].pid = pid;
-            baseline.processes[pid].steam_app_id = value.at(1).get<std::uint32_t>();
+          rust_games_stopped_t stopped {};
+          if (!rust_games_stop_big_picture({bytes.data(), bytes.size()}, &stopped)) {
+            throw std::runtime_error("invalid baseline");
           }
-          const auto started_after_ticks = version == 2 ?
-            saved.at("started_after_ticks").get<std::uint64_t>() : 0;
-          if (const auto current = big_picture_snapshot()) {
-            const auto tree = platf::steam::lifecycle::big_picture_tree(
-              baseline, *current, started_after_ticks);
-            auto controller = platf::steam::lifecycle::native_process_controller();
-            platf::steam::lifecycle::stop_options options;
-            options.grace_period = std::chrono::seconds(5);
-            const auto stopped = platf::steam::lifecycle::stop_tree(tree, *controller, options);
-            syslog(LOG_INFO, "Big Picture game cleanup: TERM=%zu KILL=%zu skipped=%zu complete=%s",
-                   stopped.terminate_sent, stopped.kill_sent, stopped.skipped, stopped.complete ? "yes" : "no");
-          }
+          syslog(LOG_INFO, "Big Picture game cleanup: TERM=%zu KILL=%zu skipped=%zu complete=%s",
+                 stopped.terminate_sent, stopped.kill_sent, stopped.skipped, stopped.complete ? "yes" : "no");
         }
       }
     } catch (const std::exception &error) {

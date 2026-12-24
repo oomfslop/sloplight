@@ -160,16 +160,14 @@ else()
         target_link_libraries(vibeshine_provider_scan PRIVATE ${_vibeshine_rust_libraries})
         add_executable(vibeshine_app_focus
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp")
+                "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp")
         set_target_properties(vibeshine_app_focus PROPERTIES OUTPUT_NAME "vibeshine-app-focus")
         target_include_directories(vibeshine_app_focus PRIVATE
                 "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS})
         target_link_libraries(vibeshine_app_focus PRIVATE
                 nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${_vibeshine_rust_libraries})
         add_executable(vibeshine_steam_launch
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-steam-launch.cpp"
-                "${CMAKE_SOURCE_DIR}/src/steam_process_tracker.cpp")
+                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-steam-launch.cpp")
         set_target_properties(vibeshine_steam_launch PROPERTIES
                 OUTPUT_NAME "vibeshine-steam-launch")
         target_include_directories(vibeshine_steam_launch PRIVATE

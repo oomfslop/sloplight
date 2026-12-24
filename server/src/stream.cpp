@@ -75,7 +75,7 @@ extern "C" {
   #include "platform/windows/display.h"
   #include "platform/windows/ipc/misc_utils.h"
   #include "platform/windows/misc.h"
-  #include "platform/windows/present_timing.h"
+  #include "rust_games.h"
   #include "platform/windows/virtual_display.h"
 #elif defined(__linux__)
   #include "platform/linux/frame_limiter.h"
@@ -1278,7 +1278,8 @@ namespace stream {
         // WGC composition times sit on the virtual display's refresh grid.
         // Place the frame by the game's present cadence now that ETW has
         // had the encode time to deliver those presents.
-        captured = platf::dxgi::present_timing::refine_send_timestamp(*captured);
+        const auto age = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - *captured);
+        *captured += std::chrono::nanoseconds(rust_present_timing_refine(age.count()));
       }
 #endif
       const rust_video_frame_t frame {

@@ -50,8 +50,7 @@
   #include <shobjidl.h>
 
   #include "src/display_helper_integration.h"
-  #include "src/platform/windows/frame_limiter_nvcp.h"
-  #include "src/platform/windows/hotkey_manager.h"
+  #include "src/rust_games.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/rtx_hdr_runtime.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
@@ -410,8 +409,8 @@ int main(int argc, char *argv[]) {
       return catch_exception([] {
         http::refresh_origin_acl();
 #ifdef _WIN32
-        platf::hotkey::update_end_stream_hotkey(config::video.dd.end_stream_hotkey, config::video.dd.end_stream_hotkey_modifiers);
-        platf::hotkey::update_restore_hotkey(config::video.dd.snapshot_restore_hotkey, config::video.dd.snapshot_restore_hotkey_modifiers);
+        rust_hotkeys_set_end_stream(config::video.dd.end_stream_hotkey, config::video.dd.end_stream_hotkey_modifiers);
+        rust_hotkeys_set_restore(config::video.dd.snapshot_restore_hotkey, config::video.dd.snapshot_restore_hotkey_modifiers);
 #elif defined(__linux__)
         platf::rtx_hdr::notify_live_settings_changed();
 #endif
@@ -537,9 +536,9 @@ int main(int argc, char *argv[]) {
 
 #ifdef WIN32
   // Own cleanup even for maintenance commands and early startup returns.
-  // shutdown() is terminal and contains exceptions before logger teardown.
+  // It is terminal and happens before logger teardown.
   auto restore_nvprefs = []() noexcept {
-    nvprefs_instance.shutdown();
+    rust_nvprefs_shutdown();
   };
   auto nvprefs_shutdown_guard = util::fail_guard(restore_nvprefs);
 #endif
@@ -590,7 +589,7 @@ int main(int argc, char *argv[]) {
 #endif
 
 #ifdef _WIN32
-  platf::frame_limiter_nvcp::restore_pending_overrides();
+  rust_nvcp_restore_left_overrides();
   rust_display_helper_init([] {
     if (!mail::man) return false;
     try {
@@ -632,7 +631,7 @@ int main(int argc, char *argv[]) {
       return id.has_value();
     },
     .is_best_effort_refresh = [] {
-      return config::frame_limiter.disable_vsync && (!platf::has_nvidia_gpu() || !platf::frame_limiter_nvcp::is_available());
+      return config::frame_limiter.disable_vsync && (!platf::has_nvidia_gpu() || !rust_nvcp_is_available());
     },
   });
   rust_sudovda_init({
@@ -814,16 +813,7 @@ int main(int argc, char *argv[]) {
 
 #ifdef WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
-  if (nvprefs_instance.load()) {
-    // Restore global settings to the undo file left by improper termination of sunshine.exe
-    nvprefs_instance.restore_from_and_delete_undo_file_if_exists();
-    // Modify application settings for sunshine.exe
-    nvprefs_instance.modify_application_profile();
-    // Modify global settings, undo file is produced in the process to restore after improper termination
-    nvprefs_instance.modify_global_profile();
-    // Unload dynamic library to survive driver re-installation
-    nvprefs_instance.unload();
-  }
+  rust_nvprefs_apply(config::video.nv_opengl_vulkan_on_dxgi, config::video.nv_sunshine_high_power_mode);
 
   // Wait as long as possible to terminate Sunshine.exe during logoff/shutdown
   SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);

@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "foreground_app.h"
+#include "rtx_hdr_policy.h"
 #include "rtx_hdr_profile.h"
 
 #include <chrono>
@@ -44,7 +44,7 @@ namespace platf::rtx_hdr {
 #ifdef SUNSHINE_TESTS
   struct runtime_test_hooks_t {
     std::function<std::chrono::steady_clock::time_point()> now;
-    std::function<platf::foreground_app::state_t(const std::optional<RECT> &capture_rect)> foreground_snapshot;
+    std::function<policy::foreground_state_t(const std::optional<RECT> &capture_rect)> foreground_snapshot;
     std::function<resolved_profile_t(const std::string &executable)> resolve_profile;
     bool start_background_threads {false};
   };

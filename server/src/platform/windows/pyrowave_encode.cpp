@@ -28,7 +28,6 @@
 #include "src/video_colorspace.h"
 #include "utf_utils.h"
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  #include "game_activity.h"
   #include "nv_truehdr.h"
   #include "rtx_hdr_runtime.h"
 #endif
@@ -212,13 +211,11 @@ namespace pyrowave::host {
                          desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM;
         const char *mode = sdr ? "neutral SDR-to-PQ" : "native HDR";
         if (sdr && state.enabled) {
-          if (!platf::game_activity::display_mode_change_in_flight()) {
-            if (!truehdr) {
-              truehdr = std::make_unique<platf::dxgi::nv_truehdr_t>();
-            }
-            if (!truehdr->available()) {
-              (void) truehdr->init(core->device());
-            }
+          if (!truehdr) {
+            truehdr = std::make_unique<platf::dxgi::nv_truehdr_t>();
+          }
+          if (!truehdr->available()) {
+            (void) truehdr->init(core->device());
           }
           mode = "waiting for NGX TrueHDR; neutral SDR-to-PQ";
           if (truehdr && truehdr->available()) {

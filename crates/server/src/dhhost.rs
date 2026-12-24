@@ -2658,7 +2658,7 @@ impl Drop for CleanupReservation {
 #[repr(C)]
 #[derive(Default)]
 pub struct CleanupResult {
-    virtual_displays_removed: bool,
+    pub virtual_displays_removed: bool,
     /// REVERT is asynchronous: dispatch doesn't mean the helper restored the desktop
     helper_revert_dispatched: bool,
     /// Only by the synchronous database fallback

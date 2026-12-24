@@ -4,11 +4,8 @@
 
 #include "rtx_hdr_runtime.h"
 
-#include "foreground_app.h"
-#include "game_activity.h"
-
-#include "src/rust.h"
 #include "src/logging.h"
+#include "src/rust_games.h"
 
 #include <algorithm>
 #include <atomic>
@@ -72,18 +69,14 @@ namespace platf::rtx_hdr {
       };
     }
 
-    policy::foreground_state_t policy_foreground(const platf::foreground_app::state_t &foreground) {
-      return {foreground.has_active_app, foreground.matches_active_app, foreground.foreground_exe, foreground.active_app_exe, foreground.active_app_name, foreground.source};
-    }
-
-    std::string identity_key(const platf::foreground_app::state_t &foreground) {
+    std::string identity_key(const policy::foreground_state_t &foreground) {
       return foreground.active_app_exe + "\n" +
              foreground.foreground_exe + "\n" +
              foreground.active_app_name + "\n" +
              foreground.source;
     }
 
-    std::string profile_executable(const platf::foreground_app::state_t &foreground) {
+    std::string profile_executable(const policy::foreground_state_t &foreground) {
       return foreground.active_app_exe.empty() ? foreground.foreground_exe : foreground.active_app_exe;
     }
 
@@ -97,7 +90,7 @@ namespace platf::rtx_hdr {
       frame.source = values.source;
     }
 
-    void copy_foreground(frame_state_t &frame, const platf::foreground_app::state_t &foreground) {
+    void copy_foreground(frame_state_t &frame, const policy::foreground_state_t &foreground) {
       frame.has_active_app = foreground.has_active_app;
       frame.foreground_matches = foreground.matches_active_app;
       frame.foreground_exe = foreground.foreground_exe;
@@ -116,7 +109,7 @@ namespace platf::rtx_hdr {
 
   struct runtime_t::backend_t {
     std::function<std::chrono::steady_clock::time_point()> now;
-    std::function<platf::foreground_app::state_t(const std::optional<RECT> &capture_rect)> foreground_snapshot;
+    std::function<policy::foreground_state_t(const std::optional<RECT> &capture_rect)> foreground_snapshot;
     std::function<resolved_profile_t(const std::string &executable)> resolve_profile;
     bool start_background_threads {true};
   };
@@ -162,7 +155,22 @@ namespace platf::rtx_hdr {
         return std::chrono::steady_clock::now();
       };
       backend.foreground_snapshot = [](const std::optional<RECT> &capture_rect) {
-        return platf::game_activity::foreground_snapshot(capture_rect);
+        policy::foreground_state_t state;
+        rust_activity_get_foreground(capture_rect ? &*capture_rect : nullptr, &state, [](void *context, const rust_foreground_t *foreground) {
+          const auto to_string = [](rust_str_t value) {
+            return std::string {value.data, value.length};
+          };
+          *static_cast<policy::foreground_state_t *>(context) = {
+            foreground->has_active_app,
+            foreground->matches_active_app,
+            to_string(foreground->foreground_exe),
+            to_string(foreground->active_app_exe),
+            to_string(foreground->active_app_name),
+            to_string(foreground->source),
+            foreground->fullscreen_on_capture_display,
+          };
+        });
+        return state;
       };
       backend.resolve_profile = [](const std::string &executable) {
         return resolve_profile_for_executable(executable);
@@ -170,7 +178,7 @@ namespace platf::rtx_hdr {
       return backend;
     }
 
-    void publish_initial_app_values_locked(runtime_t::shared_state_t &state, const platf::foreground_app::state_t &foreground) {
+    void publish_initial_app_values_locked(runtime_t::shared_state_t &state, const policy::foreground_state_t &foreground) {
       frame_state_t frame;
       copy_foreground(frame, foreground);
       resolved_profile_t no_profile;
@@ -237,7 +245,7 @@ namespace platf::rtx_hdr {
       }
 
       const auto policy_now = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch());
-      state->scheduler_policy.observe_foreground(policy_foreground(foreground), policy_now, config_runtime_values(), runtime_overrides());
+      state->scheduler_policy.observe_foreground(foreground, policy_now, config_runtime_values(), runtime_overrides());
 
       if (foreground.source != state->cached_frame_state.foreground_source ||
           foreground.matches_active_app != state->cached_frame_state.foreground_matches) {

@@ -10,35 +10,21 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, warn};
 use serde_json::{Map, Value, json};
 
-use crate::WriteBytes;
 use crate::apps::{self, App, Env};
 use crate::config::{self, Vars};
 use crate::http::RawStr;
 use crate::launch::{self, LaunchSession};
+#[cfg(target_os = "linux")]
+use crate::mangohud;
 use crate::spawn::{self, Child, Group};
+use crate::tracker::{Outcome, Tracker, is_path_within};
 use crate::{audio, nvhttp, settings, state};
 #[cfg(windows)]
-use crate::{dhhost, lossless, rtss, win};
+use crate::{dhhost, focus, lossless, rtss, win};
 
 /// The C++ the app's processes need
 #[repr(C)]
 pub struct Platform {
-    /// Captures the processes before the game, or its launcher, starts in its directories
-    begin_tracking: unsafe extern "C" fn(
-        launcher: bool,
-        dirs: *const RawStr,
-        count: usize,
-        adopt_existing: bool,
-    ) -> bool,
-    /// One of ASSOCIATED, 1 and UNAVAILABLE; writes the tracked PIDs, 4 bytes each
-    finish_tracking:
-        unsafe extern "C" fn(launcher: bool, context: *mut c_void, write: WriteBytes) -> c_int,
-    tracked_alive: extern "C" fn(launcher: bool) -> bool,
-    clear_tracking: extern "C" fn(launcher: bool),
-    /// False if no game process is tracked
-    stop_tracked: unsafe extern "C" fn(grace_ms: u64, result: *mut StopResult) -> bool,
-    path_is_within: unsafe extern "C" fn(path: RawStr, directory: RawStr) -> bool,
-    shows_windows: unsafe extern "C" fn(directory: RawStr) -> bool,
     start_focus: unsafe extern "C" fn(kind: RawStr, id: RawStr, dirs: *const RawStr, count: usize),
     stop_focus: extern "C" fn(),
     shutdown_requested: extern "C" fn() -> bool,
@@ -65,7 +51,6 @@ pub struct Platform {
     show_stopped: unsafe extern "C" fn(name: RawStr),
     /// The app no longer owns the Linux frame limiter's Proton hook
     stop_frame_limiter: extern "C" fn(),
-    remove_limiter_state: unsafe extern "C" fn(steam_id: RawStr),
     set_application_active: extern "C" fn(active: bool),
     get_session_count: extern "C" fn() -> c_int,
     /// Prepares the frame limiter for {frame_generation_enabled, gen1_framegen_fix,
@@ -74,20 +59,8 @@ pub struct Platform {
     prepare_deferred_launch: unsafe extern "C" fn(app: RawStr, rtss_limit: c_int) -> bool,
 }
 
-const ASSOCIATED: c_int = 0;
-const UNAVAILABLE: c_int = 2;
-
 const RUNNING: c_int = 0;
 const ENDED: c_int = 1;
-
-#[repr(C)]
-#[derive(Default)]
-pub struct StopResult {
-    terminate_sent: usize,
-    kill_sent: usize,
-    skipped: usize,
-    complete: bool,
-}
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
@@ -313,42 +286,8 @@ fn to_raw(strings: &[impl AsRef<str>]) -> Vec<RawStr> {
     strings.iter().map(|s| s.as_ref().into()).collect()
 }
 
-fn begin_tracking(launcher: bool, dirs: &[impl AsRef<str>], adopt_existing: bool) -> bool {
-    let dirs = to_raw(dirs);
-    unsafe { (platform().begin_tracking)(launcher, dirs.as_ptr(), dirs.len(), adopt_existing) }
-}
-
-unsafe extern "C" fn push_pids(context: *mut c_void, data: *const u8, length: usize) {
-    let bytes = unsafe { std::slice::from_raw_parts(data, length) };
-    unsafe { &mut *context.cast::<Vec<u32>>() }.extend(
-        bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|pid| u32::from_ne_bytes(*pid)),
-    );
-}
-
-/// The outcome and how many processes are tracked
-fn finish_tracking(launcher: bool) -> (c_int, usize) {
-    let mut pids = Vec::new();
-    let outcome =
-        unsafe { (platform().finish_tracking)(launcher, (&raw mut pids).cast(), push_pids) };
-    let count = pids.len();
-    if !launcher {
-        *TRACKED_PIDS.lock().unwrap_or_else(PoisonError::into_inner) = pids;
-    }
-    (outcome, count)
-}
-
-fn clear_tracking(launcher: bool) {
-    (platform().clear_tracking)(launcher);
-    if !launcher {
-        TRACKED_PIDS
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-    }
+fn publish_tracked_pids(tracker: &Tracker) {
+    *TRACKED_PIDS.lock().unwrap_or_else(PoisonError::into_inner) = tracker.get_pids();
 }
 
 fn start_focus(kind: &str, id: &str, dirs: &[impl AsRef<str>]) {
@@ -422,6 +361,8 @@ struct Session {
     main: Option<Child>,
     group: Group,
     launched: Option<Instant>,
+    game: Tracker,
+    launcher: Tracker,
     tracking: bool,
     tracking_deadline: Option<Instant>,
     last_poll: Option<Instant>,
@@ -571,8 +512,10 @@ impl Session {
                 } else {
                     vec![provider_dir.clone()]
                 };
-                clear_tracking(false);
-                self.tracking = begin_tracking(false, &dirs, has_game_paths);
+                let game = Tracker::start(&dirs, has_game_paths);
+                self.tracking = game.is_some();
+                self.game = game.unwrap_or_default();
+                publish_tracked_pids(&self.game);
                 TRACKED.store(false, Relaxed);
                 self.tracking_deadline = Some(Instant::now() + Duration::from_secs(15));
                 self.last_poll = None;
@@ -583,12 +526,16 @@ impl Session {
                     );
                 } else {
                     debug!("{} process baseline captured", self.get_label());
-                    game_running = has_game_paths && finish_tracking(false).0 == ASSOCIATED;
+                    if has_game_paths {
+                        game_running = self.game.update() == Outcome::Associated;
+                        publish_tracked_pids(&self.game);
+                    }
                 }
             }
-            clear_tracking(true);
+            self.launcher = Tracker::default();
             self.launcher_tracking = false;
             self.launcher_associated = false;
+            #[cfg_attr(not(windows), expect(unused_mut))]
             let mut launcher_running = false;
             if has_game_paths {
                 // Only a launcher that installs the game is tracked: a shared directory
@@ -598,20 +545,21 @@ impl Session {
                     .components()
                     .any(|c| !matches!(c, Component::Prefix(_) | Component::RootDir));
                 if has_relative_path
-                    && self.app.game_paths.iter().any(|game_path| unsafe {
-                        (platform().path_is_within)(
-                            game_path.as_str().into(),
-                            launcher_dir.as_str().into(),
-                        )
+                    && self.app.game_paths.iter().any(|game_path| {
+                        is_path_within(Path::new(game_path), Path::new(&launcher_dir))
                     })
                 {
-                    self.launcher_tracking = begin_tracking(true, &[&launcher_dir], true);
+                    let launcher = Tracker::start(&[&launcher_dir], true);
+                    self.launcher_tracking = launcher.is_some();
+                    self.launcher = launcher.unwrap_or_default();
                     // A launcher hidden in the tray has no window to focus: its command is what shows it.
-                    launcher_running = cfg!(windows)
-                        && !game_running
-                        && self.launcher_tracking
-                        && finish_tracking(true).0 == ASSOCIATED
-                        && unsafe { (platform().shows_windows)(launcher_dir.as_str().into()) };
+                    #[cfg(windows)]
+                    {
+                        launcher_running = !game_running
+                            && self.launcher_tracking
+                            && self.launcher.update() == Outcome::Associated
+                            && !focus::find_game_windows(&launcher_dir).is_empty();
+                    }
                     if launcher_running {
                         focus_dirs = vec![launcher_dir];
                     }
@@ -676,9 +624,9 @@ impl Session {
             // their handles on every call, so snapshots can be rare once associated.
             let interval = Duration::from_secs(if tracked { 5 } else { 1 });
             let retained_exited = if tracked {
-                !(platform().tracked_alive)(false)
+                !self.game.is_running()
             } else {
-                self.launcher_associated && !(platform().tracked_alive)(true)
+                self.launcher_associated && !self.launcher.is_running()
             };
             let wait = if retained_exited {
                 Duration::from_millis(100)
@@ -687,17 +635,19 @@ impl Session {
             };
             if self.last_poll.is_none_or(|last| now - last >= wait) {
                 self.last_poll = Some(now);
-                let (outcome, processes) = finish_tracking(false);
-                if outcome == ASSOCIATED {
+                let outcome = self.game.update();
+                publish_tracked_pids(&self.game);
+                if outcome == Outcome::Associated {
                     if !TRACKED.load(Relaxed) {
                         info!(
-                            "{} associated with {processes} tracked process(es).",
-                            self.get_label()
+                            "{} associated with {} tracked process(es).",
+                            self.get_label(),
+                            self.game.get_pids().len()
                         );
                     }
                     TRACKED.store(true, Relaxed);
                     PLACEBO.store(false, Relaxed);
-                } else if TRACKED.load(Relaxed) && outcome != UNAVAILABLE {
+                } else if TRACKED.load(Relaxed) && outcome != Outcome::Unavailable {
                     // A complete snapshot with no retained PID means the tracked game
                     // tree has exited. Let the normal cleanup path run below.
                     TRACKED.store(false, Relaxed);
@@ -705,10 +655,10 @@ impl Session {
                     game_exited = true;
                 }
                 if !TRACKED.load(Relaxed) && self.launcher_tracking {
-                    let (outcome, _) = finish_tracking(true);
-                    if outcome == ASSOCIATED {
+                    let outcome = self.launcher.update();
+                    if outcome == Outcome::Associated {
                         self.launcher_associated = true;
-                    } else if self.launcher_associated && outcome != UNAVAILABLE {
+                    } else if self.launcher_associated && outcome != Outcome::Unavailable {
                         self.launcher_associated = false;
                         self.launcher_tracking = false;
                         self.tracking = false;
@@ -797,26 +747,26 @@ impl Session {
         // tracker; Steam/Lutris client and runtime PIDs are never inserted.
         if TRACKED.load(Relaxed) && !keep_app_running {
             // Children started since the last snapshot must be stopped with the tree.
-            finish_tracking(false);
+            self.game.update();
         }
-        let mut stopped = StopResult::default();
-        let grace_ms = u64::from(remaining.max(0).unsigned_abs()) * 1000;
-        if !keep_app_running && unsafe { (platform().stop_tracked)(grace_ms, &mut stopped) } {
+        let grace = Duration::from_secs(remaining.max(0).unsigned_abs().into());
+        if !keep_app_running && let Some(stopped) = self.game.stop(grace) {
             info!(
                 "{} tracked tree termination requested: TERM={}, KILL={}, skipped={}, complete={}",
                 self.get_label(),
                 stopped.terminate_sent,
                 stopped.kill_sent,
                 stopped.skipped,
-                if stopped.complete { "yes" } else { "no" }
+                if stopped.is_complete { "yes" } else { "no" }
             );
             // The app timeout has been consumed by the Steam-owned tree. The URI
             // launcher/group cleanup below remains best effort and must not extend
             // the configured Steam app timeout a second time.
             remaining = 0;
         }
-        clear_tracking(false);
-        clear_tracking(true);
+        self.game = Tracker::default();
+        self.launcher = Tracker::default();
+        publish_tracked_pids(&self.game);
         self.tracking = false;
         TRACKED.store(false, Relaxed);
         self.tracking_deadline = None;
@@ -1335,16 +1285,10 @@ pub fn terminate(
     let _cleanup = Guard::enter(platform.reserve_cleanup, platform.release_cleanup);
 
     let had_active_app = get_app_id() > 0;
-    let (name, steam_id) = {
-        let state = lock_state();
-        let app = state.app.as_ref();
-        (
-            app.map(|app| app.name.clone()).unwrap_or_default(),
-            app.map(|app| app.steam_id.clone()).unwrap_or_default(),
-        )
-    };
-    if !steam_id.is_empty() {
-        unsafe { (platform.remove_limiter_state)(steam_id.as_str().into()) };
+    let name = get_last_app_name();
+    #[cfg(target_os = "linux")]
+    if let Some(app) = &lock_state().app {
+        mangohud::remove_state(&app.steam_id);
     }
     DEFERRED.store(false, Relaxed);
     #[cfg(windows)]

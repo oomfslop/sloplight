@@ -775,12 +775,12 @@ fn get_image_path(pid: u32, capacity: usize) -> Option<Vec<u16>> {
     Some(buffer)
 }
 
-/// What focus_utils' get_process_image_path gives: none beyond MAX_PATH
+/// None beyond MAX_PATH
 pub fn get_short_image_path(pid: u32) -> Option<String> {
     get_image_path(pid, 260).map(|path| String::from_utf16_lossy(&path))
 }
 
-fn is_candidate_window(window: HWND, pid: u32) -> bool {
+pub fn is_candidate_window(window: HWND, pid: u32) -> bool {
     let mut owner = 0;
     unsafe { GetWindowThreadProcessId(window, Some(&mut owner)) };
     owner == pid
@@ -812,7 +812,7 @@ fn find_main_window(pid: u32) -> Option<HWND> {
     })
 }
 
-fn try_focus(window: HWND) -> bool {
+pub fn try_focus(window: HWND) -> bool {
     let foreground = unsafe { GetForegroundWindow() };
     let foreground_thread = if foreground.is_invalid() {
         0
@@ -835,17 +835,15 @@ fn try_focus(window: HWND) -> bool {
     focused
 }
 
-fn get_window_rect(window: HWND) -> Option<RECT> {
+pub fn get_window_rect(window: HWND) -> Option<RECT> {
     let mut rect = RECT::default();
     unsafe { GetWindowRect(window, &mut rect) }.ok()?;
     Some(rect)
 }
 
-/// Whether the foreground window is a visible, uncloaked one of the process on a monitor
-fn is_foreground(pid: u32) -> bool {
-    let window = unsafe { GetForegroundWindow() };
-    if pid == 0
-        || window.is_invalid()
+/// Whether the window is a visible, uncloaked one without an owner on a monitor
+pub fn is_eligible_window(window: HWND) -> bool {
+    if window.is_invalid()
         || !unsafe { IsWindowVisible(window) }.as_bool()
         || unsafe { IsIconic(window) }.as_bool()
         || unsafe { GetWindow(window, GW_OWNER) }.is_ok()
@@ -858,13 +856,16 @@ fn is_foreground(pid: u32) -> bool {
     {
         return false;
     }
-    let Some(rect) = get_window_rect(window) else {
-        return false;
-    };
-    if rect.right <= rect.left
-        || rect.bottom <= rect.top
-        || unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_invalid()
-    {
+    get_window_rect(window).is_some_and(|rect| {
+        rect.right > rect.left
+            && rect.bottom > rect.top
+            && !unsafe { MonitorFromRect(&rect, MONITOR_DEFAULTTONULL) }.is_invalid()
+    })
+}
+
+fn is_foreground(pid: u32) -> bool {
+    let window = unsafe { GetForegroundWindow() };
+    if pid == 0 || !is_eligible_window(window) {
         return false;
     }
     let mut owner = 0;
@@ -1139,7 +1140,7 @@ fn apply_hotkey(hotkey: &Hotkey, pid: u32, click_before_send: bool, attempts: u3
     false
 }
 
-fn get_process_ids() -> Vec<u32> {
+pub fn get_process_ids() -> Vec<u32> {
     let mut ids = vec![0u32; 1024];
     loop {
         let size = (ids.len() * 4) as u32;
@@ -1156,7 +1157,7 @@ fn get_process_ids() -> Vec<u32> {
 }
 
 /// The process's CPU time and working set
-fn sample_usage(pid: u32) -> Option<(u64, usize)> {
+pub fn sample_usage(pid: u32) -> Option<(u64, usize)> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid) }
         .or_else(|_| unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
         .ok()?;

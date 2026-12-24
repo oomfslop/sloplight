@@ -20,9 +20,8 @@
 #include "src/logging.h"
 #include "src/platform/windows/display.h"
 #include "src/platform/windows/display_vram.h"
-#include "src/platform/windows/game_activity.h"
 #include "src/platform/windows/misc.h"
-#include "src/platform/windows/present_timing.h"
+#include "src/rust_games.h"
 #include "src/platform/windows/virtual_display.h"
 #include "src/platform/windows/wgc_capture_policy.h"
 #include "src/rust_desk.h"
@@ -88,7 +87,7 @@ namespace platf::dxgi {
       return config::video.capture == "wgcc";
     }
 
-    std::shared_ptr<platf::game_activity::refresh_target_t> make_wgc_activity_admission_target(
+    std::shared_ptr<void> make_wgc_activity_admission_target(
       ipc_session_t &ipc_session,
       const ::video::config_t &config,
       const std::string &display_name,
@@ -111,19 +110,12 @@ namespace platf::dxgi {
         max_admission
       ));
 
-      return platf::game_activity::make_refresh_target({
-        .display_name = display_name,
-        .capture_rect = capture_rect,
-        .base_refresh_numerator = desktop_admission,
-        .base_refresh_denominator = 1,
-        .high_refresh_numerator = game_admission,
-        .high_refresh_denominator = 1,
-        .initial_high = false,
-        .apply_activity_state = [&ipc_session, desktop_admission, game_admission](const bool game_active) {
-          const auto admission = game_active ? game_admission : desktop_admission;
-          return ipc_session.set_activity_admission_fps(static_cast<int>(admission));
-        },
-      });
+      return {
+        rust_activity_start(display_name.c_str(), &capture_rect, desktop_admission, game_admission, &ipc_session, [](void *session, std::uint32_t fps) {
+          return static_cast<ipc_session_t *>(session)->set_activity_admission_fps(static_cast<int>(fps));
+        }),
+        rust_activity_stop,
+      };
     }
 
     std::chrono::milliseconds effective_wgc_timeout(std::chrono::milliseconds timeout, int client_framerate) {
@@ -207,7 +199,7 @@ namespace platf::dxgi {
   display_wgc_ipc_vram_t::display_wgc_ipc_vram_t() = default;
 
   display_wgc_ipc_vram_t::~display_wgc_ipc_vram_t() {
-    present_timing::clear_active_stamper(_present_stamper.get());
+    _present_stamper.reset();
     game_refresh_target.reset();
     if (_frame_locked && _ipc_session) {
       _ipc_session->release();
@@ -239,8 +231,7 @@ namespace platf::dxgi {
     }
 
     capture_format = DXGI_FORMAT_UNKNOWN;  // Start with unknown format (prevents race condition/crash on first frame)
-    _present_stamper = std::make_shared<present_timing::capture_stamper_t>(captured_output_desc.DeviceName);
-    present_timing::set_active_stamper(_present_stamper);
+    _present_stamper.reset(rust_present_timing_start(captured_output_desc.DeviceName), rust_present_timing_stop);
     // Latch constant frame rate with the input mode: it decides whether a
     // timeout re-sends the cached image, which direct mode does not keep.
     _constant_frame_rate = is_wgc_constant_mode();
@@ -596,7 +587,7 @@ namespace platf::dxgi {
   display_wgc_ipc_ram_t::display_wgc_ipc_ram_t() = default;
 
   display_wgc_ipc_ram_t::~display_wgc_ipc_ram_t() {
-    present_timing::clear_active_stamper(_present_stamper.get());
+    _present_stamper.reset();
     game_refresh_target.reset();
   }
 
@@ -627,8 +618,7 @@ namespace platf::dxgi {
 
     // Initialize capture format to unknown - will be determined from first frame
     capture_format = DXGI_FORMAT_UNKNOWN;
-    _present_stamper = std::make_shared<present_timing::capture_stamper_t>(captured_output_desc.DeviceName);
-    present_timing::set_active_stamper(_present_stamper);
+    _present_stamper.reset(rust_present_timing_start(captured_output_desc.DeviceName), rust_present_timing_stop);
 
     // Note: WGC captures at monitor native resolution, not the requested config resolution.
     // The display helper handles resolution changes before capture starts if needed.

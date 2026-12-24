@@ -10,9 +10,8 @@
   #include "src/display_device.h"
   #include "src/logging.h"
   #include "src/platform/windows/display.h"
-  #include "src/platform/windows/frame_limiter_nvcp.h"
   #include "src/platform/windows/misc.h"
-  #include "src/rust.h"
+  #include "src/rust_games.h"
 
   #include <algorithm>
   #include <array>
@@ -126,7 +125,7 @@ namespace platf {
     bool provider_available(frame_limiter_provider provider) {
       switch (provider) {
         case frame_limiter_provider::nvidia_control_panel:
-          return frame_limiter_nvcp::is_available();
+          return rust_nvcp_is_available();
         case frame_limiter_provider::rtss:
           return rust_rtss_is_configured();
         default:
@@ -237,7 +236,7 @@ namespace platf {
     const bool policy_overrides_enabled = capture_fix_enabled || auto_framegen_policy_enabled || physical_framegen_policy_enabled;
     const bool frame_limit_enabled = config::frame_limiter.enable || policy_overrides_enabled || (policy.lossless_rtss_limit && *policy.lossless_rtss_limit > 0);
     const bool nvidia_gpu_present = platf::has_nvidia_gpu();
-    const bool nvcp_ready = frame_limiter_nvcp::is_available();
+    const bool nvcp_ready = rust_nvcp_is_available();
     const bool want_smooth_motion = policy.smooth_motion && nvidia_gpu_present;
 
     const bool provider_overridden = rust_config_has_override("frame_limiter_provider");
@@ -386,12 +385,11 @@ namespace platf {
 
         if (provider == frame_limiter_provider::nvidia_control_panel) {
           log_nvcp_fractional_rounding(effective_limit);
-          bool ok = frame_limiter_nvcp::streaming_start(
+          bool ok = rust_nvcp_streaming_start(
             effective_limit.nvcp_fps,
             true,
             false,
             want_nv_vsync_override,
-            false,
             want_smooth_motion
           );
           if (ok) {
@@ -443,12 +441,11 @@ namespace platf {
     const bool want_disable_nv_frame_limit = g_active_provider == frame_limiter_provider::rtss && nvidia_gpu_present && nvcp_ready;
 
     if ((want_disable_nv_frame_limit || want_nv_vsync_override || want_smooth_motion) && !nvcp_already_invoked) {
-      bool nvcp_result = frame_limiter_nvcp::streaming_start(
+      bool nvcp_result = rust_nvcp_streaming_start(
         effective_limit.nvcp_fps,
         false,
         want_disable_nv_frame_limit,
         want_nv_vsync_override,
-        false,
         want_smooth_motion
       );
       nvcp_already_invoked = true;
@@ -554,7 +551,7 @@ namespace platf {
     }
 
     if (g_nvcp_started || g_active_provider == frame_limiter_provider::nvidia_control_panel) {
-      frame_limiter_nvcp::streaming_stop();
+      rust_nvcp_streaming_stop();
     }
 
     g_active_provider = frame_limiter_provider::none;
@@ -574,7 +571,7 @@ namespace platf {
     status.configured_provider = parse_provider(config::frame_limiter.provider);
     status.active_provider = g_active_provider;
     status.nvidia_available = platf::has_nvidia_gpu();
-    status.nvcp_ready = frame_limiter_nvcp::is_available();
+    status.nvcp_ready = rust_nvcp_is_available();
     status.disable_vsync = config::frame_limiter.disable_vsync;
     return status;
   }

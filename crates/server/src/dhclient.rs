@@ -48,10 +48,6 @@ const CONNECT_TIMEOUT_MS: i32 = 2000;
 const SEND_TIMEOUT_MS: i32 = 5000;
 const SHUTDOWN_IPC_TIMEOUT_MS: i32 = 500;
 const APPLY_RESULT_TIMEOUT: Duration = Duration::from_secs(15);
-// A refresh-only mode set on a virtual display serializes against the OS display stack: during
-// an alt-tab mode change one apply was measured at ~6 s
-const REFRESH_RATE_RESULT_TIMEOUT: Duration = Duration::from_millis(12000);
-const REFRESH_RATE_CONNECT_TIMEOUT_MS: i32 = 600;
 const SNAPSHOT_RESULT_TIMEOUT: Duration = Duration::from_millis(3000);
 const STALE_CONNECTION_RETIRE_TIMEOUT: Duration = Duration::from_millis(250);
 const MAX_BUFFERED_RESPONSES: usize = 32;
@@ -707,7 +703,6 @@ fn is_bufferable(kind: u8) -> bool {
         kind,
         APPLY_RESULT
             | VERIFICATION_RESULT
-            | REFRESH_RATE_RESULT
             | SNAPSHOT_RESULT
             | RECOVERY_STATUS_RESULT
             | BORROW_ACQUIRE_RESULT
@@ -1419,64 +1414,6 @@ pub fn send_apply(
         deadline.map(|_| Instant::now() + STALE_CONNECTION_RETIRE_TIMEOUT),
     );
     None
-}
-
-/// Changes only one display's refresh rate, nothing about the session or its restore state
-pub fn send_refresh_rate(device_id: &str, numerator: u32, denominator: u32) -> bool {
-    if device_id.is_empty() || numerator == 0 || denominator == 0 {
-        return false;
-    }
-    let wait_generation = APPLY_WAIT_GENERATION.load(Ordering::Acquire);
-    let Some(session) = get_connected_session(Some(REFRESH_RATE_CONNECT_TIMEOUT_MS), &|| false)
-    else {
-        warn!("Display helper IPC: refresh-rate request aborted - no connection");
-        return false;
-    };
-    let request_id = NEXT_AUXILIARY_ID.fetch_add(1, Ordering::Relaxed);
-    let deadline = Instant::now() + REFRESH_RATE_RESULT_TIMEOUT;
-    let cancelled = || {
-        !is_current(&session) || APPLY_WAIT_GENERATION.load(Ordering::Acquire) != wait_generation
-    };
-    let Some(_reader) = lock_reader(&session, deadline, &cancelled) else {
-        return false;
-    };
-    let mut payload = Vec::with_capacity(20 + device_id.len());
-    payload.extend_from_slice(&REFRESH_RATE_V2_MAGIC.to_le_bytes());
-    payload.extend_from_slice(&numerator.to_le_bytes());
-    payload.extend_from_slice(&denominator.to_le_bytes());
-    payload.extend_from_slice(&request_id.to_le_bytes());
-    payload.extend_from_slice(device_id.as_bytes());
-    if send_serialized(
-        Some(&session),
-        REFRESH_RATE,
-        &payload,
-        None,
-        Some(wait_generation),
-        &|| false,
-    )
-    .is_none()
-    {
-        return false;
-    }
-    let awaited = Awaited {
-        kind: REFRESH_RATE_RESULT,
-        label: None,
-        id: request_id,
-    };
-    if let Some(frame) = await_reply(
-        &session,
-        &awaited,
-        Instant::now() + REFRESH_RATE_RESULT_TIMEOUT,
-        &cancelled,
-    ) {
-        return frame[1] != 0;
-    }
-    if cancelled() {
-        debug!("Display helper IPC: refresh-rate wait superseded by a display control command.");
-        return false;
-    }
-    drop_connection_if_current(&session, "missing refresh-rate result", None);
-    false
 }
 
 /// The connection generation the REVERT went out on
