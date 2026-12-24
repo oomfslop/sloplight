@@ -52,6 +52,8 @@ mod input;
 #[cfg(windows)]
 mod keyboard_language;
 mod launch;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod linux_capture;
 #[cfg(target_os = "linux")]
 mod linux_display;
 mod logs;

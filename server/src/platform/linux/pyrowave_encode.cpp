@@ -79,10 +79,11 @@ namespace pyrowave::host {
 #endif
         }
         std::string capture_device;
-        if (auto *img = dynamic_cast<egl::img_descriptor_t *>(&image)) {
-          if (!img->sequence || img->sd.fds[0] < 0) {
-            return 1;
-          }
+        auto *img = dynamic_cast<egl::img_descriptor_t *>(&image);
+        if (img && !img->sequence) {
+          return 1;
+        }
+        if (img && img->sd.fds[0] >= 0) {
           source.surface = &img->sd;
           source.width = display->width;
           source.height = display->height;
@@ -102,7 +103,8 @@ namespace pyrowave::host {
             return snapshot_device.copy(snapshot, snapshot_render_device, frame, import);
           };
         } else {
-          if (!image.data) {
+          // The buffer has the cursor of a missing surface
+          if (!image.data || (img && image.data == img->buffer.data())) {
             return 1;
           }
           if (image.pixel_pitch != 4) {

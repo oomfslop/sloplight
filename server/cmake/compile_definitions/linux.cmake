@@ -234,17 +234,10 @@ endif()
 
 # x11
 if(${SUNSHINE_ENABLE_X11})
-    find_package(X11 REQUIRED)
+    set(X11_FOUND ON)
+    add_compile_definitions(SUNSHINE_BUILD_X11)
 else()
     set(X11_FOUND OFF)
-endif()
-if(X11_FOUND)
-    add_compile_definitions(SUNSHINE_BUILD_X11)
-    include_directories(SYSTEM ${X11_INCLUDE_DIR})
-    list(APPEND PLATFORM_LIBRARIES ${X11_LIBRARIES})
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/x11grab.cpp")
 endif()
 
 # GIO
@@ -372,6 +365,7 @@ endif ()
 list(APPEND PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/graphics.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/linux/linux_capture.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/linux/mangohud_policy.h"
