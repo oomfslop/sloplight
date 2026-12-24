@@ -267,6 +267,7 @@ function add_arch_deps() {
     'avahi'
     'base-devel'
     'cmake'
+    'clang'  # PipeWire bindings
     'curl'
     'doxygen'
     "gcc${gcc_version}"
@@ -329,6 +330,7 @@ function add_debian_based_deps() {
     "libcurl4-openssl-dev"
     "libdrm-dev"  # KMS
     "libevdev-dev"
+    "libclang-dev"  # PipeWire bindings
     "libgbm-dev"
     "libnotify-dev"
     "libnuma-dev"
@@ -409,6 +411,7 @@ function add_ubuntu_deps() {
 function add_fedora_deps() {
   dependencies+=(
     "appstream"
+    "clang-devel"  # PipeWire bindings
     "cmake"
     "desktop-file-utils"
     "${DOXYGEN}"

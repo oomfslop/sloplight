@@ -14,6 +14,8 @@ use crate::{WriteBytes, to_str};
 mod capability;
 #[cfg(target_os = "linux")]
 mod kms;
+mod pipewire;
+mod portal;
 mod wayland;
 mod wlr;
 mod x11;
@@ -34,6 +36,7 @@ pub enum Source {
     X11,
     Wlr,
     Kms,
+    Portal,
 }
 
 type WriteTrace = unsafe extern "C" fn(record: *const u8, length: usize) -> bool;
@@ -73,6 +76,20 @@ struct KmsConfig {
     trace: Trace,
 }
 
+/// Adds a format that can be imported with these modifiers
+type AddDmabuf =
+    unsafe extern "C" fn(formats: *mut c_void, fourcc: u32, modifiers: *const u64, count: usize);
+
+/// Finds which of the formats the encoder can import from a compositor, false without EGL
+type QueryDmabufs = unsafe extern "C" fn(
+    context: *mut c_void,
+    wayland_display: *mut c_void,
+    fourccs: *const u32,
+    count: usize,
+    formats: *mut c_void,
+    add: AddDmabuf,
+) -> bool;
+
 #[repr(C)]
 pub struct RawConfig {
     display_name: *const c_char,
@@ -82,6 +99,9 @@ pub struct RawConfig {
     height: c_int,
     rate_numerator: c_int,
     rate_denominator: c_int,
+    is_elevated: bool,
+    context: *mut c_void,
+    query_dmabufs: QueryDmabufs,
     kms: RawKmsConfig,
 }
 
@@ -92,6 +112,10 @@ pub struct Config {
     width: i32,
     height: i32,
     rate: (i32, i32),
+    /// Whether the process has capabilities it may drop later
+    is_elevated: bool,
+    context: *mut c_void,
+    query_dmabufs: QueryDmabufs,
     kms: KmsConfig,
 }
 
@@ -103,6 +127,9 @@ impl Config {
             width: raw.width,
             height: raw.height,
             rate: (raw.rate_numerator, raw.rate_denominator),
+            is_elevated: raw.is_elevated,
+            context: raw.context,
+            query_dmabufs: raw.query_dmabufs,
             kms: KmsConfig {
                 active_output: to_str(raw.kms.active_output).into_owned(),
                 needs_cuda_import: raw.kms.needs_cuda_import,
@@ -619,6 +646,7 @@ unsafe extern "C" fn rust_linux_capture_names(
         Source::Kms => kms::get_names(&config),
         #[cfg(not(target_os = "linux"))]
         Source::Kms => Vec::new(),
+        Source::Portal => portal::get_names(&config),
     });
     for name in names.unwrap_or_default() {
         unsafe { write(context, name.as_ptr(), name.len()) };
@@ -639,6 +667,7 @@ unsafe extern "C" fn rust_linux_capture_open(
         Source::Kms => kms::open(&config),
         #[cfg(not(target_os = "linux"))]
         Source::Kms => None,
+        Source::Portal => pipewire::open(&config, None, || portal::open_stream(&config)),
     });
     let Some(display) = display.flatten() else {
         return ptr::null_mut();

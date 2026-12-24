@@ -140,6 +140,7 @@ rtrb = "0.3"
 gbm = { version = "0.18", default-features = false }
 libpulse-binding = "2.30"
 libpulse-simple-binding = "2.29"
+pipewire = { version = "0.10", features = ["v0_3_33"] }
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

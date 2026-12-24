@@ -71,6 +71,7 @@ makedepends=(
   'appstream'
   'appstream-glib'
   'cargo'
+  'clang'  # required by the PipeWire bindings
   'cmake'
   'desktop-file-utils'
   "gcc${_gcc_dep_suffix}"

@@ -38,6 +38,8 @@ namespace platf {
       return std::chrono::steady_clock::time_point {std::chrono::nanoseconds {ns}};
     }
 
+    bool query_dmabufs(void *context, void *wayland_display, const std::uint32_t *fourccs, std::size_t count, void *formats, rust_linux_add_dmabuf_t add);
+
     using capture_config_t = std::pair<std::string, rust_linux_capture_config_t>;
 
     // The first keeps the active output of the second
@@ -59,12 +61,14 @@ namespace platf {
           return writer.available();
         },
       };
+      config.second.query_dmabufs = query_dmabufs;
       return config;
     }
 
     std::vector<std::string> get_names(source_e source, mem_type_e type = mem_type_e::unknown, const rust_linux_capture_bound_t *bound = nullptr) {
       auto [active_output, config] = make_config(type);
       config.kms.active_output = active_output.c_str();
+      config.is_elevated = source == source_e::portal && has_elevated_privileges(true);
       std::vector<std::string> names;
       rust_linux_capture_names(source, &config, bound, &names, [](void *context, const std::uint8_t *data, std::size_t length) {
         static_cast<std::vector<std::string> *>(context)->emplace_back(reinterpret_cast<const char *>(data), length);
@@ -92,17 +96,20 @@ namespace platf {
     public:
       bool init(source_e source, mem_type_e type, const std::string &display_name, const video::config_t &config) {
         mem_type = type;
-        keeps_surfaces = source == source_e::kms ? supports(type, {mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan}) :
-                                                  source != source_e::x11 && type != mem_type_e::system;
+        is_pipewire = source == source_e::portal;
+        // PipeWire decides once it knows what can be imported
+        encodes_surfaces = source == source_e::kms ? supports(type, {mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan}) :
+                                                     source == source_e::wlr && type != mem_type_e::system;
         AVRational rate {config.framerate, 1};
         if (config.framerateX100 > 0) {
           rate = video::framerateX100_to_rational(config.framerateX100);
         }
-        const auto render_device = source == source_e::x11 ? ""s : resolve_render_device();
+        const auto render_device = source == source_e::wlr || source == source_e::kms ? resolve_render_device() : ""s;
         auto [active_output, raw_config] = make_config(type);
         raw_config.kms.active_output = active_output.c_str();
         raw_config.display_name = display_name.c_str();
         raw_config.render_device = render_device.c_str();
+        raw_config.context = this;
         raw_config.width = config.width;
         raw_config.height = config.height;
         raw_config.rate_numerator = rate.num;
@@ -127,21 +134,21 @@ namespace platf {
         input_output_name = info.output_name;
         renderer = info.renderer;
         renderer_path = info.renderer_path;
-        if (source == source_e::kms && keeps_surfaces) {
+        if (source == source_e::kms && encodes_surfaces) {
 #ifdef SUNSHINE_BUILD_VAAPI
           if (type == mem_type_e::vaapi && !va::validate(renderer)) {
             BOOST_LOG(warning) << "Monitor "sv << display_name << " doesn't support hardware encoding. Reverting back to GPU -> RAM -> GPU"sv;
-            keeps_surfaces = false;
+            encodes_surfaces = false;
           }
 #endif
 #ifndef SUNSHINE_BUILD_CUDA
           if (type == mem_type_e::cuda) {
             BOOST_LOG(warning) << "Attempting to use NVENC without CUDA support. Reverting back to GPU -> RAM -> GPU"sv;
-            keeps_surfaces = false;
+            encodes_surfaces = false;
           }
 #endif
         }
-        if (keeps_surfaces || source == source_e::x11) {
+        if (encodes_surfaces || is_pipewire || source == source_e::x11) {
           return true;
         }
         if (source == source_e::kms) {
@@ -171,7 +178,7 @@ namespace platf {
 
         const rust_linux_frames_t frames {
           .context = &context,
-          .keeps_surfaces = keeps_surfaces,
+          .keeps_surfaces = encodes_surfaces || is_pipewire,
           .has_cursor = [](void *context) {
             return *static_cast<context_t *>(context)->cursor;
           },
@@ -234,7 +241,7 @@ namespace platf {
 
       int dummy_img(img_t *img) override {
         // Images of surfaces are recognized as dummies by the zero sequence number
-        if (!keeps_surfaces) {
+        if (!encodes_surfaces || is_pipewire) {
           allocate(static_cast<image_t &>(*img));
         }
         return 0;
@@ -243,7 +250,7 @@ namespace platf {
       std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override {
 #ifdef SUNSHINE_BUILD_VAAPI
         if (mem_type == mem_type_e::vaapi) {
-          if (!keeps_surfaces) {
+          if (!encodes_surfaces) {
             return va::make_avcodec_encode_device(width, height, false);
           }
           if (renderer < 0) {
@@ -254,14 +261,14 @@ namespace platf {
 #endif
 
 #ifdef SUNSHINE_BUILD_VULKAN
-        if (mem_type == mem_type_e::vulkan && keeps_surfaces) {
+        if (mem_type == mem_type_e::vulkan && encodes_surfaces) {
           return vk::make_avcodec_encode_device_vram(width, height, image_offset_x, image_offset_y, renderer_path);
         }
 #endif
 
 #ifdef SUNSHINE_BUILD_CUDA
         if (mem_type == mem_type_e::cuda) {
-          return keeps_surfaces ? cuda::make_avcodec_gl_encode_device(width, height, image_offset_x, image_offset_y) : cuda::make_avcodec_encode_device(width, height, false);
+          return encodes_surfaces ? cuda::make_avcodec_gl_encode_device(width, height, image_offset_x, image_offset_y) : cuda::make_avcodec_encode_device(width, height, false);
         }
 #endif
 
@@ -271,12 +278,50 @@ namespace platf {
 #ifdef SUNSHINE_BUILD_CUDA
       std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) override {
         // Only KMS has a renderer
-        if (mem_type == mem_type_e::cuda && keeps_surfaces && renderer >= 0) {
+        if (mem_type == mem_type_e::cuda && encodes_surfaces && renderer >= 0) {
           return cuda::make_nvenc_gl_encode_device(width, height, image_offset_x, image_offset_y, pix_fmt);
         }
         return nullptr;
       }
 #endif
+
+      // Trusts the device of the compositor instead of the GPUs of the machine: others may be idle
+      bool add_dmabufs(wl_display *wayland_display, std::span<const std::uint32_t> fourccs, void *formats, rust_linux_add_dmabuf_t add) {
+        auto display = egl::make_display(wayland_display);
+        if (!display) {
+          return false;
+        }
+        const char *vendor = eglQueryString(display.get(), EGL_VENDOR);
+        const bool is_nvidia = vendor && std::string_view {vendor}.contains("NVIDIA");
+        if (is_nvidia) {
+          BOOST_LOG(info) << "[pipewire] NVIDIA Wayland EGL device detected - DMA-BUF will be enabled for CUDA"sv;
+        } else {
+          BOOST_LOG(info) << "[pipewire] Non-NVIDIA Wayland EGL device detected - CUDA will use memory buffers"sv;
+        }
+        // CUDA can't import the buffers of another GPU
+        if (!supports(mem_type, {mem_type_e::vaapi, mem_type_e::vulkan}) && !(mem_type == mem_type_e::cuda && is_nvidia)) {
+          return true;
+        }
+        if (!eglQueryDmaBufFormatsEXT || !eglQueryDmaBufModifiersEXT) {
+          return true;
+        }
+        EGLint count = 0;
+        eglQueryDmaBufFormatsEXT(display.get(), 0, nullptr, &count);
+        std::vector<EGLint> importable(count);
+        eglQueryDmaBufFormatsEXT(display.get(), count, importable.data(), &count);
+        for (const auto fourcc : fourccs) {
+          if (std::ranges::find(importable, static_cast<EGLint>(fourcc)) == importable.end()) {
+            continue;
+          }
+          EGLint modifier_count = 0;
+          eglQueryDmaBufModifiersEXT(display.get(), fourcc, 0, nullptr, nullptr, &modifier_count);
+          std::vector<EGLuint64KHR> modifiers(modifier_count);
+          eglQueryDmaBufModifiersEXT(display.get(), fourcc, modifier_count, modifiers.data(), nullptr, &modifier_count);
+          add(formats, fourcc, modifiers.data(), modifiers.size());
+          encodes_surfaces = true;
+        }
+        return true;
+      }
 
     private:
       static void allocate(image_t &image) {
@@ -310,6 +355,7 @@ namespace platf {
           auto *previous = image.pixels.release();
           image.pixels.reset(frame.pixels);
           frame.pixels = previous;
+          image.reset();
           return capture_e::ok;
         }
 
@@ -323,7 +369,7 @@ namespace platf {
         std::ranges::copy(frame.pitches, surface.pitches);
         std::ranges::copy(frame.offsets, surface.offsets);
         surface.direct_import_required = frame.requires_direct_import;
-        if (keeps_surfaces) {
+        if (encodes_surfaces || is_pipewire) {
           if (gamma_lut_serial != frame.gamma_serial) {
             gamma_lut_serial = frame.gamma_serial;
             gamma_lut.reset();
@@ -390,7 +436,8 @@ namespace platf {
       egl::ctx_t egl_context;
       egl::rgb_import_t rgb_import;
       mem_type_e mem_type;
-      bool keeps_surfaces;
+      bool is_pipewire;
+      bool encodes_surfaces;
       std::uint64_t sequence = 0;
       int image_offset_x;
       int image_offset_y;
@@ -399,6 +446,10 @@ namespace platf {
       std::shared_ptr<const egl::img_descriptor_t::gamma_lut_t> gamma_lut;
       std::uint64_t gamma_lut_serial = 0;
     };
+
+    bool query_dmabufs(void *context, void *wayland_display, const std::uint32_t *fourccs, std::size_t count, void *formats, rust_linux_add_dmabuf_t add) {
+      return static_cast<linux_display_t *>(context)->add_dmabufs(static_cast<wl_display *>(wayland_display), {fourccs, count}, formats, add);
+    }
   }  // namespace
 
 #ifdef SUNSHINE_BUILD_WAYLAND
@@ -417,6 +468,26 @@ namespace platf {
     }
     auto display = std::make_shared<linux_display_t>();
     return display->init(source_e::wlr, hwdevice_type, display_name, config) ? display : nullptr;
+  }
+#endif
+
+#ifdef SUNSHINE_BUILD_PORTAL
+  std::vector<std::string> portal_display_names() {
+    return get_names(source_e::portal);
+  }
+
+  std::shared_ptr<display_t> portal_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    if (!supports(hwdevice_type, {mem_type_e::system, mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan})) {
+      BOOST_LOG(error) << "[portalgrab] Could not initialize pipewire-based display with the given hw device type."sv;
+      return nullptr;
+    }
+    // The portal refuses processes with capabilities
+    if (has_elevated_privileges(true) && !drop_elevated_privileges(true)) {
+      BOOST_LOG(error) << "[portalgrab] Refusing portal capture after the permanent capability drop failed."sv;
+      return nullptr;
+    }
+    auto display = std::make_shared<linux_display_t>();
+    return display->init(source_e::portal, hwdevice_type, display_name, config) ? display : nullptr;
   }
 #endif
 

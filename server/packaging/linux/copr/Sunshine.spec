@@ -29,6 +29,7 @@ URL: https://github.com/Nonary/vibeshine
 Source0: tarball.tar.gz
 
 # Common BuildRequires
+BuildRequires: clang-devel
 BuildRequires: cmake >= 3.25.0
 BuildRequires: desktop-file-utils
 BuildRequires: git

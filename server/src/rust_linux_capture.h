@@ -13,6 +13,7 @@ extern "C" {
     x11,
     wlr,
     kms,
+    portal,
   };
 
   // Until when to look for outputs, on the steady clock
@@ -33,6 +34,8 @@ extern "C" {
     bool (*trace)(const char *record, std::size_t length);
   };
 
+  using rust_linux_add_dmabuf_t = void (*)(void *formats, std::uint32_t fourcc, const std::uint64_t *modifiers, std::size_t count);
+
   struct rust_linux_capture_config_t {
     const char *display_name;
     const char *render_device;  ///< The GPU that allocates buffers for the compositor
@@ -40,6 +43,10 @@ extern "C" {
     int height;
     int rate_numerator;
     int rate_denominator;
+    bool is_elevated;  ///< The process has capabilities it may drop later
+    void *context;
+    // Adds which of the formats the encoder can import from a compositor, false without EGL
+    bool (*query_dmabufs)(void *context, void *wayland_display, const std::uint32_t *fourccs, std::size_t count, void *formats, rust_linux_add_dmabuf_t add);
     rust_linux_kms_config_t kms;
   };
 

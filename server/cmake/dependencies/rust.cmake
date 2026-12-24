@@ -17,7 +17,7 @@ if(WIN32)
 elseif(APPLE)
     set(_rust_platform_libraries iconv)
 else()
-    set(_rust_platform_libraries m ${CMAKE_DL_LIBS} pulse-simple pulse wayland-client gbm)
+    set(_rust_platform_libraries m ${CMAKE_DL_LIBS} pulse-simple pulse wayland-client gbm pipewire-0.3)
 endif()
 
 set(_rust_library "${SUNSHINE_CARGO_OUTPUT_DIR}/libsloplight_server.a")
