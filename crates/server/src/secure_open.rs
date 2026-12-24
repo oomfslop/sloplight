@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-fn open_at(directory: BorrowedFd, name: &OsStr, flags: i32) -> io::Result<File> {
+pub(crate) fn open_at(directory: BorrowedFd, name: &OsStr, flags: i32) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
     let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };

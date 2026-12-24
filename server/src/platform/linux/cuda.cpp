@@ -29,7 +29,6 @@ extern "C" {
 #include "src/nvenc/nvenc_encoder.h"
 #include "src/utility.h"
 #include "src/video.h"
-#include "wayland.h"
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
   #include "rtx_hdr_runtime.h"
   #include "truehdr_gl.h"

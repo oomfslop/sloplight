@@ -14,6 +14,8 @@ extern "C" {
     wlr,
     kms,
     portal,
+    kwin,
+    gamescope,
   };
 
   // Until when to look for outputs, on the steady clock
@@ -43,7 +45,9 @@ extern "C" {
     int height;
     int rate_numerator;
     int rate_denominator;
+    bool wants_hdr;
     bool is_elevated;  ///< The process has capabilities it may drop later
+    const char *application_id;
     void *context;
     // Adds which of the formats the encoder can import from a compositor, false without EGL
     bool (*query_dmabufs)(void *context, void *wayland_display, const std::uint32_t *fourccs, std::size_t count, void *formats, rust_linux_add_dmabuf_t add);
@@ -52,6 +56,11 @@ extern "C" {
 
   // Passes every name separately. The bound may be null
   void rust_linux_capture_names(rust_linux_capture_source_e source, const rust_linux_capture_config_t *config, const rust_linux_capture_bound_t *bound, void *context, rust_write_bytes_t write);
+
+  // Whether the compositor of the session is the one of this source
+  bool rust_linux_capture_is_available(rust_linux_capture_source_e source);
+  // Uses the X11 display of the session too. Only once Gamescope is available
+  void rust_linux_import_gamescope_x11_display();
 
   struct rust_linux_capture_info_t {
     int offset_x, offset_y;
@@ -65,6 +74,7 @@ extern "C" {
     int renderer;  ///< The GPU that encodes, -1 for any
     const char *renderer_path;
     const char *output_name;
+    bool refuses_hdr;
   };
 
   // Pixels an image owns

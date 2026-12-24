@@ -426,7 +426,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             INCLUDE_DIRECTORIES "${TEST_PYROWAVE_IMPORT_VULKAN_HEADERS}"
             LINK_LIBRARIES PkgConfig::TEST_PYROWAVE_IMPORT_DRM)
     endif()
-    sunshine_register_component(NAME test_component_linux_hdr_policy TEST_SOURCE unit/platform/linux/test_hdr_policy.cpp)
     sunshine_register_component(NAME test_component_linux_wayland_hdr_compatibility TEST_SOURCE unit/platform/linux/test_wayland_hdr_compatibility.cpp)
     sunshine_register_component(NAME test_component_linux_mangohud_policy TEST_SOURCE unit/platform/linux/test_mangohud_policy.cpp)
     add_test(
@@ -436,18 +435,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "${SUNSHINE_TEST_REPOSITORY_ROOT}/src_assets/linux/misc/vibeshine-mangohud")
     set_tests_properties(test_component_linux_mangohud_wrapper PROPERTIES LABELS "component")
     sunshine_register_component(NAME test_component_linux_smooth_motion_policy TEST_SOURCE unit/platform/linux/test_smooth_motion_policy.cpp)
-    sunshine_register_component(NAME test_component_linux_gamescope_session TEST_SOURCE unit/platform/linux/test_gamescope_session.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/linux/gamescope_session.cpp")
     sunshine_register_component(NAME test_component_linux_capture_fallback TEST_SOURCE unit/platform/linux/test_capture_fallback.cpp)
-    pkg_check_modules(TEST_WAYLAND QUIET IMPORTED_TARGET wayland-client)
-    if(TEST_WAYLAND_FOUND)
-        sunshine_register_component(NAME test_component_linux_wayland_roundtrip
-            TEST_SOURCE unit/platform/linux/test_wayland_roundtrip.cpp
-            LINK_LIBRARIES PkgConfig::TEST_WAYLAND)
-        sunshine_register_component(NAME test_component_linux_wayland_observation
-            TEST_SOURCE unit/platform/linux/test_wayland_observation.cpp
-            LINK_LIBRARIES PkgConfig::TEST_WAYLAND)
-    endif()
     add_test(NAME test_component_linux_steamos_install
         COMMAND bash "${SUNSHINE_TEST_REPOSITORY_ROOT}/packaging/linux/steamos/tests/test-user-install.sh")
     set_tests_properties(test_component_linux_steamos_install PROPERTIES LABELS "component")
@@ -518,13 +506,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/packaging/linux/steamos/tests/test-pairing-migration.py")
         set_tests_properties(test_component_linux_steamos_pairing_migration PROPERTIES LABELS "component")
-    endif()
-    sunshine_register_component(NAME test_component_linux_pipewire_cuda_policy TEST_SOURCE unit/platform/linux/test_pipewire_cuda_policy.cpp)
-    pkg_check_modules(TEST_PIPEWIRE QUIET IMPORTED_TARGET libpipewire-0.3)
-    if(TEST_PIPEWIRE_FOUND)
-        sunshine_register_component(NAME test_component_linux_pipewire_format
-            TEST_SOURCE unit/platform/linux/test_pipewire_format.cpp
-            LINK_LIBRARIES PkgConfig::TEST_PIPEWIRE)
     endif()
     sunshine_register_component(NAME test_component_linux_cuda_interop TEST_SOURCE unit/platform/linux/test_cuda_interop.cpp)
     sunshine_register_component(NAME test_component_linux_cuda_render_device TEST_SOURCE unit/platform/linux/test_cuda_render_device.cpp)

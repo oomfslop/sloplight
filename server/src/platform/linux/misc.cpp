@@ -74,8 +74,8 @@
 #endif
 #ifdef SUNSHINE_BUILD_GAMESCOPE
   #include "capture_fallback.h"
-  #include "gamescope_session.h"
   #include "gamescopegrab.h"
+  #include "src/rust_linux_capture.h"
 #endif
 
 #ifdef __GNUC__
@@ -1116,7 +1116,7 @@ namespace platf {
       sources[source::GAMESCOPE] = true;
       // SteamOS publishes DISPLAY in gamescope-environment rather than in
       // the user manager. Import it only after verifying the compositor.
-      (void) gamescope_session::import_x11_display();
+      rust_linux_import_gamescope_x11_display();
       BOOST_LOG(info) << "Using Gamescope compositor capture for the current session."sv;
     }
     bool native_compositor_selected = sources[source::GAMESCOPE];

@@ -93,8 +93,8 @@ composition cannot remove the measured encoder cost.
 
 ## Separate shared-capture risk
 
-`src/platform/linux/pipewire.cpp::fill_img_dmabuf` duplicates buffer FDs.
-`on_process` returns the previous buffer to PipeWire on the next frame, while
+The PipeWire capture duplicates buffer FDs.
+It returns the previous buffer to PipeWire on the next frame, while
 the encoder may still consume the duplicate. PipeWire permits reuse after
 queueing. This is a buffer-ownership race consistent with tearing, not proof
 that it caused the observed artifact. Fixing it requires retaining the producer

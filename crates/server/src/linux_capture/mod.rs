@@ -13,7 +13,11 @@ use crate::{WriteBytes, to_str};
 #[cfg(target_os = "linux")]
 mod capability;
 #[cfg(target_os = "linux")]
+mod gamescope;
+#[cfg(target_os = "linux")]
 mod kms;
+#[cfg(target_os = "linux")]
+mod kwin;
 mod pipewire;
 mod portal;
 mod wayland;
@@ -37,6 +41,8 @@ pub enum Source {
     Wlr,
     Kms,
     Portal,
+    Kwin,
+    Gamescope,
 }
 
 type WriteTrace = unsafe extern "C" fn(record: *const u8, length: usize) -> bool;
@@ -99,7 +105,9 @@ pub struct RawConfig {
     height: c_int,
     rate_numerator: c_int,
     rate_denominator: c_int,
+    wants_hdr: bool,
     is_elevated: bool,
+    application_id: *const c_char,
     context: *mut c_void,
     query_dmabufs: QueryDmabufs,
     kms: RawKmsConfig,
@@ -112,8 +120,10 @@ pub struct Config {
     width: i32,
     height: i32,
     rate: (i32, i32),
+    wants_hdr: bool,
     /// Whether the process has capabilities it may drop later
     is_elevated: bool,
+    application_id: String,
     context: *mut c_void,
     query_dmabufs: QueryDmabufs,
     kms: KmsConfig,
@@ -127,7 +137,9 @@ impl Config {
             width: raw.width,
             height: raw.height,
             rate: (raw.rate_numerator, raw.rate_denominator),
+            wants_hdr: raw.wants_hdr,
             is_elevated: raw.is_elevated,
+            application_id: to_str(raw.application_id).into_owned(),
             context: raw.context,
             query_dmabufs: raw.query_dmabufs,
             kms: KmsConfig {
@@ -187,6 +199,7 @@ pub struct RawInfo {
     renderer: RawFd,
     renderer_path: *const c_char,
     output_name: *const c_char,
+    refuses_hdr: bool,
 }
 
 pub struct Display {
@@ -201,6 +214,7 @@ struct Info {
     renderer: Option<OwnedFd>,
     renderer_path: CString,
     output_name: CString,
+    refuses_hdr: bool,
 }
 
 impl Default for Info {
@@ -212,6 +226,7 @@ impl Default for Info {
             renderer: None,
             renderer_path: CString::default(),
             output_name: CString::default(),
+            refuses_hdr: false,
         }
     }
 }
@@ -644,13 +659,30 @@ unsafe extern "C" fn rust_linux_capture_names(
         Source::Wlr => wlr::get_names(bound.as_ref()),
         #[cfg(target_os = "linux")]
         Source::Kms => kms::get_names(&config),
+        #[cfg(target_os = "linux")]
+        Source::Kwin => kwin::get_names(&config, bound.as_ref()),
+        #[cfg(target_os = "linux")]
+        Source::Gamescope => Vec::new(),
         #[cfg(not(target_os = "linux"))]
-        Source::Kms => Vec::new(),
+        Source::Kms | Source::Kwin | Source::Gamescope => Vec::new(),
         Source::Portal => portal::get_names(&config),
     });
     for name in names.unwrap_or_default() {
         unsafe { write(context, name.as_ptr(), name.len()) };
     }
+}
+
+/// Whether the compositor of the session is the one of this source
+#[unsafe(no_mangle)]
+extern "C" fn rust_linux_capture_is_available(source: Source) -> bool {
+    catch(|| match source {
+        #[cfg(target_os = "linux")]
+        Source::Kwin => kwin::is_available(),
+        #[cfg(target_os = "linux")]
+        Source::Gamescope => gamescope::is_available(),
+        _ => false,
+    })
+    .unwrap_or(false)
 }
 
 #[unsafe(no_mangle)]
@@ -665,8 +697,12 @@ unsafe extern "C" fn rust_linux_capture_open(
         Source::Wlr => wlr::open(&config),
         #[cfg(target_os = "linux")]
         Source::Kms => kms::open(&config),
+        #[cfg(target_os = "linux")]
+        Source::Kwin => pipewire::open(&config, None, || kwin::open_stream(&config)),
+        #[cfg(target_os = "linux")]
+        Source::Gamescope => gamescope::open(&config),
         #[cfg(not(target_os = "linux"))]
-        Source::Kms => None,
+        Source::Kms | Source::Kwin | Source::Gamescope => None,
         Source::Portal => pipewire::open(&config, None, || portal::open_stream(&config)),
     });
     let Some(display) = display.flatten() else {
@@ -679,6 +715,7 @@ unsafe extern "C" fn rust_linux_capture_open(
         renderer,
         renderer_path,
         output_name,
+        refuses_hdr,
     } = &display.info;
     unsafe {
         *info = RawInfo {
@@ -688,6 +725,7 @@ unsafe extern "C" fn rust_linux_capture_open(
             renderer: renderer.as_ref().map_or(-1, AsRawFd::as_raw_fd),
             renderer_path: renderer_path.as_ptr(),
             output_name: output_name.as_ptr(),
+            refuses_hdr: *refuses_hdr,
         };
     }
     Box::into_raw(Box::new(display))

@@ -75,6 +75,9 @@ pub(super) struct Request {
 /// What keeps the stream alive
 pub(super) enum Source {
     Portal(Portal),
+    Compositor {
+        _connection: wayland_client::Connection,
+    },
 }
 
 struct Frame {
@@ -586,6 +589,17 @@ fn get_size(state: &State) -> Option<(i32, i32)> {
     (size.width > 0 && size.height > 0).then_some((size.width as i32, size.height as i32))
 }
 
+fn is_hdr(state: &State, depth: Depth) -> bool {
+    state.format.is_some_and(|format| {
+        let is_exact = format.format() == VideoFormat::xBGR_210LE
+            && format.color_matrix() == spa::SPA_VIDEO_COLOR_MATRIX_RGB
+            && format.color_range() == spa::SPA_VIDEO_COLOR_RANGE_0_255;
+        format.color_primaries() == spa::SPA_VIDEO_COLOR_PRIMARIES_BT2020
+            && format.transfer_function() == TRANSFER_SMPTE2084
+            && (depth == Depth::Any || (depth == Depth::Hdr10 && is_exact))
+    })
+}
+
 /// What the encoder can import
 pub(super) struct DmabufFormat {
     format: VideoFormat,
@@ -687,20 +701,22 @@ struct PipeWire {
     source: Source,
     size: (i32, i32),
     interval: Duration,
+    depth: Depth,
     metadata: HdrMetadata,
 }
 
 impl PipeWire {
     /// What to do about a stream that ended
     fn end(&self, was_streaming: bool) -> Status {
-        let Source::Portal(portal) = &self.source;
-        if portal.is_closed() {
-            warn!("[portalgrab] PipeWire stream stopped by closed portal session.");
-            return Status::Error;
-        }
-        if !was_streaming && Portal::stop_negotiating_max_rate() {
-            warn!("[portalgrab] Negotiation failed, will retry without maxFramerate");
-            return Status::Reinit;
+        if let Source::Portal(portal) = &self.source {
+            if portal.is_closed() {
+                warn!("[portalgrab] PipeWire stream stopped by closed portal session.");
+                return Status::Error;
+            }
+            if !was_streaming && Portal::stop_negotiating_max_rate() {
+                warn!("[portalgrab] Negotiation failed, will retry without maxFramerate");
+                return Status::Reinit;
+            }
         }
         warn!("[pipewire] PipeWire stream disconnected. Forcing session reset.");
         Status::Reinit
@@ -723,7 +739,9 @@ impl PipeWire {
             return Status::Timeout;
         };
         // The encoder needs new surfaces for another size
-        if get_size(&state) != Some(self.size) {
+        if get_size(&state) != Some(self.size)
+            || (self.depth == Depth::Hdr10 && !is_hdr(&state, self.depth))
+        {
             return Status::Reinit;
         }
         drop(state);
@@ -779,10 +797,7 @@ impl Capture for PipeWire {
     }
 
     fn is_hdr(&self) -> bool {
-        self.connection.shared.lock().format.is_some_and(|format| {
-            format.color_primaries() == spa::SPA_VIDEO_COLOR_PRIMARIES_BT2020
-                && format.transfer_function() == TRANSFER_SMPTE2084
-        })
+        is_hdr(&self.connection.shared.lock(), self.depth)
     }
 
     fn get_hdr_metadata(&self) -> Option<HdrMetadata> {
@@ -791,7 +806,7 @@ impl Capture for PipeWire {
 }
 
 /// The stream only tells how colors are encoded, not what the display can show
-fn get_mastering_metadata(is_private: bool) -> HdrMetadata {
+fn get_mastering_metadata(is_private: bool, is_gamescope: bool) -> HdrMetadata {
     let generic = HdrMetadata {
         display_primaries: [[35400, 14600], [8500, 39850], [6550, 2300]],
         white_point: [15635, 16450],
@@ -799,6 +814,14 @@ fn get_mastering_metadata(is_private: bool) -> HdrMetadata {
         min_display_luminance: 1,
         ..HdrMetadata::default()
     };
+    if is_gamescope {
+        // The bounds of the space that it renders to
+        return HdrMetadata {
+            max_display_luminance: 10000,
+            min_display_luminance: 0,
+            ..generic
+        };
+    }
     if is_private {
         // As in the EDID of the private display
         return HdrMetadata {
@@ -824,7 +847,11 @@ pub(super) fn open(
         error!("[pipewire] Could not find display with name: '{name}'");
         return None;
     };
-    let is_gamescope = request.is_gamescope;
+    let Request {
+        is_gamescope,
+        depth,
+        ..
+    } = request;
     let mut geometry = request.geometry;
     info!(
         "[pipewire] Streaming display '{name}' offset: {}x{} resolution: {}x{}",
@@ -859,7 +886,8 @@ pub(super) fn open(
             source,
             size,
             interval,
-            metadata: get_mastering_metadata(is_private_output(name)),
+            depth,
+            metadata: get_mastering_metadata(is_private_output(name), is_gamescope),
         }),
     })
 }

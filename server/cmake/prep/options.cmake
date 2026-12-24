@@ -26,7 +26,6 @@ endif()
 option(SUNSHINE_EXPERIMENTAL_PYROWAVE_D3D12 "Enable the Windows PyroWave conversion-only D3D12 prototype (native qualification required)." OFF)
 
 option(SUNSHINE_SYSTEM_VULKAN_HEADERS "Use system installation of vulkan-headers rather than the submodule." OFF)
-option(SUNSHINE_SYSTEM_WAYLAND_PROTOCOLS "Use system installation of wayland-protocols rather than the submodule." OFF)
 
 if(APPLE)
     option(BOOST_USE_STATIC "Use static boost libraries." OFF)
@@ -83,16 +82,4 @@ elseif(UNIX)  # Linux
             "Enable building vaapi specific code." ON)
     option(SUNSHINE_ENABLE_VULKAN
             "Enable Vulkan video encoding." ON)
-    option(SUNSHINE_ENABLE_WAYLAND
-            "Enable building wayland specific code." ON)
-    option(SUNSHINE_ENABLE_X11
-            "Enable X11 grab if available." ON)
-    option(SUNSHINE_ENABLE_KWIN
-            "Enable KWin ScreenCast grab if available" ON)
-    option(SUNSHINE_ENABLE_PORTAL
-            "Enable XDG portal grab if available" ON)
-    option(SUNSHINE_ENABLE_GAMESCOPE "Enable Gamescope PipeWire capture" ${SUNSHINE_ENABLE_WAYLAND})
-    if(SUNSHINE_BUILD_STEAMOS AND NOT SUNSHINE_ENABLE_GAMESCOPE)
-        message(FATAL_ERROR "The SteamOS bundle requires Gamescope capture")
-    endif()
 endif()

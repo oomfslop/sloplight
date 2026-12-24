@@ -53,11 +53,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/linux/rtx_hdr_runtime.cpp")
 endif()
 
-if(${SUNSHINE_ENABLE_DRM} OR ${SUNSHINE_ENABLE_KWIN} OR ${SUNSHINE_ENABLE_WAYLAND})
-    find_package(LIBDRM REQUIRED)
-else()
-    set(LIBDRM_FOUND OFF)
-endif()
+find_package(LIBDRM REQUIRED)
 if(LIBDRM_FOUND)
     include_directories(SYSTEM ${LIBDRM_INCLUDE_DIRS})
     list(APPEND PLATFORM_LIBRARIES ${LIBDRM_LIBRARIES})
@@ -194,109 +190,25 @@ if(${SUNSHINE_ENABLE_VULKAN})
     set(SUNSHINE_TARGET_DEPENDENCIES ${SUNSHINE_TARGET_DEPENDENCIES} vulkan_shaders)
 endif()
 
-# wayland
-if(${SUNSHINE_ENABLE_WAYLAND})
-    find_package(Wayland REQUIRED)
-else()
-    set(WAYLAND_FOUND OFF)
-endif()
-if(WAYLAND_FOUND)
-    add_compile_definitions(SUNSHINE_BUILD_WAYLAND)
-
-    if(NOT SUNSHINE_SYSTEM_WAYLAND_PROTOCOLS)
-        set(WAYLAND_PROTOCOLS_DIR "${CMAKE_SOURCE_DIR}/third-party/wayland-protocols")
-    else()
-        pkg_get_variable(WAYLAND_PROTOCOLS_DIR wayland-protocols pkgdatadir)
-        pkg_check_modules(WAYLAND_PROTOCOLS wayland-protocols REQUIRED)
-    endif()
-
-    GEN_WAYLAND("${WAYLAND_PROTOCOLS_DIR}" "unstable/xdg-output" xdg-output-unstable-v1)
-    GEN_WAYLAND("${WAYLAND_PROTOCOLS_DIR}" "unstable/linux-dmabuf" linux-dmabuf-unstable-v1)
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/wlr-protocols" "unstable" wlr-screencopy-unstable-v1)
-    # Read-only KWin DPMS state observation for failed physical-topology recovery.
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" dpms)
-
-    include_directories(
-            SYSTEM
-            ${WAYLAND_INCLUDE_DIRS}
-            ${CMAKE_BINARY_DIR}/generated-src
-    )
-
-    list(APPEND PLATFORM_LIBRARIES ${WAYLAND_LIBRARIES} gbm)
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/wayland.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/wayland.cpp")
-endif()
-
-# x11
-if(${SUNSHINE_ENABLE_X11})
-    set(X11_FOUND ON)
-    add_compile_definitions(SUNSHINE_BUILD_X11)
-else()
-    set(X11_FOUND OFF)
-endif()
-
-# GIO
+# The capture in Rust needs these for every backend
+find_package(Wayland REQUIRED)
 pkg_check_modules(GIO gio-2.0 gio-unix-2.0 REQUIRED)
-if(GIO_FOUND)
-    include_directories(SYSTEM ${GIO_INCLUDE_DIRS})
-    list(APPEND PLATFORM_LIBRARIES ${GIO_LIBRARIES})
-endif()
-
-# Pipewire
-if(${SUNSHINE_ENABLE_KWIN} OR ${SUNSHINE_ENABLE_PORTAL} OR SUNSHINE_ENABLE_GAMESCOPE)
-    pkg_check_modules(PIPEWIRE libpipewire-0.3 REQUIRED)
-else()
-    set(PIPEWIRE_FOUND OFF)
-endif()
-if(PIPEWIRE_FOUND)
-    include_directories(SYSTEM ${PIPEWIRE_INCLUDE_DIRS})
-    list(APPEND PLATFORM_LIBRARIES ${PIPEWIRE_LIBRARIES})
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/pipewire.cpp")
-endif()
-
-# XDG portal
-if(SUNSHINE_ENABLE_GAMESCOPE)
-    if(NOT WAYLAND_FOUND OR NOT PIPEWIRE_FOUND)
-        message(FATAL_ERROR "Gamescope capture requires Wayland and PipeWire")
-    endif()
-    add_compile_definitions(SUNSHINE_BUILD_GAMESCOPE)
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/src/platform/linux/protocols" "" gamescope-pipewire)
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/src/platform/linux/protocols" "" vibeshine-capture-v1)
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescope_session.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/gamescopegrab.cpp")
-endif()
-
-set(PORTAL_FOUND OFF)
-if(PIPEWIRE_FOUND AND GIO_FOUND AND ${SUNSHINE_ENABLE_PORTAL})
-    set(PORTAL_FOUND ON)
-    add_compile_definitions(SUNSHINE_BUILD_PORTAL)
-endif()
-
-# KWin ScreenCast (direct Wayland protocol, bypasses portal)
-set(KWIN_FOUND OFF)
-if(PIPEWIRE_FOUND AND WAYLAND_FOUND AND ${SUNSHINE_ENABLE_KWIN})
-    set(KWIN_FOUND ON)
-    add_compile_definitions(SUNSHINE_BUILD_KWIN)
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" kde-output-order-v1)
-    GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" zkde-screencast-unstable-v1)
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/linux/kwingrab.cpp")
-elseif(${SUNSHINE_ENABLE_KWIN} AND NOT WAYLAND_FOUND)
-    message(FATAL_ERROR "SUNSHINE_ENABLE_KWIN requires SUNSHINE_ENABLE_WAYLAND — KWin capture disabled")
-endif()
-
-if(NOT ${CUDA_FOUND}
-        AND NOT (${LIBDRM_FOUND} AND ${LIBCAP_FOUND})
-        AND NOT ${LIBVA_FOUND}
-        AND NOT ${KWIN_FOUND}
-        AND NOT ${PORTAL_FOUND}
-        AND NOT ${WAYLAND_FOUND}
-        AND NOT ${X11_FOUND})
-    message(FATAL_ERROR "Couldn't find either cuda, (libdrm and libcap), libva, kwin, pipewire, portal, wayland or x11")
-endif()
+pkg_check_modules(PIPEWIRE libpipewire-0.3 REQUIRED)
+add_compile_definitions(
+        SUNSHINE_BUILD_GAMESCOPE
+        SUNSHINE_BUILD_KWIN
+        SUNSHINE_BUILD_PORTAL
+        SUNSHINE_BUILD_WAYLAND
+        SUNSHINE_BUILD_X11)
+# Read-only KWin DPMS state observation for failed physical-topology recovery.
+GEN_WAYLAND("${CMAKE_SOURCE_DIR}/third-party/plasma-wayland-protocols/src/protocols" "" dpms)
+include_directories(
+        SYSTEM
+        ${WAYLAND_INCLUDE_DIRS}
+        ${GIO_INCLUDE_DIRS}
+        ${CMAKE_BINARY_DIR}/generated-src
+)
+list(APPEND PLATFORM_LIBRARIES ${WAYLAND_LIBRARIES} ${GIO_LIBRARIES} gbm)
 
 # tray icon
 if(${SUNSHINE_ENABLE_TRAY})

@@ -11,7 +11,9 @@
 // local includes
 #include "capture_status.h"
 #include "cuda.h"
+#include "gamescopegrab.h"
 #include "graphics.h"
+#include "private_display_capture_policy.h"
 #include "src/drm_timing_trace.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -44,7 +46,7 @@ namespace platf {
 
     // The first keeps the active output of the second
     capture_config_t make_config(mem_type_e type) {
-      capture_config_t config {config::get_active_output_name(), {.display_name = "", .render_device = ""}};
+      capture_config_t config {config::get_active_output_name(), {.display_name = "", .render_device = "", .application_id = PROJECT_FQDN}};
       config.second.kms = {
         .needs_cuda_import = type == mem_type_e::cuda,
         .is_nvenc_forced = config::video.encoder == "nvenc" || config::video.encoder == "nvenc_legacy",
@@ -96,7 +98,7 @@ namespace platf {
     public:
       bool init(source_e source, mem_type_e type, const std::string &display_name, const video::config_t &config) {
         mem_type = type;
-        is_pipewire = source == source_e::portal;
+        is_pipewire = source == source_e::portal || source == source_e::kwin || source == source_e::gamescope;
         // PipeWire decides once it knows what can be imported
         encodes_surfaces = source == source_e::kms ? supports(type, {mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan}) :
                                                      source == source_e::wlr && type != mem_type_e::system;
@@ -109,6 +111,7 @@ namespace platf {
         raw_config.kms.active_output = active_output.c_str();
         raw_config.display_name = display_name.c_str();
         raw_config.render_device = render_device.c_str();
+        raw_config.wants_hdr = config.dynamicRange && !config.force_sdr;
         raw_config.context = this;
         raw_config.width = config.width;
         raw_config.height = config.height;
@@ -134,6 +137,7 @@ namespace platf {
         input_output_name = info.output_name;
         renderer = info.renderer;
         renderer_path = info.renderer_path;
+        refuses_hdr = info.refuses_hdr;
         if (source == source_e::kms && encodes_surfaces) {
 #ifdef SUNSHINE_BUILD_VAAPI
           if (type == mem_type_e::vaapi && !va::validate(renderer)) {
@@ -213,6 +217,10 @@ namespace platf {
 
       bool commit_pending_capture_metadata() override {
         return rust_linux_capture_commit_pending_metadata(capture_handle.get());
+      }
+
+      bool is_codec_supported(std::string_view, const video::config_t &config) override {
+        return !refuses_hdr || !config.dynamicRange || config.force_sdr;
       }
 
       bool is_hdr() override {
@@ -443,6 +451,7 @@ namespace platf {
       int image_offset_y;
       int renderer;
       std::string renderer_path;
+      bool refuses_hdr;
       std::shared_ptr<const egl::img_descriptor_t::gamma_lut_t> gamma_lut;
       std::uint64_t gamma_lut_serial = 0;
     };
@@ -468,6 +477,56 @@ namespace platf {
     }
     auto display = std::make_shared<linux_display_t>();
     return display->init(source_e::wlr, hwdevice_type, display_name, config) ? display : nullptr;
+  }
+#endif
+
+#ifdef SUNSHINE_BUILD_KWIN
+  bool kwin_available() {
+    return rust_linux_capture_is_available(source_e::kwin);
+  }
+
+  std::vector<std::string> kwin_display_names() {
+    const bool retain_kms_capability = linux_private_display_capture::retain_kms_capability(
+      config::video.capture.empty() && rust_linux_display_is_kernel_pool_available()
+    );
+    if (linux_private_display_capture::use_dummy_compositor_names(has_elevated_privileges(false), retain_kms_capability)) {
+      // KWin refuses a process with capabilities, but dropping them now would break KMS.
+      // The displays are enumerated again after the encoder probes
+      return {""};
+    }
+    return get_names(source_e::kwin);
+  }
+
+  std::vector<std::string> kwin_display_names_for_restore(std::chrono::steady_clock::time_point deadline, const std::function<bool()> &allowed) {
+    return get_names_until(source_e::kwin, deadline, allowed);
+  }
+
+  std::shared_ptr<display_t> kwin_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    if (!supports(hwdevice_type, {mem_type_e::system, mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan})) {
+      BOOST_LOG(error) << "[kwingrab] Could not initialize pipewire-based display with the given hw device type."sv;
+      return nullptr;
+    }
+    auto display = std::make_shared<linux_display_t>();
+    return display->init(source_e::kwin, hwdevice_type, display_name, config) ? display : nullptr;
+  }
+#endif
+
+#ifdef SUNSHINE_BUILD_GAMESCOPE
+  bool gamescope_available() {
+    return rust_linux_capture_is_available(source_e::gamescope);
+  }
+
+  std::shared_ptr<display_t> gamescope_display(mem_type_e hwdevice_type, const std::string &display_name, const video::config_t &config) {
+    if (!supports(hwdevice_type, {mem_type_e::system, mem_type_e::vaapi, mem_type_e::cuda, mem_type_e::vulkan})) {
+      BOOST_LOG(error) << "[gamescope] Unsupported capture memory type"sv;
+      return nullptr;
+    }
+    if (config.dynamicRange && !config.force_sdr && !supports(hwdevice_type, {mem_type_e::vaapi, mem_type_e::vulkan})) {
+      BOOST_LOG(error) << "[gamescope] HDR capture requires the VAAPI or Vulkan DMA-BUF path."sv;
+      return nullptr;
+    }
+    auto display = std::make_shared<linux_display_t>();
+    return display->init(source_e::gamescope, hwdevice_type, display_name, config) ? display : nullptr;
   }
 #endif
 
