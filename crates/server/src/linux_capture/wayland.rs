@@ -26,9 +26,9 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_manager_v1::Z
 use super::wlr::{Allocator, Copy};
 
 /// When to give up on a compositor
-pub(super) struct Bound<'a> {
-    pub(super) deadline: Instant,
-    pub(super) is_allowed: &'a dyn Fn() -> bool,
+pub struct Bound<'a> {
+    pub deadline: Instant,
+    pub is_allowed: &'a dyn Fn() -> bool,
 }
 
 impl Bound<'_> {

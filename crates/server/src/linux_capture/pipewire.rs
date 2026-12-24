@@ -30,10 +30,11 @@ use pipewire::{channel, keys, sys};
 use super::portal::Portal;
 use super::wayland::{Bound, Client, get_monitors};
 use super::{
-    Capture, Config, Display, Frames, Geometry, HdrMetadata, Info, Pixels, Plane, Status, Surface,
+    Capture, Config, Display, Frames, Geometry, HdrMetadata, Info, Plane, Status, Surface,
     SurfaceFrame, create_overshoot_logger, get_now_ns,
 };
 use crate::linux_display::is_private_output;
+use crate::video::linux::find_importable_dmabufs;
 
 /// With the DRM formats of their DMA-BUFs
 const FORMATS: [(VideoFormat, [u8; 4]); 7] = [
@@ -83,14 +84,14 @@ pub(super) enum Source {
 struct Frame {
     surface: Surface,
     /// Instead of the surface
-    memory: Option<(Box<Pixels>, usize)>,
+    memory: Option<(Vec<u8>, usize)>,
 }
 
 #[derive(Default)]
 struct State {
     format: Option<VideoInfoRaw>,
     frame: Option<Frame>,
-    spare_pixels: Vec<Box<Pixels>>,
+    spare_pixels: Vec<Vec<u8>>,
     is_initialized: bool,
     is_dead: bool,
     /// Whether it died while it had frames
@@ -362,8 +363,8 @@ impl Receiver {
             return None;
         }
         let mut pixels = self.shared.lock().spare_pixels.pop().unwrap_or_default();
-        pixels.0.clear();
-        pixels.0.extend_from_slice(unsafe {
+        pixels.clear();
+        pixels.extend_from_slice(unsafe {
             slice::from_raw_parts(first.data.cast::<u8>().add(offset), size)
         });
         Some(Frame {
@@ -606,25 +607,6 @@ pub(super) struct DmabufFormat {
     modifiers: Vec<u64>,
 }
 
-unsafe extern "C" fn add_dmabuf(
-    formats: *mut std::ffi::c_void,
-    fourcc: u32,
-    modifiers: *const u64,
-    count: usize,
-) {
-    let formats = unsafe { &mut *formats.cast::<Vec<DmabufFormat>>() };
-    let format = FORMATS
-        .iter()
-        .find(|(_, known)| u32::from_le_bytes(*known) == fourcc);
-    if let Some(&(format, _)) = format {
-        let modifiers = match count {
-            0 => Vec::new(),
-            _ => unsafe { slice::from_raw_parts(modifiers, count) }.to_vec(),
-        };
-        formats.push(DmabufFormat { format, modifiers });
-    }
-}
-
 /// Finds what can be imported from a compositor, None if there is none
 fn get_dmabufs(config: &Config, display: Option<&str>) -> Option<Vec<DmabufFormat>> {
     let bound = Bound {
@@ -640,18 +622,20 @@ fn get_dmabufs(config: &Config, display: Option<&str>) -> Option<Vec<DmabufForma
         None => Client::open_session(None)?,
     };
     let fourccs = FORMATS.map(|(_, fourcc)| u32::from_le_bytes(fourcc));
-    let mut formats = Vec::new();
-    let is_found = unsafe {
-        (config.query_dmabufs)(
-            config.context,
-            client.connection.backend().display_ptr().cast(),
-            fourccs.as_ptr(),
-            fourccs.len(),
-            (&raw mut formats).cast(),
-            add_dmabuf,
-        )
+    let display = client.connection.backend().display_ptr().cast();
+    let importable = unsafe { find_importable_dmabufs(config.memory, display, &fourccs) }?;
+    let get_format = |fourcc: u32| {
+        (FORMATS.iter())
+            .find(|(_, known)| u32::from_le_bytes(*known) == fourcc)
+            .map(|(format, _)| *format)
     };
-    is_found.then_some(formats)
+    let formats = importable.into_iter().filter_map(|(fourcc, modifiers)| {
+        Some(DmabufFormat {
+            format: get_format(fourcc)?,
+            modifiers,
+        })
+    });
+    Some(formats.collect())
 }
 
 /// Fills in the sizes that only the compositor knows
@@ -808,8 +792,8 @@ impl Capture for PipeWire {
 /// The stream only tells how colors are encoded, not what the display can show
 fn get_mastering_metadata(is_private: bool, is_gamescope: bool) -> HdrMetadata {
     let generic = HdrMetadata {
-        display_primaries: [[35400, 14600], [8500, 39850], [6550, 2300]],
-        white_point: [15635, 16450],
+        primaries: [[35400, 14600], [8500, 39850], [6550, 2300]],
+        white: [15635, 16450],
         max_display_luminance: 4000,
         min_display_luminance: 1,
         ..HdrMetadata::default()
@@ -842,6 +826,7 @@ pub(super) fn open(
     config.log_rate("pipewire");
     pipewire::init();
     let dmabufs = get_dmabufs(config, wayland_display)?;
+    let has_importable_surfaces = !dmabufs.is_empty();
     let name = &config.display_name;
     let Some((mut request, source)) = connect() else {
         error!("[pipewire] Could not find display with name: '{name}'");
@@ -878,7 +863,8 @@ pub(super) fn open(
     Some(Display {
         info: Info {
             geometry,
-            output_name: std::ffi::CString::new(output_name).unwrap_or_default(),
+            output_name,
+            has_importable_surfaces,
             ..Info::default()
         },
         source: Box::new(PipeWire {

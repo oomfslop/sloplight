@@ -1,12 +1,23 @@
-//! Raises CAP_SYS_ADMIN on this thread for as short as possible
+//! The capabilities of the process, which are effective for as short as possible
 
 use std::fmt;
 use std::io;
 use std::marker::PhantomData;
 use std::process;
 
+use log::error;
+
 const VERSION_3: u32 = 0x2008_0522;
-const CAP_SYS_ADMIN: u32 = 1 << 21;
+
+#[repr(u32)]
+#[derive(Clone, Copy)]
+pub enum Capability {
+    SysAdmin = 1 << 21,
+    SysNice = 1 << 23,
+}
+
+/// Those the server can have
+pub const ALL: [Capability; 2] = [Capability::SysAdmin, Capability::SysNice];
 
 #[repr(C)]
 struct Header {
@@ -59,13 +70,46 @@ fn clear_effective() -> bool {
     write(&sets).is_ok() && read().is_ok_and(|verified| verified == sets)
 }
 
+/// Whether any of them can be used
+pub fn is_permitted(capabilities: &[Capability]) -> bool {
+    let sets = read()
+        .inspect_err(|e| error!("Failed to get process capabilities: {e}"))
+        .unwrap_or_default();
+    capabilities
+        .iter()
+        .any(|capability| (sets[0].effective | sets[0].permitted) & *capability as u32 != 0)
+}
+
+/// Drops them for good, or only makes them ineffective
+pub fn relinquish(capabilities: &[Capability], keeps_permitted: bool) -> io::Result<()> {
+    let mut sets = read()?;
+    for capability in capabilities {
+        sets[0].effective &= !(*capability as u32);
+        if !keeps_permitted {
+            sets[0].permitted &= !(*capability as u32);
+        }
+    }
+    write(&sets)?;
+    if read()? != sets {
+        return Err(io::Error::other(
+            "other capabilities are set than were asked for",
+        ));
+    }
+    // It's off for executables with capabilities. KWin looks at /proc/<pid>/exe to allow its
+    // privileged protocols.
+    if unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 1) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn abort(operation: &str) -> ! {
     eprintln!("Vibeshine capability safety failure while {operation}; aborting.");
     process::abort()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RaiseError {
+pub enum RaiseError {
     /// The process may not have the capability
     Unavailable,
     Failed,
@@ -74,22 +118,22 @@ pub(super) enum RaiseError {
 impl fmt::Display for RaiseError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str(match self {
-            Self::Unavailable => "CAP_SYS_ADMIN is not permitted",
-            Self::Failed => "CAP_SYS_ADMIN could not be raised safely",
+            Self::Unavailable => "the capability is not permitted",
+            Self::Failed => "the capability could not be raised safely",
         })
     }
 }
 
 /// Makes no capability effective when it goes out of scope, on the thread that made it
-pub(super) struct Admin(PhantomData<*const ()>);
+pub struct Raised(PhantomData<*const ()>);
 
-impl Admin {
-    pub(super) fn raise() -> Result<Self, RaiseError> {
+impl Raised {
+    pub fn raise(capability: Capability) -> Result<Self, RaiseError> {
         let mut sets = read().map_err(|_| RaiseError::Failed)?;
-        if sets[0].permitted & CAP_SYS_ADMIN == 0 {
+        if sets[0].permitted & capability as u32 == 0 {
             return Err(RaiseError::Unavailable);
         }
-        sets[0].effective = CAP_SYS_ADMIN;
+        sets[0].effective = capability as u32;
         sets[1].effective = 0;
         if write(&sets).is_err() {
             if !clear_effective() {
@@ -105,7 +149,7 @@ impl Admin {
     }
 }
 
-impl Drop for Admin {
+impl Drop for Raised {
     fn drop(&mut self) {
         if !clear_effective() {
             abort("clearing and verifying effective capabilities at scope exit");

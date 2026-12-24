@@ -36,8 +36,8 @@ impl State {
             is_present: true,
             eotf: info[0],
             metadata: HdrMetadata {
-                display_primaries: [[get(0), get(1)], [get(2), get(3)], [get(4), get(5)]],
-                white_point: [get(6), get(7)],
+                primaries: [[get(0), get(1)], [get(2), get(3)], [get(4), get(5)]],
+                white: [get(6), get(7)],
                 max_display_luminance: get(8),
                 min_display_luminance: get(9),
                 max_content_light_level: get(10),

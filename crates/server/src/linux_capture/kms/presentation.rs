@@ -9,9 +9,10 @@ use std::time::{Duration, SystemTime};
 
 use log::{error, info};
 
-use super::super::capability::{Admin, RaiseError};
+use super::super::capability::{Capability, RaiseError, Raised};
 use super::super::{
     Frames, IntervalLogger, Plane, Status, Surface, create_overshoot_logger, get_now_ns,
+    timing_trace,
 };
 use super::helper::ExportedFrame;
 use super::pacing::{RateLimiter, wait_until};
@@ -88,7 +89,7 @@ impl Kms {
 
     /// Asks the driver, and logs why it can't if it may not
     fn send<R: Request>(&self, request: &mut R, operation: &str) -> io::Result<()> {
-        let _admin = Admin::raise().map_err(|e| {
+        let _admin = Raised::raise(Capability::SysAdmin).map_err(|e| {
             error!("Cannot {operation} because {e}");
             io::Error::from(io::ErrorKind::PermissionDenied)
         })?;
@@ -189,7 +190,7 @@ impl Kms {
                 if !state.is_valid_timestamp(request.timestamp_ns) {
                     return Wait::Unsupported;
                 }
-                self.trace.write(format_args!(
+                timing_trace::write(format_args!(
                     "kind=wait_response crtc={} requested_seq={} seq={} missed={} raw_ns={} receipt_ns={receipt_ns} pending={}",
                     self.crtc_id,
                     state.sequence,
@@ -351,7 +352,7 @@ impl Kms {
             .elapsed()
             .unwrap_or_default()
             .as_nanos();
-        let is_traced = self.trace.write(format_args!(
+        let is_traced = timing_trace::write(format_args!(
             "kind=trace_start crtc={} seq={} raw_ns={} mono_ns={} wall_ns={wall_ns} target_interval_ns={}",
             self.crtc_id,
             state.sequence,
@@ -381,14 +382,14 @@ impl Kms {
                 events: [uapi::TraceEvent::default(); 64],
                 reserved: [0; 4],
             };
-            let result = match Admin::raise() {
+            let result = match Raised::raise(Capability::SysAdmin) {
                 Ok(_admin) => request.send(self.card.file.as_fd()),
                 Err(RaiseError::Unavailable) => Err(io::Error::from_raw_os_error(libc::EACCES)),
                 Err(RaiseError::Failed) => Err(io::Error::from_raw_os_error(libc::EPERM)),
             };
             if let Err(e) = result {
                 let errno = e.raw_os_error().unwrap_or(0);
-                self.trace.write(format_args!(
+                timing_trace::write(format_args!(
                     "kind=trace_error crtc={crtc} after_seq={after} errno={errno}"
                 ));
                 state.traced_sequence = None;
@@ -411,7 +412,7 @@ impl Kms {
                     is_newer && event.sequence <= request.newest_sequence && event.timestamp_ns != 0
                 });
             if !is_valid {
-                self.trace.write(format_args!(
+                timing_trace::write(format_args!(
                     "kind=trace_error crtc={crtc} after_seq={after} error=invalid_response"
                 ));
                 state.traced_sequence = None;
@@ -419,14 +420,14 @@ impl Kms {
             }
             let receipt_ns = get_now_ns();
             if request.flags & uapi::TRACE_OVERFLOW != 0 {
-                self.trace.write(format_args!(
+                timing_trace::write(format_args!(
                     "kind=trace_overflow crtc={crtc} after_seq={after} first_seq={} newest_seq={} receipt_ns={receipt_ns}",
                     events.first().map_or(0, |event| event.sequence),
                     request.newest_sequence
                 ));
             }
             for event in events {
-                self.trace.write(format_args!(
+                timing_trace::write(format_args!(
                     "kind=drm_event crtc={crtc} seq={} raw_ns={} receipt_ns={receipt_ns}",
                     event.sequence, event.timestamp_ns
                 ));
@@ -522,7 +523,7 @@ impl Kms {
             limiter.mark_delivered(delivery_ns);
             let last_selected = presentation.last_selected_sequence.replace(sequence);
             let interval = limiter.interval;
-            self.trace.write(format_args!(
+            timing_trace::write(format_args!(
                 "kind=selection crtc={} decision_seq={decision_sequence} selected_seq={sequence} coalesced={} raw_ns={timestamp_ns} decision_ns={decision_ns} target_interval_ns={interval} stored_credit_before_ns={stored_credit} available_credit_before_ns={available_credit} deadline_ns={deadline_ns} delivery_ns={delivery_ns} delivery_lateness_ns={} stored_credit_after_ns={} available_credit_after_ns={} waited={} stall_reset={} latch_generation={generation}",
                 self.crtc_id,
                 last_selected.map_or(0, |last| sequence.saturating_sub(last + 1)),
@@ -533,7 +534,7 @@ impl Kms {
                 u8::from(last_delivery.is_some_and(|last| delivery_ns - last >= interval * 2)),
             ));
             get_latch().mark_delivered(generation);
-            if !frames.push_paced(delivery_ns) {
+            if !frames.push(true) {
                 return Some(Status::Ok);
             }
         }

@@ -73,9 +73,8 @@ extern "C" {
   #include "platform/windows/virtual_display.h"
   #include "src/rust_input.h"
 #elif defined(__linux__)
-  #include "platform/linux/misc.h"
   #include "platform/linux/routed_link.h"
-  #include "drm_timing_trace.h"
+  #include "rust_linux_capture.h"
   #include "rust_games.h"
   #include "src/rust.h"
 #endif
@@ -1999,9 +1998,7 @@ namespace stream {
           .pyrowave_peer_pace_bps = monitor.pyrowave_peer_pace_bps,
           .route = video_route,
 #ifdef __linux__
-          .trace = [](const char *record, std::size_t length) {
-            drm_timing_trace::writer().write({record, length});
-          },
+          .trace = rust_linux_timing_trace_write,
 #else
           .trace = nullptr,
 #endif

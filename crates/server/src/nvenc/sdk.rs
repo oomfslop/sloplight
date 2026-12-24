@@ -953,36 +953,31 @@ impl Session {
     }
 }
 
-#[cfg(windows)]
 pub const CUDA_MEMORY_DEVICE: u32 = 2;
-#[cfg(windows)]
 pub const CUDA_MEMORY_ARRAY: u32 = 3;
 
-#[cfg(windows)]
 #[repr(C)]
 pub struct CudaCopy {
     source_x: usize,
     source_y: usize,
     pub source_type: u32,
-    source_host: *const c_void,
-    source_device: u64,
+    pub source_host: *const c_void,
+    pub source_device: u64,
     pub source_array: *mut c_void,
-    source_pitch: usize,
+    pub source_pitch: usize,
     destination_x: usize,
     destination_y: usize,
     pub destination_type: u32,
     destination_host: *mut c_void,
     pub destination_device: u64,
-    destination_array: *mut c_void,
+    pub destination_array: *mut c_void,
     pub destination_pitch: usize,
     pub width_in_bytes: usize,
     pub height: usize,
 }
 
-#[cfg(windows)]
 unsafe impl Zeroed for CudaCopy {}
 
-#[cfg(windows)]
 impl CudaCopy {
     pub fn new() -> Self {
         create_zeroed()
@@ -990,14 +985,16 @@ impl CudaCopy {
 }
 
 macro_rules! cuda {
-    ($($(#[$cfg:meta])? $name:ident = $symbol:literal($($argument:ty),*);)*) => {
-        /// The calls return 0 on success
-        pub struct Cuda {
+    ($(#[$meta:meta])* $functions:ident {
+        $($(#[$cfg:meta])? $name:ident = $symbol:literal($($argument:ty),*);)*
+    }) => {
+        $(#[$meta])*
+        pub struct $functions {
             $($(#[$cfg])? pub $name: unsafe extern "system" fn($($argument),*) -> i32,)*
             _library: Library,
         }
 
-        impl Cuda {
+        impl $functions {
             pub fn load() -> Option<Self> {
                 let name = if cfg!(windows) { "nvcuda.dll" } else { "libcuda.so.1" };
                 let library = open_library(name)?;
@@ -1018,31 +1015,107 @@ macro_rules! cuda {
 }
 
 cuda! {
-    #[cfg(windows)]
-    init = "cuInit"(u32);
-    #[cfg(windows)]
-    get_d3d11_device = "cuD3D11GetDevice"(*mut c_int, *mut c_void);
-    #[cfg(windows)]
-    create_context = "cuCtxCreate_v2"(*mut *mut c_void, u32, c_int);
-    #[cfg(windows)]
-    destroy_context = "cuCtxDestroy_v2"(*mut c_void);
-    push_context = "cuCtxPushCurrent_v2"(*mut c_void);
-    pop_context = "cuCtxPopCurrent_v2"(*mut *mut c_void);
-    allocate_pitched = "cuMemAllocPitch_v2"(*mut u64, *mut usize, usize, usize, u32);
-    free = "cuMemFree_v2"(u64);
-    #[cfg(windows)]
-    register_d3d11 = "cuGraphicsD3D11RegisterResource"(*mut *mut c_void, *mut c_void, u32);
-    #[cfg(windows)]
-    unregister_graphics = "cuGraphicsUnregisterResource"(*mut c_void);
-    #[cfg(windows)]
-    map_graphics = "cuGraphicsMapResources"(u32, *mut *mut c_void, *mut c_void);
-    #[cfg(windows)]
-    unmap_graphics = "cuGraphicsUnmapResources"(u32, *mut *mut c_void, *mut c_void);
-    #[cfg(windows)]
-    get_mapped_array =
-        "cuGraphicsSubResourceGetMappedArray"(*mut *mut c_void, *mut c_void, u32, u32);
-    #[cfg(windows)]
-    copy_2d = "cuMemcpy2D_v2"(*const CudaCopy);
-    #[cfg(target_os = "linux")]
-    synchronize_stream = "cuStreamSynchronize"(*mut c_void);
+    /// The calls return 0 on success
+    Cuda {
+        init = "cuInit"(u32);
+        #[cfg(windows)]
+        get_d3d11_device = "cuD3D11GetDevice"(*mut c_int, *mut c_void);
+        #[cfg(windows)]
+        create_context = "cuCtxCreate_v2"(*mut *mut c_void, u32, c_int);
+        #[cfg(windows)]
+        destroy_context = "cuCtxDestroy_v2"(*mut c_void);
+        push_context = "cuCtxPushCurrent_v2"(*mut c_void);
+        pop_context = "cuCtxPopCurrent_v2"(*mut *mut c_void);
+        allocate_pitched = "cuMemAllocPitch_v2"(*mut u64, *mut usize, usize, usize, u32);
+        free = "cuMemFree_v2"(u64);
+        #[cfg(windows)]
+        register_d3d11 = "cuGraphicsD3D11RegisterResource"(*mut *mut c_void, *mut c_void, u32);
+        unregister_graphics = "cuGraphicsUnregisterResource"(*mut c_void);
+        map_graphics = "cuGraphicsMapResources"(u32, *mut *mut c_void, *mut c_void);
+        unmap_graphics = "cuGraphicsUnmapResources"(u32, *mut *mut c_void, *mut c_void);
+        get_mapped_array =
+            "cuGraphicsSubResourceGetMappedArray"(*mut *mut c_void, *mut c_void, u32, u32);
+        copy_2d = "cuMemcpy2D_v2"(*const CudaCopy);
+        #[cfg(target_os = "linux")]
+        synchronize_stream = "cuStreamSynchronize"(*mut c_void);
+        #[cfg(target_os = "linux")]
+        get_error_name = "cuGetErrorName"(c_int, *mut *const c_char);
+        #[cfg(target_os = "linux")]
+        get_error_text = "cuGetErrorString"(c_int, *mut *const c_char);
+        #[cfg(target_os = "linux")]
+        count_devices = "cuDeviceGetCount"(*mut c_int);
+        #[cfg(target_os = "linux")]
+        get_device = "cuDeviceGet"(*mut c_int, c_int);
+        #[cfg(target_os = "linux")]
+        get_pci_bus_id = "cuDeviceGetPCIBusId"(*mut c_char, c_int, c_int);
+        #[cfg(target_os = "linux")]
+        set_primary_context_flags = "cuDevicePrimaryCtxSetFlags"(c_int, u32);
+        #[cfg(target_os = "linux")]
+        retain_primary_context = "cuDevicePrimaryCtxRetain"(*mut *mut c_void, c_int);
+        #[cfg(target_os = "linux")]
+        release_primary_context = "cuDevicePrimaryCtxRelease"(c_int);
+        #[cfg(target_os = "linux")]
+        create_stream = "cuStreamCreate"(*mut *mut c_void, u32);
+        #[cfg(target_os = "linux")]
+        destroy_stream = "cuStreamDestroy_v2"(*mut c_void);
+        #[cfg(target_os = "linux")]
+        allocate = "cuMemAlloc_v2"(*mut u64, usize);
+        #[cfg(target_os = "linux")]
+        copy_from_host = "cuMemcpyHtoD_v2"(u64, *const c_void, usize);
+        #[cfg(target_os = "linux")]
+        copy_2d_async = "cuMemcpy2DAsync_v2"(*const CudaCopy, *mut c_void);
+        #[cfg(target_os = "linux")]
+        create_array = "cuArrayCreate_v2"(*mut *mut c_void, *const c_void);
+        #[cfg(target_os = "linux")]
+        destroy_array = "cuArrayDestroy"(*mut c_void);
+        #[cfg(target_os = "linux")]
+        create_texture = "cuTexObjectCreate"(*mut u64, *const c_void, *const c_void, *const c_void);
+        #[cfg(target_os = "linux")]
+        destroy_texture = "cuTexObjectDestroy"(u64);
+        #[cfg(target_os = "linux")]
+        load_module = "cuModuleLoadData"(*mut *mut c_void, *const c_void);
+        #[cfg(target_os = "linux")]
+        unload_module = "cuModuleUnload"(*mut c_void);
+        #[cfg(target_os = "linux")]
+        get_function = "cuModuleGetFunction"(*mut *mut c_void, *mut c_void, *const c_char);
+        #[cfg(target_os = "linux")]
+        launch_kernel = "cuLaunchKernel"(
+            *mut c_void,
+            u32,
+            u32,
+            u32,
+            u32,
+            u32,
+            u32,
+            u32,
+            *mut c_void,
+            *mut *mut c_void,
+            *mut *mut c_void
+        );
+        #[cfg(target_os = "linux")]
+        register_gl_image = "cuGraphicsGLRegisterImage"(*mut *mut c_void, u32, u32, u32);
+        #[cfg(target_os = "linux")]
+        register_gl_buffer = "cuGraphicsGLRegisterBuffer"(*mut *mut c_void, u32, u32);
+        #[cfg(target_os = "linux")]
+        get_mapped_pointer =
+            "cuGraphicsResourceGetMappedPointer_v2"(*mut u64, *mut usize, *mut c_void);
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "pyrowave"))]
+cuda! {
+    /// To share resources with other APIs, which older drivers can't
+    CudaExternal {
+        get_uuid = "cuDeviceGetUuid"(*mut [u8; 16], c_int);
+        import_memory = "cuImportExternalMemory"(*mut *mut c_void, *const c_void);
+        get_imported_pointer =
+            "cuExternalMemoryGetMappedBuffer"(*mut u64, *mut c_void, *const c_void);
+        destroy_imported_memory = "cuDestroyExternalMemory"(*mut c_void);
+        import_semaphore = "cuImportExternalSemaphore"(*mut *mut c_void, *const c_void);
+        destroy_imported_semaphore = "cuDestroyExternalSemaphore"(*mut c_void);
+        wait_for_semaphores =
+            "cuWaitExternalSemaphoresAsync"(*const *mut c_void, *const c_void, u32, *mut c_void);
+        signal_semaphores =
+            "cuSignalExternalSemaphoresAsync"(*const *mut c_void, *const c_void, u32, *mut c_void);
+    }
 }

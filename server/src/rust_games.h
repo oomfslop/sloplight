@@ -75,20 +75,17 @@ extern "C" {
   void rust_hotkeys_stop_end_stream();
 #endif
 
-#if defined(_WIN32) || defined(__linux__)
+#ifdef _WIN32
   struct rust_frame_limiter_platform_t {
-  #ifdef _WIN32
     bool (*has_nvidia_gpu)();
     // The adapter that renders the stream's display
     void (*resolve_adapter)(bool uses_virtual_display, void *context, void (*write)(void *context, const rust_stream_adapter_t *adapter));
-  #else
-    // Whether the host itself runs in a Wayland session
-    bool (*is_wayland)();
-    bool (*is_gamescope_selected)();
-  #endif
   };
 
   void rust_frame_limiter_init(const rust_frame_limiter_platform_t *platform);
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
 
   struct rust_frame_limiter_stream_t {
     int fps;

@@ -50,9 +50,13 @@ static MODES: Mutex<Modes> = Mutex::new(Modes {
     can_invalidate_references: false,
 });
 
+pub fn get_modes() -> Modes {
+    *MODES.lock()
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn rust_video_get_modes() -> Modes {
-    *MODES.lock()
+    get_modes()
 }
 
 /// The settings a result is for, and the GPU. Not the output, which doesn't change what the GPU

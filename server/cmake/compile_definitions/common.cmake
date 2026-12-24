@@ -49,15 +49,11 @@ elseif(UNIX)
     endif()
 endif()
 
-file(GLOB NVENC_SOURCES CONFIGURE_DEPENDS "src/nvenc/*.cpp" "src/nvenc/*.h")
-list(APPEND PLATFORM_TARGET_FILES ${NVENC_SOURCES})
-
 set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Input.h"
         "${CMAKE_SOURCE_DIR}/../moonlight-common-c/src/Video.h"
         "${CMAKE_SOURCE_DIR}/src/rust.h"
         "${CMAKE_SOURCE_DIR}/src/rust_desk.h"
-        "${CMAKE_SOURCE_DIR}/src/rust_nvenc.h"
         "${CMAKE_SOURCE_DIR}/src/rust_web.h"
         "${CMAKE_SOURCE_DIR}/src/utility.h"
         "${CMAKE_SOURCE_DIR}/src/uuid.h"
@@ -89,11 +85,9 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/stream_broadcast_runtime.h"
         "${CMAKE_SOURCE_DIR}/src/stream.h"
         "${CMAKE_SOURCE_DIR}/src/video.cpp"
-        "${CMAKE_SOURCE_DIR}/src/video_backends.cpp"
         "${CMAKE_SOURCE_DIR}/src/video.h"
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.cpp"
         "${CMAKE_SOURCE_DIR}/src/video_colorspace.h"
-        "${CMAKE_SOURCE_DIR}/src/pyrowave_host.cpp"
         "${CMAKE_SOURCE_DIR}/src/pyrowave_host.h"
         "${CMAKE_SOURCE_DIR}/src/pyrowave_policy.cpp"
         "${CMAKE_SOURCE_DIR}/src/pyrowave_policy.h"
@@ -117,6 +111,11 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp"
         "${CMAKE_SOURCE_DIR}/src/rswrapper.h"
         ${PLATFORM_TARGET_FILES})
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND SUNSHINE_TARGET_FILES
+            "${CMAKE_SOURCE_DIR}/src/video_backends.cpp"
+            "${CMAKE_SOURCE_DIR}/src/pyrowave_host.cpp")
+endif()
 
 if(NOT SUNSHINE_ASSETS_DIR_DEF)
     set(SUNSHINE_ASSETS_DIR_DEF "${SUNSHINE_ASSETS_DIR}")
@@ -157,11 +156,6 @@ include_directories(
         ${Opus_INCLUDE_DIR}
         ${Boost_INCLUDE_DIRS}  # has to be the last, or we get runtime error on macOS ffmpeg encoder
 )
-
-# Pin the CUDA dispatch ABI after the bulk include list above. FFmpeg bundles
-# may provide an older CudaFunctions layout; every object sharing that table
-# (including TrueHDR and its tests) must use the same repository revision.
-include_directories(BEFORE SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nv-codec-headers/include")
 
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         rust_server

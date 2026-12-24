@@ -18,7 +18,7 @@ class CudaReleasePolicy(unittest.TestCase):
                 'cmake_minimum_required(VERSION 3.25)\n'
                 f'set(CMAKE_CUDA_COMPILER_VERSION "{version}")\n'
                 f'set(SUNSHINE_REQUIRE_CUDA_PASCAL {"ON" if required else "OFF"})\n'
-                f'include("{ROOT.as_posix()}/cmake/compile_definitions/cuda_architectures.cmake")\n'
+                f'include("{ROOT.as_posix()}/cmake/dependencies/cuda_architectures.cmake")\n'
                 'message(STATUS "TARGETS=${CMAKE_CUDA_ARCHITECTURES}")\n'
             )
             return subprocess.run(

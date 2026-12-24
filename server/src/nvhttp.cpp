@@ -323,12 +323,6 @@ namespace nvhttp {
       return session;
     }
 
-    void pass_list(const std::vector<std::string> &list, void *context, rust_write_bytes_t write) {
-      for (const auto &item : list) {
-        rust_pass_string(context, write, item);
-      }
-    }
-
     const rust_launch_platform_t launch_platform {
       .has_stream_activity = [](bool expire_pending) {
         return has_stream_session_activity(expire_pending);
@@ -363,7 +357,13 @@ namespace nvhttp {
         rust_pass_string(context, write, rtsp_stream::plaintext_route_warning());
       },
       .get_capture_outputs = [](void *context, rust_write_bytes_t write) {
-        pass_list(platf::display_names(), context, write);
+#ifdef __linux__
+        rust_linux_capture_get_names(context, write);
+#else
+        for (const auto &name : platf::display_names()) {
+          rust_pass_string(context, write, name);
+        }
+#endif
       },
 #ifdef _WIN32
       .windows = {

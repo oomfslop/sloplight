@@ -33,10 +33,6 @@ if(TARGET sunshine_libvirtualdisplay_uapi)
     target_link_libraries(sunshine sunshine_libvirtualdisplay_uapi)
 endif()
 target_compile_definitions(sunshine PUBLIC ${SUNSHINE_DEFINITIONS})
-# FFmpeg bundles may also ship ffnvcodec headers. The standalone encoder's
-# compatibility checks require the SDK revision pinned by this repository.
-target_include_directories(sunshine SYSTEM BEFORE PRIVATE
-        "${CMAKE_SOURCE_DIR}/third-party/nv-codec-headers/include")
 
 # Logging integration flags are provided via SUNSHINE_DEFINITIONS to avoid duplicates
 set_target_properties(sunshine PROPERTIES CXX_STANDARD 23)
@@ -46,14 +42,7 @@ if(NOT SUNSHINE_BUILD_STEAMOS)
             SOVERSION ${PROJECT_VERSION_MAJOR})
 endif()
 
-# CLion complains about unknown flags after running cmake, and cannot add symbols to the index for cuda files
-if(CUDA_INHERIT_COMPILE_OPTIONS)
-    foreach(flag IN LISTS SUNSHINE_COMPILE_OPTIONS)
-        list(APPEND SUNSHINE_COMPILE_OPTIONS_CUDA "$<$<COMPILE_LANGUAGE:CUDA>:--compiler-options=${flag}>")
-    endforeach()
-endif()
-
-target_compile_options(sunshine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>;$<$<COMPILE_LANGUAGE:CUDA>:${SUNSHINE_COMPILE_OPTIONS_CUDA};-std=c++17>)  # cmake-lint: disable=C0301
+target_compile_options(sunshine PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${SUNSHINE_COMPILE_OPTIONS}>)
 
 # docs
 if(BUILD_DOCS)

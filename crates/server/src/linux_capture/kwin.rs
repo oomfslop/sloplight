@@ -295,14 +295,14 @@ fn connect(bound: Option<&Bound>) -> Option<Client<Session>> {
         .ok()
 }
 
-pub(super) fn is_available() -> bool {
+pub fn is_available() -> bool {
     connect(None).is_some_and(|client| client.state.order_manager.is_some())
 }
 
-pub(super) fn get_names(config: &Config, bound: Option<&Bound>) -> Vec<String> {
+pub(super) fn get_names(bound: Option<&Bound>) -> Vec<String> {
     // It may take seconds
     if bound.is_none() {
-        set_up_permission(&config.application_id);
+        set_up_permission("io.github.Nonary.vibeshine");
     }
     let Some(client) = connect(bound) else {
         return Vec::new();
@@ -328,7 +328,7 @@ pub(super) fn get_names(config: &Config, bound: Option<&Bound>) -> Vec<String> {
 }
 
 pub(super) fn open_stream(config: &Config) -> Option<(Request, Source)> {
-    let is_permission_new = set_up_permission(&config.application_id);
+    let is_permission_new = set_up_permission("io.github.Nonary.vibeshine");
     let mut client = connect(None)?;
     let session = &client.state;
     let name = &config.display_name;

@@ -7,18 +7,15 @@ use std::{ptr, slice};
 
 use parking_lot::Mutex;
 
-use super::{RawConfig, extend_bytes};
+use super::extend_bytes;
 use crate::WriteBytes;
 use crate::http::RawStr;
-#[cfg(target_os = "linux")]
-use crate::nvenc;
-#[cfg(target_os = "linux")]
-use crate::video::backend::NvencInput;
 use crate::video::backend::{
     AdapterId, AvcodecConverter, AvcodecInput, CaptureEnd, Color, Converted, Converter, Display,
     EncodeParams, Frame, FrameSink, Geometry, HdrMetadata, Image, Memory, Pixels, PyrowaveEncoder,
     PyrowaveFrame, PyrowaveParams, Rational, StreamConfig,
 };
+use crate::video::client::RawConfig;
 use crate::video::ffmpeg::{self, sys};
 
 /// How long ago, -1 for unknown
@@ -117,8 +114,6 @@ pub struct Displays {
         *const RawEncodeParams,
         *mut bool,
     ) -> *mut RawConverter,
-    create_nvenc:
-        unsafe extern "C" fn(*mut RawDisplay, *const RawEncodeParams) -> *mut RawConverter,
     free_converter: unsafe extern "C" fn(*mut RawConverter),
     initialize: unsafe extern "C" fn(*mut RawConverter) -> bool,
     convert: unsafe extern "C" fn(
@@ -127,8 +122,6 @@ pub struct Displays {
         *mut RawTimestamps,
         *mut bool,
     ) -> bool,
-    get_encoder: unsafe extern "C" fn(*mut RawConverter) -> *mut c_void,
-    close: unsafe extern "C" fn(*mut RawConverter) -> bool,
     is_converter_codec_supported:
         unsafe extern "C" fn(*mut RawConverter, RawStr, *const RawConfig) -> bool,
     create_device_context: unsafe extern "C" fn(*mut RawConverter, c_int) -> *mut sys::AVBufferRef,
@@ -375,14 +368,6 @@ impl Display for CppDisplay {
         Some(AvcodecInput::Gpu(Box::new(converter?)))
     }
 
-    #[cfg(target_os = "linux")]
-    fn create_nvenc_input(&self, params: &EncodeParams) -> Option<Box<dyn NvencInput>> {
-        let converter = CppConverter::wrap(unsafe {
-            (backends().create_nvenc)(self.handle, &RawEncodeParams::new(params))
-        });
-        Some(Box::new(converter?))
-    }
-
     fn create_pyrowave_encoder(&self, params: &PyrowaveParams) -> Option<Box<dyn PyrowaveEncoder>> {
         let handle = unsafe { (backends().create_pyrowave)(self.handle, params) };
         (!handle.is_null()).then(|| {
@@ -472,21 +457,6 @@ impl AvcodecConverter for CppConverter {
 
     fn get_frame(&mut self) -> &mut sys::AVFrame {
         unsafe { &mut *(backends().get_frame)(self.0) }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl NvencInput for CppConverter {
-    fn initialize(&mut self) -> bool {
-        unsafe { (backends().initialize)(self.0) }
-    }
-
-    fn get_encoder(&mut self) -> &mut nvenc::Encoder {
-        unsafe { &mut *(backends().get_encoder)(self.0).cast() }
-    }
-
-    fn close(&mut self) -> bool {
-        unsafe { (backends().close)(self.0) }
     }
 }
 

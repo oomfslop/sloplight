@@ -3,7 +3,6 @@
  * @brief Host callbacks for the Linux session displays in Rust.
  */
 #include "display.h"
-#include "display_restore_capture.h"
 
 #include "src/rust.h"
 #include "src/display_device.h"
@@ -12,29 +11,12 @@
 #include "src/session_display_policy.h"
 #include "src/stream.h"
 
-#ifdef SUNSHINE_BUILD_GAMESCOPE
-  #include "gamescopegrab.h"
-#endif
-
 #include <nlohmann/json.hpp>
 
 namespace platf::linux_display {
   namespace {
-    void write_strings(const std::vector<std::string> &strings, void *context, rust_write_bytes_t write) {
-      for (const auto &string : strings) {
-        write(context, reinterpret_cast<const std::uint8_t *>(string.data()), string.size());
-      }
-    }
-
     [[maybe_unused]] const bool host_registered = [] {
       rust_linux_display_init({
-        .get_capture_outputs = [](std::uint64_t timeout_ms, bool (*allowed)(), void *context, rust_write_bytes_t write) {
-          const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-          write_strings(platf::display_names_for_restore(mem_type_e::unknown, deadline, allowed), context, write);
-        },
-        .get_display_names = [](void *context, rust_write_bytes_t write) {
-          write_strings(platf::display_names(), context, write);
-        },
         .has_capture_owner = [] {
           return stream::session::has_capture_runtime_owner();
         },
@@ -57,13 +39,6 @@ namespace platf::linux_display {
         },
         .release_cleanup = [](void *reservation) {
           delete static_cast<stream::session::cleanup_reservation_t *>(reservation);
-        },
-        .is_gamescope_selected = [] {
-#ifdef SUNSHINE_BUILD_GAMESCOPE
-          return platf::gamescope_capture_selected();
-#else
-          return false;
-#endif
         },
       });
       return true;

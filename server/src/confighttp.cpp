@@ -29,7 +29,7 @@
 
   #include <windows.h>
 #elif defined(__linux__)
-  #include "platform/linux/capture_status.h"
+  #include "rust_linux_capture.h"
 #endif
 
 using namespace std::literals;
@@ -86,7 +86,7 @@ namespace confighttp {
   #else
       output["rtx_hdr_supported"] = false;
   #endif
-      const bool managed_active = platf::linux_capture_status::managed_event_capture_active();
+      const bool managed_active = rust_linux_capture_is_managed();
       output["capture_status"] = {
         {"configured_backend", config::video.capture},
         {"observed_backend", managed_active ? "kms" : "unknown"},

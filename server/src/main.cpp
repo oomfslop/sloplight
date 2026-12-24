@@ -26,7 +26,6 @@
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
-#include "pyrowave_host.h"
 #include "rtsp.h"
 #include "video.h"
 #include "shutdown_phase.h"
@@ -55,7 +54,7 @@
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
-  #include "src/platform/linux/rtx_hdr_runtime.h"
+  #include "src/rust_linux_capture.h"
   #include "src/rust.h"
 
   #include <pthread.h>
@@ -402,7 +401,7 @@ int main(int argc, char *argv[]) {
     .apply = [] {
       return catch_exception([] {
 #ifdef __linux__
-        platf::rtx_hdr::notify_live_settings_changed();
+        rust_linux_rtx_hdr_update_settings();
 #endif
       });
     },
@@ -550,7 +549,9 @@ int main(int argc, char *argv[]) {
 
   rust_config_log_settings();
 
+#ifndef __linux__
   video::register_backends();
+#endif
 
 #ifdef _WIN32
   rust_state_repair_permissions(config::sunshine.config_file.c_str());
@@ -707,14 +708,6 @@ int main(int argc, char *argv[]) {
   std::atomic_bool shutdown_signal_requested {false};
   shutdown_phase::tracker_t shutdown_phase_state;
   shutdown_deadline_t shutdown_deadline {&shutdown_signal_requested, supervised_machine_host, shutdown_phase_state};
-  // Later guards drain stream/probe users first, including on startup returns.
-  // Final Vulkan instance release must run before the owned deadline completes:
-  // a vendor wait during static teardown would otherwise escape supervision.
-  auto pyrowave_shutdown_guard = util::fail_guard([&shutdown_deadline, &shutdown_phase_state]() {
-    shutdown_deadline.arm();
-    shutdown_phase_state.set(shutdown_phase::phase_e::pyrowave_host_shutdown);
-    pyrowave::host::shutdown();
-  });
 
 #ifdef __linux__
   std::atomic_bool termination_signal_monitor_stopping {false};

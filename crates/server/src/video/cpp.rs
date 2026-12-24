@@ -1,6 +1,6 @@
 //! The capture and encode backends still in C++
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 #[cfg(not(windows))]
 use std::ptr;
 use std::slice;
@@ -8,9 +8,9 @@ use std::slice;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-use super::backend::{AdapterId, StreamConfig, VideoFormat};
+use super::backend::AdapterId;
 #[cfg(windows)]
-use super::backend::{Display, Memory};
+use super::backend::{Display, Memory, StreamConfig};
 use crate::WriteBytes;
 use crate::http::RawStr;
 #[cfg(windows)]
@@ -21,87 +21,6 @@ mod display;
 
 #[cfg(not(windows))]
 pub use display::{get_display_names, open_display, open_synthetic_display};
-
-#[repr(C)]
-pub struct RawConfig {
-    width: c_int,
-    height: c_int,
-    framerate: c_int,
-    framerate_x100: c_int,
-    bitrate_kbps: c_int,
-    slices_per_frame: c_int,
-    reference_frames: c_int,
-    video_format: c_int,
-    is_ten_bit: bool,
-    is_yuv444: bool,
-    forces_sdr: bool,
-    prefers_ten_bit_sdr: bool,
-    has_rtx_hdr: bool,
-    has_intra_refresh: bool,
-    is_vrr_low_latency: bool,
-    is_efficient: bool,
-    needs_stable_images: bool,
-    desk_client: RawStr,
-}
-
-impl From<&StreamConfig> for RawConfig {
-    fn from(config: &StreamConfig) -> Self {
-        Self {
-            width: config.width,
-            height: config.height,
-            framerate: config.framerate,
-            framerate_x100: config.framerate_x100,
-            bitrate_kbps: config.bitrate_kbps,
-            slices_per_frame: config.slices_per_frame,
-            reference_frames: config.reference_frames,
-            video_format: config.format as c_int,
-            is_ten_bit: config.is_ten_bit,
-            is_yuv444: config.is_yuv444,
-            forces_sdr: config.forces_sdr,
-            prefers_ten_bit_sdr: config.prefers_ten_bit_sdr,
-            has_rtx_hdr: config.has_rtx_hdr,
-            has_intra_refresh: config.has_intra_refresh,
-            is_vrr_low_latency: config.is_vrr_low_latency,
-            is_efficient: config.is_efficient,
-            needs_stable_images: config.needs_stable_images,
-            desk_client: config.desk_client.as_str().into(),
-        }
-    }
-}
-
-impl RawConfig {
-    /// # Safety
-    /// The strings are valid.
-    pub unsafe fn to_config(&self) -> Option<StreamConfig> {
-        Some(StreamConfig {
-            width: self.width,
-            height: self.height,
-            framerate: self.framerate,
-            framerate_x100: self.framerate_x100,
-            bitrate_kbps: self.bitrate_kbps,
-            slices_per_frame: self.slices_per_frame,
-            reference_frames: self.reference_frames,
-            format: match self.video_format {
-                0 => VideoFormat::H264,
-                1 => VideoFormat::Hevc,
-                2 => VideoFormat::Av1,
-                3 => VideoFormat::Pyrowave,
-                _ => return None,
-            },
-            is_ten_bit: self.is_ten_bit,
-            is_yuv444: self.is_yuv444,
-            forces_sdr: self.forces_sdr,
-            prefers_ten_bit_sdr: self.prefers_ten_bit_sdr,
-            has_rtx_hdr: self.has_rtx_hdr,
-            has_intra_refresh: self.has_intra_refresh,
-            is_vrr_low_latency: self.is_vrr_low_latency,
-            is_efficient: self.is_efficient,
-            needs_stable_images: self.needs_stable_images,
-            desk_client: String::from_utf8_lossy(unsafe { self.desk_client.as_bytes() })
-                .into_owned(),
-        })
-    }
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -116,12 +35,6 @@ pub struct Backends {
     is_output_active: unsafe extern "C" fn(RawStr) -> bool,
     set_thread_priority: unsafe extern "C" fn(is_critical: bool),
     enable_mouse_keys: unsafe extern "C" fn(),
-    #[cfg(target_os = "linux")]
-    get_rtx_hdr_peak: unsafe extern "C" fn(generation: *mut u32) -> c_int,
-    #[cfg(target_os = "linux")]
-    has_cuda: bool,
-    #[cfg(target_os = "linux")]
-    has_vulkan: bool,
     #[cfg(windows)]
     has_active_physical_display: unsafe extern "C" fn() -> bool,
 }
@@ -209,24 +122,6 @@ pub fn set_thread_priority(is_critical: bool) {
 /// Makes the system draw a cursor also when no mouse is attached, as after a KVM switch
 pub fn enable_mouse_keys() {
     unsafe { (backends().enable_mouse_keys)() };
-}
-
-/// The peak brightness RTX HDR converts to, in nits, and which change it's from; 0 for none
-#[cfg(target_os = "linux")]
-pub fn get_rtx_hdr_peak() -> (u32, i32) {
-    let mut generation = 0;
-    let peak = unsafe { (backends().get_rtx_hdr_peak)(&mut generation) };
-    (generation, peak)
-}
-
-#[cfg(target_os = "linux")]
-pub fn has_cuda() -> bool {
-    backends().has_cuda
-}
-
-#[cfg(target_os = "linux")]
-pub fn has_vulkan() -> bool {
-    backends().has_vulkan
 }
 
 #[cfg(windows)]

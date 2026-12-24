@@ -20,14 +20,8 @@ if(SUNSHINE_ENABLE_NV_TRUEHDR AND CUDA_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Lin
             message(FATAL_ERROR "Pinned TrueHDR runtime is missing ${_truehdr_library}")
         endif()
     endforeach()
-    add_library(linux-truehdr STATIC "${CMAKE_SOURCE_DIR}/src/platform/linux/truehdr.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/truehdr_gl.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/linux/truehdr_peak.cu")
-    target_compile_features(linux-truehdr PUBLIC cxx_std_20)
-    target_link_libraries(linux-truehdr PRIVATE glad ${CMAKE_DL_LIBS})
-    list(APPEND PLATFORM_LIBRARIES linux-truehdr)
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_NV_TRUEHDR=1
-        SUNSHINE_TRUEHDR_RUNTIME_DIR="${CMAKE_INSTALL_FULL_LIBDIR}/vibeshine/truehdr")
+    set(SUNSHINE_TRUEHDR_RUNTIME_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/vibeshine/truehdr")
+    add_compile_definitions(SUNSHINE_ENABLE_NV_TRUEHDR=1)
     install(DIRECTORY "${SUNSHINE_TRUEHDR_LINUX_ROOT}/nvvfx/libs/"
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/vibeshine/truehdr/nvvfx/libs"
         PATTERN "libnvVFXVideoFrameGeneration.so" EXCLUDE

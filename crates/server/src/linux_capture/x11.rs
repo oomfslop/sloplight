@@ -13,8 +13,8 @@ use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Window};
 use x11rb::rust_connection::RustConnection;
 
 use super::{
-    Bitmap, Capture, Config, Display, Frames, Geometry, Info, Pixels, Status, blend_cursor,
-    get_now_ns, run_at_rate,
+    Bitmap, Capture, Config, Display, Frames, Geometry, Info, Status, blend_cursor, get_now_ns,
+    run_at_rate,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -153,7 +153,7 @@ impl X11 {
 
 impl Capture for X11 {
     fn run(&self, frames: &Frames) -> Status {
-        let mut pixels = Box::<Pixels>::default();
+        let mut pixels = Vec::new();
         let mut refreshed = None::<Instant>;
         run_at_rate(self.interval, frames, || {
             // A round trip per frame is only worth it without shared memory
@@ -177,12 +177,12 @@ impl Capture for X11 {
                 refreshed = Some(Instant::now());
             }
             let timestamp_ns = get_now_ns();
-            if let Err(e) = self.capture(&mut pixels.0) {
+            if let Err(e) = self.capture(&mut pixels) {
                 error!("Could not get image reply: {e}");
                 return Status::Reinit;
             }
             if frames.has_cursor()
-                && let Err(e) = self.blend_cursor(&mut pixels.0)
+                && let Err(e) = self.blend_cursor(&mut pixels)
             {
                 error!("Couldn't get cursor from XFixesGetCursorImage: {e}");
             }

@@ -3,7 +3,6 @@
  * @brief Hands the capture and encode backends still in C++ to crates/server.
  */
 #include "display_device.h"
-#include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
 #include "rust_video.h"
@@ -13,12 +12,6 @@
 
 #ifdef _WIN32
   #include "platform/windows/virtual_display.h"
-#endif
-#ifdef __linux__
-  #include "platform/linux/rtx_hdr_runtime.h"
-#endif
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-  #include "platform/linux/cuda.h"
 #endif
 
 using namespace std::literals;
@@ -36,7 +29,6 @@ struct rust_video_image_t {
 struct rust_video_converter_t {
   std::unique_ptr<platf::encode_device_t> device;
   platf::mem_type_e mem_type;
-  video::config_t config;
 
   platf::avcodec_encode_device_t &avcodec() {
     return static_cast<platf::avcodec_encode_device_t &>(*device);
@@ -50,14 +42,9 @@ struct rust_video_pyrowave_t {
 #endif
 
 namespace video {
-#ifndef _WIN32
+#ifdef __APPLE__
   std::shared_ptr<platf::display_t> make_black_display(const config_t &config);
-  util::Either<avcodec_buffer_t, int> vaapi_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-  util::Either<avcodec_buffer_t, int> cuda_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
   util::Either<avcodec_buffer_t, int> vt_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-#ifdef SUNSHINE_BUILD_VULKAN
-  util::Either<avcodec_buffer_t, int> vulkan_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-#endif
 #endif
 
   namespace {
@@ -110,19 +97,12 @@ namespace video {
       if (!device) {
         return nullptr;
       }
-      auto config = to_config(params.config);
-      if (config.rtx_hdr_active && !device->supports_rtx_hdr()) {
-        BOOST_LOG(error) << "RTX HDR requires an SDR capture source and a CUDA/GL NVIDIA encoder on Linux.";
-        return nullptr;
-      }
       device->colorspace = to_colorspace(params.color);
-      device->rtx_hdr_active = config.rtx_hdr_active;
       if (params.hdr_metadata) {
         std::memcpy(&device->hdr_metadata, params.hdr_metadata, sizeof(device->hdr_metadata));
         device->hdr_metadata_valid = true;
       }
-      auto converter = std::make_unique<rust_video_converter_t>(std::move(device), display.mem_type, std::move(config));
-      return converter.release();
+      return new rust_video_converter_t {std::move(device), display.mem_type};
     }
 
     void get_display_names(int mem_type, void *context, rust_write_bytes_t write) {
@@ -145,11 +125,7 @@ namespace video {
       if (black) {
         return wrap_display(make_black_display(to_config(*config)), type);
       }
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      return wrap_display(::cuda::make_nvenc_probe_display(to_config(*config)), type);
-#else
       return nullptr;
-#endif
     }
 
     void get_geometry(const rust_video_display_t *self, rust_video_geometry_t *geometry) {
@@ -225,9 +201,6 @@ namespace video {
     }
 
     bool initialize(rust_video_converter_t *self) {
-      if (auto *nvenc = dynamic_cast<platf::nvenc_encode_device_t *>(self->device.get())) {
-        return nvenc->init_encoder(self->config, self->device->colorspace);
-      }
       return self->avcodec().initialize_hardware_device();
     }
 
@@ -241,29 +214,12 @@ namespace video {
       return true;
     }
 
-    void *get_encoder(rust_video_converter_t *self) {
-#if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
-      if (auto *nvenc = dynamic_cast<platf::nvenc_encode_device_t *>(self->device.get())) {
-        return static_cast<nvenc::nvenc_encoder *>(nvenc->nvenc)->get();
-      }
-#endif
-      return nullptr;
-    }
-
     AVBufferRef *create_device_context(rust_video_converter_t *self, int derived_type) {
       const auto create = [&]() -> util::Either<avcodec_buffer_t, int> {
         auto *device = &self->avcodec();
         switch (self->mem_type) {
-          case platf::mem_type_e::vaapi:
-            return vaapi_init_avcodec_hardware_input_buffer(device);
-          case platf::mem_type_e::cuda:
-            return cuda_init_avcodec_hardware_input_buffer(device);
           case platf::mem_type_e::videotoolbox:
             return vt_init_avcodec_hardware_input_buffer(device);
-#ifdef SUNSHINE_BUILD_VULKAN
-          case platf::mem_type_e::vulkan:
-            return vulkan_init_avcodec_hardware_input_buffer(device);
-#endif
           default:
             return -1;
         }
@@ -374,18 +330,11 @@ namespace video {
           return self->image.use_count() > 1;
         },
         .create_avcodec = create_avcodec,
-        .create_nvenc = [](auto *self, const rust_video_encode_params_t *params) {
-          return wrap_device(*self, self->display->make_nvenc_encode_device(static_cast<platf::pix_fmt_e>(params->pix_fmt)), *params);
-        },
         .free_converter = [](auto *self) {
           delete self;
         },
         .initialize = initialize,
         .convert = convert,
-        .get_encoder = get_encoder,
-        .close = [](auto *self) {
-          return static_cast<platf::nvenc_encode_device_t &>(*self->device).prepare_to_destroy();
-        },
         .is_converter_codec_supported = [](auto *self, rust_str_t codec, const rust_video_config_t *config) {
           return self->avcodec().is_codec_supported({codec.data, codec.length}, to_config(*config));
         },
@@ -434,23 +383,6 @@ namespace video {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
       },
       .enable_mouse_keys = platf::enable_mouse_keys,
-#ifdef __linux__
-      .get_rtx_hdr_peak = []([[maybe_unused]] std::uint32_t *generation) {
-#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-        const auto state = platf::rtx_hdr::live_output_metadata_state();
-        *generation = state.generation;
-        return state.generation ? state.peak_brightness : 0;
-#else
-        return 0;
-#endif
-      },
-  #ifdef SUNSHINE_BUILD_CUDA
-      .has_cuda = true,
-  #endif
-  #ifdef SUNSHINE_BUILD_VULKAN
-      .has_vulkan = true,
-  #endif
-#endif
 #ifdef _WIN32
       .has_active_physical_display = VDISPLAY::has_active_physical_display,
 #endif

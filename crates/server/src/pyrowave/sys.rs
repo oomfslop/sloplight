@@ -1,6 +1,6 @@
 //! The part of PyroWave's C API the server uses, version 0.6
 
-use std::ffi::c_int;
+use std::ffi::{c_int, c_void};
 
 use ash::vk;
 
@@ -21,6 +21,23 @@ pub struct Luid(pub [u8; 8]);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Uuid(pub [u8; 16]);
+
+/// Everything but the queues has to outlive the device
+#[repr(C)]
+pub struct DeviceCreateInfo<'a> {
+    pub get_instance_proc_addr: vk::PFN_vkGetInstanceProcAddr,
+    pub instance: vk::Instance,
+    pub physical_device: vk::PhysicalDevice,
+    pub device: vk::Device,
+    pub instance_create_info: *const vk::InstanceCreateInfo<'a>,
+    /// `p_next` has to start with a VkPhysicalDeviceFeatures2
+    pub device_create_info: *const vk::DeviceCreateInfo<'a>,
+    pub queues: *const c_void,
+    pub queue_count: u32,
+    pub lock_queue: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub unlock_queue: Option<unsafe extern "C" fn(*mut c_void)>,
+    pub context: *mut c_void,
+}
 
 #[repr(C)]
 pub struct SyncObjectCreateInfo {
@@ -104,6 +121,10 @@ pub struct RateControl {
 
 unsafe extern "C" {
     pub fn pyrowave_create_default_device(device: *mut *mut RawDevice) -> c_int;
+    pub fn pyrowave_create_device(
+        info: *const DeviceCreateInfo<'_>,
+        device: *mut *mut RawDevice,
+    ) -> c_int;
     pub fn pyrowave_create_device_by_compat(
         vendor_id: u32,
         device_id: u32,
@@ -118,6 +139,7 @@ unsafe extern "C" {
         physical_device: *mut vk::PhysicalDevice,
         vk_device: *mut vk::Device,
     );
+    pub fn pyrowave_device_set_command_buffer(device: *mut RawDevice, commands: vk::CommandBuffer);
     pub fn pyrowave_device_set_queue_type(
         device: *mut RawDevice,
         queue_flags: vk::QueueFlags,

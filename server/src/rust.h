@@ -516,10 +516,6 @@ extern "C" {
   bool rust_process_get_active_game(std::uint64_t *vdd_token, void *context, rust_write_bytes_t write);
   // The app last launched
   void rust_process_get_app_name(void *context, rust_write_bytes_t write);
-#ifdef __linux__
-  // Writes [provider, identity] of the running app, false while its state is busy
-  bool rust_process_get_focus_identity(void *context, rust_write_bytes_t write);
-#endif
   // An observed exact display target's mode
   struct rust_display_mode_t {
     int width;
@@ -776,9 +772,6 @@ extern "C" {
 #endif
 #ifdef __linux__
   struct rust_linux_display_host_t {
-    // Writes each output platf::display_names_for_restore finds within the timeout
-    void (*get_capture_outputs)(std::uint64_t timeout_ms, bool (*allowed)(), void *context, rust_write_bytes_t write);
-    void (*get_display_names)(void *context, rust_write_bytes_t write);
     bool (*has_capture_owner)();
     // Capture, a running app, a managed client identity or a remote role
     bool (*has_recovery_owner)();
@@ -786,7 +779,6 @@ extern "C" {
     void (*unlock_lifecycle)();
     void *(*reserve_cleanup)();
     void (*release_cleanup)(void *reservation);
-    bool (*is_gamescope_selected)();
   };
 
   // The display backend (Hyprland KMS, Gamescope, else private KScreen outputs) is selected from

@@ -133,12 +133,9 @@ extern "C" {
 
     // in_memory is set and null returned if the CPU converts the images
     rust_video_converter_t *(*create_avcodec)(rust_video_display_t *display, const rust_video_encode_params_t *params, bool *in_memory);
-    rust_video_converter_t *(*create_nvenc)(rust_video_display_t *display, const rust_video_encode_params_t *params);
     void (*free_converter)(rust_video_converter_t *converter);
     bool (*initialize)(rust_video_converter_t *converter);
     bool (*convert)(rust_video_converter_t *converter, rust_video_image_t *image, rust_video_timestamps_t *timestamps, bool *repeat);
-    void *(*get_encoder)(rust_video_converter_t *converter);  ///< rust_nvenc_encoder_t
-    bool (*close)(rust_video_converter_t *converter);
     bool (*is_converter_codec_supported)(rust_video_converter_t *converter, rust_str_t codec, const rust_video_config_t *config);
     AVBufferRef *(*create_device_context)(rust_video_converter_t *converter, int derived_type);
     void (*init_frames_context)(rust_video_converter_t *converter, AVHWFramesContext *frames);
@@ -166,12 +163,6 @@ extern "C" {
     bool (*is_output_active)(rust_str_t name);
     void (*set_thread_priority)(bool critical);  ///< else high
     void (*enable_mouse_keys)();
-#ifdef __linux__
-    // In nits, 0 for none. The generation changes with it.
-    int (*get_rtx_hdr_peak)(std::uint32_t *generation);
-    bool has_cuda;
-    bool has_vulkan;
-#endif
 #ifdef _WIN32
     bool (*has_active_physical_display)();
 #endif

@@ -8,6 +8,8 @@ use super::sdk::{self, Api, Config, Guid, InitializeParams, Status, Vui, set_bit
 use super::{HdrMetadata, Session};
 use crate::http::RawStr;
 use crate::settings::Nv;
+use crate::video::backend::{EncodeParams, PixelFormat};
+use crate::video::get_pace;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Codec {
@@ -38,8 +40,7 @@ impl Codec {
     }
 }
 
-#[repr(C)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(windows), expect(dead_code))]
 pub struct Stream {
     pub width: c_int,
     pub height: c_int,
@@ -62,18 +63,16 @@ pub struct Stream {
 }
 
 impl Stream {
-    #[cfg(windows)]
-    pub fn new(params: &crate::video::backend::EncodeParams) -> Self {
-        use crate::video::backend::PixelFormat;
-
+    /// Valid while the params are
+    pub fn new(params: &EncodeParams) -> Self {
         let config = params.config;
-        let framerate = crate::video::get_pace(config, None);
+        let rate = get_pace(config, None);
         Self {
             width: config.width,
             height: config.height,
             framerate: config.framerate,
-            framerate_num: framerate.numerator,
-            framerate_den: framerate.denominator,
+            framerate_num: rate.numerator,
+            framerate_den: rate.denominator,
             bitrate_kbps: config.bitrate_kbps,
             slices_per_frame: config.slices_per_frame,
             reference_frames: config.reference_frames,

@@ -10,18 +10,19 @@ use log::{debug, error, info, warn};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 
 mod config;
-#[cfg(not(windows))]
-mod ffi;
 #[cfg_attr(windows, path = "nvenc/d3d11.rs")]
 #[cfg_attr(not(windows), path = "nvenc/cuda.rs")]
 mod input;
 mod sdk;
 
+#[cfg(all(target_os = "linux", feature = "pyrowave"))]
+pub use sdk::CudaExternal;
+#[cfg(target_os = "linux")]
+pub use sdk::{CUDA_MEMORY_ARRAY, CUDA_MEMORY_DEVICE, Cuda, CudaCopy};
+
 use crate::settings::{self, Nv};
 use crate::value_tracker::Tracker;
-#[cfg(windows)]
-use crate::video::backend::EncodeParams;
-use crate::video::backend::HdrMetadata;
+use crate::video::backend::{EncodeParams, HdrMetadata};
 use config::{Built, Codec, Plan, Quality, Stream};
 use input::Input;
 use sdk::{
@@ -182,8 +183,13 @@ impl Encoder {
         Self::new(Input::new(device.clone()))
     }
 
+    /// Fed from a buffer in this CUDA context, filled on the stream. Both must outlive the encoder.
+    #[cfg(target_os = "linux")]
+    pub fn new_cuda(context: *mut c_void, stream: *mut c_void) -> Self {
+        Self::new(Input::new(context, stream))
+    }
+
     /// Creates the session
-    #[cfg(windows)]
     pub fn start(&mut self, params: &EncodeParams) -> bool {
         let settings = settings::get().video.nv;
         self.initialize(&Stream::new(params), &settings, params.hdr_metadata)
@@ -193,6 +199,18 @@ impl Encoder {
     #[cfg(windows)]
     pub fn get_texture(&self) -> Option<&ID3D11Texture2D> {
         self.input.get_texture()
+    }
+
+    /// Where the picture goes, with the bytes between its rows
+    #[cfg(target_os = "linux")]
+    pub fn get_input_buffer(&self) -> (u64, usize) {
+        self.input.get_buffer()
+    }
+
+    /// False if the driver may still use the CUDA context and the stream
+    #[cfg(target_os = "linux")]
+    pub fn finish(&mut self) -> bool {
+        self.input.finish_conversion() && self.close()
     }
 
     fn initialize(&mut self, stream: &Stream, settings: &Nv, hdr: Option<HdrMetadata>) -> bool {

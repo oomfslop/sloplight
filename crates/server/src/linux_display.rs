@@ -16,15 +16,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, RwLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{panic, ptr, slice};
+use std::{panic, ptr};
 
 use log::{debug, error, info, warn};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::WriteBytes;
 use crate::topology::{self, Mutation, fence_mutations};
-use crate::{config, state};
+use crate::video::backend::Memory;
+use crate::{config, state, video};
 use crate::display_request::{Mode, Parsed, parse_configuration};
 use crate::display_power::{self, Dpms, Hold, Observation};
 
@@ -38,14 +38,6 @@ const MANAGED_DEVICE: &str = "/devices/faux/vibeshine/";
 
 #[repr(C)]
 pub struct Host {
-    /// Writes the outputs the capture backend can enumerate without opening a session
-    get_capture_outputs: unsafe extern "C" fn(
-        timeout_ms: u64,
-        allowed: extern "C" fn() -> bool,
-        context: *mut c_void,
-        write: WriteBytes,
-    ),
-    get_display_names: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     has_capture_owner: extern "C" fn() -> bool,
     /// Capture, a running app, a managed client identity or a remote role
     has_recovery_owner: extern "C" fn() -> bool,
@@ -53,7 +45,6 @@ pub struct Host {
     unlock_lifecycle: extern "C" fn(),
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: extern "C" fn(reservation: *mut c_void),
-    is_gamescope_selected: extern "C" fn() -> bool,
 }
 
 static HOST: OnceLock<Host> = OnceLock::new();
@@ -64,12 +55,6 @@ pub fn init(host: Host) {
 
 fn host() -> &'static Host {
     HOST.get().expect("linux_display::init wasn't called")
-}
-
-unsafe extern "C" fn push_string(context: *mut c_void, data: *const u8, length: usize) {
-    let strings = unsafe { &mut *context.cast::<Vec<String>>() };
-    let bytes = if length == 0 { &[][..] } else { unsafe { slice::from_raw_parts(data, length) } };
-    strings.push(String::from_utf8_lossy(bytes).into_owned());
 }
 
 struct CleanupReservation(*mut c_void);
@@ -240,7 +225,7 @@ fn has_helper_budget(budget: Duration) -> bool {
         })
 }
 
-extern "C" fn is_capture_query_allowed() -> bool {
+fn is_capture_query_allowed() -> bool {
     is_mutation_allowed()
 }
 
@@ -249,17 +234,8 @@ fn get_capture_outputs() -> Vec<String> {
     if let Some(context) = get_restore_context() {
         deadline = deadline.min(context.deadline.get());
     }
-    let timeout = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
-    let mut names = Vec::<String>::new();
-    unsafe {
-        (host().get_capture_outputs)(
-            timeout,
-            is_capture_query_allowed,
-            (&raw mut names).cast(),
-            push_string,
-        )
-    };
-    names
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    video::linux::get_display_names_for_restore(timeout, &is_capture_query_allowed)
 }
 
 #[derive(Default)]
@@ -2139,7 +2115,7 @@ pub enum Backend {
 pub fn get_backend() -> Backend {
     if is_hyprland_kms_session() {
         Backend::Hyprland
-    } else if (host().is_gamescope_selected)() {
+    } else if video::linux::is_gamescope_selected() {
         Backend::Gamescope
     } else {
         Backend::Desktop
@@ -2157,18 +2133,12 @@ impl Prepared {
     }
 }
 
-fn get_display_names() -> Vec<String> {
-    let mut names = Vec::<String>::new();
-    unsafe { (host().get_display_names)((&raw mut names).cast(), push_string) };
-    names
-}
-
 /// The Hyprland backend only captures existing physical SDR scanout: no KScreen, connector
 /// lease, topology restoration or X11 authority is inferred from a running Hyprland
 fn get_hyprland_outputs() -> Vec<String> {
     let configured: Vec<String> =
         serde_json::from_value(get_dd_setting("virtual_display_outputs")).unwrap_or_default();
-    get_display_names()
+    video::linux::get_display_names(Memory::System)
         .into_iter()
         .filter(|output| {
             let connector = output.rsplit(':').next().unwrap();

@@ -6,7 +6,7 @@ use std::ptr::{self, NonNull};
 use ash::vk;
 
 use super::sys::{
-    self, EncoderCreateInfo, ExternalReference, GpuBuffers, ImageCreateInfo, ImageView, Luid,
+    self, DeviceCreateInfo, EncoderCreateInfo, ExternalReference, GpuBuffers, ImageCreateInfo, ImageView, Luid,
     Packet, RateControl, RawDevice, RawEncoder, RawImage, RawSyncObject, SyncObjectCreateInfo,
     SyncOperation, SyncPoint,
 };
@@ -56,6 +56,20 @@ impl Device {
         NonNull::new(device)
             .map(Self)
             .ok_or_else(|| "no usable Vulkan device".into())
+    }
+
+    /// Uses the device of somebody else
+    ///
+    /// # Safety
+    /// The handles are valid and outlive this, and no other object is used meanwhile
+    pub unsafe fn borrow(info: &DeviceCreateInfo) -> Result<Self, String> {
+        let mut device = ptr::null_mut();
+        let action = "sharing the Vulkan device failed";
+        check(
+            unsafe { sys::pyrowave_create_device(info, &mut device) },
+            action,
+        )?;
+        NonNull::new(device).map(Self).ok_or_else(|| action.into())
     }
 
     /// The compute queue, if there is one, stays clear of the games that keep the graphics
@@ -250,7 +264,43 @@ impl Encoder {
             )
         };
         check(result, "encode failed")?;
+        self.load_bitstream()
+    }
 
+    /// Records encoding planes in the general layout that compute shaders can sample.
+    /// [`Self::load_bitstream`] can be called once the GPU is done with the commands.
+    ///
+    /// # Safety
+    /// Device, commands and the images of the views are those of the encoder, and the commands
+    /// are being recorded
+    pub unsafe fn record(
+        &mut self,
+        device: &Device,
+        commands: vk::CommandBuffer,
+        views: &GpuBuffers,
+        maximum_bytes: usize,
+    ) -> Result<(), String> {
+        let rate_control = RateControl {
+            maximum_bitstream_size: maximum_bytes,
+        };
+        let device = device.0.as_ptr();
+        let result = unsafe {
+            sys::pyrowave_device_set_command_buffer(device, commands);
+            let result = sys::pyrowave_encoder_encode_gpu_synchronous(
+                self.raw.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                views,
+                &rate_control,
+            );
+            sys::pyrowave_device_set_command_buffer(device, vk::CommandBuffer::null());
+            result
+        };
+        check(result, "encode failed")
+    }
+
+    /// Makes the encoded image available to [`Self::packetize`]
+    pub fn load_bitstream(&mut self) -> Result<(), String> {
         let (mut bitstream, mut metadata) = (ptr::null(), ptr::null());
         let (mut bitstream_size, mut metadata_size) = (0, 0);
         let result = unsafe {

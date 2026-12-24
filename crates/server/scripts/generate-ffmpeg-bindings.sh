@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Generates src/video/ffmpeg/sys.rs with bindgen (0.72 or newer). build.rs compares its layouts
-# and constants with the headers of the FFmpeg the server is built with.
+# Generates src/video/ffmpeg/sys.rs and linux.rs with bindgen (0.72 or newer). build.rs compares
+# their layouts and constants with the headers of the FFmpeg the server is built with.
+# The headers of Vulkan and VA-API have to be in the include path.
 # Usage: crates/server/scripts/generate-ffmpeg-bindings.sh <FFmpeg folder with include/>
 set -euo pipefail
 OUTPUT="$(dirname "$0")/../src/video/ffmpeg/sys.rs"
@@ -74,4 +75,32 @@ bindgen "$HEADERS/ffmpeg.h" \
   awk -v keep="^($(join "${VARIANTS[@]}" "${CONSTANTS[@]}"))\$" '
     /^pub const [A-Z][A-Za-z0-9_]*: / { name = $3; sub(/:$/, "", name); if (name !~ keep) next }
     { print }' > "$OUTPUT"
+rustfmt --edition 2024 "$OUTPUT"
+
+cat > "$HEADERS/linux.h" <<'HEADER'
+#include <ffnvcodec/dynlink_cuda.h>
+#include <libavutil/hwcontext_cuda.h>
+#include <libavutil/hwcontext_vaapi.h>
+#include <libavutil/hwcontext_vulkan.h>
+HEADER
+RAW=(--raw-line 'use super::sys::{AVHWDeviceContext, AVHWFramesContext};')
+for name in AllocationCallbacks Device DeviceMemory Format Image ImageLayout ImageTiling Instance PhysicalDevice Semaphore; do
+  RAW+=(--raw-line "use ash::vk::$name as Vk$name;")
+done
+for name in AccessFlag ImageUsageFlag MemoryPropertyFlag QueueFlag; do
+  RAW+=(--raw-line "use ash::vk::${name}s as Vk${name}Bits;")
+done
+RAW+=(
+  --raw-line 'use ash::vk::ImageCreateFlags as VkImageCreateFlags;'
+  --raw-line 'use ash::vk::PhysicalDeviceFeatures2 as VkPhysicalDeviceFeatures2;'
+  --raw-line 'use ash::vk::VideoCodecOperationFlagsKHR as VkVideoCodecOperationFlagBitsKHR;'
+  --raw-line 'use ash::vk::PFN_vkGetInstanceProcAddr;'
+)
+OUTPUT="$(dirname "$0")/../src/video/ffmpeg/linux.rs"
+bindgen "$HEADERS/linux.h" \
+  --allowlist-type 'AVCUDADeviceContext|AVVAAPIDeviceContext|AVVulkan(Device|Frames)Context|AVVkFrame' \
+  --blocklist-type 'Vk.*|PFN_vk.*|AVClass.*|AVHW.*|AVOption.*|AVPixelFormat' "${RAW[@]}" \
+  --no-prepend-enum-name --no-doc-comments --use-core --merge-extern-blocks --rust-edition 2024 --rust-target 1.85 \
+  -- -I "$1/include" -I "$(dirname "$0")/../../../server/third-party/nv-codec-headers/include" |
+  sed 's/VkPhysicalDeviceFeatures2,$/VkPhysicalDeviceFeatures2<'"'"'static>,/; s/VkAllocationCallbacks,$/VkAllocationCallbacks<'"'"'static>,/' > "$OUTPUT"
 rustfmt --edition 2024 "$OUTPUT"

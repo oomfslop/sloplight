@@ -1,10 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::{env, fs};
 
 /// Compares the FFmpeg bindings with the headers of the FFmpeg the server is built with
-fn check_ffmpeg_bindings() {
-    let bindings = "src/video/ffmpeg/sys.rs";
-    println!("cargo:rerun-if-changed={bindings}");
+fn check_ffmpeg_bindings(server: &Path, is_linux: bool) {
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
     let Some(ffmpeg) = env::var_os("FFMPEG_DIR") else {
         return;
@@ -19,7 +18,19 @@ fn check_ffmpeg_bindings() {
          #include <libavutil/pixdesc.h>\n\
          #include <libswscale/swscale.h>\n",
     );
-    let bindings = fs::read_to_string(bindings).unwrap();
+    let mut bindings = String::new();
+    let mut read = |path| {
+        println!("cargo:rerun-if-changed={path}");
+        bindings += &fs::read_to_string(path).unwrap();
+    };
+    read("src/video/ffmpeg/sys.rs");
+    if is_linux {
+        read("src/video/ffmpeg/linux.rs");
+        code += "#include <ffnvcodec/dynlink_cuda.h>\n\
+                 #include <libavutil/hwcontext_cuda.h>\n\
+                 #include <libavutil/hwcontext_vaapi.h>\n\
+                 #include <libavutil/hwcontext_vulkan.h>\n";
+    }
     for item in bindings.split(';') {
         let item = item.trim();
         let expression = if let Some(constant) = item.strip_prefix("pub const ") {
@@ -51,18 +62,75 @@ fn check_ffmpeg_bindings() {
     }
     let check = Path::new(&env::var_os("OUT_DIR").unwrap()).join("ffmpeg_check.c");
     fs::write(&check, code).unwrap();
+    let third_party = server.join("third-party");
     cc::Build::new()
         .file(check)
         .include(Path::new(&ffmpeg).join("include"))
+        .include(third_party.join("nv-codec-headers/include"))
+        // Not in every checkout, those of the system may be too old
+        .include(third_party.join("build-deps/third-party/FFmpeg/Vulkan-Headers/include"))
         .warnings(false)
         .flag_if_supported("-Wno-deprecated-declarations")
         .cargo_metadata(false)
         .compile("ffmpeg_check");
 }
 
+fn get_output(name: &str) -> PathBuf {
+    Path::new(&env::var_os("OUT_DIR").unwrap()).join(name)
+}
+
+fn compile_shader(server: &Path, name: &str) {
+    let source = server
+        .join("src_assets/linux/assets/shaders/vulkan")
+        .join(name)
+        .with_extension("comp");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let compile = |compiler: &str, flag: &str| {
+        Command::new(compiler)
+            .arg(flag)
+            .arg(&source)
+            .arg("-o")
+            .arg(get_output(name).with_extension("spv"))
+            .status()
+    };
+    let status = compile("glslc", "-O")
+        .or_else(|_| compile("glslangValidator", "-V"))
+        .expect("glslc or glslangValidator is needed for the Vulkan shaders");
+    assert!(status.success(), "compiling {} failed", source.display());
+}
+
+/// `NVCC` is the CUDA compiler, and `NVCC_FLAGS` what it's run with
+fn compile_cuda_kernels() {
+    println!("cargo:rerun-if-env-changed=NVCC");
+    println!("cargo:rerun-if-env-changed=NVCC_FLAGS");
+    let kernels = "src/video/linux/kernels.cu";
+    println!("cargo:rerun-if-changed={kernels}");
+    let flags = env::var("NVCC_FLAGS").unwrap_or_default();
+    let status = Command::new(env::var_os("NVCC").expect("NVCC is needed for the cuda feature"))
+        .args(flags.split_whitespace())
+        .args(["-fatbin", kernels, "-o"])
+        .arg(get_output("kernels.fatbin"))
+        .status()
+        .unwrap();
+    assert!(status.success(), "compiling {kernels} failed");
+}
+
 fn main() {
-    check_ffmpeg_bindings();
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
+    let is_linux = env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux";
+    check_ffmpeg_bindings(&server, is_linux);
+    if is_linux {
+        println!("cargo:rerun-if-env-changed=TRUEHDR_RUNTIME_DIR");
+        if cfg!(feature = "cuda") {
+            compile_cuda_kernels();
+        }
+        if cfg!(feature = "vulkan") {
+            compile_shader(&server, "rgb2yuv");
+        }
+        if cfg!(feature = "pyrowave") {
+            compile_shader(&server, "pyrowave");
+        }
+    }
     let rswrapper = server.join("src/rswrapper.c");
     println!("cargo:rerun-if-changed={}", rswrapper.display());
     cc::Build::new()

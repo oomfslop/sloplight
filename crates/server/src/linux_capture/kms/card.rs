@@ -13,7 +13,7 @@ use drm_ffi::{
 };
 use log::{debug, error, info, warn};
 
-use super::super::capability::{Admin, RaiseError};
+use super::super::capability::{Capability, RaiseError, Raised};
 use super::helper::Helper;
 
 pub(super) const FORMAT_XRGB8888: u32 = u32::from_le_bytes(*b"XR24");
@@ -135,7 +135,7 @@ pub(super) struct Card {
 
 impl Card {
     pub(super) fn open(path: &Path, avoids_non_atomic: bool) -> Option<Self> {
-        let admin = match Admin::raise() {
+        let admin = match Raised::raise(Capability::SysAdmin) {
             Ok(admin) => Some(admin),
             Err(RaiseError::Unavailable) => None,
             Err(RaiseError::Failed) => {
@@ -343,7 +343,7 @@ impl Card {
             return Ok(framebuffer);
         }
 
-        let admin = Admin::raise().map_err(|e| {
+        let admin = Raised::raise(Capability::SysAdmin).map_err(|e| {
             error!("Cannot inspect a KMS framebuffer because {e}");
             io::Error::from(io::ErrorKind::PermissionDenied)
         })?;

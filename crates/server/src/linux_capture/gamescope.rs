@@ -140,8 +140,7 @@ fn find_wayland_display() -> Option<String> {
 }
 
 /// Uses the X11 display of the session too. Only once Gamescope was found
-#[unsafe(no_mangle)]
-extern "C" fn rust_linux_import_gamescope_x11_display() {
+pub fn import_x11_display() {
     let Ok(Environment {
         wayland: Some(wayland),
         x11: Some(x11),
@@ -261,7 +260,7 @@ fn connect(display: &str) -> io::Result<(Client<Session>, u32)> {
     Ok((client, node))
 }
 
-pub(super) fn is_available() -> bool {
+pub fn is_available() -> bool {
     find_wayland_display().is_some_and(|display| connect(&display).is_ok())
 }
 

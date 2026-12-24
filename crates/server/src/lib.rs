@@ -57,7 +57,7 @@ mod ipc;
 #[cfg(windows)]
 mod keyboard_language;
 mod launch;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
 mod linux_capture;
 #[cfg(windows)]
 mod launcher;
@@ -93,10 +93,7 @@ mod process;
 mod provider_scan;
 mod providers;
 #[cfg(feature = "pyrowave")]
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "the encoder is still in C++")
-)]
+#[allow(dead_code, reason = "each platform uses other parts of the codec")]
 mod pyrowave;
 mod recovery;
 mod remote_session;
@@ -460,30 +457,6 @@ unsafe extern "C" fn rust_process_get_active_game(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_process_get_app_name(context: *mut c_void, write: WriteBytes) {
     write_text(context, write, &process::get_last_app_name());
-}
-
-#[cfg(target_os = "linux")]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_process_get_focus_identity(
-    context: *mut c_void,
-    write: WriteBytes,
-) -> bool {
-    let Some((steam_id, lutris_id, cmd)) = process::get_focus_identity() else {
-        return false;
-    };
-    let target;
-    let identity = if !steam_id.is_empty() {
-        ["steam", steam_id.as_str()]
-    } else if !lutris_id.is_empty() {
-        ["lutris", lutris_id.as_str()]
-    } else {
-        target = spawn::split_unix(&cmd)
-            .and_then(|parts| parts.into_iter().next())
-            .unwrap_or_default();
-        ["executable", target.as_str()]
-    };
-    write_text(context, write, &serde_json::to_string(&identity).unwrap());
-    true
 }
 
 fn write_text(context: *mut c_void, write: WriteBytes, text: &str) {

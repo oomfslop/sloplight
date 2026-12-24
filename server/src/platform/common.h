@@ -55,10 +55,6 @@ namespace video {
   struct config_t;
 }  // namespace video
 
-namespace nvenc {
-  class nvenc_base;
-}
-
 namespace platf {
   class display_t;
 
@@ -528,11 +524,6 @@ namespace platf {
     converted_frame_t converted_frame;  ///< What the last convert() read; each call resets it.
 
     video::sunshine_colorspace_t colorspace;
-    bool rtx_hdr_active = false;
-
-    virtual bool supports_rtx_hdr() const {
-      return false;
-    }
 
     // Authoritative HDR metadata for the stream, resolved once at device creation so the
     // control-channel HDR mode message and the bitstream mastering-display SEI always agree,
@@ -591,16 +582,6 @@ namespace platf {
     virtual int prepare_to_derive_context(int hw_device_type) {
       return 0;
     };
-  };
-
-  struct nvenc_encode_device_t: encode_device_t {
-    virtual bool init_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace) = 0;
-
-    virtual bool prepare_to_destroy() {
-      return true;
-    }
-
-    nvenc::nvenc_base *nvenc = nullptr;
   };
 
   class display_t {
@@ -692,10 +673,6 @@ namespace platf {
     }
 
     virtual std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-    virtual std::unique_ptr<nvenc_encode_device_t> make_nvenc_encode_device(pix_fmt_e pix_fmt) {
       return nullptr;
     }
 
@@ -1010,9 +987,6 @@ namespace platf {
    */
   std::unique_ptr<high_precision_timer> create_high_precision_timer();
 
-  /** Resolve the render device path used for hardware encoding. */
-  std::string resolve_render_device();
-
   struct host_cursor_t {
     bool visible = false;
     // Host pixels, relative to the cursor's display
@@ -1052,9 +1026,5 @@ namespace platf {
   std::string get_clipboard_formats(std::size_t max_bytes);
   /** Replace the host clipboard with formats encoded like the above; false when none could be set. */
   bool set_clipboard_formats(std::string_view formats);
-
-  bool has_elevated_privileges(bool all_caps);
-  [[nodiscard]] bool drop_effective_elevated_privileges(bool all_caps);
-  [[nodiscard]] bool drop_elevated_privileges(bool all_caps);
 
 }  // namespace platf

@@ -9,6 +9,16 @@
 )]
 pub mod sys;
 
+#[allow(
+    dead_code,
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    clippy::all
+)]
+#[cfg(target_os = "linux")]
+pub mod linux;
+
 pub fn describe_error(code: i32) -> String {
     let mut text = [0; 64];
     unsafe {
@@ -102,7 +112,7 @@ impl Frame {
         (!frame.is_null()).then_some(Self(frame))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     pub fn into_raw(self) -> *mut sys::AVFrame {
         std::mem::ManuallyDrop::new(self).0
     }

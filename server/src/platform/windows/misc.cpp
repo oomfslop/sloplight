@@ -2340,10 +2340,6 @@ namespace platf {
     return true;
   }
 
-  std::string resolve_render_device() {
-    return {};
-  }
-
   namespace {
     std::string ensure_crlf(const std::string &utf8) {
       std::string result;

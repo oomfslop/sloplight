@@ -17,18 +17,32 @@ if(WIN32)
 elseif(APPLE)
     set(_rust_platform_libraries iconv)
 else()
+    include("${CMAKE_CURRENT_LIST_DIR}/cuda.cmake")
+    include("${CMAKE_CURRENT_LIST_DIR}/truehdr_linux.cmake")
     set(_rust_platform_libraries m ${CMAKE_DL_LIBS} pulse-simple pulse wayland-client gbm pipewire-0.3)
 endif()
 
 set(_rust_library "${SUNSHINE_CARGO_OUTPUT_DIR}/libsloplight_server.a")
 set(_rust_features "")
+set(_rust_environment "")
 if(SUNSHINE_ENABLE_PYROWAVE)
-    set(_rust_features --features pyrowave)
+    list(APPEND _rust_features pyrowave)
 endif()
+if(SUNSHINE_ENABLE_VULKAN)
+    list(APPEND _rust_features vulkan)
+endif()
+if(CUDA_FOUND)
+    list(APPEND _rust_features cuda)
+    list(APPEND _rust_environment "NVCC=${CMAKE_CUDA_COMPILER}" "NVCC_FLAGS=${SUNSHINE_NVCC_FLAGS}")
+endif()
+if(SUNSHINE_TRUEHDR_RUNTIME_DIR)
+    list(APPEND _rust_environment "TRUEHDR_RUNTIME_DIR=${SUNSHINE_TRUEHDR_RUNTIME_DIR}")
+endif()
+list(JOIN _rust_features "," _rust_features)
 add_custom_target(rust_server_build
     COMMAND ${CMAKE_COMMAND} -E env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
-            "FFMPEG_DIR=${FFMPEG_PREPARED_BINARIES}"
-            "${CARGO_EXECUTABLE}" build -p server ${_rust_features} ${SUNSHINE_CARGO_ARGUMENTS}
+            "FFMPEG_DIR=${FFMPEG_PREPARED_BINARIES}" ${_rust_environment}
+            "${CARGO_EXECUTABLE}" build -p server --features "${_rust_features}" ${SUNSHINE_CARGO_ARGUMENTS}
     BYPRODUCTS "${_rust_library}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
     USES_TERMINAL

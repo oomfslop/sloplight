@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::{LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
@@ -17,28 +17,7 @@ use crate::launch::LaunchSession;
 use crate::mangohud::{self, Limit, format_limit};
 use crate::settings::{self, Settings};
 use crate::steam::{self, SessionLaunchPolicy};
-use crate::{display_power, providers, spawn};
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Platform {
-    /// Whether the host itself runs in a Wayland session
-    is_wayland: extern "C" fn() -> bool,
-    is_gamescope_selected: extern "C" fn() -> bool,
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM
-        .get()
-        .expect("rust_frame_limiter_init wasn't called")
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_limiter_init(platform: *const Platform) {
-    let _ = PLATFORM.set(unsafe { *platform });
-}
+use crate::{display_power, providers, spawn, video};
 
 #[derive(Clone, Copy, PartialEq, PartialOrd)]
 enum ColorMode {
@@ -64,7 +43,7 @@ fn resolve_wayland_hdr(settings: &Settings, mode: ColorMode, forces_sdr: bool) -
         return false;
     }
     // The machine host captures through KMS without a session of its own
-    let is_wayland = (platform().is_wayland)()
+    let is_wayland = env::var_os("WAYLAND_DISPLAY").is_some()
         || env::var_os("VIBESHINE_SESSION_TYPE").is_some_and(|session| session == "wayland");
     let is_enabled = is_wayland && mode == ColorMode::Hdr;
     if !is_enabled {
@@ -529,7 +508,7 @@ pub fn prepare_app(
         is_delegated: false,
         is_proton: false,
     };
-    if !app.steam_id.is_empty() && (platform().is_gamescope_selected)() {
+    if !app.steam_id.is_empty() && video::linux::is_gamescope_selected() {
         launch.inherits_environment = false;
         // The catalog command may start Proton directly, but Steam must manage the game's window,
         // focus and runtime in Gaming Mode

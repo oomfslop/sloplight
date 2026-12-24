@@ -75,6 +75,7 @@ pub struct Color {
 impl Color {
     /// The rows that make Y, U and V from RGB of 0 to 1, with an offset in the last column. The
     /// results are 0 to 1 if `is_unorm`, else code values to truncate.
+    #[cfg(not(target_os = "macos"))]
     pub fn get_matrix(&self, is_unorm: bool) -> [[f32; 4]; 3] {
         let (red, blue) = match self.colorspace {
             Colorspace::Rec601 => (0.299, 0.114),
@@ -171,6 +172,7 @@ pub struct StreamConfig {
     /// Converts an SDR display to HDR
     pub has_rtx_hdr: bool,
     pub has_intra_refresh: bool,
+    #[cfg_attr(target_os = "linux", expect(dead_code))]
     pub is_vrr_low_latency: bool,
     /// Doesn't spend more bits on still areas than the eye can tell
     pub is_efficient: bool,

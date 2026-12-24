@@ -1,6 +1,5 @@
 //! Capture of the framebuffers that DRM cards scan out
 
-use std::ffi::CString;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -44,7 +43,6 @@ struct Kms {
     image_size: (u32, u32),
     image_offset: (i32, i32),
     interval: Duration,
-    trace: super::Trace,
     is_event_driven: AtomicBool,
     latch: Mutex<Latch>,
     state: Mutex<State>,
@@ -438,7 +436,6 @@ fn open_plane(
         image_size,
         image_offset,
         interval,
-        trace: config.kms.trace,
         is_event_driven: AtomicBool::new(false),
         latch: Mutex::default(),
         state: Mutex::new(State {
@@ -475,8 +472,8 @@ fn open_plane(
             geometry,
             image_offset,
             renderer: Some(renderer),
-            renderer_path: CString::new(renderer_path).unwrap_or_default(),
-            output_name: CString::new(output_name).unwrap_or_default(),
+            renderer_path,
+            output_name,
             ..Info::default()
         },
         source: Box::new(kms),

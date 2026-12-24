@@ -19,7 +19,8 @@ use wayland_protocols_wlr::screencopy::v1::client::zwlr_screencopy_frame_v1::{
 
 use super::wayland::{Bound, Client, Compositor, Monitor};
 use super::{
-    Capture, Config, Display, Frames, Geometry, Info, Status, Surface, SurfaceFrame, run_at_rate,
+    Capture, Config, Display, Frames, Geometry, Info, Status, Surface, SurfaceFrame,
+    WaylandDisplay, run_at_rate,
 };
 
 #[derive(Clone, Copy)]
@@ -367,7 +368,7 @@ pub(super) fn open(config: &Config) -> Option<Display> {
     Some(Display {
         info: Info {
             geometry,
-            wayland_display: client.connection.backend().display_ptr().cast(),
+            wayland_display: WaylandDisplay(client.connection.backend().display_ptr().cast()),
             ..Info::default()
         },
         source: Box::new(Wlr {
