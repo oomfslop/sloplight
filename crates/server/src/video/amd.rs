@@ -272,7 +272,7 @@ pub fn create_ffmpeg(
     GATE.begin_initialization("FFmpeg", deadline, is_cancelled)?;
     let prepared = SessionInput::new(display, Encoder::AmdFfmpeg, request);
     let Some(SessionInput {
-        input: Input::Avcodec(input),
+        input: Input::Avcodec(mut input),
         mut color,
         mut hdr_metadata,
     }) = prepared
@@ -292,6 +292,9 @@ pub fn create_ffmpeg(
             && !converter.is_codec_supported(codec, &request.stream)
         {
             return Err(Failure::UnsupportedFormat);
+        }
+        if !input.initialize(Encoder::AmdFfmpeg) {
+            return Err(Failure::EncoderInit);
         }
         AvcodecSession::new(
             None,

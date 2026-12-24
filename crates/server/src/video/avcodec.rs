@@ -36,6 +36,8 @@ impl Drop for Scaler {
 /// Converts images in memory on the CPU
 struct SoftwareConverter {
     frame: Frame,
+    /// The GPU's copy of the frame, for an encoder that needs one
+    uploaded: Option<Frame>,
     /// Points to the image while it's converted
     source: Frame,
     /// The scaled image if it needs padding for its aspect ratio
@@ -44,7 +46,13 @@ struct SoftwareConverter {
 }
 
 impl SoftwareConverter {
-    fn new(width: i32, height: i32, mut frame: Frame, color: Color) -> Option<Self> {
+    fn new(
+        width: i32,
+        height: i32,
+        mut frame: Frame,
+        uploaded: Option<Frame>,
+        color: Color,
+    ) -> Option<Self> {
         unsafe {
             sys::av_frame_get_buffer(&mut *frame, 0);
             sys::av_frame_make_writable(&mut *frame);
@@ -121,6 +129,7 @@ impl SoftwareConverter {
         }
         Some(Self {
             frame,
+            uploaded,
             source,
             scaled,
             scaler,
@@ -149,6 +158,16 @@ impl SoftwareConverter {
         }
         if let Some(scaled) = &self.scaled {
             copy_to_center(scaled, &mut self.frame);
+        }
+        if let Some(uploaded) = &mut self.uploaded {
+            let result = unsafe { sys::av_hwframe_transfer_data(&mut **uploaded, &*self.frame, 0) };
+            if result < 0 {
+                error!(
+                    "Failed to transfer image data to hardware frame: {}",
+                    describe_error(result)
+                );
+                return false;
+            }
         }
         true
     }
@@ -273,7 +292,7 @@ impl AvcodecSession {
             error!("{name}: dynamic range not supported");
             return None;
         }
-        if stream.is_yuv444 && !capabilities.has_yuv444 {
+        if stream.is_yuv444 && !capabilities.has_yuv444[usize::from(stream.is_ten_bit)] {
             error!("{name}: YUV 4:4:4 not supported");
             return None;
         }
@@ -281,15 +300,6 @@ impl AvcodecSession {
         let codec = unsafe { sys::avcodec_find_encoder_by_name(codec_name.as_ptr()) };
         if codec.is_null() {
             error!("Couldn't open [{name}]");
-            return None;
-        }
-        if let AvcodecInput::Gpu(converter) = &mut input
-            && !converter.initialize()
-        {
-            error!(
-                "{}: failed to initialize the hardware encode device",
-                encoder.get_name()
-            );
             return None;
         }
 
@@ -303,11 +313,12 @@ impl AvcodecSession {
             #[cfg(windows)]
             let mut _main10_override = None;
             match &mut input {
+                AvcodecInput::Memory if formats.device != sys::AV_HWDEVICE_TYPE_NONE => {
+                    context.pix_fmt = formats.surface;
+                    context.slices = stream.slices_per_frame;
+                    attach_device(&mut context, None, &formats)?;
+                }
                 AvcodecInput::Memory => {
-                    if formats.device != sys::AV_HWDEVICE_TYPE_NONE {
-                        error!("{}: the display has no input for it", encoder.get_name());
-                        return None;
-                    }
                     context.pix_fmt = context.sw_pix_fmt;
                     // Clients ask for as few slices as possible, but they are the parallelism
                     context.slices =
@@ -316,7 +327,7 @@ impl AvcodecSession {
                 AvcodecInput::Gpu(converter) => {
                     context.pix_fmt = formats.surface;
                     context.slices = stream.slices_per_frame;
-                    let _device = attach_device(&mut context, &mut **converter, &formats)?;
+                    let _device = attach_device(&mut context, Some(&mut **converter), &formats)?;
                     #[cfg(windows)]
                     if encoder == Encoder::AmdFfmpeg
                         && stream.format == VideoFormat::Hevc
@@ -375,7 +386,25 @@ impl AvcodecSession {
         }
         let input = match input {
             AvcodecInput::Memory => {
-                Input::Software(SoftwareConverter::new(size.0, size.1, frame, color)?)
+                let (frame, uploaded) = if context.hw_frames_ctx.is_null() {
+                    (frame, None)
+                } else {
+                    let result = unsafe {
+                        sys::av_hwframe_get_buffer(context.hw_frames_ctx, &mut *frame, 0)
+                    };
+                    if result < 0 {
+                        error!("Couldn't get a hardware frame: {}", describe_error(result));
+                        return None;
+                    }
+                    let mut converted = Frame::new()?;
+                    converted.format = context.sw_pix_fmt;
+                    converted.width = context.width;
+                    converted.height = context.height;
+                    converted.color_range = context.color_range;
+                    (converted, Some(frame))
+                };
+                let converter = SoftwareConverter::new(size.0, size.1, frame, uploaded, color)?;
+                Input::Software(converter)
             }
             AvcodecInput::Gpu(mut converter) => {
                 let frames = unsafe { Buffer::reference(context.hw_frames_ctx) };
@@ -396,7 +425,9 @@ impl AvcodecSession {
 
     fn get_frame(&mut self) -> &mut sys::AVFrame {
         match &mut self.input {
-            Input::Software(converter) => &mut converter.frame,
+            Input::Software(converter) => {
+                converter.uploaded.as_mut().unwrap_or(&mut converter.frame)
+            }
             Input::Gpu(converter) => converter.get_frame(),
         }
     }
@@ -562,13 +593,50 @@ fn configure_bitrate(context: &mut Context, encoder: Encoder, request: &Request)
     }
 }
 
+/// Makes the device for images that are uploaded from memory
+fn create_device(kind: sys::AVHWDeviceType) -> Option<Buffer> {
+    let adapter = settings::get().video.adapter_name;
+    let is_named = matches!(
+        kind,
+        sys::AV_HWDEVICE_TYPE_VAAPI | sys::AV_HWDEVICE_TYPE_VULKAN
+    ) && !adapter.to_bytes().is_empty();
+    // AV_CUDA_USE_PRIMARY_CONTEXT
+    let flags = i32::from(kind == sys::AV_HWDEVICE_TYPE_CUDA);
+    let mut device = ptr::null_mut();
+    let result = unsafe {
+        sys::av_hwdevice_ctx_create(
+            &mut device,
+            kind,
+            if is_named {
+                adapter.as_ptr()
+            } else {
+                ptr::null()
+            },
+            ptr::null_mut(),
+            flags,
+        )
+    };
+    if result < 0 {
+        error!(
+            "Failed to create the hardware device: {}",
+            describe_error(result)
+        );
+        return None;
+    }
+    unsafe { Buffer::from_raw(device) }
+}
+
 /// Makes the frames on the device, which is returned
 fn attach_device(
     context: &mut Context,
-    converter: &mut dyn AvcodecConverter,
+    converter: Option<&mut dyn AvcodecConverter>,
     formats: &super::encoder::FfmpegFormats,
 ) -> Option<Buffer> {
-    let mut device = converter.create_device_context(formats.derived)?;
+    let mut converter = converter;
+    let mut device = match &mut converter {
+        Some(converter) => converter.create_device_context(formats.derived)?,
+        None => create_device(formats.device)?,
+    };
     if let Some(derived) = formats.derived {
         let mut buffer = ptr::null_mut();
         let result = unsafe {
@@ -590,7 +658,9 @@ fn attach_device(
     settings.width = context.width;
     settings.height = context.height;
     settings.initial_pool_size = 0;
-    converter.init_frames_context(settings);
+    if let Some(converter) = converter {
+        converter.init_frames_context(settings);
+    }
     let result = unsafe { sys::av_hwframe_ctx_init(frames.as_ptr()) };
     if result < 0 {
         error!("Failed to create the frames: {}", describe_error(result));

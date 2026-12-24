@@ -279,7 +279,7 @@ extern "C" {
     int hevc;
     int av1;
     int pyrowave;
-    bool yuv444[3];  ///< H.264, HEVC, AV1
+    bool yuv444[3][2];  ///< H.264, HEVC, AV1, with 8 and with 10 bits
     bool invalidates_references;
   };
 

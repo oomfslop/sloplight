@@ -1,5 +1,6 @@
 //! Encodes what is captured for a client
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -379,7 +380,11 @@ fn run_encoder(
         stats: Stats::new(),
     };
     running.bootstrap = Bootstrap::new(running.stream.frame <= 1);
-    let outcome = running.run(hdr_metadata);
+    let outcome = catch_unwind(AssertUnwindSafe(|| running.run(hdr_metadata)));
+    let outcome = outcome.unwrap_or_else(|_| {
+        client.shut_down();
+        Outcome::Failed
+    });
     let session = running.session;
     if matches!(outcome, Outcome::LostIdentity) {
         // The driver can block the teardown

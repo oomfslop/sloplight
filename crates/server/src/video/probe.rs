@@ -30,8 +30,8 @@ pub struct Modes {
     pub hevc: c_int,
     pub av1: c_int,
     pub pyrowave: c_int,
-    /// Of H.264, HEVC and AV1
-    pub has_yuv444: [bool; 3],
+    /// Of H.264, HEVC and AV1, with 8 and with 10 bits
+    pub has_yuv444: [[bool; 2]; 3],
     pub can_invalidate_references: bool,
 }
 
@@ -41,7 +41,7 @@ static MODES: Mutex<Modes> = Mutex::new(Modes {
     hevc: 0,
     av1: 0,
     pyrowave: 0,
-    has_yuv444: [false; 3],
+    has_yuv444: [[false; 2]; 3],
     can_invalidate_references: false,
 });
 
@@ -540,6 +540,12 @@ impl Prober {
         impl Drop for Guard {
             fn drop(&mut self) {
                 if let Some((session, display, encoder)) = self.0.take() {
+                    // A driver that hangs must not block later probes
+                    #[cfg(windows)]
+                    if encoder == Encoder::Nvenc {
+                        session::destroy_with_timeout(session, display);
+                        return;
+                    }
                     session::destroy(session, display, encoder, true);
                 }
             }
@@ -611,7 +617,7 @@ impl Prober {
     }
 
     /// `expects_failure` tries first what works if anything does
-    fn probe(&mut self, tests: [bool; 2], expects_failure: bool) -> bool {
+    fn probe(self, tests: [bool; 2], expects_failure: bool) -> Option<Self> {
         let encoder = self.encoder;
         let limited = create_request(VideoFormat::H264, 1);
         let unlimited = create_request(VideoFormat::H264, 0);
@@ -623,7 +629,7 @@ impl Prober {
                 "Encoder [{}] failed H.264 validation before HEVC/AV1 capability probing completed; higher codec support is unknown",
                 encoder.get_name()
             );
-            return false;
+            return None;
         };
         if expects_failure {
             limited_vui = self.validate(&limited);
@@ -652,7 +658,7 @@ impl Prober {
                         has_reference_limit: limited_vui.is_some(),
                         has_vui: vui == Some(true) && limited_vui.unwrap_or(true),
                         has_hdr: true,
-                        has_yuv444: true,
+                        has_yuv444: [true; 2],
                     };
                 } else {
                     info!(
@@ -664,19 +670,24 @@ impl Prober {
             encoder.update_capabilities(format, |current| *current = capabilities);
         }
 
-        let mut yuv444 = create_request(VideoFormat::H264, 0);
-        yuv444.stream.is_yuv444 = true;
-        let has_yuv444 = encoder.can_have_yuv444()
-            && self.is_codec_supported(&yuv444.stream)
-            && self.validate(&yuv444).is_some();
+        for format in ALL_FORMATS {
+            let mut request = create_request(format, 0);
+            request.stream.is_yuv444 = true;
+            let has_yuv444 = encoder.get_capabilities(format).is_supported
+                && encoder.can_have_yuv444()
+                && self.is_codec_supported(&request.stream)
+                && self.validate(&request).is_some();
+            encoder.update_capabilities(format, |capabilities| {
+                capabilities.has_yuv444 = [has_yuv444, false];
+            });
+        }
         encoder.update_capabilities(VideoFormat::H264, |capabilities| {
-            capabilities.has_yuv444 = has_yuv444;
             capabilities.has_hdr = false;
         });
         self.probe_hdr()
     }
 
-    fn probe_hdr(&mut self) -> bool {
+    fn probe_hdr(mut self) -> Option<Self> {
         let encoder = self.encoder;
         let request = create_hdr_request(VideoFormat::Hevc);
         // Some captures are SDR only
@@ -685,16 +696,15 @@ impl Prober {
             self.display.is_codec_supported(codec, &request.stream)
         });
         if is_possible {
-            let display = Self::open_display(encoder, &request.stream, &self.output, self.adapter);
-            let Some(display) = display else {
-                return false;
-            };
-            self.display = display;
+            // Some GPUs can't have both open
+            drop(self.display);
+            self.display =
+                Self::open_display(encoder, &request.stream, &self.output, self.adapter)?;
             if !self.is_on_adapter() {
                 error!(
                     "HDR encoder probe display did not initialize on its required adapter; refusing cross-adapter validation."
                 );
-                return false;
+                return None;
             }
         }
         for format in [VideoFormat::Hevc, VideoFormat::Av1] {
@@ -702,6 +712,8 @@ impl Prober {
                 continue;
             }
             let mut request = create_hdr_request(format);
+            // Sessions check it
+            encoder.update_capabilities(format, |capabilities| capabilities.has_yuv444[1] = true);
             // Some encode HDR in 4:2:0 only
             let has_hdr = is_possible
                 && self.is_codec_supported(&request.stream)
@@ -713,10 +725,10 @@ impl Prober {
                 && self.validate(&request).is_some();
             encoder.update_capabilities(format, |capabilities| {
                 capabilities.has_hdr = has_hdr;
-                capabilities.has_yuv444 = has_yuv444;
+                capabilities.has_yuv444[1] = has_yuv444;
             });
         }
-        true
+        Some(self)
     }
 }
 
@@ -738,7 +750,7 @@ fn validate_encoder(
                     is_supported: value,
                     has_reference_limit: value,
                     has_hdr: value,
-                    has_yuv444: value,
+                    has_yuv444: [value; 2],
                     has_vui: value,
                 };
             });
@@ -756,7 +768,7 @@ fn validate_encoder(
         info!("Encoder [{name}] failed");
         return None;
     };
-    let mut prober = Prober {
+    let prober = Prober {
         encoder,
         adapter,
         output: target.output.clone(),
@@ -775,11 +787,11 @@ fn validate_encoder(
         info!("Encoder [{name}] is not supported on this GPU");
         return None;
     }
-    if !prober.probe(tests, expects_failure) {
+    let Some(prober) = prober.probe(tests, expects_failure) else {
         set_all(false);
         info!("Encoder [{name}] failed");
         return None;
-    }
+    };
 
     const FORCE_VIDEO_HEADER_REPLACE: u32 = 2;
     let replaces_headers = settings::get().sunshine.flags >> FORCE_VIDEO_HEADER_REPLACE & 1 != 0;
@@ -1072,7 +1084,7 @@ fn probe(target: &Target, key: &Key) -> bool {
             }
         }
         modes.pyrowave = pyrowave;
-        modes.has_yuv444 = [h264, hevc, av1].map(|codec| codec.is_supported && codec.has_yuv444);
+        modes.has_yuv444 = [h264, hevc, av1].map(|codec| codec.has_yuv444);
         modes.can_invalidate_references = encoder.can_invalidate_references();
         *modes
     };

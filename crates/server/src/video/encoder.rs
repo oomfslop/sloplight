@@ -40,7 +40,8 @@ pub struct Capabilities {
     pub is_supported: bool,
     pub has_reference_limit: bool,
     pub has_hdr: bool,
-    pub has_yuv444: bool,
+    /// With 8 and with 10 bits
+    pub has_yuv444: [bool; 2],
     /// Whether it writes the colors to its headers
     pub has_vui: bool,
 }
@@ -51,7 +52,7 @@ static CAPABILITIES: Mutex<[[Capabilities; 4]; 10]> = Mutex::new(
         is_supported: false,
         has_reference_limit: false,
         has_hdr: false,
-        has_yuv444: false,
+        has_yuv444: [false; 2],
         has_vui: false,
     }; 4]; 10],
 );

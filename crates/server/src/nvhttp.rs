@@ -148,32 +148,36 @@ mod codec {
 
 fn get_codec_modes(state: &Value) -> u32 {
     let mode = |name: &str| state[name].as_i64().unwrap_or(0);
-    let yuv444 = |index: usize| state["yuv444"][index].as_bool().unwrap_or(false);
+    let yuv444 = |codec: usize, is_ten_bit: usize| {
+        state["yuv444"][codec][is_ten_bit]
+            .as_bool()
+            .unwrap_or(false)
+    };
     let (hevc, av1) = (mode("hevc_mode"), mode("av1_mode"));
     let mut flags = codec::H264;
-    if yuv444(0) {
+    if yuv444(0, 0) {
         flags |= codec::H264_HIGH8_444;
     }
     for (enabled, flag, yuv444_flag) in [
         (
             hevc >= 2,
             codec::HEVC,
-            yuv444(1).then_some(codec::HEVC_REXT8_444),
+            yuv444(1, 0).then_some(codec::HEVC_REXT8_444),
         ),
         (
             hevc >= 3,
             codec::HEVC_MAIN10,
-            yuv444(1).then_some(codec::HEVC_REXT10_444),
+            yuv444(1, 1).then_some(codec::HEVC_REXT10_444),
         ),
         (
             av1 >= 2,
             codec::AV1_MAIN8,
-            yuv444(2).then_some(codec::AV1_HIGH8_444),
+            yuv444(2, 0).then_some(codec::AV1_HIGH8_444),
         ),
         (
             av1 >= 3,
             codec::AV1_MAIN10,
-            yuv444(2).then_some(codec::AV1_HIGH10_444),
+            yuv444(2, 1).then_some(codec::AV1_HIGH10_444),
         ),
     ] {
         if enabled {
@@ -541,7 +545,8 @@ pub struct Platform {
     get_clipboard: unsafe extern "C" fn(formats: bool, context: *mut c_void, write: WriteBytes),
     get_clipboard_sequence: unsafe extern "C" fn() -> u32,
     set_clipboard: unsafe extern "C" fn(formats: bool, content: RawStr) -> bool,
-    /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
+    /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told. Each of
+    /// yuv444 is [8 bit, 10 bit].
     get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
     get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
     /// The outbound physical link to the peer, 0 if unknown, wireless or virtual

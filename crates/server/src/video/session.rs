@@ -37,7 +37,7 @@ pub enum Error {
     /// Another session uses the driver
     #[cfg(windows)]
     Busy,
-    /// The display has no input for the encoder
+    /// The display has no input for the encoder, or its device failed
     Input,
     Session,
     #[cfg(windows)]
@@ -50,6 +50,22 @@ pub enum Input {
     Nvenc(Box<dyn NvencInput>),
     #[cfg(windows)]
     Amd(Box<dyn AmfInput>),
+}
+
+impl AvcodecInput {
+    pub fn initialize(&mut self, encoder: Encoder) -> bool {
+        let is_ready = match self {
+            Self::Memory => true,
+            Self::Gpu(converter) => converter.initialize(),
+        };
+        if !is_ready {
+            error!(
+                "{}: failed to initialize the hardware encode device",
+                encoder.get_name()
+            );
+        }
+        is_ready
+    }
 }
 
 /// An encoder input of a display, with the colors it converts to
@@ -375,7 +391,10 @@ impl Session {
             hdr_metadata,
         } = input;
         match input {
-            Input::Avcodec(input) => {
+            Input::Avcodec(mut input) => {
+                if !input.initialize(encoder) {
+                    return Err(Error::Input);
+                }
                 let geometry = display.get_geometry();
                 AvcodecSession::new(
                     Some(display),
@@ -571,6 +590,11 @@ pub fn destroy(session: Session, display: Arc<dyn Display>, encoder: Encoder, is
         drop(session);
         return;
     }
+    destroy_with_timeout(session, display);
+}
+
+/// Drops the session on another thread, which is abandoned if the driver hangs
+pub fn destroy_with_timeout(session: Session, display: Arc<dyn Display>) {
     let has_completed = run_with_timeout(move || {
         let _teardown = TEARDOWN.lock();
         drop(session);

@@ -84,16 +84,19 @@ namespace nvhttp {
         return;
       }
       const auto message = std::format(
-        "HTTP encoder capabilities: adapter='{}', probe_complete={}, hdr={}, hevc_mode={}, av1_mode={}, pyrowave_mode={}, yuv444=[{},{},{}], source={}.",
+        "HTTP encoder capabilities: adapter='{}', probe_complete={}, hdr={}, hevc_mode={}, av1_mode={}, pyrowave_mode={}, yuv444=[{},{},{}], yuv444_10bit=[{},{},{}], source={}.",
         adapter_identity,
         probe_complete,
         caps.hevc == 3 || caps.av1 == 3,
         caps.hevc,
         caps.av1,
         caps.pyrowave,
-        caps.yuv444[0],
-        caps.yuv444[1],
-        caps.yuv444[2],
+        caps.yuv444[0][0],
+        caps.yuv444[1][0],
+        caps.yuv444[2][0],
+        caps.yuv444[0][1],
+        caps.yuv444[1][1],
+        caps.yuv444[2][1],
         reason
       );
       // Discovery and web UI polling share this snapshot. Serialize comparison

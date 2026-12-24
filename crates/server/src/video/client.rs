@@ -1,6 +1,7 @@
 //! The streaming session behind a capture, as it's still in C++
 
 use std::ffi::{c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -348,7 +349,9 @@ unsafe extern "C" fn rust_video_run(
             is_length_prefixed: raw.is_length_prefixed,
             min_parity_shards: raw.min_parity_shards,
         };
-    stream::run(client, request);
+    if catch_unwind(AssertUnwindSafe(|| stream::run(client, request))).is_err() {
+        error!("Encoding panicked; the stream ended");
+    }
 }
 
 #[unsafe(no_mangle)]
