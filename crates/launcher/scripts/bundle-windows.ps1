@@ -9,7 +9,7 @@ $Target = @{ x64 = "x86_64-pc-windows-msvc"; arm64 = "aarch64-pc-windows-msvc" }
 $Out = "$Root\target\Sloplight-windows-$Arch"
 
 # ffmpeg-sys-next wants include and lib next to each other
-$Ffmpeg = "$Root\target\ffmpeg-$Arch"
+$Ffmpeg = "$Libs\ffmpeg-$Arch"
 New-Item -ItemType Directory -Force $Ffmpeg | Out-Null
 if (!(Test-Path "$Ffmpeg\include")) { New-Item -ItemType Junction -Path "$Ffmpeg\include" -Target "$Libs\include\$Arch" | Out-Null }
 if (!(Test-Path "$Ffmpeg\lib")) { New-Item -ItemType Junction -Path "$Ffmpeg\lib" -Target "$Libs\lib\$Arch" | Out-Null }
