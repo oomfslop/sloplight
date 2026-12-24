@@ -474,7 +474,6 @@ extern "C" {
     bool (*has_stream_sessions)();
 #ifdef _WIN32
     void (*set_ffmpeg_log_level)(int min_log_level);
-    const char *(*notify_rtx_hdr)();
     // A virtual output while the lock screen is up and a physical display can be captured instead
     bool (*should_defer_output)(const char *output);
 #endif

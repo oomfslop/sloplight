@@ -4,7 +4,7 @@
  *
  * Vibeshine builds with MinGW, but the RTX Video SDK ships MSVC libraries, so the NGX work
  * lives here and is compiled separately with MSVC (see build_truehdr_shim.ps1). The host
- * (src/platform/windows/nv_truehdr.cpp) loads this DLL with LoadLibrary/GetProcAddress and
+ * (crates/server) loads this DLL with LoadLibrary/GetProcAddress and
  * passes the D3D11 COM pointers it already holds (vtables are ABI-stable across the boundary).
  *
  * Applies the same AI model as the NVIDIA App "RTX HDR" game filter to an SDR texture and

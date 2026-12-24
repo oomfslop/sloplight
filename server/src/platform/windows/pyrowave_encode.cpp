@@ -28,8 +28,7 @@
 #include "src/video_colorspace.h"
 #include "utf_utils.h"
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  #include "nv_truehdr.h"
-  #include "rtx_hdr_runtime.h"
+  #include "rtx_hdr.h"
 #endif
 
 #if !defined(SUNSHINE_SHADERS_DIR)  // for testing this needs to be defined in cmake as we don't do an install
@@ -203,7 +202,7 @@ namespace pyrowave::host {
       bool convert_rtx_hdr(ID3D11Texture2D *input, d3d11::source_t &frame) {
         const RECT capture_rect {display->offset_x, display->offset_y, display->offset_x + display->width, display->offset_y + display->height};
         const auto state = rtx_hdr_runtime.update_for_frame(capture_rect);
-        frame.sdr_white_nits = platf::rtx_hdr::sdr_brightness_to_white_nits(state.sdr_brightness);
+        frame.sdr_white_nits = state.sdr_white_nits;
         D3D11_TEXTURE2D_DESC desc {};
         input->GetDesc(&desc);
         const bool sdr = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
@@ -220,7 +219,6 @@ namespace pyrowave::host {
           mode = "waiting for NGX TrueHDR; neutral SDR-to-PQ";
           if (truehdr && truehdr->available()) {
             platf::dxgi::truehdr_params_t values;
-            values.enabled = true;
             values.contrast = state.contrast;
             values.saturation = state.saturation;
             values.middle_gray = state.middle_gray;

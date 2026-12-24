@@ -52,7 +52,6 @@
   #include "src/display_helper_integration.h"
   #include "src/rust_games.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/rtx_hdr_runtime.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
@@ -426,9 +425,6 @@ int main(int argc, char *argv[]) {
     },
 #ifdef _WIN32
     .set_ffmpeg_log_level = logging::setup_av_logging,
-    .notify_rtx_hdr = [] {
-      return catch_exception(platf::rtx_hdr::notify_live_settings_changed);
-    },
     .should_defer_output = [](const char *output) {
       bool defer = false;
       if (const auto failure = catch_exception([&] {

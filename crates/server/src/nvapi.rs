@@ -25,7 +25,8 @@ pub struct Setting {
     version: u32,
     name: UnicodeString,
     id: u32,
-    kind: u32,
+    /// 0 for a number
+    pub kind: u32,
     pub location: u32,
     pub is_current_predefined: u32,
     is_predefined_valid: u32,
@@ -44,6 +45,14 @@ struct Application {
 }
 
 #[repr(C)]
+struct FoundApplication {
+    application: Application,
+    file_in_folder: UnicodeString,
+    flags: u32,
+    command_line: UnicodeString,
+}
+
+#[repr(C)]
 struct ProfileInfo {
     version: u32,
     name: UnicodeString,
@@ -55,6 +64,7 @@ struct ProfileInfo {
 
 const _: () = assert!(size_of::<Setting>() == 12320);
 const _: () = assert!(size_of::<Application>() == 12296);
+const _: () = assert!(size_of::<FoundApplication>() == 20492);
 const _: () = assert!(size_of::<ProfileInfo>() == 4116);
 
 const fn make_version<T>() -> u32 {
@@ -130,6 +140,16 @@ pub struct Api {
         Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *const u16, *mut Application) -> i32>,
     create_application:
         Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Application) -> i32>,
+    find_application: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const u16,
+            *mut *mut c_void,
+            *mut FoundApplication,
+        ) -> i32,
+    >,
+    get_profile_info:
+        Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut ProfileInfo) -> i32>,
     set_setting: Option<SetSetting>,
     get_setting: Option<GetSetting>,
     delete_setting: Option<SettingCall>,
@@ -186,6 +206,8 @@ impl Api {
                 create_profile: transmute(query(0xCC17_6068)),
                 get_application: transmute(query(0xED1F_8C69)),
                 create_application: transmute(query(0x4347_A9DE)),
+                find_application: transmute(query(0xEEE5_66B2)),
+                get_profile_info: transmute(query(0x61CD_6FD6)),
                 set_setting: new_set
                     .map(SetSetting::New)
                     .or(old_set.map(SetSetting::Old)),
@@ -296,14 +318,7 @@ impl Session {
     }
 
     pub fn create_profile(&self, name: &str) -> Result<Profile, Error> {
-        let mut info = ProfileInfo {
-            version: make_version::<ProfileInfo>(),
-            name: to_unicode_string(name),
-            gpu_support: 0,
-            is_predefined: 0,
-            application_count: 0,
-            setting_count: 0,
-        };
+        let mut info = make_profile_info(name);
         let mut profile = ptr::null_mut();
         self.api.check(
             self.api
@@ -328,6 +343,29 @@ impl Session {
                 .create_application
                 .map(|create| unsafe { create(self.handle, profile.0, &mut application) }),
         )
+    }
+
+    pub fn find_application(&self, name: &str) -> Option<Profile> {
+        let name = to_unicode_string(name);
+        let mut profile = ptr::null_mut();
+        let mut found = FoundApplication {
+            application: make_application(""),
+            file_in_folder: [0; 2048],
+            flags: 0,
+            command_line: [0; 2048],
+        };
+        found.application.version = size_of::<FoundApplication>() as u32 | 4 << 16;
+        let status = unsafe {
+            self.api.find_application?(self.handle, name.as_ptr(), &mut profile, &mut found)
+        };
+        (status == OK && !profile.is_null()).then_some(Profile(profile))
+    }
+
+    pub fn get_profile_name(&self, profile: Profile) -> Option<String> {
+        let mut info = make_profile_info("");
+        let status = unsafe { self.api.get_profile_info?(self.handle, profile.0, &mut info) };
+        let length = info.name.iter().position(|&unit| unit == 0)?;
+        (status == OK && length != 0).then(|| String::from_utf16_lossy(&info.name[..length]))
     }
 
     /// None when the setting isn't found
@@ -390,6 +428,17 @@ fn to_unicode_string(text: &str) -> UnicodeString {
         *to = from;
     }
     out
+}
+
+fn make_profile_info(name: &str) -> ProfileInfo {
+    ProfileInfo {
+        version: make_version::<ProfileInfo>(),
+        name: to_unicode_string(name),
+        gpu_support: 0,
+        is_predefined: 0,
+        application_count: 0,
+        setting_count: 0,
+    }
 }
 
 fn make_application(name: &str) -> Application {

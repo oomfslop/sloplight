@@ -176,10 +176,6 @@ add_library(sunshine_test_enet_headers INTERFACE)
 target_include_directories(sunshine_test_enet_headers SYSTEM INTERFACE
     "${SUNSHINE_TEST_REPOSITORY_ROOT}/../moonlight-common-c/enet/include")
 
-add_library(sunshine_test_nvapi_headers INTERFACE)
-target_include_directories(sunshine_test_nvapi_headers SYSTEM INTERFACE
-    "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/nvapi")
-
 add_library(sunshine_test_nanors_headers INTERFACE)
 target_include_directories(sunshine_test_nanors_headers SYSTEM INTERFACE
     "${SUNSHINE_TEST_REPOSITORY_ROOT}/third-party/nanors"
@@ -844,9 +840,6 @@ if(WIN32)
     sunshine_register_component(NAME test_component_utf_utils TEST_SOURCE unit/platform/windows/test_utf_utils.cpp
         PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/utf_utils.cpp")
     sunshine_register_component(NAME test_component_native_amf_policy TEST_SOURCE unit/platform/windows/test_native_amf_review.cpp)
-    sunshine_register_component(NAME test_component_rtx_hdr_policy TEST_SOURCE unit/platform/windows/test_rtx_hdr_runtime.cpp
-        PRODUCT_SOURCES
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/rtx_hdr_policy.cpp")
     sunshine_register_component(NAME test_component_virtual_display_policy TEST_SOURCE unit/platform/windows/test_virtual_display_sunshine.cpp
         PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/virtual_display_identity.cpp")
     sunshine_register_component(NAME test_component_virtual_display_cleanup_policy TEST_SOURCE unit/test_virtual_display_cleanup_policy.cpp)

@@ -520,8 +520,6 @@ pub struct Platform {
     has_stream_sessions: extern "C" fn() -> bool,
     #[cfg(windows)]
     set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
-    #[cfg(windows)]
-    notify_rtx_hdr: extern "C" fn() -> *const c_char,
     /// A virtual output while the lock screen is up and a physical display can be captured instead
     #[cfg(windows)]
     should_defer_output: unsafe extern "C" fn(output: *const c_char) -> bool,
@@ -833,8 +831,6 @@ pub fn apply_now(capture: Option<&mut dyn FnMut()>) {
 
 fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
     let old_dd = config::get_setting("video", "dd");
-    #[cfg(windows)]
-    let old_rtx_hdr = config::get_setting("video", "rtx_hdr");
     let old = get().sunshine;
 
     let mut vars = read_vars();
@@ -861,21 +857,6 @@ fn apply_hot(capture: Option<&mut dyn FnMut()>) -> Result<(), String> {
         server_log::set_min_severity(new.min_log_level);
         #[cfg(windows)]
         (platform().set_ffmpeg_log_level)(new.min_log_level);
-    }
-    #[cfg(windows)]
-    {
-        let new_rtx_hdr = config::get_setting("video", "rtx_hdr");
-        let live = [
-            "enabled",
-            "sdr_brightness",
-            "contrast",
-            "saturation",
-            "middle_gray",
-            "peak_brightness",
-        ];
-        if live.iter().any(|key| old_rtx_hdr[key] != new_rtx_hdr[key]) {
-            check_hook((platform().notify_rtx_hdr)())?;
-        }
     }
     state::save_display_settings();
 
@@ -1171,24 +1152,7 @@ pub fn set_overrides(overrides: &Vars) {
         filtered.remove("adapter_pnp_id");
     }
 
-    let mut overrides = OVERRIDES.lock().unwrap();
-    #[cfg(windows)]
-    let rtx_hdr_changed = [
-        "rtx_hdr",
-        "rtx_hdr_sdr_brightness",
-        "rtx_hdr_contrast",
-        "rtx_hdr_saturation",
-        "rtx_hdr_middle_gray",
-        "rtx_hdr_peak_brightness",
-    ]
-    .iter()
-    .any(|key| overrides.get(*key) != filtered.get(*key));
-    *overrides = filtered;
-    drop(overrides);
-    #[cfg(windows)]
-    if rtx_hdr_changed && let Err(e) = check_hook((platform().notify_rtx_hdr)()) {
-        warn!("RTX HDR override notification failed: {e}");
-    }
+    *OVERRIDES.lock().unwrap() = filtered;
 }
 
 pub fn get_overrides() -> Vars {

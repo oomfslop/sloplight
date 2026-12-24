@@ -15,7 +15,6 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::foreground::{Detection, Foreground, Verdict, detect_fullscreen, take_snapshot};
-use crate::http::RawStr;
 use crate::to_str;
 use crate::win::{borrow, own};
 
@@ -115,7 +114,7 @@ fn sample_display(display: RECT, last_confirmed: &Foreground) -> Sample {
     }
 }
 
-fn get_foreground(display: Option<RECT>) -> Foreground {
+pub fn get_foreground(display: Option<RECT>) -> Foreground {
     let Some(display) = display else {
         return take_snapshot(None, 0, "");
     };
@@ -395,35 +394,4 @@ unsafe extern "C" fn rust_activity_start(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_activity_stop(monitor: *mut c_void) {
     drop(unsafe { Box::from_raw(monitor.cast::<Monitor>()) });
-}
-
-#[repr(C)]
-pub struct RawForeground {
-    has_active_app: bool,
-    matches_active_app: bool,
-    fullscreen_on_capture_display: bool,
-    foreground_exe: RawStr,
-    active_app_exe: RawStr,
-    active_app_name: RawStr,
-    source: RawStr,
-}
-
-/// The foreground app, matched to the running one. The display is null when it isn't known.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_activity_get_foreground(
-    display: *const RECT,
-    context: *mut c_void,
-    write: unsafe extern "C" fn(context: *mut c_void, foreground: *const RawForeground),
-) {
-    let state = get_foreground(unsafe { display.as_ref() }.copied());
-    let raw = RawForeground {
-        has_active_app: state.has_active_app,
-        matches_active_app: state.matches_active_app,
-        fullscreen_on_capture_display: state.fullscreen,
-        foreground_exe: state.exe.as_str().into(),
-        active_app_exe: state.app_exe.as_str().into(),
-        active_app_name: state.app_name.as_str().into(),
-        source: state.source.into(),
-    };
-    unsafe { write(context, &raw) };
 }

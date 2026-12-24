@@ -94,6 +94,8 @@ mod routed_link;
 mod rtsp;
 #[cfg(windows)]
 mod rtss;
+#[cfg(windows)]
+mod rtx_hdr;
 #[cfg(target_os = "linux")]
 mod secure_open;
 mod settings;

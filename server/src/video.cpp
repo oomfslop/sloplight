@@ -70,7 +70,7 @@ extern "C" {
   #include "src/platform/windows/display.h"
   #include "src/platform/windows/display_vram.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/rtx_hdr_runtime.h"
+  #include "src/platform/windows/rtx_hdr.h"
   #include "src/platform/windows/virtual_display.h"
   #include "uuid.h"
 

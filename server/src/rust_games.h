@@ -65,19 +65,6 @@ extern "C" {
     rust_str_t status;
   };
 
-  struct rust_foreground_t {
-    bool has_active_app;
-    bool matches_active_app;
-    bool fullscreen_on_capture_display;
-    rust_str_t foreground_exe;
-    rust_str_t active_app_exe;
-    rust_str_t active_app_name;
-    rust_str_t source;
-  };
-
-  // The foreground app, matched to the running one. The display is null when it isn't known.
-  void rust_activity_get_foreground(const RECT *display, void *context, void (*write)(void *context, const rust_foreground_t *foreground));
-
   // Window handles, 8 bytes each
   void rust_focus_find_game_windows(rust_str_t directory, void *context, rust_write_bytes_t write);
   bool rust_focus_is_foreground(std::uint64_t window);

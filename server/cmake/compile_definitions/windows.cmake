@@ -23,12 +23,6 @@ add_definitions(-DCURL_STATICLIB)
 include_directories(SYSTEM ${CURL_STATIC_INCLUDE_DIRS})
 link_directories(${CURL_STATIC_LIBRARY_DIRS})
 
-# nvidia
-include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/nvapi")
-file(GLOB NVPREFS_FILES CONFIGURE_DEPENDS
-        "${CMAKE_SOURCE_DIR}/third-party/nvapi/*.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/nvprefs/*.cpp")
-
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
 
 set(SUNSHINE_WINDOWS_VDISPLAY_SOURCES
@@ -129,14 +123,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_output_monitor.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/nv_truehdr.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/nv_truehdr.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_policy.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_profile.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_profile.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_runtime.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr_runtime.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
@@ -154,7 +140,8 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/amf/amf_d3d11.h"
         "${CMAKE_SOURCE_DIR}/src/amf/amf_d3d11.cpp"
         "${CMAKE_SOURCE_DIR}/src/rust_amf.h"
-        ${NVPREFS_FILES})
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr.h"
+        "${CMAKE_SOURCE_DIR}/src/rust_rtx_hdr.h")
 
 if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)
     list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE=1)

@@ -28,8 +28,7 @@ extern "C" {
 #include "misc.h"
 #include "wgc_capture_policy.h"
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
-  #include "nv_truehdr.h"
-  #include "rtx_hdr_runtime.h"
+  #include "rtx_hdr.h"
 #endif
 #include "src/amf/amf_d3d11.h"
 #include "src/rust.h"
@@ -700,7 +699,7 @@ namespace platf::dxgi {
           display->offset_y + display->height
         };
         truehdr_frame_state = rtx_hdr_runtime.update_for_frame(capture_rect);
-        encode_input_sdr_white_nits = platf::rtx_hdr::sdr_brightness_to_white_nits(truehdr_frame_state.sdr_brightness);
+        encode_input_sdr_white_nits = truehdr_frame_state.sdr_white_nits;
         truehdr_should_convert = truehdr_frame_state.enabled;
         if (truehdr_should_convert && update_truehdr_native_hdr_detector(img_ctx.encoder_texture.get(), img.format)) {
           truehdr_should_convert = false;
@@ -708,7 +707,7 @@ namespace platf::dxgi {
         } else if (!truehdr_should_convert) {
           reset_truehdr_native_hdr_detector();
         }
-        const auto transition_key = std::string(platf::rtx_hdr::source_name(truehdr_frame_state.source)) +
+        const auto transition_key = truehdr_frame_state.source +
                                     (truehdr_native_hdr_bypass ? ":native-hdr" : (truehdr_should_convert ? ":convert" : ":bypass")) +
                                     ":" + truehdr_frame_state.foreground_source;
         if (transition_key != truehdr_last_transition_key) {
@@ -719,7 +718,7 @@ namespace platf::dxgi {
               truehdr_native_hdr_logged = true;
             }
           } else if (truehdr_should_convert) {
-            BOOST_LOG(info) << "RTX HDR: applying " << platf::rtx_hdr::source_name(truehdr_frame_state.source)
+            BOOST_LOG(info) << "RTX HDR: applying " << truehdr_frame_state.source
                             << " TrueHDR conversion"
                             << " (contrast=" << truehdr_frame_state.contrast
                             << ", saturation=" << truehdr_frame_state.saturation
