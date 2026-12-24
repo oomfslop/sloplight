@@ -35,7 +35,6 @@ extern "C" {
 }
 
 // local includes
-#include "app_desk.h"
 #include "cbs.h"
 #include "capture_recovery.h"
 #include "config.h"
@@ -49,6 +48,7 @@ extern "C" {
 #include "nvenc/nvenc_base.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
+#include "rust_desk.h"
 #include "sync.h"
 #include "video.h"
 #include "video_framerate_policy.h"
@@ -2893,9 +2893,11 @@ namespace video {
    *  a mode larger than the client's screen (for Windows scaling beyond what
    *  a display of the screen's size allows) is cut off, not scaled. */
   void apply_desk_framing(platf::display_t &disp, const config_t &config) {
+#ifdef _WIN32
     if (config.desk_client.empty()) return;
-    const auto options = app_desk::options(config.desk_client);
-    if (options && options->direct) disp.pad_output = true;
+    rust_desk_options_t options;
+    if (rust_desk_get_options({config.desk_client.data(), config.desk_client.size()}, &options) && options.direct) disp.pad_output = true;
+#endif
   }
 
   void reset_display(
@@ -5296,11 +5298,14 @@ namespace video {
     // second while the picture stands still (each repeat costs whole packets,
     // error correction included)
     bool quiet_idle = config.quiet_idle;
+#ifdef _WIN32
     if (!config.desk_client.empty()) {
-      if (const auto options = app_desk::options(config.desk_client); options && options->quiet_idle) {
+      rust_desk_options_t options;
+      if (rust_desk_get_options({config.desk_client.data(), config.desk_client.size()}, &options) && options.quiet_idle) {
         quiet_idle = true;
       }
     }
+#endif
     if (quiet_idle) {
       minimum_fps_target = 2.0;
     }
@@ -5579,11 +5584,13 @@ namespace video {
         } else {
           ++loop_stats.pop_timeouts;
           placeholder_input = bootstrap_state.current_input_placeholder;
+#ifdef _WIN32
           // A desk with no windows (the client standing by for one): nothing
           // to show, so nothing is repeated until something changes
-          if (!config.desk_client.empty() && bootstrap_state.real_frame_seen && app_desk::standing_by(config.desk_client)) {
+          if (!config.desk_client.empty() && bootstrap_state.real_frame_seen && rust_desk_is_standing_by({config.desk_client.data(), config.desk_client.size()})) {
             continue;
           }
+#endif
         }
       }
 
@@ -5694,14 +5701,17 @@ namespace video {
     if (auto geometry = display->input_geometry_snapshot()) {
       input::geometry::apply_snapshot_to_port(result, *geometry);
     }
+#ifdef _WIN32
     if (!config.desk_client.empty()) {
       // Desk session: the picture is the atlas, the windows (and so the
       // pointer) are on the desk
-      if (auto origin = app_desk::input_origin(config.desk_client)) {
-        result.offset_x = origin->first;
-        result.offset_y = origin->second;
+      int x = 0, y = 0;
+      if (rust_desk_get_input_origin({config.desk_client.data(), config.desk_client.size()}, &x, &y)) {
+        result.offset_x = x;
+        result.offset_y = y;
       }
     }
+#endif
     return result;
   }
 

@@ -59,11 +59,8 @@ extern "C" {
     void (*get_clipboard)(bool formats, void *context, rust_write_bytes_t write);
     std::uint32_t (*get_clipboard_sequence)();
     bool (*set_clipboard)(bool formats, rust_str_t content);
-    bool (*windows_supported)();
-    // Passes a PNG, nothing if there's none
-    void (*get_window_icon)(std::uint64_t handle, void *context, rust_write_bytes_t write);
     bool (*get_launchable_icon)(rust_str_t key, void *context, rust_write_bytes_t write);
-    rust_webui_query_t desk;  ///< host windows, desks, the launcher and the keyboard language
+    rust_webui_query_t desk;  ///< the launcher and the keyboard language
     // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
     // The serverinfo fields of the host's identity, frame limiter and virtual displays
@@ -907,21 +904,6 @@ extern "C" {
   // Whether the monitor path is one of our virtual displays; only these may get a Windows DPI
   bool rust_vdisplay_is_monitor_path(const wchar_t *path);
 
-  struct rust_display_scale_t {
-    bool target_found;
-    bool queried;
-    bool applied;
-    std::uint32_t requested_percent;
-    std::uint32_t recommended_percent;
-    std::uint32_t previous_percent;
-    std::uint32_t current_percent;
-    std::uint32_t max_percent;  ///< the largest scale Windows offers for this display
-    std::int32_t status;
-  };
-
-  // Sets the exact Windows scale of one of our active virtual displays
-  rust_display_scale_t rust_vdisplay_set_scale(const wchar_t *monitor_path, std::uint32_t percent);
-
   struct rust_color_profile_t {
     bool api_available;
     bool target_found;
@@ -937,7 +919,6 @@ extern "C" {
   rust_color_profile_t rust_color_profile_remove(const wchar_t *monitor_path, const wchar_t *name, bool system_wide);
 
   // Protected displays outlive streams: only an explicit removal takes them down
-  void rust_vdisplay_set_protected(const struct _GUID *guid, const wchar_t *device_name, bool protect);
   bool rust_vdisplay_is_protected(const struct _GUID *guid);
   bool rust_vdisplay_is_protected_name(const wchar_t *device_name);
 

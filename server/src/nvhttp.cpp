@@ -61,7 +61,6 @@
 #include "managed_app_focus.h"
 #include "steam_process_tracker.h"
 #ifdef _WIN32
-  #include "platform/windows/desk_hold.h"
   #include "platform/windows/display.h"
   #include "platform/windows/dualsense_usbip_gamepad.h"
   #include "platform/windows/focus_utils.h"
@@ -77,10 +76,9 @@
 #endif
 
 #include "rtsp.h"
-#include "app_desk.h"
+#include "rust_desk.h"
 #include "app_launcher.h"
 #include "keyboard_language.h"
-#include "host_windows.h"
 #include "stream.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -804,87 +802,9 @@ namespace nvhttp {
     // Set while the servers run
     std::optional<hardware_metrics::service_t> metrics_service;
 
-    std::string format_handle(std::uint64_t handle) {
-      return std::format("0x{:x}", handle);
-    }
-
-    nlohmann::json get_desk_json(const app_desk::desk_t &desk) {
-      return {
-        {"display", desk.display},
-        {"capture", desk.capture},
-        {"capture_size", desk.capture_size},
-        {"rect", desk.rect},
-        {"fps", desk.fps},
-        {"dpi", desk.dpi},
-      };
-    }
-
-    nlohmann::json get_desk_layout(const std::string &client) {
-      const auto layout = app_desk::layout(client);
-      // When the snapshot became true, on the frames' clock: after the atlas took its slots
-      nlohmann::json out {
-        {"valid", layout.valid},
-        {"etag", layout.etag},
-        {"moved", layout.moved},
-        {"ts", stream::video_clock_now()},
-        {"windows", nlohmann::json::array()},
-        {"cursor", layout.cursor},
-        {"atlas_us", layout.atlas_us},
-        {"seq", layout.seq},
-        {"pointer_lock", layout.pointer_lock ? format_handle(layout.pointer_lock) : std::string()},
-        {"hard_repacks", layout.hard_repacks},
-        {"ghosts", layout.ghosts},
-      };
-      if (layout.moved) {
-        const auto desk = app_desk::get(client);
-        out["fps"] = desk && desk->fps > 0 ? desk->fps : 60;
-      }
-  #ifdef _WIN32
-      // Diagnostics: cells kept at earlier pixels (windows not as laid out yet, background
-      // windows at a lower frame rate)
-      const auto h = desk_hold::stats();
-      out["hold"] = {{"frames", h.frames}, {"matched", h.matched}, {"known", h.known}, {"held", h.held}, {"refreshed", h.refreshed}, {"unlike", h.unlike}, {"unnumbered", h.unnumbered}, {"rect", {h.x, h.y, h.w, h.h}}, {"fps", h.fps}, {"regions", h.regions}, {"seq", h.seq}};
-  #endif
-      for (const auto &w : layout.windows) {
-        out["windows"].push_back({
-          {"hwnd", format_handle(w.handle)},
-          {"owner", format_handle(w.owner)},
-          {"pid", w.pid},
-          {"process", w.process},
-          {"title", w.title},
-          {"kind", w.kind},
-          {"rect", w.rect},
-          {"state", w.state},
-          {"focused", w.focused},
-          {"caption", w.caption},
-          {"radius", w.radius},
-          {"min", w.min_size},
-          {"max", w.max_size},
-          {"resizable", w.resizable},
-          {"step", w.resize_step},
-          {"step_base", w.resize_base},
-          {"z", w.z},
-          {"icon", w.icon_key},
-          {"slot", w.slot},
-          {"alpha_slot", w.alpha_slot},
-          {"alpha_scale", w.alpha_scale},
-          {"alpha_strips", w.alpha_strips},
-          {"stable", w.stable},
-          {"scale", w.scale},
-          {"pieces", w.pieces},
-        });
-      }
-      return out;
-    }
-
     nlohmann::json call_desk(const std::string &input) {
       const auto args = nlohmann::json::parse(input);
       const auto call = args.at("call").get<std::string>();
-      const auto client = args.value("client", std::string {});
-      const auto handle = args.value("hwnd", std::uint64_t {0});
-      const auto number = [&](const char *name) {
-        return args.value(name, 0);
-      };
       const auto with_error = [](bool ok, const std::string &error) {
         nlohmann::json out {{"status", ok}};
         if (!ok) {
@@ -892,91 +812,6 @@ namespace nvhttp {
         }
         return out;
       };
-      if (call == "list_windows") {
-        if (args.at("all").get<bool>()) {
-          return {{"all", host_windows::list_all()}};
-        }
-        nlohmann::json windows = nlohmann::json::array();
-        for (const auto &w : host_windows::list()) {
-          windows.push_back({
-            {"hwnd", format_handle(w.handle)},
-            {"title", w.title},
-            {"process", w.process},
-            {"pid", w.pid},
-            {"rect", w.rect},
-            {"bounds", w.bounds},
-            {"client", w.client},
-            {"caption", w.caption},
-            {"borders", w.borders},
-            {"state", w.state},
-            {"focused", w.focused},
-            {"icon", w.icon_key},
-            {"monitor", w.monitor},
-            {"monitor_rect", w.monitor_rect},
-            {"dpi", w.dpi},
-          });
-        }
-        return {{"windows", windows}};
-      }
-      if (call == "hit_test_window") {
-        return host_windows::exists(handle) ? nlohmann::json(host_windows::hit_test_point(handle, number("x"), number("y"))) : nlohmann::json();
-      }
-      if (call == "describe_window") {
-        return app_desk::describe_window(args.value("foreground", false) ? app_desk::foreground_window() : handle);
-      }
-      if (call == "act_on_window") {
-        host_windows::op_e op;
-        if (!host_windows::parse_op(args.at("op").get<std::string>(), op)) {
-          return nullptr;
-        }
-        return host_windows::action(handle, op, number("x"), number("y"), number("w"), number("h"));
-      }
-      if (call == "desk_adopt") {
-        return app_desk::adopt(client, handle, number("x"), number("y"), number("w"), number("h"));
-      }
-      if (call == "desk_release") {
-        return app_desk::release(client, handle);
-      }
-      if (call == "desk_park") {
-        return app_desk::park(client, handle);
-      }
-      if (call == "desk_resize") {
-        return app_desk::resize(client, handle, number("w"), number("h"));
-      }
-      if (call == "open_desk") {
-        const auto &options = args.at("options");
-        app_desk::options_t desk_options;
-        desk_options.unfocused_divisor = options.at("unfocused_divisor");
-        desk_options.skip_covered = options.at("skip_covered");
-        desk_options.atlas_w = options.at("atlas_w");
-        desk_options.atlas_h = options.at("atlas_h");
-        desk_options.background_qp = options.at("background_qp");
-        desk_options.efficient = options.at("efficient");
-        desk_options.quiet_idle = options.at("quiet_idle");
-        desk_options.direct = options.at("direct");
-        const auto desk = app_desk::open(client, number("w"), number("h"), number("fps"), number("dpi"), desk_options);
-        return desk.valid ? get_desk_json(desk) : nlohmann::json();
-      }
-      if (call == "resize_desk_streams") {
-        return stream::resize_desk_sessions(client, number("w"), number("h"));
-      }
-      if (call == "close_desk") {
-        app_desk::close(client);
-        return nullptr;
-      }
-      if (call == "order_desk") {
-        return app_desk::order(client, args.at("hwnds").get<std::vector<std::uint64_t>>(), args.at("focus").get<bool>());
-      }
-      if (call == "pin_desk") {
-        return app_desk::pin(client, args.at("front").get<std::vector<std::uint64_t>>(), args.at("back").get<std::vector<std::uint64_t>>());
-      }
-      if (call == "get_desk") {
-        const auto desk = app_desk::get(client);
-        return desk ? get_desk_json(*desk) : nlohmann::json();
-      }
-      if (call == "get_desk_layout") {
-        return get_desk_layout(client);
-      }
       if (call == "list_launchables") {
         const auto list = app_launcher::list(args.at("refresh").get<bool>());
         nlohmann::json out = {{"status", list.ok}, {"apps", nlohmann::json::array()}, {"commands", nlohmann::json::array()}};
@@ -1315,6 +1150,34 @@ namespace nvhttp {
 #endif
     };
 
+#ifdef _WIN32
+    const rust_desk_platform_t desk_platform {
+      .get_video_clock = stream::video_clock_now,
+      .resize_streams = [](rust_str_t client, int w, int h) {
+        return stream::resize_desk_sessions({client.data, client.length}, w, h);
+      },
+      .sudovda_ready = VDISPLAY::sudovdaReady,
+      .supports_any_resolution = VDISPLAY::supportsRequestedResolutionCatalog,
+      .ensure_driver_ready = VDISPLAY::ensure_driver_is_ready,
+      .create_display = [](bool sudovda, const char *id, const char *label, std::uint32_t width, std::uint32_t height, std::uint32_t fps, const GUID *guid, bool any_resolution, void *context, void (*take)(void *, const char *, const char *)) {
+        std::optional<VDISPLAY::VirtualDisplayCreationResult> created;
+        if (sudovda) {
+          created = VDISPLAY::createSudovdaDisplay(id, label, width, height, fps, *guid);
+        } else {
+          VDISPLAY::setWatchdogFeedingEnabled(true);
+          created = VDISPLAY::createVirtualDisplay(id, label, nullptr, width, height, fps, *guid, 0, false, 1, std::nullopt, true, true, any_resolution);
+        }
+        if (!created) return;
+        const auto name = platf::to_utf8(created->display_name.value_or(L""));
+        const auto path = platf::to_utf8(created->monitor_device_path.value_or(L""));
+        take(context, created->display_name ? name.c_str() : nullptr, created->monitor_device_path ? path.c_str() : nullptr);
+      },
+      .remove_display = [](bool sudovda, const GUID *guid) {
+        return sudovda ? VDISPLAY::removeSudovdaDisplay(*guid) : VDISPLAY::removeVirtualDisplay(*guid);
+      },
+    };
+#endif
+
     const rust_nvhttp_platform_t rust_platform {
       .is_tearing_down = [] {
         return stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
@@ -1360,10 +1223,6 @@ namespace nvhttp {
       .get_clipboard_sequence = platf::get_clipboard_sequence,
       .set_clipboard = [](bool formats, rust_str_t content) {
         return formats ? platf::set_clipboard_formats({content.data, content.length}) : platf::set_clipboard({content.data, content.length});
-      },
-      .windows_supported = host_windows::supported,
-      .get_window_icon = [](std::uint64_t handle, void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, host_windows::icon_png(handle));
       },
       .get_launchable_icon = [](rust_str_t key, void *context, rust_write_bytes_t write) {
         const auto png = app_launcher::icon_png({key.data, key.length});
@@ -1695,6 +1554,9 @@ namespace nvhttp {
 
     const auto pkey = file_handler::read_file(config::nvhttp.pkey.c_str());
     const auto cert = file_handler::read_file(config::nvhttp.cert.c_str());
+#ifdef _WIN32
+    rust_desk_init(&desk_platform);
+#endif
     rust_nvhttp_init(&rust_platform, cert.c_str(), pkey.c_str());
     metrics_service.emplace([] {
       return platf::create_host_stats_provider();

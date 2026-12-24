@@ -59,11 +59,11 @@ extern "C" {
 #include "rtsp.h"
 #include "rtsp_pending_policy.h"
 #include "rust.h"
+#include "rust_desk.h"
 #include "send_result_observation.h"
 #include "session_history.h"
 #include "steam_controller_protocol.h"
 #include "stream.h"
-#include "app_desk.h"
 #include "keyboard_language.h"
 #include "stream_broadcast_runtime.h"
 #include "sync.h"
@@ -1787,7 +1787,9 @@ namespace stream {
         video::add_cursor_hide_request(-1);
       }
       if (!session.desk_client.empty()) {
-        app_desk::session_ended(session.desk_client);
+#ifdef _WIN32
+        rust_desk_end_session({session.desk_client.data(), session.desk_client.size()});
+#endif
         session.desk_client.clear();
       }
 
@@ -2206,7 +2208,9 @@ namespace stream {
       session->app_window = !launch_session.desk_display.empty();
       if (session->app_window) {
         session->desk_client = launch_session.client_uuid;
-        app_desk::session_started(session->desk_client);
+#ifdef _WIN32
+        rust_desk_start_session({session->desk_client.data(), session->desk_client.size()});
+#endif
         BOOST_LOG(info) << "Desk stream started for client " << session->desk_client;
       }
       // A desk has a producer of its own and hides the cursor there; only

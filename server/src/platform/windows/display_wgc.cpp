@@ -15,7 +15,6 @@
 
 // local includes
 #include "src/config.h"
-#include "desk_hold.h"
 #include "ipc/ipc_session.h"
 #include "ipc/misc_utils.h"
 #include "src/logging.h"
@@ -26,6 +25,7 @@
 #include "src/platform/windows/present_timing.h"
 #include "src/platform/windows/virtual_display.h"
 #include "src/platform/windows/wgc_capture_policy.h"
+#include "src/rust_desk.h"
 #include "src/utility.h"
 
 // platform includes
@@ -422,7 +422,7 @@ namespace platf::dxgi {
     _frame_locked = false;
 
     // (after the shared IPC mutex is released) Desk atlas: unfocused windows' regions at a lower frame rate
-    desk_hold::apply(device.get(), device_ctx.get(), d3d_img->capture_texture.get(), offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN), offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN), width, height, client_frame_rate);
+    rust_desk_hold_frame(device.get(), device_ctx.get(), d3d_img->capture_texture.get(), offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN), offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN), width, height, client_frame_rate);
 
     // The composition time; the send path refines it for RTP once the game's
     // present events have been delivered.

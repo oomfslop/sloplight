@@ -1233,15 +1233,6 @@ unsafe extern "C" fn rust_vdisplay_is_monitor_path(path: *const u16) -> bool {
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_vdisplay_set_scale(
-    path: *const u16,
-    percent: u32,
-) -> vdisplay::ScaleResult {
-    vdisplay::set_scale_percent(to_wide(path), percent)
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
 unsafe extern "C" fn rust_color_profile_get(
     path: *const u16,
     system_wide: bool,
@@ -1849,16 +1840,6 @@ unsafe extern "C" fn rust_sunshine_get_frame_push_target(
         write_path(context, path.as_ptr());
     }
     true
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_vdisplay_set_protected(
-    guid: *const windows::core::GUID,
-    device_name: *const u16,
-    protect: bool,
-) {
-    vdisplay::set_protected(to_guid(guid), to_wide(device_name), protect);
 }
 
 #[cfg(windows)]

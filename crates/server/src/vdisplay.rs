@@ -60,7 +60,6 @@ pub fn wait_mutation(stop: &Stop) -> Option<GateScope> {
     GATE.enter(true, &|| stop.is_stopped())
 }
 
-#[repr(C)]
 pub struct ScaleResult {
     pub target_found: bool,
     pub queried: bool,

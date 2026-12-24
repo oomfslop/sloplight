@@ -31,7 +31,6 @@
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
-#include "app_desk.h"
 #include "pairing_recovery.h"
 #include "pyrowave_host.h"
 #include "rtsp.h"
@@ -41,6 +40,7 @@
 #include "session_history.h"
 #include "shutdown_phase.h"
 #include "rust.h"
+#include "rust_desk.h"
 #ifdef _WIN32
   #include <shobjidl.h>
 
@@ -1147,10 +1147,10 @@ int main(int argc, char *argv[]) {
     return lifetime::desired_exit_code;
   }
 
+#ifdef _WIN32
   // Windows a previous run left on a desk display that is gone now
-  std::thread([] {
-    app_desk::rescue_stranded_windows();
-  }).detach();
+  std::thread(rust_desk_rescue_windows).detach();
+#endif
   std::thread httpThread {nvhttp::start};
   std::thread rtspThread {rtsp_stream::start};
 
@@ -1262,6 +1262,8 @@ int main(int argc, char *argv[]) {
   shutdown_phase_state.set(shutdown_phase::phase_e::restore_nvprefs);
   restore_nvprefs();
   nvprefs_shutdown_guard.disable();
+
+  rust_desk_release_work_areas();
 #endif
 
   shutdown_phase_state.set(shutdown_phase::phase_e::session_history_shutdown);

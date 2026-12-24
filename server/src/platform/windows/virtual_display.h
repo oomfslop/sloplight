@@ -161,7 +161,6 @@ namespace VDISPLAY {
   // Displays that outlive streams (app-window desks): removeAllVirtualDisplays
   // and the cleanup's teardown accounting leave them alone; only an explicit
   // removeVirtualDisplay(guid) takes them down.
-  void set_virtual_display_protected(const GUID &guid, const std::wstring &device_name, bool protect);
   bool is_virtual_display_protected(const GUID &guid);
   bool is_virtual_display_protected(const std::wstring &device_name);
   // Stop recovery for one ended display without removing or untracking it.

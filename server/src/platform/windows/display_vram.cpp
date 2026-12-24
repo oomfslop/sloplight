@@ -25,9 +25,7 @@ extern "C" {
 // lib includes
 #include "display.h"
 #include "display_vram.h"
-#include "desk_hold.h"
 #include "ipc/ipc_session.h"
-#include "src/app_desk.h"
 #include "misc.h"
 #include "wgc_capture_policy.h"
 #ifdef SUNSHINE_ENABLE_NV_TRUEHDR
@@ -42,6 +40,7 @@ extern "C" {
 #include "src/nvenc/nvenc_d3d11_native.h"
 #include "src/nvenc/nvenc_d3d11_on_cuda.h"
 #include "src/nvenc/nvenc_utils.h"
+#include "src/rust_desk.h"
 #include "src/video.h"
 #include "utf_utils.h"
 
@@ -85,24 +84,30 @@ namespace platf::dxgi {
         nv.min_qp_hevc = std::max(nv.min_qp_hevc, 26u);
         nv.min_qp_av1 = std::max(nv.min_qp_av1, 26u);
       };
-      const auto options = client_config.desk_client.empty() ? std::nullopt : app_desk::options(client_config.desk_client);
-      if (!options) {
+      const auto &client = client_config.desk_client;
+      rust_desk_options_t options;
+      if (client.empty() || !rust_desk_get_options({client.data(), client.size()}, &options)) {
         if (client_config.efficient) {
           quality_ceiling();
           BOOST_LOG(info) << "Encoder: quality ceiling";
         }
         return nv;
       }
-      if (options->efficient) {
+      if (options.efficient) {
         quality_ceiling();
       }
-      if (options->background_qp > 0) {
+      if (options.background_qp > 0) {
         nv.region_qp = [](std::vector<std::array<int, 5>> &rects) {
-          return desk_hold::background_cells(rects);
+          rects.clear();
+          return rust_desk_get_background_cells(&rects, [](void *context, const std::uint8_t *data, std::size_t length) {
+            auto &rects = *static_cast<std::vector<std::array<int, 5>> *>(context);
+            rects.resize(length / sizeof(rects[0]));
+            std::memcpy(rects.data(), data, length);
+          });
         };
       }
-      BOOST_LOG(info) << "Desk encoder: preset " << nv.quality_preset << (options->efficient ? ", quality ceiling" : "")
-                      << (options->background_qp > 0 ? ", background windows +" + std::to_string(options->background_qp) + " QP" : "");
+      BOOST_LOG(info) << "Desk encoder: preset " << nv.quality_preset << (options.efficient ? ", quality ceiling" : "")
+                      << (options.background_qp > 0 ? ", background windows +" + std::to_string(options.background_qp) + " QP" : "");
       return nv;
     }
   }  // namespace
@@ -2812,7 +2817,7 @@ namespace platf::dxgi {
 
           device_ctx->CopyResource(d3d_img->capture_texture.get(), src.get());
           // Desk atlas: unfocused windows' regions at a lower frame rate
-          desk_hold::apply(device.get(), device_ctx.get(), d3d_img->capture_texture.get(), offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN), offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN), width, height, client_frame_rate);
+          rust_desk_hold_frame(device.get(), device_ctx.get(), d3d_img->capture_texture.get(), offset_x + GetSystemMetrics(SM_XVIRTUALSCREEN), offset_y + GetSystemMetrics(SM_YVIRTUALSCREEN), width, height, client_frame_rate);
           last_frame_variant = img;
           break;
         }

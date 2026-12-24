@@ -8,9 +8,9 @@
 #include <string>
 
 // local includes
-#include "app_desk.h"
 #include "globals.h"
 #include "input.h"
+#include "rust_desk.h"
 #include "video.h"
 
 namespace input {
@@ -41,8 +41,11 @@ namespace input {
         platf::move_mouse(platf_input, delta_x, delta_y);
       },
       .move_mouse_to = [](const rust_input_viewport_t *viewport, float x, float y) {
+        int shift_x = 0, shift_y = 0;
+#ifdef _WIN32
         // A desk's secure-desktop prompt is drawn elsewhere than it is
-        const auto [shift_x, shift_y] = app_desk::pointer_shift();
+        rust_desk_get_pointer_shift(&shift_x, &shift_y);
+#endif
         platf::abs_mouse(platf_input, {viewport->offset_x + shift_x, viewport->offset_y + shift_y, viewport->width, viewport->height}, x, y);
       },
       .press_mouse = [](int button, bool release) {

@@ -226,7 +226,7 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
         for (granted, bits) in [
             (grant(|c| c.allow_clipboard), permission::CLIPBOARD),
             (
-                grant(|c| c.allow_windows) && unsafe { (platform.windows_supported)() },
+                grant(|c| c.allow_windows) && cfg!(windows),
                 permission::APP_WINDOWS,
             ),
             (grant(|c| c.allow_admin), permission::ADMIN),
@@ -522,12 +522,9 @@ pub struct Platform {
     get_clipboard: unsafe extern "C" fn(formats: bool, context: *mut c_void, write: WriteBytes),
     get_clipboard_sequence: unsafe extern "C" fn() -> u32,
     set_clipboard: unsafe extern "C" fn(formats: bool, content: RawStr) -> bool,
-    pub windows_supported: unsafe extern "C" fn() -> bool,
-    /// Passes a PNG, nothing if there's none
-    pub get_window_icon: unsafe extern "C" fn(handle: u64, context: *mut c_void, write: WriteBytes),
     pub get_launchable_icon:
         unsafe extern "C" fn(key: RawStr, context: *mut c_void, write: WriteBytes) -> bool,
-    /// {call, ...}: host windows, desks, the launcher and the keyboard language
+    /// {call, ...}: the launcher and the keyboard language
     pub desk: webui::Query,
     /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
     get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
@@ -665,16 +662,31 @@ fn find_route(method: &str, path: &str, https: bool) -> Option<(Lane, Handler)> 
         ("GET", "/api/abr/capabilities") => (Lane::Inline, get_abr_capabilities),
         ("GET", "/actions/clipboard") => (Lane::Mutation("clipboard"), get_clipboard),
         ("POST", "/actions/clipboard") => (Lane::Mutation("clipboard"), set_clipboard),
+        #[cfg(windows)]
         ("GET", "/actions/windows") => (Lane::Discovery, desk::list_windows),
+        #[cfg(windows)]
         ("GET", "/actions/window-icon") => (Lane::Discovery, desk::get_window_icon),
         ("GET", "/actions/launchables") => (Lane::Discovery, desk::list_launchables),
         ("GET", "/actions/launchable-icons") => (Lane::Discovery, desk::get_launchable_icons),
         ("POST", "/actions/keyboard-language") => (Lane::Thread, desk::set_keyboard_language),
         ("POST", "/actions/launch") => (Lane::Thread, desk::launch),
+        #[cfg(not(windows))]
+        (
+            "GET",
+            "/actions/windows"
+            | "/actions/window-icon"
+            | "/actions/window-hittest"
+            | "/actions/desk-layout",
+        )
+        | ("POST", "/actions/window" | "/actions/desk") => (Lane::Discovery, desk::refuse),
         // Never behind the launch gate: a slow host window must not hold other requests
+        #[cfg(windows)]
         ("GET", "/actions/window-hittest") => (Lane::Thread, desk::hit_test_window),
+        #[cfg(windows)]
         ("POST", "/actions/window") => (Lane::Thread, desk::act_on_window),
+        #[cfg(windows)]
         ("POST", "/actions/desk") => (Lane::Thread, desk::update_desk),
+        #[cfg(windows)]
         ("GET", "/actions/desk-layout") => (Lane::Thread, desk::get_desk_layout),
         ("GET", "/power-actions/v1") => (Lane::Discovery, power::get_capabilities),
         ("POST", "/power-actions/v1/sleep") => (Lane::Mutation("SleepAccepted"), power::sleep),

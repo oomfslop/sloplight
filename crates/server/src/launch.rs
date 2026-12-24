@@ -1434,26 +1434,19 @@ fn try_launch_window_session(
         return false;
     }
     reply.put("resume", 0);
-    if !identity.allow_windows || !unsafe { (nvhttp::platform().windows_supported)() } {
+    if !identity.allow_windows || !cfg!(windows) {
         reply.status(403, "App-window streaming is not enabled for this device");
         return true;
     }
-    let Some(desk) = crate::desk::call("get_desk", serde_json::json!({ "client": identity.uuid }))
-        .filter(|desk| !desk.is_null())
-    else {
+    let Some((display, capture)) = crate::desk::get_displays(&identity.uuid) else {
         reply.status(
             404,
             "Open the desk (POST /actions/desk?op=open) before streaming it",
         );
         return true;
     };
-    let display = desk["display"].as_str().unwrap_or_default();
     let mut s = make_launch_session(false, request, identity, false);
-    s.desk_display = desk["capture"]
-        .as_str()
-        .filter(|capture| !capture.is_empty())
-        .unwrap_or(display)
-        .into();
+    s.desk_display = capture;
     s.role = Role::Game;
     s.role_generation = u64::from(s.id);
     s.host_audio = false;
@@ -3204,6 +3197,9 @@ mod linux {
         }
     }
 }
+
+#[cfg(windows)]
+pub use win::get_stable_guid;
 
 #[cfg(windows)]
 mod win {

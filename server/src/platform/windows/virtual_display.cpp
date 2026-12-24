@@ -387,10 +387,6 @@ namespace VDISPLAY {
     return use_sunshine_driver() ? rust_sunshine_remove(&guid) : rust_sudovda_remove(&guid);
   }
 
-  void set_virtual_display_protected(const GUID &guid, const std::wstring &device_name, bool protect) {
-    rust_vdisplay_set_protected(&guid, device_name.c_str(), protect);
-  }
-
   bool is_virtual_display_protected(const GUID &guid) {
     return rust_vdisplay_is_protected(&guid);
   }

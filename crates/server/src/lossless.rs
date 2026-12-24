@@ -776,7 +776,7 @@ fn get_image_path(pid: u32, capacity: usize) -> Option<Vec<u16>> {
 }
 
 /// What focus_utils' get_process_image_path gives: none beyond MAX_PATH
-fn get_short_image_path(pid: u32) -> Option<String> {
+pub fn get_short_image_path(pid: u32) -> Option<String> {
     get_image_path(pid, 260).map(|path| String::from_utf16_lossy(&path))
 }
 
@@ -789,7 +789,7 @@ fn is_candidate_window(window: HWND, pid: u32) -> bool {
 }
 
 /// Calls visit with each top-level window until it returns false
-fn enum_windows(mut visit: impl FnMut(HWND) -> bool) {
+pub fn enum_windows(mut visit: impl FnMut(HWND) -> bool) {
     unsafe extern "system" fn callback(window: HWND, context: LPARAM) -> BOOL {
         let visit = unsafe { &mut *(context.0 as *mut &mut dyn FnMut(HWND) -> bool) };
         BOOL(visit(window).into())
