@@ -265,7 +265,7 @@ impl Adapter {
                 name: from_wide(&desc.Description).trim_end_matches(' ').into(),
                 vram_total: desc.DedicatedVideoMemory as u64,
                 instance: format!(
-                    "luid_0x{:08x}_0x{:08x}",
+                    "luid_0x{:08X}_0x{:08X}",
                     desc.AdapterLuid.HighPart, desc.AdapterLuid.LowPart
                 ),
             })

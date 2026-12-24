@@ -2523,10 +2523,7 @@ namespace platf {
         if (status != ERROR_SUCCESS || buffer.empty()) {
           return {};
         }
-        if (buffer.back() == L'\0') {
-          buffer.pop_back();
-        }
-        return to_utf8(std::wstring(buffer.begin(), buffer.end()));
+        return to_utf8(buffer.data());
       };
 
       info.display_version = read_string(L"DisplayVersion");
