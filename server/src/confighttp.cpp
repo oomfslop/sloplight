@@ -24,7 +24,6 @@
 #include "web_ui.h"
 
 #ifdef _WIN32
-  #include "platform/windows/image_convert.h"
   #include "platform/windows/misc.h"
   #include "platform/windows/virtual_display.h"
 
@@ -218,11 +217,6 @@ namespace confighttp {
       .is_vulkan_hdr_layer_registered = platf::is_vulkan_hdr_layer_registered,
       .is_gamepad_driver_available = platf::is_virtual_gamepad_driver_available,
       .vigembus_version = {VIGEMBUS_PACKAGED_VERSION, sizeof(VIGEMBUS_PACKAGED_VERSION) - 1},
-      .convert_to_png = [](rust_str_t source, rust_str_t destination) {
-        const std::string source_path {source.data, source.length};
-        const std::string destination_path {destination.data, destination.length};
-        return platf::img::convert_to_png_96dpi({source_path.begin(), source_path.end()}, {destination_path.begin(), destination_path.end()});
-      },
 #endif
     };
     rust_webui_init(&webui_platform);

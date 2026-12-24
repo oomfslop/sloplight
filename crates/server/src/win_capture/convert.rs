@@ -1,35 +1,44 @@
 //! Converts images to the textures of an encoder, on a device of its own
 
 use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
-use log::{error, warn};
+use log::{error, info, warn};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_RENDER_TARGET_VIEW_DESC,
-    D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_VIEWPORT, ID3D11Device, ID3D11Device1,
-    ID3D11DeviceContext, ID3D11Multithread, ID3D11PixelShader, ID3D11RenderTargetView,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_RENDER_TARGET_VIEW_DESC,
+    D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    ID3D11Buffer, ID3D11Device, ID3D11Device1, ID3D11DeviceContext, ID3D11Multithread,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_FORMAT_R8G8B8A8_UINT,
-    DXGI_FORMAT_R10G10B10A2_UINT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_UNORM,
-    DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM,
+    DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R10G10B10A2_UINT,
+    DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_UNORM,
+    DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGIKeyedMutex};
 use windows::core::Interface as _;
 
-use super::Source;
 use super::d3d::{create_buffer, create_pixel_shader, create_vertex_shader, set_common_state};
 use super::image::{D3dImage, Surface, TextureLock};
 use super::output::create_device;
+use super::{Source, describe_format, to_instant};
+use crate::rtx_hdr::{self, Error, FrameState, Runtime, TrueHdr};
 use crate::video::backend::{Color, Colorspace, Converted, Image, PixelFormat};
 use crate::win::borrow;
 
-/// How the values of an image are encoded, as an index of the shaders for them
-#[derive(Clone, Copy)]
+/// How the values of an image are encoded, as an index of the shaders for them. The last two are
+/// only for HDR outputs.
+#[derive(Clone, Copy, PartialEq)]
 enum Input {
     Srgb,
     /// scRGB
     Linear,
+    /// sRGB that is shown at the brightness of the parameter
+    SrgbToPq,
+    /// scRGB to multiply by the parameter
+    Scaled,
 }
 
 /// Draws one texture view of the target
@@ -38,7 +47,7 @@ struct Pass {
     /// None if black has to be drawn
     clear_color: Option<[f32; 4]>,
     vertex_shader: ID3D11VertexShader,
-    pixel_shaders: [ID3D11PixelShader; 2],
+    pixel_shaders: Vec<ID3D11PixelShader>,
     /// The vertex shader draws a triangle for each
     viewports: Vec<D3D11_VIEWPORT>,
     full_viewports: Vec<D3D11_VIEWPORT>,
@@ -58,6 +67,174 @@ struct Opened {
     view: Option<ID3D11ShaderResourceView>,
 }
 
+/// Makes HDR pictures of SDR images
+struct RtxHdr {
+    runtime: Runtime,
+    engine: TrueHdr,
+    /// A copy of the image, without its lock
+    input: Option<(ID3D11Texture2D, ID3D11ShaderResourceView, DXGI_FORMAT)>,
+    parameter: Option<(f32, ID3D11Buffer)>,
+    logged: Option<(rtx_hdr::Source, bool, &'static str)>,
+    has_failed: bool,
+    has_logged_format: bool,
+}
+
+impl RtxHdr {
+    fn new() -> Self {
+        Self {
+            runtime: Runtime::new(),
+            engine: TrueHdr::new(),
+            input: None,
+            parameter: None,
+            logged: None,
+            has_failed: false,
+            has_logged_format: false,
+        }
+    }
+
+    fn log_change(&mut self, frame: &FrameState) {
+        let values = &frame.values;
+        let state = (values.source, values.is_enabled, frame.foreground);
+        if self.logged.replace(state) == Some(state) {
+            return;
+        }
+        if values.is_enabled {
+            info!(
+                "RTX HDR: applying {} TrueHDR conversion (contrast={}, saturation={}, middleGray={}, peak={} nits, foreground={}).",
+                values.source.get_name(),
+                values.contrast,
+                values.saturation,
+                values.middle_gray,
+                values.peak_brightness,
+                frame.foreground
+            );
+            return;
+        }
+        let reason = match frame.foreground {
+            _ if frame.is_app_visible => "RTX HDR is disabled for the visible app/runtime override",
+            "desktop-visible" => "desktop or unrelated UI is visible above the fullscreen game",
+            "visibility-unknown" => "no unobscured fullscreen game surface could be confirmed",
+            _ => "the visible content does not match the streamed app",
+        };
+        info!(
+            "RTX HDR: bypassing TrueHDR conversion because {reason}. Encoding through neutral SDR-to-PQ path (SDR white={} nits).",
+            values.sdr_white_nits
+        );
+    }
+
+    /// Copies the image, so that its lock isn't held during the conversion
+    fn copy_input(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &ID3D11ShaderResourceView,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+    ) -> windows::core::Result<()> {
+        if self.input.as_ref().is_none_or(|input| input.2 != format) {
+            self.input = None;
+            let description = D3D11_TEXTURE2D_DESC {
+                Width: size.0,
+                Height: size.1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                ..Default::default()
+            };
+            let (mut texture, mut view) = (None, None);
+            unsafe {
+                device.CreateTexture2D(&description, None, Some(&mut texture))?;
+                let texture = texture.ok_or_else(windows::core::Error::empty)?;
+                device.CreateShaderResourceView(&texture, None, Some(&mut view))?;
+                self.input = view.map(|view| (texture, view, format));
+            }
+        }
+        if let Some((texture, ..)) = &self.input {
+            unsafe { context.CopyResource(texture, &source.GetResource()?) };
+        }
+        Ok(())
+    }
+
+    fn set_parameter(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        value: f32,
+    ) -> Option<()> {
+        if self.parameter.as_ref().is_none_or(|(old, _)| *old != value) {
+            self.parameter = Some((value, create_buffer(device, &[value, 0.0, 0.0, 0.0])?));
+        }
+        let buffer = self.parameter.as_ref().map(|(_, buffer)| buffer.clone());
+        unsafe { context.PSSetConstantBuffers(1, Some(&[buffer])) };
+        Some(())
+    }
+
+    /// Releases the lock early if it can. Gives what to draw instead of the image.
+    fn convert(
+        &mut self,
+        device: &ID3D11Device,
+        context: &ID3D11DeviceContext,
+        source: &Source,
+        view: &ID3D11ShaderResourceView,
+        format: DXGI_FORMAT,
+        lock: &mut Option<TextureLock>,
+    ) -> Option<(ID3D11ShaderResourceView, Input)> {
+        let frame = self.runtime.update(source.rect);
+        if !matches!(
+            format,
+            DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R10G10B10A2_UNORM
+        ) {
+            if frame.values.is_enabled && !std::mem::replace(&mut self.has_logged_format, true) {
+                info!(
+                    "RTX HDR: the capture format {} isn't SDR; streaming it unconverted.",
+                    describe_format(format)
+                );
+            }
+            return None;
+        }
+        self.log_change(&frame);
+        let values = frame.values;
+        if !values.is_enabled {
+            self.set_parameter(device, context, values.sdr_white_nits)?;
+            return Some((view.clone(), Input::SrgbToPq));
+        }
+
+        if let Err(e) = self.copy_input(device, context, view, source.get_unrotated_size(), format)
+        {
+            if !std::mem::replace(&mut self.has_failed, true) {
+                warn!("RTX HDR: failed to copy the image: {e}");
+            }
+            self.set_parameter(device, context, values.sdr_white_nits)?;
+            return Some((view.clone(), Input::SrgbToPq));
+        }
+        *lock = None;
+        let (texture, copy, _) = self.input.as_ref()?;
+        let copy = copy.clone();
+        let error = match self.engine.convert(device, texture, &values) {
+            Ok(converted) => {
+                let (view, scale) = (converted.view.clone(), converted.luminance_scale);
+                if scale > 1.0 {
+                    self.set_parameter(device, context, scale)?;
+                    return Some((view, Input::Scaled));
+                }
+                return Some((view, Input::Linear));
+            }
+            Err(error) => error,
+        };
+        if error == Error::Failed && !std::mem::replace(&mut self.has_failed, true) {
+            warn!("RTX HDR: TrueHDR conversion failed; streaming it as SDR.");
+        }
+        self.set_parameter(device, context, values.sdr_white_nits)?;
+        Some((copy, Input::SrgbToPq))
+    }
+}
+
 pub struct D3dConverter {
     source: Arc<Source>,
     pixels: PixelFormat,
@@ -67,6 +244,10 @@ pub struct D3dConverter {
     targets: Vec<Target>,
     current: usize,
     opened: Vec<Opened>,
+    /// Of the helper's texture: the one that was last converted
+    last_record: Option<(u64, i64)>,
+    warned_of_record_at: Option<Instant>,
+    rtx_hdr: Option<RtxHdr>,
     pub context: ID3D11DeviceContext,
     pub device: ID3D11Device,
 }
@@ -83,7 +264,12 @@ fn get_viewport(left: f32, top: f32, width: f32, height: f32) -> D3D11_VIEWPORT 
 }
 
 impl D3dConverter {
-    pub fn open(source: &Arc<Source>, pixels: PixelFormat, color: Color) -> Option<Self> {
+    pub fn open(
+        source: &Arc<Source>,
+        pixels: PixelFormat,
+        color: Color,
+        has_rtx_hdr: bool,
+    ) -> Option<Self> {
         let (device, context, _) =
             create_device(&source.adapter, D3D11_CREATE_DEVICE_VIDEO_SUPPORT)
                 .inspect_err(|e| error!("Failed to create encoder D3D11 device: {e}"))
@@ -111,6 +297,11 @@ impl D3dConverter {
             context.VSSetConstantBuffers(3, Some(&[Some(matrix.clone())]));
             context.PSSetConstantBuffers(0, Some(&[Some(matrix)]));
         }
+        let is_hdr = color.colorspace == Colorspace::Bt2020
+            && !matches!(pixels, PixelFormat::Nv12 | PixelFormat::Ayuv);
+        if has_rtx_hdr && !is_hdr {
+            info!("RTX HDR: stream is not HDR; TrueHDR conversion inactive.");
+        }
         Some(Self {
             source: source.clone(),
             pixels,
@@ -119,6 +310,9 @@ impl D3dConverter {
             targets: Vec::new(),
             current: 0,
             opened: Vec::new(),
+            last_record: None,
+            warned_of_record_at: None,
+            rtx_hdr: (has_rtx_hdr && is_hdr).then(RtxHdr::new),
             context,
             device,
         })
@@ -258,14 +452,21 @@ impl D3dConverter {
             "linear"
         };
         let device = &self.device;
+        let mut pixel_shaders = vec![
+            create_pixel_shader(device, &format!("{pixel_shader}_ps"))?,
+            create_pixel_shader(device, &format!("{pixel_shader}_ps_{linear}"))?,
+        ];
+        if self.rtx_hdr.is_some() {
+            for kind in ["sdr_to_pq", "truehdr_peak"] {
+                let name = format!("{pixel_shader}_ps_{kind}");
+                pixel_shaders.push(create_pixel_shader(device, &name)?);
+            }
+        }
         let pass = Pass {
             view_format,
             clear_color,
             vertex_shader: create_vertex_shader(device, &format!("{vertex_shader}_vs"))?,
-            pixel_shaders: [
-                create_pixel_shader(device, &format!("{pixel_shader}_ps"))?,
-                create_pixel_shader(device, &format!("{pixel_shader}_ps_{linear}"))?,
-            ],
+            pixel_shaders,
             viewports,
             full_viewports,
         };
@@ -387,19 +588,63 @@ impl D3dConverter {
             return Some(Converted::default());
         };
         let index = self.open_surface(surface)?;
-        let lock = TextureLock::acquire(&self.opened[index].mutex)?;
+        let mut lock = Some(TextureLock::acquire(&self.opened[index].mutex)?);
+
+        let mut converted = Converted::default();
+        if let Some((record, claimed)) = &image.record {
+            // The lock keeps the picture, but it can be a newer one than was captured
+            let Some((id, counter)) = record.read() else {
+                if self
+                    .warned_of_record_at
+                    .is_none_or(|at| at.elapsed() >= Duration::from_secs(1))
+                {
+                    self.warned_of_record_at = Some(Instant::now());
+                    warn!(
+                        "Could not read the WGC frame record for a direct encoder image; skipping the frame"
+                    );
+                }
+                converted.is_repeat = true;
+                return Some(converted);
+            };
+            let current = (record.generation, id);
+            if self.last_record == Some(current) {
+                converted.is_repeat = true;
+                return Some(converted);
+            }
+            self.last_record = Some(current);
+            if id != *claimed {
+                converted.captured_at = to_instant(counter);
+                converted.processed_at = Some(Instant::now());
+            }
+        }
+
         if !self.targets[self.current].is_cleared {
             self.draw(None, Input::Srgb);
         }
-        let input = if surface.format == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        let view = self.opened[index].view.clone()?;
+        let plain = if surface.format == DXGI_FORMAT_R16G16B16A16_FLOAT {
             Input::Linear
         } else {
             Input::Srgb
         };
-        self.draw(self.opened[index].view.as_ref(), input);
+        let (view, input) = self
+            .rtx_hdr
+            .as_mut()
+            .and_then(|rtx_hdr| {
+                rtx_hdr.convert(
+                    &self.device,
+                    &self.context,
+                    &self.source,
+                    &view,
+                    surface.format,
+                    &mut lock,
+                )
+            })
+            .unwrap_or((view, plain));
+        self.draw(Some(&view), input);
         self.unbind();
         drop(lock);
         self.targets[self.current].is_cleared = true;
-        Some(Converted::default())
+        Some(converted)
     }
 }

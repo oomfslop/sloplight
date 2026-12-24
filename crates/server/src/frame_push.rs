@@ -1,7 +1,6 @@
 //! Frames our virtual display driver pushes: the ring of shared textures it writes to and the
 //! requests that register and clear it (frame_transport_protocol.h)
 
-use std::ffi::{c_int, c_void};
 use std::mem::ManuallyDrop;
 use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::ptr;
@@ -11,7 +10,6 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use helper_ipc::wgc::acquire_mutex;
-use log::{debug, info};
 use windows::Win32::Foundation::{
     ERROR_BUSY, ERROR_INVALID_DATA, ERROR_TIMEOUT, INVALID_HANDLE_VALUE, LUID, S_OK, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
@@ -33,10 +31,9 @@ use windows::Win32::System::Memory::{
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{GUID, HRESULT, Interface, PCWSTR};
 
-use crate::FramePushTarget;
 use crate::vdcontrol::{
-    self, FRAME_RING_SLOTS, FRAME_TRANSPORT_KEYED_MUTEX_RING, FRAME_WIRE_VERSION, Message,
-    OwnerCapability, Request, as_bytes, ioctl_code,
+    self, FRAME_RING_SLOTS, FRAME_TRANSPORT_KEYED_MUTEX_RING, FRAME_WIRE_VERSION,
+    FrameTransportTarget, Message, OwnerCapability, Request, as_bytes, ioctl_code,
 };
 use crate::win::{borrow, own};
 
@@ -157,7 +154,7 @@ impl Resources {
     fn create(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
-        target: &FramePushTarget,
+        target: &FrameTransportTarget,
         client_cookie: u64,
     ) -> windows::core::Result<Self> {
         let mut description = D3D11_TEXTURE2D_DESC {
@@ -289,15 +286,6 @@ impl Endpoint {
     }
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq)]
-enum Status {
-    Frame,
-    NoFrame,
-    /// The session is over
-    Lost,
-}
-
 struct Active {
     resources: Arc<Resources>,
     ring: Ring,
@@ -314,10 +302,12 @@ pub struct Session {
 }
 
 impl Session {
-    fn start(
+    /// Waits for the first frame, too. The path ends with a zero.
+    pub fn start(
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
-        target: &FramePushTarget,
+        target: &FrameTransportTarget,
+        owner: OwnerCapability,
         path: &[u16],
     ) -> Result<Self, String> {
         static NEXT_COOKIE: AtomicU64 = AtomicU64::new(1);
@@ -327,10 +317,7 @@ impl Session {
             .and_then(|device| unsafe { device.GetAdapter()?.GetDesc() })
             .map_err(|e| format!("finding the capture adapter failed: {e}"))?
             .AdapterLuid;
-        let adapter_luid = LUID {
-            LowPart: target.adapter_luid_low_part,
-            HighPart: target.adapter_luid_high_part,
-        };
+        let adapter_luid = target.adapter_luid;
         if adapter != adapter_luid {
             return Err("the target is on another adapter".to_owned());
         }
@@ -360,7 +347,7 @@ impl Session {
             display_id: target.display_id,
             display_generation: target.display_generation,
             client_cookie,
-            owner: target.owner,
+            owner,
             adapter_luid,
             width: target.width,
             height: target.height,
@@ -384,7 +371,7 @@ impl Session {
             ring: expected,
             lease_id: target.lease_id,
             display_id: target.display_id,
-            owner: target.owner,
+            owner,
             flags: 1,
             ..ClearRequest::new()
         };
@@ -435,11 +422,11 @@ impl Session {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             match session.next(100) {
-                (Status::Frame, qpc) if Instant::now() < deadline => {
+                Ok(Some(qpc)) if Instant::now() < deadline => {
                     session.first_qpc = Some(qpc);
                     return Ok(session);
                 }
-                (Status::Lost, _) => break,
+                Err(()) => break,
                 _ => sleep(Duration::from_millis(1)),
             }
         }
@@ -455,21 +442,29 @@ impl Session {
         }
     }
 
-    fn next(&mut self, timeout_ms: u32) -> (Status, u64) {
-        let Some(active) = &self.active else {
-            return (Status::Lost, 0);
-        };
-        match active.take_newest(self.last_sequence, timeout_ms.min(100)) {
+    /// The timestamp of a new frame in the texture, which holds it until the next call. None if
+    /// there is none in time, and an error once the session is over.
+    pub fn next(&mut self, timeout_ms: u32) -> Result<Option<u64>, ()> {
+        if let Some(qpc) = self.first_qpc.take() {
+            return Ok(Some(qpc));
+        }
+        let active = self.active.as_ref().ok_or(())?;
+        let taken = active.take_newest(self.last_sequence, timeout_ms.min(100));
+        match taken {
             Ok(Some(slot)) => {
                 self.last_sequence = slot.sequence;
-                (Status::Frame, slot.acquired_qpc)
+                Ok(Some(slot.acquired_qpc))
             }
-            Ok(None) => (Status::NoFrame, 0),
+            Ok(None) => Ok(None),
             Err(()) => {
                 self.stop();
-                (Status::Lost, 0)
+                Err(())
             }
         }
+    }
+
+    pub fn get_texture(&self) -> Option<&ID3D11Texture2D> {
+        self.active.as_ref().map(|active| &active.resources.copy)
     }
 }
 
@@ -544,70 +539,4 @@ impl Active {
         }
         Ok(Some(metadata))
     }
-}
-
-/// Null when it can't start, first frame included. The path is NUL-terminated.
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_push_start(
-    device: *mut c_void,
-    context: *mut c_void,
-    target: *const FramePushTarget,
-    path: *const u16,
-) -> *mut Session {
-    let (Some(device), Some(context)) = (unsafe {
-        (
-            ID3D11Device::from_raw_borrowed(&device),
-            ID3D11DeviceContext::from_raw_borrowed(&context),
-        )
-    }) else {
-        return ptr::null_mut();
-    };
-    let target = unsafe { &*target };
-    let path = PCWSTR(path);
-    let path: Vec<u16> = unsafe { path.as_wide() }
-        .iter()
-        .copied()
-        .chain([0])
-        .collect();
-    match Session::start(device, context, target, &path) {
-        Ok(session) => {
-            info!(
-                "Frame-push capture adapter bound to display {} generation {} on {}x{}.",
-                target.display_id, target.display_generation, target.width, target.height
-            );
-            Box::into_raw(Box::new(session))
-        }
-        Err(reason) => {
-            debug!("Frame-push initialization rejected: {reason}; using WGC fallback.");
-            ptr::null_mut()
-        }
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_push_free(session: *mut Session) {
-    drop(unsafe { Box::from_raw(session) });
-}
-
-/// The texture, with a reference for the caller, holds the frame until the next call
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_push_get_frame(
-    session: &mut Session,
-    timeout_ms: u32,
-    texture: *mut *mut c_void,
-    acquired_qpc: *mut u64,
-) -> c_int {
-    let (status, qpc) = match session.first_qpc.take() {
-        Some(qpc) => (Status::Frame, qpc),
-        None => session.next(timeout_ms),
-    };
-    if status == Status::Frame
-        && let Some(active) = &session.active
-    {
-        unsafe {
-            *texture = active.resources.copy.clone().into_raw();
-            *acquired_qpc = qpc;
-        }
-    }
-    status as c_int
 }

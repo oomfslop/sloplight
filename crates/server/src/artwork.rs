@@ -147,7 +147,7 @@ fn guess_format(path: &Path, bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-fn convert_to_png(source: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn convert_to_png(source: &Path, bytes: &[u8]) -> Option<Vec<u8>> {
     let format = guess_format(source, bytes)?;
     // A validated PNG is already in the client format
     if format == ImageFormat::Png {

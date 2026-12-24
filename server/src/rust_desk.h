@@ -8,9 +8,6 @@
 #include "rust.h"
 
 struct _GUID;
-struct ID3D11Device;
-struct ID3D11DeviceContext;
-struct ID3D11Texture2D;
 
 extern "C" {
   struct rust_desk_platform_t {
@@ -46,9 +43,4 @@ extern "C" {
   void rust_desk_rescue_windows();
   // On shutdown, once no request can open a desk
   void rust_desk_release_work_areas();
-
-  // The capture thread: puts earlier pixels in the parts of a desk atlas's frame held back.
-  // texture is the frame just captured of the display at (x, y) w x h (virtual-desktop pixels).
-  // The COM pointers are borrowed for the call.
-  void rust_desk_hold_frame(ID3D11Device *device, ID3D11DeviceContext *context, ID3D11Texture2D *texture, int x, int y, int w, int h, int fps);
 }

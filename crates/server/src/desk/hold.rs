@@ -17,7 +17,7 @@
 //! frame: 256 pixels).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::{c_int, c_void};
+use std::ffi::c_void;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -234,29 +234,6 @@ pub fn get_background_cells(cells: &mut Vec<[i32; 5]>) -> u64 {
         }
     }
     hash
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_desk_hold_frame(
-    device: *mut c_void,
-    context: *mut c_void,
-    texture: *mut c_void,
-    x: c_int,
-    y: c_int,
-    w: c_int,
-    h: c_int,
-    fps: c_int,
-) {
-    let (Some(device), Some(context), Some(texture)) = (unsafe {
-        (
-            ID3D11Device::from_raw_borrowed(&device),
-            ID3D11DeviceContext::from_raw_borrowed(&context),
-            ID3D11Texture2D::from_raw_borrowed(&texture),
-        )
-    }) else {
-        return;
-    };
-    hold_frame(device, context, texture, [x, y, w, h], fps);
 }
 
 /// The capture thread: `texture` is the frame just captured of the display at (x, y) w x h

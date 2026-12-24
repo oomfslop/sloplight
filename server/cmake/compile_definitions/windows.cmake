@@ -116,17 +116,12 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_base.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_output_monitor.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_vram.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/display_ram.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/display_wgc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
         ${SUNSHINE_WINDOWS_VDISPLAY_SOURCES}
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/image_convert.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/ipc/ipc_session.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h"
         # Native AMD AMF encoder (D3D11), implemented in crates/server
@@ -137,14 +132,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/rust_amf.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/rtx_hdr.h"
         "${CMAKE_SOURCE_DIR}/src/rust_rtx_hdr.h")
-
-if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE)
-    list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE=1)
-    list(APPEND PLATFORM_TARGET_FILES
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/display_frame_push.cpp"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/display_frame_push.h"
-            "${CMAKE_SOURCE_DIR}/src/platform/windows/frame_push_capture_policy.h")
-endif()
 
 list(PREPEND PLATFORM_LIBRARIES
         advapi32

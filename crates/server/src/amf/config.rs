@@ -9,8 +9,8 @@ use windows::core::{PCWSTR, w};
 use super::Failure;
 use super::sdk::{self, Component, Interface, Property, Rate};
 use crate::settings::OptionalInt;
-use crate::video::backend::{EncodeParams, PixelFormat, Rational};
-use crate::win_capture::get_exact_frame_rate;
+use crate::video::backend::{EncodeParams, PixelFormat};
+use crate::video::get_pace;
 
 const MAX_LTR_SLOTS: usize = 4;
 pub const MAX_INPUT_QUEUE_SIZE: usize = 32;
@@ -104,14 +104,10 @@ pub struct Stream {
 impl Stream {
     pub fn new(params: &EncodeParams) -> Self {
         let config = params.config;
-        let framerate = get_exact_frame_rate(config).unwrap_or(Rational {
-            numerator: if config.framerate > 0 {
-                config.framerate
-            } else {
-                60
-            },
-            denominator: 1,
-        });
+        let mut framerate = get_pace(config, None);
+        if framerate.numerator == 0 {
+            framerate.numerator = 60;
+        }
         Self {
             width: config.width,
             height: config.height,

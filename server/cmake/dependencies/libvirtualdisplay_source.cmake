@@ -1,9 +1,5 @@
 include_guard(GLOBAL)
 
-option(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE
-        "Compile the experimental frame-push capture path (default off)"
-        OFF)
-
 set(SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR "" CACHE PATH "Path to libvirtualdisplay source")
 # Windows must track the reviewed producer of its prebuilt driver. Linux
 # can carry KWin changes while that Windows source and payload stay paired.
@@ -24,10 +20,6 @@ if(NOT SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR OR
         NOT EXISTS "${SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
             "libvirtualdisplay source not found. Initialize ${_libvirtualdisplay_submodule} or set SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR.")
-endif()
-
-if(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE AND NOT WIN32)
-    message(FATAL_ERROR "SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE requires a Windows target.")
 endif()
 
 set(LIBVIRTUALDISPLAY_LINUX_ROOT "${SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR}/linux")

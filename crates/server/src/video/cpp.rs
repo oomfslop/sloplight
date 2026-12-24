@@ -23,6 +23,8 @@ use crate::amf;
 use crate::http::RawStr;
 #[cfg(any(windows, target_os = "linux"))]
 use crate::nvenc;
+#[cfg(windows)]
+use crate::win_capture;
 
 #[repr(C)]
 pub struct RawConfig {
@@ -727,6 +729,26 @@ impl Drop for CppPyrowave {
     }
 }
 
+#[cfg(windows)]
+pub fn get_display_names(_: Memory) -> Vec<String> {
+    win_capture::get_display_names()
+}
+
+#[cfg(windows)]
+pub use win_capture::open_display;
+
+/// A display without a screen: black frames for a stream of input alone, or to probe an encoder with
+#[cfg(windows)]
+pub fn open_synthetic_display(
+    memory: Memory,
+    config: &StreamConfig,
+    adapter: Option<AdapterId>,
+    _is_black: bool,
+) -> Option<Arc<dyn Display>> {
+    win_capture::open_synthetic_display(memory, config, adapter)
+}
+
+#[cfg(not(windows))]
 pub fn get_display_names(memory: Memory) -> Vec<String> {
     unsafe extern "C" fn add(context: *mut c_void, data: *const u8, length: usize) {
         let mut name = Vec::new();
@@ -741,6 +763,7 @@ pub fn get_display_names(memory: Memory) -> Vec<String> {
 }
 
 /// `pads_output` shows the display 1:1 at the top left instead of scaling it to the stream
+#[cfg(not(windows))]
 pub fn open_display(
     memory: Memory,
     name: &str,
@@ -762,6 +785,7 @@ pub fn open_display(
 
 /// A display without a screen: black frames for a stream of input alone, else to probe an encoder
 /// with. None where there is none.
+#[cfg(not(windows))]
 pub fn open_synthetic_display(
     memory: Memory,
     config: &StreamConfig,

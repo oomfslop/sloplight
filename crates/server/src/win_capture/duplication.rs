@@ -5,7 +5,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use log::{debug, error, info, warn};
-use windows::Win32::Foundation::WAIT_ABANDONED;
+use windows::Win32::Foundation::{S_OK, WAIT_ABANDONED};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
@@ -20,12 +20,13 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, IDXGIOutput1, IDXGIOutput5,
     IDXGIOutputDuplication, IDXGIResource,
 };
-use windows::core::{HRESULT, Interface as _, Result as WinResult};
+use windows::core::{HRESULT, Interface, Result as WinResult};
 
 use super::cursor::{Cursor, Pixel, Shape};
 use super::image::{D3dImage, MemoryImage, Surface, TextureLock};
 use super::{Backend, Base, Shot, describe_format, sync_thread_desktop, to_instant};
 use crate::video::backend::{CaptureEnd, Frame, FrameSink, Image, Memory, Rational};
+use crate::video::get_pace;
 
 pub struct Duplication {
     duplication: IDXGIOutputDuplication,
@@ -93,15 +94,11 @@ impl Duplication {
             "Display refresh rate [{}Hz]",
             f64::from(base.refresh_rate.numerator) / f64::from(base.refresh_rate.denominator)
         );
-        match base.exact_frame_rate {
-            Some(rate) => info!(
-                "Requested frame rate [{}/{} exactly {} fps]",
-                rate.numerator,
-                rate.denominator,
-                f64::from(rate.numerator) / f64::from(rate.denominator)
-            ),
-            None => info!("Requested frame rate [{}fps]", base.frame_rate),
-        }
+        let rate = get_pace(&base.config, None);
+        info!(
+            "Requested frame rate [{}fps]",
+            f64::from(rate.numerator) / f64::from(rate.denominator)
+        );
         Some(Self {
             duplication,
             has_frame: false,
@@ -115,21 +112,25 @@ impl Duplication {
     ) -> Result<Option<(DXGI_OUTDUPL_FRAME_INFO, Option<IDXGIResource>)>, CaptureEnd> {
         self.release()?;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-        let mut resource = None;
+        let mut resource: Option<IDXGIResource> = None;
+        // The binding takes any positive code for a success, WAIT_ABANDONED too
         let result = unsafe {
-            self.duplication
-                .AcquireNextFrame(timeout.as_millis() as u32, &mut info, &mut resource)
+            (Interface::vtable(&self.duplication).AcquireNextFrame)(
+                Interface::as_raw(&self.duplication),
+                timeout.as_millis() as u32,
+                &mut info,
+                (&raw mut resource).cast(),
+            )
         };
-        if let Err(e) = result {
-            return match e.code() {
-                DXGI_ERROR_WAIT_TIMEOUT => Ok(None),
-                DXGI_ERROR_ACCESS_LOST | DXGI_ERROR_ACCESS_DENIED => Err(CaptureEnd::Reinit),
-                HRESULT(code) if code == WAIT_ABANDONED.0 as i32 => Err(CaptureEnd::Reinit),
-                _ => {
-                    error!("Couldn't acquire next frame: {e}");
-                    Err(CaptureEnd::Failed)
-                }
-            };
+        match result {
+            S_OK => {}
+            DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+            DXGI_ERROR_ACCESS_LOST | DXGI_ERROR_ACCESS_DENIED => return Err(CaptureEnd::Reinit),
+            HRESULT(code) if code == WAIT_ABANDONED.0 as i32 => return Err(CaptureEnd::Reinit),
+            error => {
+                error!("Couldn't acquire next frame: {}", error.message());
+                return Err(CaptureEnd::Failed);
+            }
         }
         self.has_frame = true;
         // The flag changes back and forth while protected content stays on the screen
@@ -389,7 +390,7 @@ impl Backend for VideoMemory {
                 image,
                 captured_at,
                 processed_at: Some(processed_at),
-                is_placeholder: false,
+                is_placeholder: matches!(self.last, Last::None),
             },
             paced_at: captured_at,
         }))
@@ -513,9 +514,10 @@ impl Backend for SystemMemory {
             unsafe { base.context.CopyResource(texture, &picture) };
         }
 
+        let is_placeholder = base.get_format() == DXGI_FORMAT_UNKNOWN;
         let mut image = sink.pull().ok_or(CaptureEnd::Stopped)?;
         let pixels = image.get_mut::<MemoryImage>().ok_or(CaptureEnd::Failed)?;
-        if base.get_format() == DXGI_FORMAT_UNKNOWN {
+        if is_placeholder {
             debug!("Capture format is still unknown. Encoding a blank image");
             pixels.row_pitch = size.0 as usize * 4;
             pixels.data.clear();
@@ -536,7 +538,7 @@ impl Backend for SystemMemory {
                 image: image.share(),
                 captured_at,
                 processed_at: Some(processed_at),
-                is_placeholder: false,
+                is_placeholder,
             },
             paced_at: captured_at,
         }))

@@ -1,9 +1,8 @@
 //! The server's end of the Windows Graphics Capture helper: its process, control pipe and shared
 //! frame
 
-use std::ffi::{CStr, c_char, c_int, c_void};
-use std::os::windows::io::{AsRawHandle, OwnedHandle};
-use std::ptr;
+use std::ffi::c_void;
+use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, sleep};
@@ -29,54 +28,19 @@ use windows::Win32::System::Threading::{
 };
 use windows::core::{HRESULT, Interface};
 
+use crate::video::backend::{CaptureEnd, StreamConfig};
 use crate::win::{self, borrow, own};
+use crate::win_capture::{self, image::Surface};
 use crate::{dhhost, settings, spawn};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
+/// What the helper captures
 struct Options {
-    framerate: c_int,
-    framerate_x100: c_int,
-    dynamic_range: bool,
-    prefer_sdr_10bit: bool,
-    force_sdr: bool,
-    rtx_hdr_active: bool,
-    vrr_low_latency: bool,
-    advanced_color: bool,
+    target_fps: i32,
+    is_ten_bit: bool,
+    needs_sdr: bool,
+    is_vrr_low_latency: bool,
+    has_advanced_color: bool,
 }
-
-impl Options {
-    fn get_target_fps(&self) -> i32 {
-        if self.framerate > 0 {
-            self.framerate
-        } else if self.framerate_x100 > 0 {
-            (self.framerate_x100.saturating_add(50) / 100).max(1)
-        } else {
-            60
-        }
-    }
-}
-
-/// platf::capture_e
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq)]
-enum Status {
-    Ok,
-    Reinit,
-    Timeout,
-    Interrupted,
-    Error,
-}
-
-#[repr(C)]
-struct State {
-    stop_requested: bool,
-    initialized: bool,
-    should_swap_to_dxgi: bool,
-    should_reinit: bool,
-}
-
-type NoteAdapter = unsafe extern "C" fn(luid: *const LUID, display_name: *const c_char);
 
 static LAST_DESKTOP_SWITCH: Mutex<Option<Instant>> = Mutex::new(None);
 static RECORD_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -87,10 +51,18 @@ static RECORD_GENERATION: AtomicU64 = AtomicU64::new(0);
 pub struct FrameRecord {
     view: MetadataView,
     /// A restarted helper starts its frame IDs again
-    generation: u64,
+    pub generation: u64,
 }
 
-struct SharedState {
+impl FrameRecord {
+    /// The ID and timestamp, None if the helper ended while it wrote them
+    pub fn read(&self) -> Option<(i64, i64)> {
+        self.view.read()
+    }
+}
+
+/// What other threads than the capture's use of a session
+pub struct SharedState {
     stop_requested: AtomicBool,
     initialized: AtomicBool,
     should_swap_to_dxgi: AtomicBool,
@@ -101,6 +73,11 @@ struct SharedState {
 }
 
 impl SharedState {
+    /// Ends all waits, for good
+    pub fn request_stop(&self) {
+        self.stop_requested.store(true, Ordering::Release);
+    }
+
     fn is_stopped(&self) -> bool {
         self.stop_requested.load(Ordering::Acquire)
     }
@@ -111,7 +88,7 @@ impl SharedState {
     }
 
     fn note_desktop_switch(&self) {
-        *LAST_DESKTOP_SWITCH.lock().unwrap() = Some(Instant::now());
+        note_desktop_switch();
         info!(
             "WGC helper reported a desktop switch; forcing capture reinit and preferring DXGI fallback"
         );
@@ -123,7 +100,7 @@ impl SharedState {
         pipe.is_some_and(|pipe| pipe.send(Update { kind, value }.as_bytes(), 5000))
     }
 
-    fn set_admission_fps(&self, fps: i32) -> bool {
+    pub fn set_admission_fps(&self, fps: i32) -> bool {
         if fps <= 0 {
             return false;
         }
@@ -192,16 +169,15 @@ impl Helper {
     }
 }
 
+/// The frame the helper draws into
 struct Frame {
-    texture: ID3D11Texture2D,
-    mutex: IDXGIKeyedMutex,
-    texture_handle: OwnedHandle,
+    surface: Arc<Surface>,
     ready: OwnedHandle,
     record: Arc<FrameRecord>,
 }
 
-/// What the capture thread uses
-struct Capture {
+pub struct Session {
+    shared: Arc<SharedState>,
     options: Options,
     display_name: String,
     device: ID3D11Device,
@@ -213,13 +189,7 @@ struct Capture {
     cursor_visible: bool,
     sent_cursor_visible: bool,
     frames: u64,
-    slow_event_waits: u64,
     slow_mutex_waits: u64,
-}
-
-pub struct Session {
-    shared: Arc<SharedState>,
-    capture: Mutex<Capture>,
 }
 
 fn get_ms(duration: Duration) -> f64 {
@@ -307,15 +277,119 @@ fn create_pipe_name() -> String {
         .to_owned()
 }
 
-impl Capture {
+/// A desktop switch makes duplication the better capture for a while
+pub fn is_desktop_switch_recent() -> bool {
+    LAST_DESKTOP_SWITCH
+        .lock()
+        .unwrap()
+        .is_some_and(|switch| switch.elapsed() < Duration::from_secs(3))
+}
+
+pub fn note_desktop_switch() {
+    *LAST_DESKTOP_SWITCH.lock().unwrap() = Some(Instant::now());
+}
+
+impl Session {
+    /// Starts nothing yet. `needs_sdr` is for uses that only take SDR formats.
+    pub fn new(
+        config: &StreamConfig,
+        display_name: &str,
+        device: &ID3D11Device,
+        has_advanced_color: bool,
+        needs_sdr: bool,
+    ) -> Self {
+        let target_fps = match config {
+            StreamConfig { framerate: 1.., .. } => config.framerate,
+            StreamConfig {
+                framerate_x100: 1..,
+                ..
+            } => (config.framerate_x100.saturating_add(50) / 100).max(1),
+            _ => 60,
+        };
+        Self {
+            shared: Arc::new(SharedState {
+                stop_requested: AtomicBool::new(false),
+                initialized: AtomicBool::new(false),
+                should_swap_to_dxgi: AtomicBool::new(false),
+                should_reinit: AtomicBool::new(false),
+                admission_fps: AtomicI32::new(target_fps.saturating_mul(2)),
+                pipe: Mutex::new(None),
+            }),
+            options: Options {
+                target_fps,
+                // 10-bit SDR needs no FP16 capture
+                is_ten_bit: config.is_ten_bit && !config.prefers_ten_bit_sdr && !config.forces_sdr,
+                needs_sdr,
+                is_vrr_low_latency: config.is_vrr_low_latency,
+                has_advanced_color,
+            },
+            display_name: display_name.to_owned(),
+            device: device.clone(),
+            helper: None,
+            last_helper_stop: None,
+            watcher: None,
+            frame: None,
+            last_frame_id: 0,
+            cursor_visible: true,
+            sent_cursor_visible: true,
+            frames: 0,
+            slow_mutex_waits: 0,
+        }
+    }
+
+    pub fn get_shared_state(&self) -> &Arc<SharedState> {
+        &self.shared
+    }
+
+    /// Makes sure the helper runs and takes the cursor's visibility
+    pub fn prepare(&mut self, is_cursor_visible: bool) -> Result<(), CaptureEnd> {
+        let shared = self.shared.clone();
+        if shared.is_stopped() {
+            return Err(CaptureEnd::Stopped);
+        }
+        if shared.should_swap_to_dxgi.load(Ordering::Acquire) {
+            debug!("Capture restart request: source=wgc reason=dxgi-fallback");
+            return Err(CaptureEnd::Reinit);
+        }
+        if shared.should_reinit.load(Ordering::Acquire) {
+            debug!("Capture restart request: source=wgc reason=ipc-reinit-flag");
+            return Err(CaptureEnd::Reinit);
+        }
+        self.cursor_visible = is_cursor_visible;
+        if !shared.initialized.load(Ordering::Acquire) {
+            self.initialize();
+            if shared.is_stopped() {
+                return Err(CaptureEnd::Stopped);
+            }
+            if !shared.initialized.load(Ordering::Acquire) {
+                warn!("WGC IPC helper failed to initialize; requesting capture reinit.");
+                return Err(CaptureEnd::Reinit);
+            }
+        } else if self.sent_cursor_visible != is_cursor_visible {
+            if !shared.send_update(UPDATE_CURSOR_VISIBLE, is_cursor_visible.into()) {
+                shared.should_reinit.store(true, Ordering::Release);
+                return Err(CaptureEnd::Reinit);
+            }
+            self.sent_cursor_visible = is_cursor_visible;
+        }
+        Ok(())
+    }
+
+    /// The texture the helper draws all frames into, and what tells which one it holds
+    pub fn get_frame(&self) -> Option<(&Arc<Surface>, &Arc<FrameRecord>)> {
+        self.frame
+            .as_ref()
+            .map(|frame| (&frame.surface, &frame.record))
+    }
+
     fn flush(&self) {
         if let Ok(context) = unsafe { self.device.GetImmediateContext() } {
             unsafe { context.Flush() };
         }
     }
 
-    fn close_connection(&mut self, shared: &SharedState) {
-        let pipe = shared.pipe.lock().unwrap().take();
+    fn close_connection(&mut self) {
+        let pipe = self.shared.pipe.lock().unwrap().take();
         if let Some(pipe) = pipe {
             debug!("WGC IPC teardown: host stopping control pipe");
             pipe.disconnect();
@@ -365,27 +439,22 @@ impl Capture {
     fn create_config(&self, admission_fps: i32) -> Config {
         let options = &self.options;
         let mut flags = FLAG_DRAIN_TO_LATEST | FLAG_ALLOW_BUFFER_DECREASE;
-        if options.rtx_hdr_active {
-            // TrueHDR makes the HDR frame itself, and its NGX input takes only SDR formats
+        if options.needs_sdr {
             flags |= FLAG_FORCE_SDR;
         }
         if !self.cursor_visible {
             flags |= FLAG_HIDE_CURSOR;
         }
         let mut config = Config {
-            // dynamicRange is also set for 10-bit SDR, which needs no FP16 capture
-            dynamic_range: (options.dynamic_range
-                && !options.prefer_sdr_10bit
-                && !options.force_sdr)
-                .into(),
-            advanced_color: options.advanced_color.into(),
+            dynamic_range: options.is_ten_bit.into(),
+            advanced_color: options.has_advanced_color.into(),
             log_level: settings::get().sunshine.min_log_level,
             // A longer interval than 1 ms makes WGC's frames uneven
             min_update_interval: 10_000,
-            target_fps: options.get_target_fps(),
+            target_fps: options.target_fps,
             initial_buffers: 1,
             // VRR trades burst resilience for latency
-            max_buffers: if options.vrr_low_latency { 1 } else { 2 },
+            max_buffers: if options.is_vrr_low_latency { 1 } else { 2 },
             flags,
             admission_fps,
             ..Config::zeroed()
@@ -399,8 +468,9 @@ impl Capture {
         config
     }
 
-    fn initialize(&mut self, shared: &Arc<SharedState>, note: NoteAdapter) {
-        self.close_connection(shared);
+    fn initialize(&mut self) {
+        let shared = self.shared.clone();
+        self.close_connection();
         self.last_frame_id = 0;
         shared.should_reinit.store(false, Ordering::Release);
         shared.should_swap_to_dxgi.store(false, Ordering::Release);
@@ -410,13 +480,13 @@ impl Capture {
             sleep(Duration::from_millis(200).saturating_sub(stopped.elapsed()));
         }
         self.flush();
-        if self.start(shared, note).is_none() {
-            self.close_connection(shared);
+        if self.start(&shared).is_none() {
+            self.close_connection();
             self.stop_helper();
         }
     }
 
-    fn start(&mut self, shared: &Arc<SharedState>, note: NoteAdapter) -> Option<()> {
+    fn start(&mut self, shared: &Arc<SharedState>) -> Option<()> {
         let name = create_pipe_name();
         let sddl = get_user_sddl();
         let Some(control) = create_server(&name, sddl.as_deref()) else {
@@ -436,8 +506,7 @@ impl Capture {
         let mut config = self.create_config(admission_fps);
         if let Some(luid) = self.get_adapter_luid() {
             config.adapter_luid = luid;
-            let display_name = std::ffi::CString::new(self.display_name.as_str()).ok()?;
-            unsafe { note(&luid, display_name.as_ptr()) };
+            win_capture::note_wgc_adapter(luid.into(), &self.display_name);
         }
         if shared.is_stopped() {
             return None;
@@ -583,9 +652,13 @@ impl Capture {
             }
         };
         Some(Frame {
-            texture,
-            mutex,
-            texture_handle,
+            surface: Arc::new(Surface {
+                texture,
+                mutex,
+                target: None,
+                handle: texture_handle,
+                format: description.Format,
+            }),
             ready,
             record: Arc::new(FrameRecord {
                 view,
@@ -603,22 +676,23 @@ impl Capture {
             .filter(|&(id, _)| id > self.last_frame_id)
     }
 
-    /// The event is only a wakeup hint: the frame it was for may have been taken already
-    fn wait_for_frame(&self, timeout: Duration, shared: &SharedState) -> Status {
-        let Some(frame) = &self.frame else {
-            return Status::Error;
-        };
+    /// Whether a new one came in time. The event is only a wakeup hint: the frame it was for may
+    /// have been taken already.
+    pub fn wait_for_frame(&mut self, timeout: Duration) -> Result<bool, CaptureEnd> {
         let deadline = Instant::now() + timeout;
+        let Some(frame) = &self.frame else {
+            return Err(CaptureEnd::Failed);
+        };
         loop {
-            if shared.is_stopped() {
-                return Status::Interrupted;
+            if self.shared.is_stopped() {
+                return Err(CaptureEnd::Stopped);
             }
             if self.get_new_frame(frame).is_some() {
-                return Status::Ok;
+                break;
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() && !timeout.is_zero() {
-                return Status::Timeout;
+                return Ok(false);
             }
             let wait_ms = if timeout.is_zero() {
                 0
@@ -628,22 +702,22 @@ impl Capture {
             match unsafe { WaitForSingleObject(borrow(&frame.ready), wait_ms) } {
                 WAIT_OBJECT_0 if !timeout.is_zero() => {}
                 WAIT_OBJECT_0 | WAIT_TIMEOUT => {
-                    return if self.get_new_frame(frame).is_some() {
-                        Status::Ok
-                    } else {
-                        Status::Timeout
-                    };
+                    if self.get_new_frame(frame).is_none() {
+                        return Ok(false);
+                    }
+                    break;
                 }
                 _ => {
                     warn!(
                         "Frame-ready event wait failed ({}); forcing re-init",
                         unsafe { GetLastError() }.0
                     );
-                    shared.request_reinit();
-                    return Status::Reinit;
+                    self.shared.request_reinit();
+                    return Err(CaptureEnd::Reinit);
                 }
             }
         }
+        Ok(true)
     }
 
     /// Marks the frame as taken and drops wakeups, which are for it or earlier ones
@@ -655,326 +729,80 @@ impl Capture {
         self.frames += 1;
     }
 
-    /// Success leaves the shared texture's keyed mutex locked
-    fn lock_frame(&mut self, shared: &SharedState) -> Result<(ID3D11Texture2D, i64), Status> {
+    /// Passes the frame that came to `read` and gives its timestamp, None if there is none.
+    /// The helper can't draw meanwhile.
+    pub fn read_frame(
+        &mut self,
+        read: impl FnOnce(&ID3D11Texture2D),
+    ) -> Result<Option<i64>, CaptureEnd> {
         let Some(frame) = &self.frame else {
             debug!("Capture restart request: source=wgc-ipc reason=missing-frame-resources");
-            shared.request_reinit();
-            return Err(Status::Reinit);
+            self.shared.request_reinit();
+            return Err(CaptureEnd::Reinit);
         };
+        let mutex = &frame.surface.mutex;
         let wait_start = Instant::now();
-        let result = acquire_mutex(&frame.mutex, 0, 3000);
+        let result = acquire_mutex(mutex, 0, 3000);
         let mutex_wait_ms = get_ms(wait_start.elapsed());
         if result != S_OK {
             if result == HRESULT(WAIT_ABANDONED.0 as i32) {
                 error!(
                     "Helper process abandoned the keyed mutex, implying it may have crashed or was forcefully terminated."
                 );
-                shared.should_swap_to_dxgi.store(false, Ordering::Release);
-                let _ = unsafe { frame.mutex.ReleaseSync(0) };
+                self.shared
+                    .should_swap_to_dxgi
+                    .store(false, Ordering::Release);
+                let _ = unsafe { mutex.ReleaseSync(0) };
             } else if result == HRESULT(WAIT_TIMEOUT.0 as i32) {
                 error!("Timed out waiting for keyed mutex; forcing re-init");
             } else {
                 error!("Failed to acquire keyed mutex [{result}]; forcing re-init");
             }
-            shared.request_reinit();
-            return Err(Status::Reinit);
+            self.shared.request_reinit();
+            return Err(CaptureEnd::Reinit);
         }
-        let Some((id, qpc)) = self.get_new_frame(frame) else {
-            let _ = unsafe { frame.mutex.ReleaseSync(0) };
-            return Err(Status::Timeout);
+        let new = self.get_new_frame(frame);
+        if new.is_some() {
+            read(&frame.surface.texture);
+        }
+        if let Err(e) = unsafe { mutex.ReleaseSync(0) } {
+            warn!("Failed to release keyed mutex: {e}");
+        }
+        let Some((id, qpc)) = new else {
+            return Ok(None);
         };
-        let texture = frame.texture.clone();
         self.take_frame(id);
         let slow = mutex_wait_ms > 1.0;
         self.slow_mutex_waits += u64::from(slow);
-        if slow || self.is_sampled() {
+        if slow || self.frames == 1 || self.frames.is_multiple_of(600) {
             debug!(
                 "WGC IPC lock timing: frame={} mutex_wait_ms={mutex_wait_ms:.3} frame_id={id} slow_mutex_waits={}",
                 self.frames, self.slow_mutex_waits
             );
         }
-        Ok((texture, qpc))
+        Ok(Some(qpc))
     }
 
-    fn is_sampled(&self) -> bool {
-        self.frames == 1 || self.frames.is_multiple_of(600)
-    }
-
-    fn acquire(
-        &mut self,
-        timeout: Duration,
-        shared: &SharedState,
-    ) -> Result<(ID3D11Texture2D, i64), Status> {
-        let wait_start = Instant::now();
-        let status = self.wait_for_frame(timeout, shared);
-        let event_wait_ms = get_ms(wait_start.elapsed());
-        if status != Status::Ok {
-            return Err(status);
-        }
-        let locked = self.lock_frame(shared)?;
-        let slow = event_wait_ms > 5.0 && timeout.is_zero();
-        self.slow_event_waits += u64::from(slow);
-        if slow || self.is_sampled() {
-            debug!(
-                "WGC IPC acquire timing: frame={} event_wait_ms={event_wait_ms:.3} frame_id={} slow_event_waits={} slow_mutex_waits={}",
-                self.frames, self.last_frame_id, self.slow_event_waits, self.slow_mutex_waits
-            );
-        }
-        Ok(locked)
+    /// The ID and timestamp of the frame that came, to be read from the texture later, None if
+    /// there is none. The helper may have drawn a newer one by then.
+    pub fn claim_frame(&mut self) -> Result<Option<(i64, i64)>, CaptureEnd> {
+        let Some(frame) = &self.frame else {
+            self.shared.request_reinit();
+            return Err(CaptureEnd::Reinit);
+        };
+        let Some((id, qpc)) = self.get_new_frame(frame) else {
+            return Ok(None);
+        };
+        self.take_frame(id);
+        Ok(Some((id, qpc)))
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         self.shared.initialized.store(false, Ordering::Release);
-        let capture = self.capture.get_mut().unwrap();
-        capture.flush();
-        capture.close_connection(&self.shared);
-        capture.stop_helper();
+        self.flush();
+        self.close_connection();
+        self.stop_helper();
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_new(
-    options: *const Options,
-    display_name: *const c_char,
-    device: *mut c_void,
-) -> *mut Session {
-    let Some(device) = (unsafe { ID3D11Device::from_raw_borrowed(&device) }) else {
-        return ptr::null_mut();
-    };
-    let options = unsafe { *options };
-    Box::into_raw(Box::new(Session {
-        shared: Arc::new(SharedState {
-            stop_requested: AtomicBool::new(false),
-            initialized: AtomicBool::new(false),
-            should_swap_to_dxgi: AtomicBool::new(false),
-            should_reinit: AtomicBool::new(false),
-            admission_fps: AtomicI32::new(options.get_target_fps().saturating_mul(2)),
-            pipe: Mutex::new(None),
-        }),
-        capture: Mutex::new(Capture {
-            options,
-            display_name: unsafe { CStr::from_ptr(display_name) }
-                .to_string_lossy()
-                .into_owned(),
-            device: device.clone(),
-            helper: None,
-            last_helper_stop: None,
-            watcher: None,
-            frame: None,
-            last_frame_id: 0,
-            cursor_visible: true,
-            sent_cursor_visible: true,
-            frames: 0,
-            slow_event_waits: 0,
-            slow_mutex_waits: 0,
-        }),
-    }))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_free(session: *mut Session) {
-    drop(unsafe { Box::from_raw(session) });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_get_state(session: &Session) -> State {
-    let shared = &session.shared;
-    State {
-        stop_requested: shared.is_stopped(),
-        initialized: shared.initialized.load(Ordering::Acquire),
-        should_swap_to_dxgi: shared.should_swap_to_dxgi.load(Ordering::Acquire),
-        should_reinit: shared.should_reinit.load(Ordering::Acquire),
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_request_stop(session: &Session) {
-    session.shared.stop_requested.store(true, Ordering::Release);
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_initialize(session: &Session, note: NoteAdapter) {
-    let mut capture = session.capture.lock().unwrap();
-    if !session.shared.is_stopped() && !session.shared.initialized.load(Ordering::Acquire) {
-        capture.initialize(&session.shared, note);
-    }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_set_cursor_visible(session: &Session, visible: bool) -> bool {
-    let mut capture = session.capture.lock().unwrap();
-    let shared = &session.shared;
-    capture.cursor_visible = visible;
-    if shared.is_stopped() {
-        return false;
-    }
-    if !shared.initialized.load(Ordering::Acquire) || capture.sent_cursor_visible == visible {
-        return true;
-    }
-    if !shared.send_update(UPDATE_CURSOR_VISIBLE, visible.into()) {
-        shared.should_reinit.store(true, Ordering::Release);
-        return false;
-    }
-    capture.sent_cursor_visible = visible;
-    true
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_set_admission_fps(session: &Session, fps: c_int) -> bool {
-    session.shared.set_admission_fps(fps)
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_wait_for_frame(session: &Session, timeout_ms: u32) -> Status {
-    session
-        .capture
-        .lock()
-        .unwrap()
-        .wait_for_frame(Duration::from_millis(timeout_ms.into()), &session.shared)
-}
-
-unsafe fn write_locked(
-    locked: Result<(ID3D11Texture2D, i64), Status>,
-    texture: *mut *mut c_void,
-    qpc: *mut u64,
-) -> Status {
-    match locked {
-        Ok((locked, frame_qpc)) => {
-            unsafe {
-                *texture = locked.into_raw();
-                *qpc = frame_qpc as u64;
-            }
-            Status::Ok
-        }
-        Err(status) => status,
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_lock_frame(
-    session: &Session,
-    texture: *mut *mut c_void,
-    qpc: *mut u64,
-) -> Status {
-    let locked = session.capture.lock().unwrap().lock_frame(&session.shared);
-    unsafe { write_locked(locked, texture, qpc) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_acquire(
-    session: &Session,
-    timeout_ms: u32,
-    texture: *mut *mut c_void,
-    qpc: *mut u64,
-) -> Status {
-    let timeout = Duration::from_millis(timeout_ms.into());
-    let locked = session
-        .capture
-        .lock()
-        .unwrap()
-        .acquire(timeout, &session.shared);
-    unsafe { write_locked(locked, texture, qpc) }
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_release_frame(session: &Session) {
-    if let Some(frame) = &session.capture.lock().unwrap().frame
-        && let Err(e) = unsafe { frame.mutex.ReleaseSync(0) }
-    {
-        warn!("Failed to release keyed mutex: {e}");
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_claim_frame(
-    session: &Session,
-    id: *mut u64,
-    qpc: *mut u64,
-) -> Status {
-    let mut capture = session.capture.lock().unwrap();
-    let Some(frame) = &capture.frame else {
-        session.shared.request_reinit();
-        return Status::Reinit;
-    };
-    let Some((frame_id, frame_qpc)) = capture.get_new_frame(frame) else {
-        return Status::Timeout;
-    };
-    capture.take_frame(frame_id);
-    unsafe {
-        *id = frame_id as u64;
-        *qpc = frame_qpc as u64;
-    }
-    Status::Ok
-}
-
-/// The texture, with a reference for the caller, and its handle, which stays the session's
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_get_texture(
-    session: &Session,
-    handle: *mut *mut c_void,
-) -> *mut c_void {
-    let capture = session.capture.lock().unwrap();
-    let Some(frame) = &capture.frame else {
-        return ptr::null_mut();
-    };
-    if !handle.is_null() {
-        unsafe { *handle = frame.texture_handle.as_raw_handle() };
-    }
-    frame.texture.clone().into_raw()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_get_record(session: &Session) -> *const FrameRecord {
-    let capture = session.capture.lock().unwrap();
-    capture
-        .frame
-        .as_ref()
-        .map_or(ptr::null(), |frame| Arc::into_raw(frame.record.clone()))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_free_record(record: *const FrameRecord) {
-    drop(unsafe { Arc::from_raw(record) });
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_get_record_generation(record: &FrameRecord) -> u64 {
-    record.generation
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_ipc_read_record(
-    record: &FrameRecord,
-    id: *mut u64,
-    qpc: *mut u64,
-) -> bool {
-    let Some((frame_id, frame_qpc)) = record.view.read() else {
-        return false;
-    };
-    unsafe {
-        *id = frame_id as u64;
-        *qpc = frame_qpc as u64;
-    }
-    true
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_is_desktop_switch_recent() -> bool {
-    LAST_DESKTOP_SWITCH
-        .lock()
-        .unwrap()
-        .is_some_and(|switch| switch.elapsed() < Duration::from_secs(3))
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_note_desktop_switch() {
-    *LAST_DESKTOP_SWITCH.lock().unwrap() = Some(Instant::now());
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_ipc_is_secure_desktop() -> bool {
-    helper_ipc::desktop::is_secure()
 }

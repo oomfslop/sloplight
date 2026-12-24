@@ -545,8 +545,6 @@ pub struct Platform {
     /// Whether our own driver provides virtual controllers
     pub is_gamepad_driver_available: Option<extern "C" fn() -> bool>,
     pub vigembus_version: RawStr,
-    /// Converts an image file to a 96 DPI PNG
-    pub convert_to_png: Option<unsafe extern "C" fn(source: RawStr, destination: RawStr) -> bool>,
 }
 
 unsafe impl Send for Platform {}

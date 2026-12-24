@@ -1,7 +1,6 @@
 //! Whether a game is visible on a captured display, polled for the capture's frame rate and
 //! shared with RTX HDR
 
-use std::ffi::{c_char, c_void};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -15,7 +14,6 @@ use windows::Win32::System::Threading::{
 };
 
 use crate::foreground::{Detection, Foreground, Verdict, detect_fullscreen, take_snapshot};
-use crate::to_str;
 use crate::win::{borrow, own};
 
 struct Cached {
@@ -206,29 +204,13 @@ fn log_visibility(name: &str, sample: &Sample) {
     );
 }
 
-type ApplyRate = unsafe extern "C" fn(context: *mut c_void, fps: u32) -> bool;
-
-struct Admission {
-    context: *mut c_void,
-    apply: ApplyRate,
-}
-
-// SAFETY: the C++ side keeps the context usable from any thread until the monitor is stopped
-unsafe impl Send for Admission {}
-
-impl Admission {
-    fn apply(&self, fps: u32) -> bool {
-        unsafe { (self.apply)(self.context, fps) }
-    }
-}
-
 fn run(
     stop: &mpsc::Receiver<()>,
     name: &str,
     display: RECT,
     desktop_fps: u32,
     game_fps: u32,
-    admission: &Admission,
+    apply: &dyn Fn(u32) -> bool,
 ) {
     // Long enough to outlast an alt-tab round trip
     const DEMOTION_DELAY: Duration = Duration::from_millis(1500);
@@ -333,7 +315,7 @@ fn run(
         }
         if candidate.0 != applied && now - candidate.1 >= delay && now >= retry_after {
             let fps = if candidate.0 { game_fps } else { desktop_fps };
-            if admission.apply(fps) {
+            if apply(fps) {
                 applied = candidate.0;
                 flaps += 1;
                 info!(
@@ -353,7 +335,7 @@ fn run(
     }
 }
 
-struct Monitor {
+pub struct Monitor {
     stop: Sender<()>,
     worker: Option<JoinHandle<()>>,
 }
@@ -367,31 +349,30 @@ impl Drop for Monitor {
     }
 }
 
-/// Calls apply from its own thread, until stopped, when the display starts or stops showing a game
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_activity_start(
-    display_name: *const c_char,
-    display: *const RECT,
-    desktop_fps: u32,
-    game_fps: u32,
-    context: *mut c_void,
-    apply: ApplyRate,
-) -> *mut c_void {
-    let name = to_str(display_name).into_owned();
-    let display = unsafe { *display };
-    let admission = Admission { context, apply };
-    let (stop, stopped) = mpsc::channel();
-    let worker = thread::spawn(move || {
-        run(&stopped, &name, display, desktop_fps, game_fps, &admission);
-    });
-    Box::into_raw(Box::new(Monitor {
-        stop,
-        worker: Some(worker),
-    }))
-    .cast()
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_activity_stop(monitor: *mut c_void) {
-    drop(unsafe { Box::from_raw(monitor.cast::<Monitor>()) });
+impl Monitor {
+    /// Calls `apply` from its own thread, until dropped, when the display starts or stops showing
+    /// a game
+    pub fn start(
+        display_name: String,
+        display: RECT,
+        desktop_fps: u32,
+        game_fps: u32,
+        apply: impl Fn(u32) -> bool + Send + 'static,
+    ) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            run(
+                &stopped,
+                &display_name,
+                display,
+                desktop_fps,
+                game_fps,
+                &apply,
+            );
+        });
+        Self {
+            stop,
+            worker: Some(worker),
+        }
+    }
 }

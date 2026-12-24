@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,9 +18,7 @@ use crate::webui::{
     parse_body, platform, reply_error, reply_json, reply_not_found_with, send_json,
     send_json_bytes,
 };
-use crate::{apps, clients};
-
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+use crate::{apps, artwork, clients};
 
 pub fn call(query: Query, input: &[u8]) -> Result<Vec<u8>, String> {
     let mut output = Vec::new();
@@ -1096,14 +1093,6 @@ fn get_appdata() -> String {
     String::from_utf8_lossy(unsafe { platform().appdata.as_bytes() }).into_owned()
 }
 
-fn is_png(path: &Path) -> bool {
-    let mut signature = [0; 8];
-    fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut signature))
-        .is_ok()
-        && signature == PNG_SIGNATURE
-}
-
 /// The extension of the URL's file name, lowercase, else ".img"
 fn get_url_extension(url: &str) -> String {
     let path = url.split(['?', '#']).next().unwrap_or_default();
@@ -1166,20 +1155,12 @@ pub fn upload_cover(info: &RawRequest, _: &str) -> Option<Reply> {
                 return Ok(Some(reply_error(400, "Failed to download cover")));
             }
         }
-        let converted = match platform().convert_to_png {
-            Some(convert) => {
-                let converted =
-                    unsafe { convert(source.as_str().into(), destination.as_str().into()) };
-                converted || (is_png(Path::new(&source)) && fs::copy(&source, &destination).is_ok())
-            }
-            None if is_png(Path::new(&source)) => {
-                fs::rename(&source, &destination).is_ok() || fs::copy(&source, &destination).is_ok()
-            }
-            None => return Ok(Some(reply_error(400, "Cover must be PNG on this platform"))),
-        };
-        if !source.is_empty() {
-            let _ = fs::remove_file(&source);
-        }
+        let source = Path::new(&source);
+        let converted = fs::read(source)
+            .ok()
+            .and_then(|bytes| artwork::convert_to_png(source, &bytes))
+            .is_some_and(|png| fs::write(&destination, png).is_ok());
+        let _ = fs::remove_file(source);
         if !converted {
             return Ok(Some(reply_error(400, "Failed to convert cover to PNG")));
         }

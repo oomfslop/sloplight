@@ -56,7 +56,7 @@ pub fn get_exact_framerate(framerate_x100: i32) -> Rational {
 
 /// How often a capture for the stream takes a frame. An integer rate slightly above a fractional
 /// one of the display follows the display.
-fn get_pace(stream: &StreamConfig, display_rate: Option<Rational>) -> Rational {
+pub fn get_pace(stream: &StreamConfig, display_rate: Option<Rational>) -> Rational {
     if stream.framerate_x100 > 0 {
         return get_exact_framerate(stream.framerate_x100);
     }

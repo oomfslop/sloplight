@@ -114,7 +114,12 @@ impl Params {
     }
 
     fn open_converter(&self) -> Option<D3dConverter> {
-        D3dConverter::open(&self.source, self.pixels, self.color)
+        D3dConverter::open(
+            &self.source,
+            self.pixels,
+            self.color,
+            self.config.has_rtx_hdr,
+        )
     }
 }
 

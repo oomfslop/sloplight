@@ -480,41 +480,6 @@ namespace VDISPLAY {
     return rust_vdisplay_classify_output(true, output_identifier.c_str()) == 1;
   }
 
-  bool driver_supports_frame_push_capture() {
-#if defined(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE) && SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE
-    return rust_sunshine_supports_frame_push();
-#else
-    return false;
-#endif
-  }
-
-  std::optional<FramePushTarget> frame_push_target_for_output(const std::string &output_identifier) {
-#if defined(SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE) && SUNSHINE_ENABLE_FRAME_PUSH_CAPTURE
-    if (!use_sunshine_driver()) return std::nullopt;
-    rust_frame_push_target_t target {};
-    FramePushTarget result {};
-    if (!rust_sunshine_get_frame_push_target(output_identifier.c_str(), &target, &result.control_device_path, [](void *context, const wchar_t *path) {
-          *static_cast<std::wstring *>(context) = path;
-        })) {
-      return std::nullopt;
-    }
-    result.lease_id = target.lease_id;
-    result.display_id = target.display_id;
-    result.display_generation = target.display_generation;
-    result.width = target.width;
-    result.height = target.height;
-    result.format = target.format;
-    result.color_space = target.color_space;
-    result.adapter_luid_low_part = target.adapter_luid_low_part;
-    result.adapter_luid_high_part = target.adapter_luid_high_part;
-    std::copy(std::begin(target.owner_capability), std::end(target.owner_capability), result.owner_capability.begin());
-    return result;
-#else
-    (void) output_identifier;
-    return std::nullopt;
-#endif
-  }
-
   bool is_virtual_display_selection(const std::string &output_identifier) {
     return policy::is_virtual_display_selection(output_identifier, !use_sunshine_driver());
   }

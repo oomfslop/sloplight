@@ -19,6 +19,8 @@ mod apps_api;
 mod artwork;
 mod audio;
 mod auth;
+#[cfg(windows)]
+mod bitmap;
 mod clients;
 mod config;
 mod desk;
@@ -1267,57 +1269,6 @@ unsafe extern "C" fn rust_sunshine_resolve_stable_device_id(
         allow_any,
     );
     unsafe { write_string(id, context, write) }
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_sunshine_supports_frame_push() -> bool {
-    sunshine_vd::supports_frame_push()
-}
-
-#[cfg(windows)]
-#[repr(C)]
-struct FramePushTarget {
-    lease_id: u64,
-    display_id: u64,
-    display_generation: u64,
-    width: u32,
-    height: u32,
-    format: u32,
-    color_space: u32,
-    adapter_luid_low_part: u32,
-    adapter_luid_high_part: i32,
-    owner: [u8; 32],
-}
-
-/// Writes the control device's NUL-terminated path
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_sunshine_get_frame_push_target(
-    output: *const c_char,
-    target: *mut FramePushTarget,
-    context: *mut c_void,
-    write_path: unsafe extern "C" fn(context: *mut c_void, path: *const u16),
-) -> bool {
-    let Some((found, owner, path)) = sunshine_vd::get_frame_push_target(&to_str(output)) else {
-        return false;
-    };
-    unsafe {
-        *target = FramePushTarget {
-            lease_id: found.lease_id,
-            display_id: found.display_id,
-            display_generation: found.display_generation,
-            width: found.width,
-            height: found.height,
-            format: found.format,
-            color_space: found.color_space,
-            adapter_luid_low_part: found.adapter_luid.LowPart,
-            adapter_luid_high_part: found.adapter_luid.HighPart,
-            owner,
-        };
-        write_path(context, path.as_ptr());
-    }
-    true
 }
 
 #[cfg(windows)]

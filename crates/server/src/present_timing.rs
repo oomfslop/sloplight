@@ -1,5 +1,4 @@
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
 use std::mem::offset_of;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -557,20 +556,22 @@ impl Stamper {
 
 static ACTIVE: Mutex<Option<Arc<Mutex<Stamper>>>> = Mutex::new(None);
 
-/// Refines send timestamps for frames captured from the GDI device until stopped
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_present_timing_start(device_name: *const u16) -> *mut c_void {
-    let stamper = Arc::new(Mutex::new(Stamper::new(PCWSTR(device_name))));
+/// Refines send timestamps until it's dropped
+pub struct Refinement(Arc<Mutex<Stamper>>);
+
+/// For frames captured from the GDI device
+pub fn start(device_name: PCWSTR) -> Refinement {
+    let stamper = Arc::new(Mutex::new(Stamper::new(device_name)));
     let previous = lock(&ACTIVE).replace(stamper.clone());
     drop(previous);
-    Arc::into_raw(stamper).cast_mut().cast()
+    Refinement(stamper)
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_present_timing_stop(stamper: *mut c_void) {
-    let stamper = unsafe { Arc::from_raw(stamper.cast::<Mutex<Stamper>>()) };
-    let stopped = lock(&ACTIVE).take_if(|active| Arc::ptr_eq(active, &stamper));
-    drop(stopped);
+impl Drop for Refinement {
+    fn drop(&mut self) {
+        let stopped = lock(&ACTIVE).take_if(|active| Arc::ptr_eq(active, &self.0));
+        drop(stopped);
+    }
 }
 
 /// How many nanoseconds to add to the time of a frame composed that long ago

@@ -64,13 +64,10 @@ pub struct Stream {
 impl Stream {
     #[cfg(windows)]
     pub fn new(params: &crate::video::backend::EncodeParams) -> Self {
-        use crate::video::backend::{PixelFormat, Rational};
+        use crate::video::backend::PixelFormat;
 
         let config = params.config;
-        let framerate = crate::win_capture::get_exact_frame_rate(config).unwrap_or(Rational {
-            numerator: config.framerate,
-            denominator: 1,
-        });
+        let framerate = crate::video::get_pace(config, None);
         Self {
             width: config.width,
             height: config.height,

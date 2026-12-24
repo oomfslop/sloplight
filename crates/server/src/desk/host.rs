@@ -4,20 +4,11 @@ use std::ffi::c_void;
 use std::thread::sleep;
 use std::time::Duration;
 
-use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use log::info;
 use serde::Serialize;
 use windows::Win32::Foundation::{FreeLibrary, HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, ScreenToClient,
-};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
-};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-    CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::LibraryLoader::{
     EnumResourceNamesW, FindResourceW, GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_AS_DATAFILE,
@@ -42,6 +33,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCWSTR, s, w};
 
 use super::window::{Monitor, Window, get_height, get_process_name, get_width, to_bounds};
+use crate::bitmap::encode_bitmap;
 use crate::lossless::{enum_windows, get_short_image_path};
 
 /// Rects are x, y, w, h on the virtual screen
@@ -330,44 +322,7 @@ pub fn get_icon_key(window: Window) -> String {
 }
 
 fn encode_icon(icon: HICON) -> Option<Vec<u8>> {
-    struct Apartment(bool);
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            if self.0 {
-                unsafe { CoUninitialize() };
-            }
-        }
-    }
-    let flags = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
-    let _apartment = Apartment(unsafe { CoInitializeEx(None, flags) }.is_ok());
-    let (mut width, mut height) = (0, 0);
-    let pixels = unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let bitmap = factory.CreateBitmapFromHICON(icon).ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &bitmap,
-                &GUID_WICPixelFormat32bppRGBA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        converter.GetSize(&mut width, &mut height).ok()?;
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        converter
-            .CopyPixels(std::ptr::null(), width * 4, &mut pixels)
-            .ok()?;
-        pixels
-    };
-    let mut png = Vec::new();
-    PngEncoder::new(&mut png)
-        .write_image(&pixels, width, height, ExtendedColorType::Rgba8)
-        .ok()?;
-    Some(png)
+    encode_bitmap(|factory| unsafe { factory.CreateBitmapFromHICON(icon) })
 }
 
 /// An icon resource's bytes, which live as long as the module

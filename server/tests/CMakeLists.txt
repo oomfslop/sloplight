@@ -397,11 +397,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 --json-include "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>"
                 --boost-include "$<TARGET_PROPERTY:Boost::property_tree,INTERFACE_INCLUDE_DIRECTORIES>")
         set_tests_properties(test_component_host_app_start_composition PROPERTIES LABELS "component" TIMEOUT 60)
-        add_test(NAME test_component_capture_restart_diagnostics
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/test_capture_restart_diagnostics.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_capture_restart_diagnostics PROPERTIES LABELS "component")
         add_test(NAME test_component_paused_display_restore
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_paused_display_restore.py"
@@ -469,10 +464,7 @@ sunshine_register_component(NAME test_component_video_colorspace TEST_SOURCE uni
     INCLUDE_DIRECTORIES ${FFMPEG_INCLUDE_DIRS}
     LINK_LIBRARIES Boost::asio Boost::crc Boost::format Boost::process ZLIB::ZLIB ${FFMPEG_LIBRARIES}
                    ${SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES} ${SUNSHINE_TEST_SOCKET_LIBRARIES})
-sunshine_register_component(NAME test_component_wgc_capture_policy TEST_SOURCE unit/test_wgc_capture_policy.cpp)
 sunshine_register_component(NAME test_component_input_geometry_transport TEST_SOURCE unit/test_input_geometry_transport.cpp)
-sunshine_register_component(NAME test_component_gpu_priority_lifetime
-    TEST_SOURCE unit/platform/windows/test_gpu_priority_lifetime.cpp)
 sunshine_register_component(NAME test_component_resource_locale_catalog TEST_SOURCE integration/test_locale_consistency.cpp
     LINK_LIBRARIES nlohmann_json::nlohmann_json)
 if(TARGET test_component_resource_locale_catalog)

@@ -11,6 +11,9 @@ mod monitor;
 mod output;
 mod pacing;
 mod priority;
+mod pushed;
+mod synthetic;
+mod wgc;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -18,8 +21,10 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
-use log::{info, warn};
+use helper_ipc::desktop::is_secure;
+use log::{debug, info, warn};
 use parking_lot::Mutex;
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{E_INVALIDARG, RECT};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_FLAG, D3D11_TEXTURE2D_DESC, ID3D11Device, ID3D11DeviceContext,
@@ -37,6 +42,7 @@ use windows::Win32::Graphics::Dxgi::{
     IDXGIOutput, IDXGIOutput6,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
@@ -50,12 +56,16 @@ use crate::video::backend::{
     AdapterId, AmfInput, AvcodecInput, CaptureEnd, Display, EncodeParams, Frame, FrameSink,
     Geometry, HdrMetadata, Image, InputGeometry, Memory, NvencInput, Rational, StreamConfig,
 };
+use crate::{ipc, settings, sunshine_vd, vdbackend};
 use encode::{AmdInput, FfmpegInput, NvidiaInput};
 use image::{D3dImage, MemoryImage};
 use monitor::{Desktop, Monitor, Target};
+pub use output::note_wgc_adapter;
 use output::to_string;
-pub use pacing::get_exact_frame_rate;
 use priority::Boost;
+use pushed::Pushed;
+pub use synthetic::open_synthetic_display;
+use wgc::Wgc;
 
 /// Puts this thread on the desktop that gets the input until the next call, as only its picture
 /// can be captured
@@ -144,8 +154,7 @@ struct Base {
     /// None on old versions of Windows
     color: Option<DXGI_OUTPUT_DESC1>,
     desktop: Desktop,
-    frame_rate: i32,
-    exact_frame_rate: Option<Rational>,
+    config: StreamConfig,
     /// 0/1 if it's not known
     refresh_rate: Rational,
     /// Unknown until the first frame. Threads of encoders read it for their placeholders.
@@ -205,6 +214,7 @@ struct OpenOptions<'a> {
     /// The one WGC captured on before the switch to duplication
     wgc_adapter: Option<AdapterId>,
     is_duplicated: bool,
+    is_padded: bool,
 }
 
 impl Base {
@@ -293,9 +303,6 @@ impl Base {
             );
         }
 
-        let config = options.config;
-        let is_padded = !config.desk_client.is_empty()
-            && desk::get_options(&config.desk_client).is_some_and(|options| options.direct);
         Some(Self {
             source: Arc::new(Source {
                 adapter: selected.adapter,
@@ -309,7 +316,7 @@ impl Base {
                 rotation: description.Rotation,
                 width: width as u32,
                 height: height as u32,
-                is_padded,
+                is_padded: options.is_padded,
             }),
             memory: options.memory,
             device,
@@ -318,8 +325,7 @@ impl Base {
             output_description: description,
             color,
             desktop,
-            frame_rate: config.framerate,
-            exact_frame_rate: get_exact_frame_rate(config),
+            config: options.config.clone(),
             refresh_rate: Rational {
                 numerator: 0,
                 denominator: 1,
@@ -381,7 +387,7 @@ impl Base {
                 self.source.width as i32,
                 self.source.height as i32,
             ],
-            self.frame_rate,
+            self.config.framerate,
         );
     }
 }
@@ -494,30 +500,19 @@ impl Display for WinDisplay {
 
     fn create_image(&self) -> Option<Box<dyn Image>> {
         if self.base.memory == Memory::System {
-            return Some(Box::new(MemoryImage {
-                data: Vec::new(),
-                row_pitch: 0,
-            }));
+            return Some(Box::new(MemoryImage::default()));
         }
         let (width, height) = self.base.source.get_unrotated_size();
-        Some(Box::new(D3dImage {
-            width,
-            height,
-            surface: None,
-            is_blank: true,
-        }))
+        Some(Box::new(D3dImage::new(width, height)))
     }
 
     fn fill_placeholder(&self, image: &mut dyn Image) -> bool {
         let image: &mut dyn std::any::Any = image;
         if let Some(image) = image.downcast_mut::<MemoryImage>() {
-            if image.row_pitch == 0 {
-                image.row_pitch = self.base.source.width as usize * 4;
-            }
-            image.data.clear();
-            image
-                .data
-                .resize(image.row_pitch * self.base.source.height as usize, 0);
+            image.clear(
+                self.base.source.width as usize,
+                self.base.source.height as usize,
+            );
             return true;
         }
         let Some(image) = image.downcast_mut::<D3dImage>() else {
@@ -586,9 +581,37 @@ impl Display for WinDisplay {
     }
 }
 
-fn open_duplication(options: &OpenOptions) -> Option<Arc<dyn Display>> {
+/// Duplication while WGC can't show the secure desktop
+struct Interim {
+    duplication: Box<dyn Backend>,
+    checked_at: Instant,
+}
+
+impl Backend for Interim {
+    fn take(
+        &mut self,
+        base: &Base,
+        sink: &mut dyn FrameSink,
+        timeout: Duration,
+    ) -> Result<Option<Shot>, CaptureEnd> {
+        if self.checked_at.elapsed() >= Duration::from_secs(2) {
+            self.checked_at = Instant::now();
+            if !is_secure() && !ipc::is_desktop_switch_recent() {
+                debug!("DXGI Capture is no longer necessary, swapping back to WGC!");
+                return Err(CaptureEnd::Reinit);
+            }
+        }
+        self.duplication.take(base, sink, timeout)
+    }
+
+    fn release(&mut self) -> Result<(), CaptureEnd> {
+        self.duplication.release()
+    }
+}
+
+fn open_duplication(options: &OpenOptions, is_interim: bool) -> Option<Arc<dyn Display>> {
     let mut base = Base::open(options)?;
-    let backend: Box<dyn Backend> = if options.memory == Memory::System {
+    let mut backend: Box<dyn Backend> = if options.memory == Memory::System {
         Box::new(duplication::SystemMemory::open(&mut base)?)
     } else {
         Box::new(duplication::VideoMemory::open(
@@ -596,23 +619,118 @@ fn open_duplication(options: &OpenOptions) -> Option<Arc<dyn Display>> {
             options.config.is_ten_bit,
         )?)
     };
+    if is_interim {
+        backend = Box::new(Interim {
+            duplication: backend,
+            checked_at: Instant::now(),
+        });
+    }
     Some(WinDisplay::start(base, backend, None))
 }
 
+fn open_wgc(options: &OpenOptions) -> Option<Arc<dyn Display>> {
+    let (is_secure, is_recent) = (is_secure(), ipc::is_desktop_switch_recent());
+    if is_secure || is_recent {
+        debug!(
+            "Using DXGI fallback for WGC capture (secure desktop: {is_secure}, recent desktop switch: {is_recent})"
+        );
+        let options = OpenOptions {
+            wgc_adapter: output::get_last_wgc_adapter().map(|(adapter, _)| adapter),
+            ..*options
+        };
+        return open_duplication(&options, true);
+    }
+    let base = Base::open(&OpenOptions {
+        is_duplicated: false,
+        ..*options
+    })?;
+    let wgc = Wgc::open(&base, options.name, options.config);
+    let session = wgc.get_shared_state();
+    let stop = Box::new(move || session.request_stop());
+    Some(WinDisplay::start(base, Box::new(wgc), Some(stop)))
+}
+
+fn open_pushed(options: &OpenOptions) -> Result<Arc<dyn Display>, &'static str> {
+    if !settings::get().video.dd.use_sunshine_virtual_display_driver
+        || vdbackend::classify_output(vdbackend::Driver::Sunshine, options.name) != Some(true)
+    {
+        return Err("the output isn't a Sunshine virtual display");
+    }
+    if !sunshine_vd::supports_frame_push() {
+        return Err("the installed driver doesn't support it");
+    }
+    let open = || {
+        if options.memory == Memory::System {
+            return None;
+        }
+        let base = Base::open(&OpenOptions {
+            is_duplicated: false,
+            ..*options
+        })?;
+        let pushed = Pushed::open(&base, options.name)?;
+        let is_stopped = pushed.get_stop_flag();
+        let stop = Box::new(move || is_stopped.store(true, Ordering::Release));
+        Some(WinDisplay::start(base, Box::new(pushed), Some(stop)))
+    };
+    open().ok_or("no live session could be started")
+}
+
 /// Opens the output of the name, or the first one for an empty name. `adapter` limits it to the
-/// outputs of a GPU.
+/// outputs of a GPU. `pads_output` shows the display 1:1 at the top left instead of scaling it
+/// to the stream.
 pub fn open_display(
     memory: Memory,
     name: &str,
     config: &StreamConfig,
     adapter: Option<AdapterId>,
+    pads_output: bool,
 ) -> Option<Arc<dyn Display>> {
-    open_duplication(&OpenOptions {
+    let options = OpenOptions {
         memory,
         name,
         config,
         required_adapter: adapter,
         wgc_adapter: None,
         is_duplicated: true,
-    })
+        is_padded: pads_output,
+    };
+    let mode = settings::get().video.capture;
+    let mode = mode.to_str();
+    let is_pushed = mode == "idd-push";
+    if is_pushed {
+        match open_pushed(&options) {
+            Ok(display) => {
+                info!("capture=idd-push initialized the live frame-push session.");
+                return Some(display);
+            }
+            Err(reason) => {
+                warn!("capture=idd-push requested; {reason}; using WGC fallback.");
+            }
+        }
+    }
+    let is_wgc_required = is_pushed || mode.starts_with("wgc");
+    if is_wgc_required || mode != "ddx" && is_wgc_default() {
+        let display = open_wgc(&options);
+        if display.is_some() || is_wgc_required {
+            return display;
+        }
+    }
+    open_duplication(&options, false)
+}
+
+pub fn get_display_names() -> Vec<String> {
+    output::enumerate_capture_outputs(true, false, None)
+        .into_iter()
+        .map(|output| output.name)
+        .collect()
+}
+
+/// Since Windows 11 23H2
+fn is_wgc_default() -> bool {
+    let mut version = OSVERSIONINFOW {
+        dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    let _ = unsafe { RtlGetVersion(&mut version) };
+    version.dwBuildNumber >= 22631
 }

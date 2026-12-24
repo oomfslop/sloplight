@@ -366,6 +366,14 @@ impl FrameLimiter {
             _ => 0,
         }
     }
+
+    /// Virtual displays keep a high refresh rate, and the capture takes more frames while a game
+    /// is on one
+    #[cfg(windows)]
+    pub fn is_game_aware_refresh_enabled(&self) -> bool {
+        // Enabled and VRR
+        [0, 3].contains(&self.virtual_display_capture_mode)
+    }
 }
 
 #[repr(C)]

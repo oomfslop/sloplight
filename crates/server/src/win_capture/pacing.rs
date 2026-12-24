@@ -10,7 +10,8 @@ use super::monitor::Monitor;
 use super::{Backend, Base};
 use crate::settings;
 use crate::value_tracker::Tracker;
-use crate::video::backend::{CaptureEnd, FrameSink, Rational, StreamConfig};
+use crate::video::backend::{CaptureEnd, FrameSink, Rational};
+use crate::video::get_pace;
 
 /// Wakes at least this long before the time and spins through the rest
 const SPIN: Duration = Duration::from_micros(300);
@@ -33,74 +34,9 @@ fn sleep_until(target: Instant) {
     }
 }
 
-/// The exact rate if the client sent one
-pub fn get_exact_frame_rate(config: &StreamConfig) -> Option<Rational> {
-    let rate = config.framerate_x100;
-    let (numerator, denominator) = match rate {
-        ..=0 => return None,
-        2397 | 2398 => (24000, 1001),
-        _ if rate % 2997 == 0 => (rate / 2997 * 30000, 1001),
-        _ => {
-            let divisor = [100, 50, 25, 20, 10, 5, 4, 2, 1]
-                .into_iter()
-                .find(|divisor| rate % divisor == 0)
-                .unwrap_or(1);
-            (rate / divisor, 100 / divisor)
-        }
-    };
-    Some(Rational {
-        numerator,
-        denominator,
-    })
-}
-
-#[derive(Clone, Copy)]
-struct Rate {
-    numerator: u64,
-    denominator: u64,
-}
-
-impl Rate {
-    fn get_time(self, frames: u64) -> Duration {
-        let ns = u128::from(frames) * u128::from(self.denominator) * 1_000_000_000
-            / u128::from(self.numerator);
-        Duration::from_nanos(ns as u64)
-    }
-}
-
-/// None for no limit
-fn get_capture_rate(base: &Base) -> Option<Rate> {
-    let client = base.frame_rate;
-    if let Some(exact) = base.exact_frame_rate {
-        return Some(Rate {
-            numerator: exact.numerator as u64,
-            denominator: exact.denominator as u64,
-        });
-    }
-    let display = base.refresh_rate;
-    if client > 0 && display.numerator > 0 && display.denominator > 1 {
-        let mut candidate = display;
-        let rounded = (f64::from(display.numerator) / f64::from(display.denominator)).round();
-        let rounded = (rounded as i32).max(1);
-        if client % rounded == 0 {
-            candidate.numerator *= client / rounded;
-        } else if rounded % client == 0 {
-            candidate.denominator *= rounded / client;
-        }
-        let rate = f64::from(candidate.numerator) / f64::from(candidate.denominator);
-        // Can only decrease requested fps, otherwise client may start accumulating frames and suffer increased latency.
-        if f64::from(client) > rate && rate / f64::from(client) > 0.99 {
-            info!("Adjusted capture rate to {rate}fps to better match display");
-            return Some(Rate {
-                numerator: candidate.numerator as u64,
-                denominator: candidate.denominator as u64,
-            });
-        }
-    }
-    (client > 0).then_some(Rate {
-        numerator: client as u64,
-        denominator: 1,
-    })
+fn get_time(rate: Rational, frames: u64) -> Duration {
+    let ns = u128::from(frames) * rate.denominator as u128 * 1_000_000_000 / rate.numerator as u128;
+    Duration::from_nanos(ns as u64)
 }
 
 /// If the display goes to sleep, the capture can only wake it up again, over and over
@@ -134,7 +70,8 @@ struct Counts {
 }
 
 struct Pacer {
-    rate: Option<Rate>,
+    /// None for no limit
+    rate: Option<Rational>,
     group: Option<Group>,
     /// The slot where the last group ended
     last_slot: Option<Instant>,
@@ -168,7 +105,7 @@ impl Pacer {
     /// Waits for the next slot, None if there is none to wait for
     fn wait_for_slot(&mut self) -> Option<Instant> {
         let (group, rate) = (self.group.as_ref()?, self.rate?);
-        let slot = group.start + rate.get_time(group.frames);
+        let slot = group.start + get_time(rate, group.frames);
         if slot <= Instant::now() {
             self.counts.woke_late += 1;
             self.end_group(slot);
@@ -193,18 +130,18 @@ impl Pacer {
         };
         let mut start = at;
         if let Some(last) = self.last_slot.take() {
-            let interval = rate.get_time(1);
+            let interval = get_time(rate, 1);
             let mut is_kept = false;
             if let Some(late) = at.checked_duration_since(last)
                 && !interval.is_zero()
             {
                 let slots = ((late + interval / 2).as_nanos() / interval.as_nanos()) as u64;
-                let slot = last + rate.get_time(slots);
+                let slot = last + get_time(rate, slots);
                 let error = slot.max(at) - slot.min(at);
                 self.phase_error.collect(error.as_secs_f64() * 1000.0);
                 is_kept = is_smoothing
                     && error <= Duration::from_millis(2).min(interval / 4)
-                    && rate.get_time(slots + 1) <= Duration::from_millis(200);
+                    && get_time(rate, slots + 1) <= Duration::from_millis(200);
                 if is_kept {
                     start = slot;
                 }
@@ -227,8 +164,15 @@ pub fn run(
 ) -> Result<(), CaptureEnd> {
     let video = settings::get().video;
     let is_smoothing = video.wgc_pacing_smoothing;
+    let rate = get_pace(&base.config, Some(base.refresh_rate));
+    if rate != get_pace(&base.config, None) {
+        info!(
+            "Adjusted capture rate to {}fps to better match display",
+            f64::from(rate.numerator) / f64::from(rate.denominator)
+        );
+    }
     let mut pacer = Pacer {
-        rate: get_capture_rate(base),
+        rate: Some(rate).filter(|rate| rate.numerator > 0),
         group: None,
         last_slot: None,
         last_immediate: None,
@@ -240,9 +184,7 @@ pub fn run(
     if video.capture_immediate {
         info!(
             "Immediate capture enabled: forwarding frames as they arrive (client {:.3} fps cap)",
-            pacer
-                .rate
-                .map_or(0.0, |rate| rate.numerator as f64 / rate.denominator as f64)
+            f64::from(rate.numerator) / f64::from(rate.denominator)
         );
     }
     let _awake = AwakeDisplay::keep();
@@ -261,7 +203,7 @@ pub fn run(
             let mut shot = None;
             if video.capture_immediate {
                 if let Some((last, rate)) = pacer.last_immediate.zip(pacer.rate) {
-                    let interval = rate.get_time(1);
+                    let interval = get_time(rate, 1);
                     sleep_until(last + interval - Duration::from_millis(1).min(interval / 8));
                 }
             } else if let Some(slot) = pacer.wait_for_slot() {

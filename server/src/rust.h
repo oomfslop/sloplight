@@ -293,8 +293,6 @@ extern "C" {
     bool (*is_vulkan_hdr_layer_registered)();
     bool (*is_gamepad_driver_available)();  ///< our own driver's virtual controllers
     rust_str_t vigembus_version;
-    // Converts an image file to a 96 DPI PNG
-    bool (*convert_to_png)(rust_str_t source, rust_str_t destination);
   };
 
   void rust_webui_init(const rust_webui_platform_t *platform);
@@ -751,19 +749,6 @@ extern "C" {
     bool requested_resolution_only;
   };
 
-  struct rust_frame_push_target_t {
-    std::uint64_t lease_id;
-    std::uint64_t display_id;
-    std::uint64_t display_generation;
-    std::uint32_t width;
-    std::uint32_t height;
-    std::uint32_t format;
-    std::uint32_t color_space;
-    std::uint32_t adapter_luid_low_part;
-    std::int32_t adapter_luid_high_part;
-    std::uint8_t owner_capability[32];
-  };
-
   // probe_guid: the encoder-probe display's
   void rust_sunshine_init(rust_sunshine_host_t host, const struct _GUID *probe_guid);
   // VDISPLAY::DRIVER_STATUS; opens the control device without recovering the driver
@@ -789,9 +774,6 @@ extern "C" {
   void rust_sunshine_join_recovery();
   bool rust_sunshine_supports_catalog();
   bool rust_sunshine_resolve_stable_device_id(const struct _GUID *guid, const char *stable_id, const char *preferred_output, const char *client_name, bool allow_any, void *context, rust_write_bytes_t write);
-  bool rust_sunshine_supports_frame_push();
-  // Writes the control device's path
-  bool rust_sunshine_get_frame_push_target(const char *output, rust_frame_push_target_t *target, void *context, void (*write_path)(void *context, const wchar_t *path));
 #endif
 #ifdef __linux__
   struct rust_linux_display_host_t {

@@ -1,7 +1,8 @@
 use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 
-use log::error;
+use helper_ipc::wgc::acquire_mutex;
+use log::{error, warn};
 use windows::Win32::Foundation::{S_OK, WAIT_ABANDONED};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
@@ -12,6 +13,7 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{DXGI_SHARED_RESOURCE_READ, IDXGIKeyedMutex, IDXGIResource1};
 use windows::core::{HRESULT, Interface as _, PCWSTR};
 
+use crate::ipc::FrameRecord;
 use crate::video::backend::{Image, Pixels};
 use crate::win::own;
 
@@ -83,8 +85,7 @@ impl<'a> TextureLock<'a> {
     /// Gives up after a while: during a re-init or once a device is lost the other side may never
     /// let go
     pub fn acquire(mutex: &'a IDXGIKeyedMutex) -> Option<Self> {
-        // The method of the windows crate takes a timeout for a success
-        let result: HRESULT = unsafe { (mutex.vtable().AcquireSync)(mutex.as_raw(), 0, 3000) };
+        let result = acquire_mutex(mutex, 0, 3000);
         if result == HRESULT(WAIT_ABANDONED.0 as i32) {
             error!("Keyed mutex was abandoned; continuing with lock held");
         } else if result != S_OK {
@@ -98,7 +99,7 @@ impl<'a> TextureLock<'a> {
 impl Drop for TextureLock<'_> {
     fn drop(&mut self) {
         if let Err(e) = unsafe { self.0.ReleaseSync(0) } {
-            log::warn!("Failed to release texture mutex: {e}");
+            warn!("Failed to release texture mutex: {e}");
         }
     }
 }
@@ -113,9 +114,22 @@ pub struct D3dImage {
     pub surface: Option<Arc<Surface>>,
     /// Holds neither a desktop nor a pointer
     pub is_blank: bool,
+    /// Set if the capture helper draws its frames into the surface, with the ID of the one the
+    /// image is for. It can hold a newer one already.
+    pub record: Option<(Arc<FrameRecord>, i64)>,
 }
 
 impl D3dImage {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            surface: None,
+            is_blank: true,
+            record: None,
+        }
+    }
+
     /// The surface to draw into, with a new one unless it has one of the format. The image isn't
     /// blank after that.
     pub fn prepare(&mut self, device: &ID3D11Device, format: DXGI_FORMAT) -> Option<Arc<Surface>> {
@@ -133,6 +147,7 @@ impl D3dImage {
             )?));
         }
         self.is_blank = false;
+        self.record = None;
         self.surface.clone()
     }
 }
@@ -144,9 +159,21 @@ impl Image for D3dImage {
 }
 
 /// An image in memory
+#[derive(Default)]
 pub struct MemoryImage {
     pub data: Vec<u8>,
     pub row_pitch: usize,
+}
+
+impl MemoryImage {
+    /// Makes it black
+    pub fn clear(&mut self, width: usize, height: usize) {
+        if self.row_pitch == 0 {
+            self.row_pitch = width * 4;
+        }
+        self.data.clear();
+        self.data.resize(self.row_pitch * height, 0);
+    }
 }
 
 impl Image for MemoryImage {

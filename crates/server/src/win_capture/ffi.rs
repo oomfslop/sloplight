@@ -1,13 +1,16 @@
 //! What the C++ side calls and provides
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{c_char, c_int, c_void};
+use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::WriteBytes;
+use super::d3d::compile_shaders;
+use super::output;
 use crate::apps_api::write_bytes;
 use crate::http::RawStr;
 use crate::settings::Text;
 use crate::video::backend::AdapterId;
+use crate::{WriteBytes, to_str};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -45,12 +48,76 @@ impl Host {
         if status.is_null() {
             Ok((id, String::from_utf8_lossy(&description).into_owned()))
         } else {
-            Err(crate::to_str(status).into_owned())
+            Err(to_str(status).into_owned())
         }
     }
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_win_capture_set_host(host: *const Host) {
+unsafe extern "C" fn rust_win_capture_init(host: *const Host, shaders: *const c_char) -> bool {
     let _ = HOST.set(unsafe { *host });
+    compile_shaders(Path::new(&*to_str(shaders)))
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_capture_find_output(
+    required: *const AdapterId,
+    adapter: *mut AdapterId,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let required = unsafe { required.as_ref() }.copied();
+    let outputs = output::enumerate_capture_outputs(false, true, required);
+    let Some(output) = outputs.first() else {
+        return false;
+    };
+    unsafe {
+        adapter.write(output.adapter);
+        write(context, output.name.as_ptr(), output.name.len());
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_capture_list_outputs(context: *mut c_void, write: WriteBytes) {
+    for name in super::get_display_names() {
+        unsafe { write(context, name.as_ptr(), name.len()) };
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_capture_is_output_hdr(output: *const c_char) -> c_int {
+    output::is_output_hdr(&to_str(output)).map_or(-1, c_int::from)
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_capture_get_last_wgc_adapter(
+    adapter: *mut AdapterId,
+    context: *mut c_void,
+    write: WriteBytes,
+) -> bool {
+    let Some((last, output)) = output::get_last_wgc_adapter() else {
+        return false;
+    };
+    unsafe {
+        adapter.write(last);
+        write(context, output.as_ptr(), output.len());
+    }
+    true
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_capture_get_adapter_name(context: *mut c_void, write: WriteBytes) {
+    let name = output::get_capture_adapter_name();
+    unsafe { write(context, name.as_ptr(), name.len()) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_win_capture_have_adapters_changed() -> bool {
+    output::have_adapters_changed()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_win_capture_uses_wgc_by_default() -> bool {
+    super::is_wgc_default()
 }

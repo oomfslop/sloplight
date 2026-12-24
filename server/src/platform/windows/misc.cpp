@@ -69,11 +69,11 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rust_audio.h"
+#include "src/rust_bitmap.h"
 #include "src/rust_games.h"
 #include "src/rust_input.h"
+#include "src/rust_win_capture.h"
 #include "src/utility.h"
-#include "display.h"
-#include "image_convert.h"
 #include "utf_utils.h"
 
 // PROC_THREAD_ATTRIBUTE_JOB_LIST is currently missing from MinGW headers
@@ -3122,9 +3122,8 @@ namespace platf {
         add("image/png", read_clipboard_global(png_format));
       } else if (IsClipboardFormatAvailable(CF_BITMAP)) {
         std::string png;
-        if (img::encode_hbitmap_to_png_bytes(GetClipboardData(CF_BITMAP), png)) {
-          add("image/png", std::move(png));
-        }
+        rust_bitmap_encode_png(GetClipboardData(CF_BITMAP), &png, rust_write_string);
+        add("image/png", std::move(png));
       }
       if (IsClipboardFormatAvailable(rtf_format)) {
         add("text/rtf", trim_at_nul(read_clipboard_global(rtf_format)));
@@ -3171,7 +3170,8 @@ namespace platf {
         } else if (format.type == "image/png") {
           any |= write_clipboard_global(RegisterClipboardFormatW(L"PNG"), format.data.data(), format.data.size());
           std::string dib;
-          if (img::decode_image_to_dib(format.data, dib)) {
+          rust_bitmap_make_dib(format.data.data(), format.data.size(), &dib, rust_write_string);
+          if (!dib.empty()) {
             any |= write_clipboard_global(CF_DIB, dib.data(), dib.size());
           }
         } else if (format.type == "text/rtf") {
@@ -3366,7 +3366,18 @@ namespace platf {
       }
     };
 
-    if (dxgi::init()) {
+    const rust_win_capture_host_t capture_host {
+      .resolve_adapter = [](rust_str_t name, rust_str_t pnp_id, rust_win_adapter_t *id, void *context, rust_write_bytes_t write) {
+        const auto adapter = resolve_adapter({name.data, name.length}, {pnp_id.data, pnp_id.length});
+        if (!adapter) {
+          return adapter_resolution_status_name(adapter.status).data();
+        }
+        *id = {adapter.luid->HighPart, adapter.luid->LowPart};
+        write(context, reinterpret_cast<const std::uint8_t *>(adapter.description.data()), adapter.description.size());
+        return static_cast<const char *>(nullptr);
+      },
+    };
+    if (dxgi::init() || !rust_win_capture_init(&capture_host, SUNSHINE_ASSETS_DIR "/shaders/directx")) {
       return nullptr;
     }
     return std::make_unique<platform_t>();

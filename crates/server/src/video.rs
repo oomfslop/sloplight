@@ -27,4 +27,6 @@ pub use cpp::set_thread_priority;
 pub use probe::{clear_adapter_hint, mark_adapter_hint_ready, set_preferred_adapter_hint};
 pub use probe::{has_successful_probe, probe_encoders};
 #[cfg(windows)]
+pub use request::get_pace;
+#[cfg(windows)]
 pub use source::switch_display;
