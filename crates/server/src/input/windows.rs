@@ -670,8 +670,3 @@ extern "C" fn rust_input_get_capabilities() -> u32 {
 pub fn has_gamepad_driver() -> bool {
     Client::connect().is_ok_and(|client| client.has_profiles())
 }
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_has_gamepad_driver() -> bool {
-    has_gamepad_driver()
-}

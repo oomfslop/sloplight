@@ -378,18 +378,6 @@ namespace platf {
     return rust_input_get_capabilities();
   }
 
-  void enable_mouse_keys() {
-    // Unimplemented
-  }
-
-  void streaming_will_start() {
-    // Display power is owned by pending/active capture, not retained topology.
-  }
-
-  void streaming_will_stop() {
-    // Display power is released with the last pending/active capture lease.
-  }
-
   void restart_on_exit() {
     char executable[PATH_MAX];
     ssize_t len = readlink("/proc/self/exe", executable, PATH_MAX - 1);
@@ -477,28 +465,4 @@ namespace platf {
     return std::make_unique<linux_high_precision_timer>();
   }
 
-  std::unique_ptr<deinit_t> watch_host_cursor(std::function<void(host_cursor_t)>) {
-    return nullptr;
-  }
-
-  std::string get_clipboard() {
-    // Not implemented on this platform yet.
-    return {};
-  }
-
-  bool set_clipboard(const std::string &) {
-    return false;
-  }
-
-  std::uint32_t get_clipboard_sequence() {
-    return 0;
-  }
-
-  std::string get_clipboard_formats(std::size_t) {
-    return {};
-  }
-
-  bool set_clipboard_formats(std::string_view) {
-    return false;
-  }
 }  // namespace platf

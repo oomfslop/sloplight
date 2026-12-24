@@ -8,9 +8,7 @@ use windows::core::GUID;
 
 use crate::vdbackend::{self, Driver};
 use crate::win_capture::adapter;
-use crate::{
-    dhclient, dhhost, displays, settings, sudovda, sunshine_vd, vdisplay, vdriver,
-};
+use crate::{dhclient, dhhost, displays, settings, sudovda, sunshine_vd, vdisplay, vdriver};
 
 /// Values are in the web UI's metadata
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

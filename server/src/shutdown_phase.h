@@ -9,12 +9,7 @@ namespace shutdown_phase {
     waiting_for_shutdown_event,
     linux_private_display_preserve,
     termination_signal_monitor_stop,
-    session_monitor_window_future,
-    session_monitor_thread_id_future,
-    session_monitor_join_wait,
-    session_monitor_join,
-    session_monitor_force_quit_wait,
-    session_monitor_forced_join,
+    session_monitor_stop,
     deferred_virtual_output_shutdown,
     orphan_recovery_monitor_shutdown,
     virtual_display_recovery_shutdown,
@@ -47,18 +42,8 @@ namespace shutdown_phase {
         return "linux-private-display-preserve";
       case phase_e::termination_signal_monitor_stop:
         return "termination-signal-monitor-stop";
-      case phase_e::session_monitor_window_future:
-        return "session-monitor-window-future";
-      case phase_e::session_monitor_thread_id_future:
-        return "session-monitor-thread-id-future";
-      case phase_e::session_monitor_join_wait:
-        return "session-monitor-join-wait";
-      case phase_e::session_monitor_join:
-        return "session-monitor-join";
-      case phase_e::session_monitor_force_quit_wait:
-        return "session-monitor-force-quit-wait";
-      case phase_e::session_monitor_forced_join:
-        return "session-monitor-forced-join";
+      case phase_e::session_monitor_stop:
+        return "session-monitor-stop";
       case phase_e::deferred_virtual_output_shutdown:
         return "deferred-virtual-output-shutdown";
       case phase_e::orphan_recovery_monitor_shutdown:

@@ -41,7 +41,7 @@ pub use broadcast::get_video_clock;
 use broadcast::BroadcastRef;
 pub use platform::{InputLink, platform};
 #[cfg(windows)]
-pub use runtime::terminate_from_host;
+pub use runtime::{is_busy, terminate_from_host};
 use runtime::{Finalize, RUNNING, Reservation, TEARDOWNS};
 
 pub const PYROWAVE: i32 = 3;

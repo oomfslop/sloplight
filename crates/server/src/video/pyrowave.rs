@@ -9,7 +9,6 @@ use log::error;
 use super::backend::{Color, Image, PyrowaveEncoder, PyrowaveFrame, PyrowaveParams};
 use super::capture::{Subscription, TEARDOWN};
 use super::client::Packet;
-use super::cpp;
 use super::detail_fec::{DetailFec, Parity};
 use super::session::get_hdr_metadata;
 use super::source::OpenDisplay;
@@ -141,6 +140,7 @@ pub fn run(stream: &mut Stream, subscription: &Subscription, opened: &OpenDispla
         };
         stream.frame += 1;
         client.send(packet, true);
-        cpp::enable_mouse_keys();
+        #[cfg(windows)]
+        crate::host_tuning::enable_mouse_keys();
     }
 }

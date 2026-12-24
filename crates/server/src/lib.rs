@@ -1,7 +1,7 @@
 #![recursion_limit = "256"]
 
 use std::any::Any;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::{panic, ptr};
 
 use log::{Level, LevelFilter, Log, Metadata, Record, error};
@@ -20,6 +20,7 @@ mod auth;
 #[cfg(windows)]
 mod bitmap;
 mod clients;
+mod clipboard;
 mod config;
 mod desk;
 #[cfg(windows)]
@@ -36,7 +37,7 @@ mod display_power;
 mod display_request;
 #[cfg(windows)]
 mod displays;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod focus;
 #[cfg(windows)]
 mod foreground;
@@ -45,7 +46,10 @@ mod frame_limiter;
 mod frame_push;
 mod history;
 mod host_api;
+mod host_cursor;
 mod host_stats;
+#[cfg(windows)]
+mod host_tuning;
 #[cfg(windows)]
 mod hotkeys;
 mod http;
@@ -104,6 +108,8 @@ mod rtx_hdr;
 mod secure_open;
 mod servers;
 mod session;
+#[cfg(windows)]
+mod session_monitor;
 mod settings;
 mod spawn;
 mod state;
@@ -129,6 +135,8 @@ mod vdriver;
 mod video;
 #[cfg(windows)]
 mod virtual_display;
+#[cfg(windows)]
+mod vulkan_hdr_layer;
 mod webui;
 #[cfg(windows)]
 mod win;
@@ -203,11 +211,6 @@ extern "C" fn rust_nvhttp_join() {
     streams::join();
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_launch_init(platform: *const launch::Platform) {
-    launch::init(unsafe { ptr::read(platform) });
-}
-
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_state_repair_permissions(config_file: *const c_char) {
@@ -242,11 +245,6 @@ extern "C" fn rust_process_stop() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_process_refresh() {
     process::refresh();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_process_get_app_id() -> c_int {
-    process::get_app_id()
 }
 
 fn write_text(context: *mut c_void, write: WriteBytes, text: &str) {
@@ -349,7 +347,10 @@ unsafe extern "C" fn rust_provider_get_directory(
 
 #[cfg(target_os = "linux")]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_provider_scan(argc: c_int, argv: *const *const c_char) -> c_int {
+unsafe extern "C" fn rust_provider_scan(
+    argc: std::ffi::c_int,
+    argv: *const *const c_char,
+) -> std::ffi::c_int {
     let args: Vec<String> = (0..argc as usize)
         .map(|i| get_cstr(unsafe { *argv.add(i) }).into_owned())
         .collect();
@@ -434,12 +435,6 @@ extern "C" fn rust_display_start_restore_observer() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_display_stop_restore_observer() {
     dhhost::stop_observer();
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_display_start_watchdog() {
-    dhhost::start_watchdog();
 }
 
 #[cfg(windows)]

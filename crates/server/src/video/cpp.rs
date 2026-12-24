@@ -4,6 +4,7 @@
 use std::ffi::c_void;
 #[cfg(windows)]
 use std::sync::Arc;
+#[cfg(not(windows))]
 use std::sync::OnceLock;
 #[cfg(not(windows))]
 use std::{ptr, slice};
@@ -22,26 +23,27 @@ mod display;
 #[cfg(not(windows))]
 pub use display::{get_display_names, open_display, open_synthetic_display};
 
+#[cfg(not(windows))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Backends {
-    #[cfg(not(windows))]
     displays: display::Displays,
     /// Writes why not
-    #[cfg(not(windows))]
     probe_pyrowave: unsafe extern "C" fn(*const AdapterId, *mut c_void, WriteBytes) -> bool,
 
     set_thread_priority: unsafe extern "C" fn(is_critical: bool),
-    enable_mouse_keys: unsafe extern "C" fn(),
 }
 
+#[cfg(not(windows))]
 static BACKENDS: OnceLock<Backends> = OnceLock::new();
 
+#[cfg(not(windows))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_video_set_backends(backends: *const Backends) {
     let _ = BACKENDS.set(unsafe { *backends });
 }
 
+#[cfg(not(windows))]
 fn backends() -> &'static Backends {
     BACKENDS.get().expect("registered at startup")
 }
@@ -115,11 +117,10 @@ pub fn probe_pyrowave(adapter: Option<AdapterId>) -> Result<(), String> {
 }
 
 /// Critical for a capture, else high
+#[cfg(not(windows))]
 pub fn set_thread_priority(is_critical: bool) {
     unsafe { (backends().set_thread_priority)(is_critical) };
 }
 
-/// Makes the system draw a cursor also when no mouse is attached, as after a KVM switch
-pub fn enable_mouse_keys() {
-    unsafe { (backends().enable_mouse_keys)() };
-}
+#[cfg(windows)]
+pub use crate::win::set_thread_priority;

@@ -107,11 +107,7 @@ list(APPEND SUNSHINE_DEFINITIONS SUNSHINE_ENABLE_NV_TRUEHDR=1)
 
 list(APPEND PLATFORM_LIBRARIES windowsapp)
 
-set(PLATFORM_TARGET_FILES
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h")
+set(PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp")
 
 list(PREPEND PLATFORM_LIBRARIES
         advapi32
@@ -140,5 +136,3 @@ list(PREPEND PLATFORM_LIBRARIES
         ws2_32
         wsock32
 )
-
-list(APPEND PLATFORM_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/platform/windows/managed_app_focus.cpp")

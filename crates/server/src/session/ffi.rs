@@ -27,25 +27,3 @@ extern "C" fn rust_stream_shut_down() {
     monitor::shutdown();
     streams::cleanup_idle_display();
 }
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_stream_try_lock_lifecycle() -> bool {
-    Lifecycle::try_lock().map(std::mem::forget).is_some()
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_stream_unlock_lifecycle() {
-    unsafe { Lifecycle::unlock_forgotten() };
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_stream_is_busy() -> bool {
-    // Each writer publishes its successor before it ends, so sampling the cleanups on both sides
-    // misses neither handoff: a launch's cleanup reservation to its pending launch, and a teardown
-    // to its cleanup reservation
-    let is_cleaning_up = || crate::dhhost::is_cleanup_in_progress() || runtime::is_cleaning_up();
-    is_cleaning_up() || launches::has_activity(true) || is_cleaning_up()
-}

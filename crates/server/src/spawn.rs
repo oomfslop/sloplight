@@ -967,7 +967,7 @@ mod platform {
         output: Option<&File>,
         group: Option<&mut Group>,
     ) -> io::Result<Child> {
-        spawn_with(
+        let child = spawn_with(
             cmd,
             working_dir,
             env,
@@ -975,23 +975,45 @@ mod platform {
             console,
             output,
             group,
+            Kind::App,
+        )?;
+        info!("{cmd} running with PID {}", child.pid);
+        Ok(child)
+    }
+
+    /// Runs the program as the console user with only its stdout in the file
+    pub fn spawn_captured(cmd: &str, output: &File) -> io::Result<Child> {
+        spawn_with(
+            cmd,
+            "",
+            &crate::launcher::get_environment(),
             false,
+            false,
+            Some(output),
+            None,
+            Kind::Captured,
         )
     }
 
     /// Runs the program as the elevated console user with its window hidden
     pub fn spawn_hidden(cmd: &str, working_dir: &str) -> io::Result<Child> {
-        let environment = crate::launcher::get_environment();
         spawn_with(
             cmd,
             working_dir,
-            &environment,
+            &crate::launcher::get_environment(),
             true,
             false,
             None,
             None,
-            true,
+            Kind::Hidden,
         )
+    }
+
+    #[derive(PartialEq)]
+    enum Kind {
+        App,
+        Hidden,
+        Captured,
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1003,7 +1025,7 @@ mod platform {
         console: bool,
         output: Option<&File>,
         group: Option<&mut Group>,
-        hidden: bool,
+        kind: Kind,
     ) -> io::Result<Child> {
         let mut size = 0;
         let _ = unsafe { InitializeProcThreadAttributeList(None, 2, None, &mut size) };
@@ -1022,7 +1044,7 @@ mod platform {
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.lpAttributeList = list;
-        if hidden {
+        if kind == Kind::Hidden {
             startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
             startup.StartupInfo.wShowWindow = SW_HIDE.0 as u16;
         }
@@ -1030,7 +1052,9 @@ mod platform {
             let handle = HANDLE(file.as_raw_handle());
             startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
             startup.StartupInfo.hStdOutput = handle;
-            startup.StartupInfo.hStdError = handle;
+            if kind != Kind::Captured {
+                startup.StartupInfo.hStdError = handle;
+            }
             // Passes only the log file, not all our inheritable handles
             let _ = unsafe {
                 UpdateProcThreadAttribute(
@@ -1149,7 +1173,6 @@ mod platform {
             return Err(io::ErrorKind::InvalidInput.into());
         }
         drop(own(info.hThread));
-        info!("{cmd} running with PID {}", info.dwProcessId);
         Ok(Child {
             process: own(info.hProcess),
             pid: info.dwProcessId,

@@ -43,7 +43,7 @@ extern "C" {
     std::uint32_t low;
   };
 
-#ifndef _WIN32
+#ifdef __APPLE__
   struct rust_video_display_t;
   struct rust_video_image_t;
   struct rust_video_converter_t;  ///< an encode device
@@ -150,21 +150,18 @@ extern "C" {
     void (*set_pyrowave_bitrate)(rust_video_pyrowave_t *encoder, int bitrate_kbps);
     void (*start_pyrowave_frame)(rust_video_pyrowave_t *encoder, std::int64_t ago_ns);
   };
-#endif
 
   struct rust_video_backends_t {
-#ifndef _WIN32
     rust_video_displays_t displays;
     // Writes why not
     bool (*probe_pyrowave)(const rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write);
-#endif
 
     void (*set_thread_priority)(bool critical);  ///< else high
-    void (*enable_mouse_keys)();
   };
 
   // Once, before the first encoder probe
   void rust_video_set_backends(const rust_video_backends_t *backends);
+#endif
 
   // input::touch_port_t
   struct rust_video_touch_port_t {
@@ -205,10 +202,6 @@ extern "C" {
   // What the current GPU can do, with its identity. False if that isn't known; probe finds out.
   bool rust_video_get_advertised_modes(bool probe, rust_video_modes_t *modes, void *context, rust_write_bytes_t write_adapter);
 #ifdef _WIN32
-  // Expects the encoders on the GPU of a virtual display Windows doesn't list yet. Returns a lease.
-  // 0 for none.
-  std::uint64_t rust_video_set_preferred_adapter_hint();
-  void rust_video_clear_adapter_hint(std::uint64_t lease);
   // Returns whether the encoders are known
   bool rust_video_probe_at_startup(bool (*is_streaming)());
 #endif
@@ -218,6 +211,8 @@ extern "C" {
   void rust_video_toggle_cursor();
 }
 
+#ifdef __APPLE__
 namespace video {
   void register_backends();
 }
+#endif

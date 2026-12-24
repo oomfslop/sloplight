@@ -537,11 +537,7 @@ pub struct Platform {
     /// Version, commit, prerelease, branch and release date
     pub build: [RawStr; 5],
     pub has_encoder_probe_failed: extern "C" fn() -> bool,
-    pub set_vulkan_hdr_layer: Option<unsafe extern "C" fn(enabled: bool) -> bool>,
     pub get_metadata: Query,
-    pub is_vulkan_hdr_layer_registered: Option<extern "C" fn() -> bool>,
-    /// Whether our own driver provides virtual controllers
-    pub is_gamepad_driver_available: Option<extern "C" fn() -> bool>,
     pub vigembus_version: RawStr,
 }
 

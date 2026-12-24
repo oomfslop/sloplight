@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -8,15 +7,21 @@ use log::{debug, info, trace, warn};
 use serde_json::{Map, Value, json};
 
 use crate::apps::{self, App};
+#[cfg(not(windows))]
 use crate::apps_api::write_bytes;
 use crate::clients::{self, Client};
-use crate::http::{Callback, HttpRequest, RawHeader, RawRequest, RawStr};
+#[cfg(not(windows))]
+use crate::http::RawStr;
+use crate::http::{Callback, HttpRequest, RawHeader, RawRequest};
 use crate::remote_session::{
     self, APP_REPLACEMENTS, Control, Game, Role, Tile, get_configured, identify, identify_in,
 };
 use crate::rtsp::launches;
 use crate::stream::route;
-use crate::{WriteBytes, config, frame_limiter, pairing, streams, webui};
+use crate::video::{self, Modes};
+#[cfg(windows)]
+use crate::win;
+use crate::{clipboard, config, frame_limiter, pairing, power, streams, webui};
 
 const NO_CACHE: [(&str, &str); 2] = [
     ("Cache-Control", "no-store, no-cache, must-revalidate"),
@@ -148,14 +153,9 @@ mod codec {
     pub const PYROWAVE: u32 = 0x7800000;
 }
 
-fn get_codec_modes(state: &Value) -> u32 {
-    let mode = |name: &str| state[name].as_i64().unwrap_or(0);
-    let yuv444 = |codec: usize, is_ten_bit: usize| {
-        state["yuv444"][codec][is_ten_bit]
-            .as_bool()
-            .unwrap_or(false)
-    };
-    let (hevc, av1) = (mode("hevc_mode"), mode("av1_mode"));
+fn get_codec_modes(modes: &Modes) -> u32 {
+    let yuv444 = |codec: usize, is_ten_bit: usize| modes.has_yuv444[codec][is_ten_bit];
+    let (hevc, av1) = (modes.hevc, modes.av1);
     let mut flags = codec::H264;
     if yuv444(0, 0) {
         flags |= codec::H264_HIGH8_444;
@@ -186,7 +186,7 @@ fn get_codec_modes(state: &Value) -> u32 {
             flags |= flag | yuv444_flag.unwrap_or(0);
         }
     }
-    if mode("pyrowave_mode") >= 2 {
+    if modes.pyrowave >= 2 {
         flags |= codec::PYROWAVE;
     }
     flags
@@ -208,10 +208,69 @@ fn parse_game(game: &Value) -> Game {
     }
 }
 
-fn get_json(get: unsafe extern "C" fn(*mut c_void, WriteBytes)) -> Value {
-    let mut json = Vec::new();
-    unsafe { get((&raw mut json).cast(), write_bytes) };
-    serde_json::from_slice(&json).unwrap_or_default()
+/// What the encoders of the current GPU can do, probing them if nothing streams and it isn't known
+#[cfg(windows)]
+fn get_encoder_modes() -> Modes {
+    static LAST_MESSAGE: Mutex<String> = Mutex::new(String::new());
+    let hint = (crate::settings::get().video.virtual_display_mode != 0
+        && !launches::has_activity(true))
+    .then(video::set_preferred_adapter_hint)
+    .flatten();
+    let mut adapter = String::new();
+    let (known, source) = find_encoder_modes(&mut adapter);
+    if let Some(lease) = hint {
+        video::clear_adapter_hint(lease);
+    }
+    let modes = known.unwrap_or_default();
+    let [h264, hevc, av1] = modes.has_yuv444;
+    let message = format!(
+        "HTTP encoder capabilities: adapter='{adapter}', probe_complete={}, hdr={}, hevc_mode={}, av1_mode={}, pyrowave_mode={}, yuv444=[{},{},{}], yuv444_10bit=[{},{},{}], source={source}.",
+        known.is_some(),
+        modes.hevc == 3 || modes.av1 == 3,
+        modes.hevc,
+        modes.av1,
+        modes.pyrowave,
+        h264[0],
+        hevc[0],
+        av1[0],
+        h264[1],
+        hevc[1],
+        av1[1],
+    );
+    // Discovery and the web UI poll it
+    let mut last = LAST_MESSAGE.lock().unwrap_or_else(PoisonError::into_inner);
+    if *last == message {
+        trace!("{message}");
+    } else {
+        debug!("{message}");
+        *last = message;
+    }
+    modes
+}
+
+#[cfg(windows)]
+fn find_encoder_modes(adapter: &mut String) -> (Option<Modes>, &'static str) {
+    let mut get = |probes| video::get_advertised_modes(probes, adapter);
+    if let Some(modes) = get(false) {
+        return (Some(modes), "matching-cache");
+    }
+    // Session starts publish their pending owner while they hold it, so that none can begin
+    // between the check and the end of the probe
+    let Some(_lifecycle) = crate::admission::Lifecycle::try_lock() else {
+        return (None, "lifecycle-gate");
+    };
+    if let Some(modes) = get(false) {
+        return (Some(modes), "matching-cache-after-gate");
+    }
+    if crate::session::is_busy() {
+        return (None, "active-or-stopping-session");
+    }
+    (get(true), "idle-probe")
+}
+
+#[cfg(not(windows))]
+fn get_encoder_modes() -> Modes {
+    video::get_advertised_modes(true, &mut String::new()).unwrap_or_default()
 }
 
 fn get_virtual_display_info() -> Map<String, Value> {
@@ -245,11 +304,10 @@ fn get_virtual_display_info() -> Map<String, Value> {
 
 fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     log_request(info);
-    let platform = platform();
     let identity = if https { get_identity(info) } else { None };
     let paired = identity.is_some();
     let grant = |get: fn(&Client) -> bool| identity.as_ref().is_some_and(get);
-    let caps = get_json(platform.get_encoder_caps);
+    let modes = get_encoder_modes();
     let local = info.get_local_address();
     let local_address = local
         .parse::<std::net::IpAddr>()
@@ -294,7 +352,7 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.insert("HardwareMetricsVersion".into(), i32::from(metrics).into());
     if paired {
         root.insert("PowerActionVersion".into(), 1.into());
-        let sleep = unsafe { (platform.sleep_supported)() };
+        let sleep = power::can_sleep();
         root.insert("SleepSupported".into(), i32::from(sleep).into());
         root.insert(
             "SleepAllowed".into(),
@@ -306,24 +364,30 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
     root.append(&mut frame_limiter::get_server_info());
     root.extend(get_virtual_display_info());
     // Only paired clients over HTTPS get the MAC address, Moonlight ignores this placeholder
-    let mut mac = b"00:00:00:00:00:00".to_vec();
+    let mut mac = "00:00:00:00:00:00".to_owned();
+    #[cfg(windows)]
     if https {
-        mac.clear();
+        match local_address.as_ref().ok().and_then(win::get_mac_address) {
+            Some(address) => mac = address,
+            None => warn!("Unable to find MAC address for {local}"),
+        }
+    }
+    #[cfg(not(windows))]
+    if https {
+        let mut bytes = Vec::new();
         let address = local_address
             .as_ref()
             .map_or_else(|_| local.to_owned(), |ip| ip.to_string());
         unsafe {
-            (platform.get_mac_address)(
+            (platform().get_mac_address)(
                 address.as_str().into(),
-                (&raw mut mac).cast(),
+                (&raw mut bytes).cast(),
                 write_bytes,
             )
         };
+        mac = String::from_utf8_lossy(&bytes).into_owned();
     }
-    root.insert(
-        "mac".into(),
-        String::from_utf8_lossy(&mac).into_owned().into(),
-    );
+    root.insert("mac".into(), mac.into());
     // Moonlight keeps LAN IPv6 addresses apart from LocalIP, which must stay IPv4: IPv6 requests
     // get 127.0.0.1, which Moonlight ignores, as from GFE with GS-IPv6-Forwarder
     let local_ip = match local_address {
@@ -332,16 +396,15 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
         Err(_) => local.to_owned(),
     };
     root.insert("LocalIP".into(), local_ip.into());
-    let hevc = caps["hevc_mode"].as_i64().unwrap_or(0) > 1;
     root.insert(
         "MaxLumaPixelsHEVC".into(),
-        if hevc { "1869449984" } else { "0" }.into(),
+        if modes.hevc > 1 { "1869449984" } else { "0" }.into(),
     );
     root.insert(
         "ServerCodecModeSupport".into(),
-        get_codec_modes(&caps).into(),
+        get_codec_modes(&modes).into(),
     );
-    if paired && caps["pyrowave_mode"].as_i64().unwrap_or(0) >= 2 {
+    if paired && modes.pyrowave >= 2 {
         let remote = info.get_peer_address();
         let link_bps = local_address
             .ok()
@@ -410,8 +473,8 @@ fn serverinfo(info: &RawRequest, mut request: Box<HttpRequest>, https: bool) {
 /// The catalogue projected for the client
 fn applist(info: &RawRequest, mut request: Box<HttpRequest>) {
     log_request(info);
-    let caps = get_json(platform().get_encoder_caps);
-    let hdr = i32::from(caps["hevc_mode"] == 3 || caps["av1_mode"] == 3);
+    let modes = get_encoder_modes();
+    let hdr = i32::from(modes.hevc == 3 || modes.av1 == 3);
     let client = get_identity(info)
         .map(|client| client.uuid)
         .unwrap_or_default();
@@ -526,24 +589,22 @@ fn appasset(info: &RawRequest, mut request: Box<HttpRequest>) {
 }
 
 /// Called on the route threads
+#[cfg(not(windows))]
 #[repr(C)]
 pub struct Platform {
-    pub sleep_supported: unsafe extern "C" fn() -> bool,
-    pub sleep: unsafe extern "C" fn() -> bool,
-    /// UTF-8 text, else every format as platf::get_clipboard_formats encodes them
-    get_clipboard: unsafe extern "C" fn(formats: bool, context: *mut c_void, write: WriteBytes),
-    get_clipboard_sequence: unsafe extern "C" fn() -> u32,
-    set_clipboard: unsafe extern "C" fn(formats: bool, content: RawStr) -> bool,
-    /// {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told. Each of
-    /// yuv444 is [8 bit, 10 bit].
-    get_encoder_caps: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    get_mac_address: unsafe extern "C" fn(local: RawStr, context: *mut c_void, write: WriteBytes),
+    get_mac_address: unsafe extern "C" fn(
+        local: RawStr,
+        context: *mut std::ffi::c_void,
+        write: crate::WriteBytes,
+    ),
 }
 
+#[cfg(not(windows))]
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
 static CREDENTIALS: OnceLock<(String, String)> = OnceLock::new();
 static DISCOVERY_LANE: Mutex<()> = Mutex::new(());
 
+#[cfg(not(windows))]
 pub fn init(platform: Platform) {
     let _ = PLATFORM.set(platform);
 }
@@ -552,7 +613,8 @@ pub fn set_credentials(cert_pem: String, key_pem: String) {
     let _ = CREDENTIALS.set((cert_pem, key_pem));
 }
 
-pub fn platform() -> &'static Platform {
+#[cfg(not(windows))]
+fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_nvhttp_start wasn't called")
 }
 
@@ -896,17 +958,14 @@ fn get_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
     let Some(formats) = check_clipboard(info, &mut request, "read") else {
         return;
     };
-    let mut content = Vec::new();
-    let get = platform().get_clipboard;
     if !formats {
-        unsafe { get(false, (&raw mut content).cast(), write_bytes) };
         let headers = [
             ("Cache-Control", "no-store"),
             ("Content-Type", "text/plain; charset=utf-8"),
         ];
-        return request.respond(200, &headers, &content);
+        return request.respond(200, &headers, clipboard::read_text().as_bytes());
     }
-    let sequence = unsafe { (platform().get_clipboard_sequence)() }.to_string();
+    let sequence = clipboard::get_sequence().to_string();
     let mut headers = vec![
         ("Cache-Control", "no-store"),
         ("X-Clipboard-Sequence", sequence.as_str()),
@@ -914,9 +973,8 @@ fn get_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
     if sequence != "0" && info.get_query("since") == Some(sequence.as_bytes()) {
         return request.respond(204, &headers, b"");
     }
-    unsafe { get(true, (&raw mut content).cast(), write_bytes) };
     headers.push(("Content-Type", "application/octet-stream"));
-    request.respond(200, &headers, &content);
+    request.respond(200, &headers, &clipboard::read_formats());
 }
 
 fn set_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
@@ -924,14 +982,19 @@ fn set_clipboard(info: &RawRequest, mut request: Box<HttpRequest>) {
     let Some(formats) = check_clipboard(info, &mut request, "write") else {
         return;
     };
-    if !unsafe { (platform().set_clipboard)(formats, info.body().into()) } {
+    let write = if formats {
+        clipboard::write_formats
+    } else {
+        clipboard::write_text
+    };
+    if !write(info.body()) {
         warn!("Setting the host clipboard failed");
         return send_status(&mut request, 500, true);
     }
     if !formats {
         return send_status(&mut request, 200, false);
     }
-    let sequence = unsafe { (platform().get_clipboard_sequence)() }.to_string();
+    let sequence = clipboard::get_sequence().to_string();
     request.respond(200, &[("X-Clipboard-Sequence", &sequence)], b"");
 }
 

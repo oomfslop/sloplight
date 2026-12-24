@@ -321,11 +321,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 "${CMAKE_CURRENT_LIST_DIR}/unit/test_nvprefs_shutdown.py"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
         set_tests_properties(test_component_nvprefs_shutdown PROPERTIES LABELS "component" TIMEOUT 45)
-        add_test(NAME test_component_windows_streaming_scheduling
-            COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                "${CMAKE_CURRENT_LIST_DIR}/unit/platform/windows/test_streaming_scheduling.py"
-                "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_CXX_COMPILER}")
-        set_tests_properties(test_component_windows_streaming_scheduling PROPERTIES LABELS "component" TIMEOUT 60)
         if(WAYLAND_FOUND)
             add_test(NAME test_component_linux_display_event_observer
                 COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
@@ -353,15 +348,6 @@ find_package(ZLIB REQUIRED)
 sunshine_register_component(NAME test_component_entry_metadata TEST_SOURCE unit/test_entry_handler.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/entry_metadata.cpp")
 sunshine_register_component(NAME test_component_entry_credentials TEST_SOURCE unit/test_entry_credentials.cpp)
-if(NOT WIN32)
-    sunshine_register_component(NAME test_component_power_action_native
-        TEST_SOURCE unit/test_power_action_native.cpp
-        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/power_api")
-    sunshine_register_component(NAME test_component_power_action_native_legacy_headers
-        TEST_SOURCE unit/test_power_action_native.cpp
-        INCLUDE_DIRECTORIES "${CMAKE_CURRENT_LIST_DIR}/support/power_api"
-        DEFINITIONS SUNSHINE_TEST_LEGACY_POWER_CAPABILITIES)
-endif()
 sunshine_register_component(NAME test_component_video_colorspace TEST_SOURCE unit/test_video_colorspace.cpp
     PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/video_colorspace.cpp"
                     "${CMAKE_CURRENT_LIST_DIR}/support/log.cpp"
@@ -639,11 +625,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     else()
         message(WARNING "python3 was not found; skipping the Vibeshine DRM source contract test")
     endif()
-endif()
-
-if(WIN32)
-    sunshine_register_component(NAME test_component_utf_utils TEST_SOURCE unit/platform/windows/test_utf_utils.cpp
-        PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/platform/windows/utf_utils.cpp")
 endif()
 
 # Compile production connector classes and Windows lifecycle policies on the host.

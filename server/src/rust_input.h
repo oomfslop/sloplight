@@ -50,7 +50,5 @@ extern "C" {
   bool rust_input_probe_gamepads();
   // platform_caps
   std::uint32_t rust_input_get_capabilities();
-  // Whether Vibeshine's own virtual gamepad driver works
-  bool rust_input_has_gamepad_driver();
 #endif
 }

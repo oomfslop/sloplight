@@ -9,7 +9,7 @@ use log::warn;
 use serde_json::{Map, Value, json};
 
 use crate::http::{Callback, HttpRequest, RawHeader, RawRequest};
-use crate::nvhttp::{get_identity, platform, render_xml};
+use crate::nvhttp::{get_identity, render_xml};
 use crate::streams::run_idle;
 
 const TOKEN_LIFETIME: Duration = Duration::from_secs(30);
@@ -24,6 +24,37 @@ struct Answer<'a> {
     supported: bool,
     allowed: bool,
     token: String,
+}
+
+#[cfg(windows)]
+pub fn can_sleep() -> bool {
+    use windows::Win32::System::Power::{GetPwrCapabilities, SYSTEM_POWER_CAPABILITIES};
+    let mut caps = SYSTEM_POWER_CAPABILITIES::default();
+    let is_known = unsafe { GetPwrCapabilities(&mut caps) };
+    is_known && (caps.SystemS1 || caps.SystemS2 || caps.SystemS3 || caps.AoAc)
+}
+
+/// Linux's machine host would need an operation of the privileged broker for it: a shell command
+/// or a prompt for elevation can't stand in
+#[cfg(not(windows))]
+pub fn can_sleep() -> bool {
+    false
+}
+
+/// Sleeps, never hibernates, and returns after the resume. The system may still refuse.
+#[cfg(windows)]
+fn suspend() -> bool {
+    use windows::Win32::System::Power::SetSuspendState;
+    use windows::core::w;
+    can_sleep()
+        && crate::win::run_privileged(w!("SeShutdownPrivilege"), || unsafe {
+            SetSuspendState(false, false, false)
+        }) == Some(true)
+}
+
+#[cfg(not(windows))]
+fn suspend() -> bool {
+    false
 }
 
 /// Answers, and for an accepted request returns whether the response got out
@@ -88,7 +119,7 @@ pub fn get_capabilities(info: &RawRequest, mut request: Box<HttpRequest>) {
     };
     let mut answer = Answer {
         status: 200,
-        supported: unsafe { (platform().sleep_supported)() },
+        supported: can_sleep(),
         allowed: client.allow_sleep,
         ..Answer::default()
     };
@@ -150,7 +181,7 @@ pub fn sleep(info: &RawRequest, mut request: Box<HttpRequest>) {
             "Sleep control is disabled for this paired client",
         );
     }
-    if !unsafe { (platform().sleep_supported)() } {
+    if !can_sleep() {
         return refuse(
             &mut request,
             501,
@@ -184,7 +215,7 @@ pub fn sleep(info: &RawRequest, mut request: Box<HttpRequest>) {
             return;
         }
         let authorized = get_identity(info).is_some_and(|client| client.allow_sleep);
-        if !authorized || !unsafe { (platform().sleep)() } {
+        if !authorized || !suspend() {
             warn!(
                 "Sleep request was accepted but native sleep failed or client authorization was revoked before invocation."
             );

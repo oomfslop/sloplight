@@ -41,7 +41,7 @@ extern "C" {
   void rust_mangohud_remove_session_state(std::uint32_t app_id);
 #elif defined(_WIN32)
   void rust_nvprefs_restore_undo();
-  void rust_nvprefs_apply(bool opengl_vulkan_on_dxgi, bool high_power_mode);
+  void rust_nvprefs_apply();
   // Restores the global profile for good; a failure leaves the undo file for the next startup
   void rust_nvprefs_shutdown();
 
@@ -55,16 +55,8 @@ extern "C" {
   void *rust_activity_start(const char *display_name, const RECT *display, std::uint32_t desktop_fps, std::uint32_t game_fps, void *context, bool (*apply)(void *context, std::uint32_t fps));
   void rust_activity_stop(void *monitor);
 
-  // Window handles, 8 bytes each
-  void rust_focus_find_game_windows(rust_str_t directory, void *context, rust_write_bytes_t write);
-  bool rust_focus_is_foreground(std::uint64_t window);
-  bool rust_focus_activate(std::uint64_t window, void *context, bool (*is_cancelled)(void *context));
-
   // Ending the streams must recheck is_authorized once it has waited for anything
   void rust_hotkeys_start_end_stream();
   void rust_hotkeys_stop_end_stream();
-#endif
-
-#if defined(_WIN32) || defined(__linux__)
 #endif
 }

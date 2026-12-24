@@ -12,7 +12,6 @@
 
 using namespace std::literals;
 
-#ifndef _WIN32
 struct rust_video_display_t {
   std::shared_ptr<platf::display_t> display;
   platf::mem_type_e mem_type;
@@ -35,16 +34,12 @@ struct rust_video_pyrowave_t {
   std::unique_ptr<pyrowave::host::encoder_t> encoder;
   std::vector<std::uint8_t> frame;
 };
-#endif
 
 namespace video {
-#ifdef __APPLE__
   std::shared_ptr<platf::display_t> make_black_display(const config_t &config);
   util::Either<avcodec_buffer_t, int> vt_init_avcodec_hardware_input_buffer(platf::avcodec_encode_device_t *);
-#endif
 
   namespace {
-#ifndef _WIN32
     std::optional<platf::adapter_id_t> to_adapter(const rust_video_adapter_t *adapter) {
       if (!adapter) {
         return std::nullopt;
@@ -260,13 +255,11 @@ namespace video {
       }
       return result;
     }
-#endif
   }  // namespace
 
   void register_backends() {
     static_assert(sizeof(SS_HDR_METADATA) == 26);
     const rust_video_backends_t backends {
-#ifndef _WIN32
       .displays = {
         .get_display_names = get_display_names,
         .open_display = open_display,
@@ -367,11 +360,9 @@ namespace video {
         return false;
 #endif
       },
-#endif
       .set_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
       },
-      .enable_mouse_keys = platf::enable_mouse_keys,
     };
     rust_video_set_backends(&backends);
   }

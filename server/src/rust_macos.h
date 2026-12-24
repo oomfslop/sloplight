@@ -21,7 +21,7 @@ extern "C" {
 
   struct rust_macos_focus_t;
   // Null if there is nothing to do
-  rust_macos_focus_t *rust_macos_focus_start(const rust_str_t *dirs, std::size_t count, int attempts, int timeout_secs, bool exit_on_first);
+  rust_macos_focus_t *rust_macos_focus_start(const rust_str_t *dirs, std::size_t count);
   void rust_macos_focus_stop(rust_macos_focus_t *focus);
 
   // Passes every name separately

@@ -1,6 +1,5 @@
 //! Windows bitmaps as PNG and the other way around
 
-use std::ffi::c_void;
 use std::io::Cursor;
 use std::slice;
 
@@ -14,8 +13,6 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
     CoInitializeEx, CoUninitialize,
 };
-
-use crate::WriteBytes;
 
 /// A PNG of the bitmap `create` makes
 pub fn encode_bitmap(
@@ -62,7 +59,7 @@ pub fn encode_bitmap(
 }
 
 /// The contents of a CF_DIB: a header and BGRA rows from the bottom up
-fn make_dib(png: &[u8]) -> Option<Vec<u8>> {
+pub fn make_dib(png: &[u8]) -> Option<Vec<u8>> {
     let image = image::ImageReader::with_format(Cursor::new(png), ImageFormat::Png)
         .decode()
         .ok()?
@@ -90,31 +87,9 @@ fn make_dib(png: &[u8]) -> Option<Vec<u8>> {
     Some(dib)
 }
 
-/// Writes nothing if it fails
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_bitmap_encode_png(
-    bitmap: *mut c_void,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    // Bitmaps of the clipboard rarely have a meaningful alpha
-    let png = encode_bitmap(|factory| unsafe {
-        factory.CreateBitmapFromHBITMAP(HBITMAP(bitmap), HPALETTE::default(), WICBitmapIgnoreAlpha)
-    });
-    if let Some(png) = png {
-        unsafe { write(context, png.as_ptr(), png.len()) };
-    }
-}
-
-/// Writes nothing if it fails
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_bitmap_make_dib(
-    png: *const u8,
-    length: usize,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    if let Some(dib) = make_dib(unsafe { slice::from_raw_parts(png, length) }) {
-        unsafe { write(context, dib.as_ptr(), dib.len()) };
-    }
+/// A PNG without the alpha, which bitmaps on the clipboard rarely have a meaningful one in
+pub fn encode_opaque(bitmap: HBITMAP) -> Option<Vec<u8>> {
+    encode_bitmap(|factory| unsafe {
+        factory.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha)
+    })
 }

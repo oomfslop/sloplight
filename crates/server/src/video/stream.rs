@@ -586,7 +586,8 @@ impl Running<'_> {
             // something else changes, and the stream would stand still with the same one
             self.stats.dropped += u64::from(!self.session.is_last_accepted());
             self.bootstrap.note_encoded(&self.session);
-            cpp::enable_mouse_keys();
+            #[cfg(windows)]
+            crate::host_tuning::enable_mouse_keys();
         }
     }
 

@@ -5,7 +5,9 @@ mod linux;
 #[cfg(windows)]
 mod windows;
 
-use std::ffi::{CString, c_char, c_int};
+#[cfg(not(windows))]
+use std::ffi::CString;
+use std::ffi::{c_char, c_int};
 use std::sync::mpsc::Sender;
 #[cfg(any(windows, target_os = "linux"))]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -21,6 +23,7 @@ use crate::{network, to_str};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Platform {
+    #[cfg(not(windows))]
     open_url: unsafe extern "C" fn(url: *const c_char),
     restart: extern "C" fn(),
     exit: extern "C" fn(code: c_int),
@@ -66,7 +69,12 @@ const NAME: &str = "Vibeshine";
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn open_page(page: &str) {
-    let url = CString::new(network::get_web_ui_url(page)).unwrap_or_default();
+    let url = network::get_web_ui_url(page);
+    #[cfg(windows)]
+    crate::launcher::open_url(&url);
+    #[cfg(not(windows))]
+    let url = CString::new(url).unwrap_or_default();
+    #[cfg(not(windows))]
     if let Some(platform) = PLATFORM.get() {
         unsafe { (platform.open_url)(url.as_ptr()) };
     }

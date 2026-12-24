@@ -611,10 +611,12 @@ fn copy_apps(assets: &str, path: &str) -> Result<bool, String> {
 
 fn apply(vars: Vars) -> Result<(), String> {
     let mut context = get_context()?;
-    let appdata = context["appdata"].as_str().unwrap_or_default().to_owned();
     let assets = context["assets"].as_str().unwrap_or_default().to_owned();
     #[cfg(windows)]
-    copy_apps(&assets, &format!("{appdata}/apps.json"))?;
+    {
+        let appdata = context["appdata"].as_str().unwrap_or_default();
+        copy_apps(&assets, &format!("{appdata}/apps.json"))?;
+    }
 
     let current = get();
     let nvhttp = &current.nvhttp;
@@ -1167,7 +1169,7 @@ pub fn get_overrides() -> Vars {
     OVERRIDES.lock().unwrap().clone()
 }
 
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg(windows)]
 pub fn has_override(key: &str) -> bool {
     normalize_key(key).is_some_and(|key| OVERRIDES.lock().unwrap().contains_key(key))
 }

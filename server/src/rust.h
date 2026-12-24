@@ -16,7 +16,6 @@
 #include <string_view>
 #include <vector>
 
-
 extern "C" {
   void rust_set_logger();
   void rust_set_log_level(int min_log_level);
@@ -33,40 +32,22 @@ extern "C" {
   // passes JSON. On failure it passes an error message and returns false.
   using rust_webui_query_t = bool (*)(rust_str_t input, void *context, rust_write_bytes_t write);
 
+#ifndef _WIN32
   // Called on the route threads
   struct rust_nvhttp_platform_t {
-    bool (*sleep_supported)();
-    bool (*sleep)();
-    // UTF-8 text, else every format as platf::get_clipboard_formats encodes them
-    void (*get_clipboard)(bool formats, void *context, rust_write_bytes_t write);
-    std::uint32_t (*get_clipboard_sequence)();
-    bool (*set_clipboard)(bool formats, rust_str_t content);
-    // {hevc_mode, av1_mode, pyrowave_mode, yuv444: [h264, hevc, av1]}, as clients are told
-    void (*get_encoder_caps)(void *context, rust_write_bytes_t write);
     void (*get_mac_address)(rust_str_t local, void *context, rust_write_bytes_t write);
   };
+#endif
 
   // Refuses new stream mutations and ends a start waiting behind a cancel
   void rust_nvhttp_stop_admission();
   // After the servers stopped: waits for the running stream mutation and hardware metrics sample
   void rust_nvhttp_join();
 
-  // Called on the route worker with the stream lifecycle gate held. JSON objects of config
-  // overrides map raw config keys to values.
-  struct rust_launch_platform_t {
-    // platf::display_names(), one write each
-    void (*get_capture_outputs)(void *context, rust_write_bytes_t write);
-  };
-
-  void rust_launch_init(const rust_launch_platform_t *platform);
-
-
 #ifdef _WIN32
   // Restores ACL inheritance on the config files, then re-hardens their credential directories
   void rust_state_repair_permissions(const char *config_file);
 #endif
-
-
 
   struct rust_web_file_t {
     rust_str_t path;
@@ -81,11 +62,7 @@ extern "C" {
     rust_str_t appdata;
     rust_str_t build[5];  ///< version, commit, prerelease, branch, release date
     bool (*has_encoder_probe_failed)();
-    bool (*set_vulkan_hdr_layer)(bool enabled);  ///< null off Windows
     rust_webui_query_t get_metadata;
-    // Null off Windows
-    bool (*is_vulkan_hdr_layer_registered)();
-    bool (*is_gamepad_driver_available)();  ///< our own driver's virtual controllers
     rust_str_t vigembus_version;
   };
 
@@ -143,11 +120,15 @@ extern "C" {
 
   // What the app's processes need
   struct rust_process_platform_t {
+#ifndef _WIN32
     void (*start_focus)(rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count);
     void (*stop_focus)();
+#endif
     bool (*shutdown_requested)();
+#ifndef _WIN32
     // Collects the C++ side's detached children that exited
     void (*reap_detached)();
+#endif
   };
   void rust_process_init(const rust_process_platform_t *platform);
   // Starts checking whether a paused app still runs
@@ -156,8 +137,6 @@ extern "C" {
   void rust_process_stop();
   // Reloads the apps file, now or once the stream lifecycle allows it
   void rust_process_refresh();
-  // The running app's ID, 0 before any and -1 after one ended
-  int rust_process_get_app_id();
   // An observed exact display target's mode
   struct rust_display_mode_t {
     int width;
@@ -176,8 +155,6 @@ extern "C" {
   // The failed-restore observer, idle until a tracked REVERT
   void rust_display_start_restore_observer();
   void rust_display_stop_restore_observer();
-  // Pings the helper during streams and restarts it when it crashed
-  void rust_display_start_watchdog();
   // Forced only for process shutdown or an explicit user-requested restore
   void rust_display_stop_watchdog(bool force);
 

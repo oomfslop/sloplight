@@ -373,10 +373,8 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
     let path = config::to_path(unsafe { platform().config_file.as_bytes() });
     config::save(&path, &String::from_utf8(dump(input)).unwrap(), patch)
         .map_err(|e| e.to_string_lossy().into_owned())?;
-    if let (Some(set_layer), Some(value)) = (
-        platform().set_vulkan_hdr_layer,
-        input.get("vulkan_hdr_layer"),
-    ) {
+    #[cfg(windows)]
+    if let Some(value) = input.get("vulkan_hdr_layer") {
         let enabled = match value {
             Value::Bool(enabled) => *enabled,
             Value::Number(number) => number.as_f64() != Some(0.0),
@@ -386,7 +384,7 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
             ),
             _ => true,
         };
-        unsafe { set_layer(enabled) };
+        crate::vulkan_hdr_layer::set_registered(enabled);
     }
     let restart_required = ["port", "address_family", "upnp", "pkey", "cert"]
         .iter()

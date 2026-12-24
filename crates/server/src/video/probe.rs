@@ -1180,7 +1180,7 @@ pub fn has_successful_probe() -> bool {
 
 /// What the current GPU can do, None if that isn't known. `probes` finds out then, but looks
 /// again after a failure only every 10 seconds.
-fn get_advertised_modes(probes: bool, adapter: &mut String) -> Option<Modes> {
+pub fn get_advertised_modes(probes: bool, adapter: &mut String) -> Option<Modes> {
     let mut key = Key::get_current();
     if probes && CACHE.lock().get(&key).is_none() {
         let is_retry = CACHE.lock().attempted.as_ref() == Some(&key);
@@ -1301,19 +1301,6 @@ pub fn mark_adapter_hint_ready(lease: u64) {
 #[cfg(windows)]
 pub fn clear_adapter_hint(lease: u64) {
     CACHE.lock().hint.take_if(|hint| hint.lease == lease);
-}
-
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_clear_adapter_hint(lease: u64) {
-    clear_adapter_hint(lease);
-}
-
-/// 0 for none
-#[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_set_preferred_adapter_hint() -> u64 {
-    set_preferred_adapter_hint().unwrap_or(0)
 }
 
 /// Returns whether the encoders are known

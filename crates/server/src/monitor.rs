@@ -15,6 +15,8 @@ use crate::settings;
 use crate::topology::{self, Mode, MonitorState, Node};
 use crate::launch;
 #[cfg(windows)]
+use crate::video;
+#[cfg(windows)]
 use crate::process;
 
 /// The displays as libdisplaydevice's JSON, none if they can't be queried
@@ -550,7 +552,7 @@ fn get_exact_output(client: &str, mode: &Mode) -> Option<String> {
     {
         return None;
     }
-    let output = launch::get_capture_outputs()
+    let output = video::get_display_names()
         .into_iter()
         .find(|output| is_same_output(output, &device.display_name))?;
     // A user HDR preference is not proof of the effective DXGI capture

@@ -1,6 +1,5 @@
 //! Which ways to capture there are, and which one displays are opened with
 
-use std::ffi::c_void;
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -12,7 +11,6 @@ use parking_lot::Mutex;
 
 use super::display::LinuxDisplay;
 use super::{cuda, egl};
-use crate::WriteBytes;
 use crate::linux_capture::capability::{self, Capability};
 use crate::linux_capture::{self, Bound, Config, Source};
 use crate::linux_display;
@@ -144,15 +142,6 @@ fn is_steamos() -> bool {
 #[unsafe(no_mangle)]
 extern "C" fn rust_linux_capture_select() -> bool {
     std::panic::catch_unwind(select).ok().flatten().is_some()
-}
-
-/// Writes every name separately
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_linux_capture_get_names(context: *mut c_void, write: WriteBytes) {
-    let names = std::panic::catch_unwind(|| get_display_names(Memory::System)).unwrap_or_default();
-    for name in names {
-        unsafe { write(context, name.as_ptr(), name.len()) };
-    }
 }
 
 /// The selected captures in the order they are used

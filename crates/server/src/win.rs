@@ -1,4 +1,5 @@
-use std::ffi::OsString;
+use std::ffi::{OsString, c_void};
+use std::net::IpAddr;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -7,8 +8,8 @@ use log::{debug, error, info, warn};
 use serde_json::{Map, Value};
 use windows::Win32::Foundation::GENERIC_ALL;
 use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, ERROR_INVALID_ACL, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES,
-    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
+    ERROR_BUFFER_OVERFLOW, ERROR_FILE_NOT_FOUND, ERROR_INVALID_ACL, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES, ERROR_NO_TOKEN,
+    ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree, SetLastError,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, EXPLICIT_ACCESS_W, GetNamedSecurityInfoW, SE_FILE_OBJECT, SET_ACCESS,
@@ -19,10 +20,10 @@ use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_FLAGS, ACL, ACL_SIZE_INFORMATION, AclSizeInformation,
     AdjustTokenPrivileges, CONTAINER_INHERIT_ACE, CheckTokenMembership, CopySid,
     CreateWellKnownSid, DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetAclInformation,
-    GetSecurityDescriptorControl, GetTokenInformation, ImpersonateLoggedOnUser, IsValidSid,
+    GetSecurityDescriptorControl, GetTokenInformation, ImpersonateLoggedOnUser, ImpersonateSelf, IsValidSid,
     LookupPrivilegeValueW, NO_INHERITANCE, OBJECT_INHERIT_ACE, OBJECT_SECURITY_INFORMATION,
     OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    RevertToSelf, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SECURITY_MAX_SID_SIZE,
+    RevertToSelf, SE_DACL_PROTECTED, SE_PRIVILEGE_ENABLED, SECURITY_MAX_SID_SIZE, SecurityImpersonation,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT, TOKEN_ADJUST_PRIVILEGES, TOKEN_ELEVATION_TYPE,
     TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenElevationType,
     TokenElevationTypeDefault, TokenElevationTypeLimited, TokenLinkedToken, TokenUser,
@@ -43,11 +44,27 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
 use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
-    GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+    GetThreadDesktop, GetUserObjectInformationW, HDESK, OpenInputDesktop, UOI_NAME,
 };
-use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::SystemInformation::{
+    ComputerNameDnsHostname, GetComputerNameExW, OSVERSIONINFOW,
+};
+use windows::Win32::NetworkManagement::IpHelper::{
+    GET_ADAPTERS_ADDRESSES_FLAGS, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+};
+use windows::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
+};
+use windows::Win32::System::Console::GetConsoleWindow;
+use windows::Win32::System::Environment::GetCommandLineW;
+use windows::Win32::System::Threading::{
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetCurrentProcess, GetCurrentThread,
+    GetCurrentThreadId, OpenProcessToken, OpenThreadToken, PROCESS_INFORMATION, STARTUPINFOW,
+    SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+};
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
+
+use crate::WriteBytes;
 
 pub fn own(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle.0) }
@@ -756,10 +773,7 @@ extern "C" fn rust_win_log_version() {
     }
 }
 
-/// The desktop that gets the input: Default, Winlogon or a UAC prompt's
-pub fn get_input_desktop_name() -> Option<String> {
-    let access = DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0);
-    let desktop = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) }.ok()?;
+fn get_desktop_name(desktop: HDESK) -> Option<String> {
     let mut name = [0u16; 256];
     let read = unsafe {
         GetUserObjectInformationW(
@@ -770,12 +784,205 @@ pub fn get_input_desktop_name() -> Option<String> {
             None,
         )
     };
-    let _ = unsafe { CloseDesktop(desktop) };
     let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    read.is_ok().then(|| String::from_utf16_lossy(&name[..length]))
+    read.is_ok()
+        .then(|| String::from_utf16_lossy(&name[..length]))
+}
+
+pub fn get_thread_desktop_name() -> Option<String> {
+    get_desktop_name(unsafe { GetThreadDesktop(GetCurrentThreadId()) }.ok()?)
+}
+
+/// The desktop that gets the input: Default, Winlogon or a UAC prompt's
+pub fn get_input_desktop_name() -> Option<String> {
+    let access = DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0);
+    let desktop = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) }.ok()?;
+    let name = get_desktop_name(desktop);
+    let _ = unsafe { CloseDesktop(desktop) };
+    name
 }
 
 /// The lock or login screen, not a UAC prompt
 pub fn is_lock_screen_active() -> bool {
     get_input_desktop_name().is_some_and(|name| name.eq_ignore_ascii_case("Winlogon"))
+}
+
+/// Runs it with the privilege on this thread's token only: our process has other threads
+pub fn run_privileged<T>(privilege: PCWSTR, run: impl FnOnce() -> T) -> Option<T> {
+    struct Reverted;
+    impl Drop for Reverted {
+        fn drop(&mut self) {
+            let _ = unsafe { RevertToSelf() };
+        }
+    }
+    let open_token = || {
+        let mut token = HANDLE::default();
+        let access = TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY;
+        unsafe { OpenThreadToken(GetCurrentThread(), access, true, &mut token) }.map(|()| own(token))
+    };
+    let mut _impersonation = None;
+    let token = match open_token() {
+        Err(e) if e.code() == ERROR_NO_TOKEN.to_hresult() => {
+            unsafe { ImpersonateSelf(SecurityImpersonation) }.ok()?;
+            _impersonation = Some(Reverted);
+            open_token()
+        }
+        token => token,
+    }
+    .ok()?;
+    let mut privileges = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    unsafe { LookupPrivilegeValueW(None, privilege, &mut privileges.Privileges[0].Luid) }.ok()?;
+    privileges.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    let mut previous = TOKEN_PRIVILEGES::default();
+    let mut size = size_of_val(&previous) as u32;
+    // Succeeds also when the token lacks the privilege, which only the last error tells
+    let is_enabled = unsafe {
+        SetLastError(ERROR_SUCCESS);
+        AdjustTokenPrivileges(
+            borrow(&token),
+            false,
+            Some(&privileges),
+            size,
+            Some(&mut previous),
+            Some(&mut size),
+        )
+        .is_ok()
+            && GetLastError() == ERROR_SUCCESS
+    };
+    if !is_enabled {
+        return None;
+    }
+    let result = run();
+    let _ =
+        unsafe { AdjustTokenPrivileges(borrow(&token), false, Some(&previous), 0, None, None) };
+    Some(result)
+}
+
+/// Critical for a capture, else high
+pub fn set_thread_priority(is_critical: bool) {
+    let priority = if is_critical {
+        THREAD_PRIORITY_HIGHEST
+    } else {
+        THREAD_PRIORITY_ABOVE_NORMAL
+    };
+    if let Err(e) = unsafe { SetThreadPriority(GetCurrentThread(), priority) } {
+        warn!("Unable to set thread priority to {}: {e}", priority.0);
+    }
+}
+
+/// Of the network interface with the address
+pub fn get_mac_address(address: &IpAddr) -> Option<String> {
+    let mut size = 0;
+    let mut buffer: Vec<u64> = Vec::new();
+    loop {
+        let adapters = buffer.as_mut_ptr().cast();
+        match unsafe {
+            GetAdaptersAddresses(
+                AF_UNSPEC.0.into(),
+                GET_ADAPTERS_ADDRESSES_FLAGS(0),
+                None,
+                Some(adapters).filter(|_| size > 0),
+                &mut size,
+            )
+        } {
+            0 => break,
+            error if error == ERROR_BUFFER_OVERFLOW.0 => {
+                buffer = vec![0; (size as usize).div_ceil(size_of::<u64>())];
+            }
+            _ => return None,
+        }
+    }
+    let mut adapter = buffer.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    if size == 0 {
+        return None;
+    }
+    while let Some(current) = unsafe { adapter.as_ref() } {
+        adapter = current.Next;
+        let hardware = &current.PhysicalAddress[..current.PhysicalAddressLength as usize];
+        let mut unicast = current.FirstUnicastAddress;
+        while let Some(entry) = unsafe { unicast.as_ref() } {
+            unicast = entry.Next;
+            let socket_address = entry.Address.lpSockaddr;
+            let entry_address = match unsafe { (*socket_address).sa_family } {
+                AF_INET => {
+                    let address = unsafe { *socket_address.cast::<SOCKADDR_IN>() };
+                    IpAddr::V4(address.sin_addr.into())
+                }
+                AF_INET6 => {
+                    let address = unsafe { *socket_address.cast::<SOCKADDR_IN6>() };
+                    IpAddr::V6(address.sin6_addr.into())
+                }
+                _ => continue,
+            };
+            if !hardware.is_empty() && entry_address == *address {
+                let parts: Vec<_> = hardware.iter().map(|byte| format!("{byte:02x}")).collect();
+                return Some(parts.join(":"));
+            }
+        }
+    }
+    None
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_win_get_host_name(context: *mut c_void, write: WriteBytes) {
+    let mut name = [0; 256];
+    let mut length = name.len() as u32;
+    let name = match unsafe {
+        GetComputerNameExW(
+            ComputerNameDnsHostname,
+            Some(PWSTR(name.as_mut_ptr())),
+            &mut length,
+        )
+    } {
+        Ok(()) => String::from_utf16_lossy(&name[..length as usize]),
+        Err(e) => {
+            error!("GetComputerNameExW() failed: {e}");
+            String::new()
+        }
+    };
+    let name = if name.is_empty() { "Vibeshine" } else { &name };
+    unsafe { write(context, name.as_ptr(), name.len()) };
+}
+
+/// Starts us again once we exit, unless the service does
+#[unsafe(no_mangle)]
+extern "C" fn rust_win_restart_on_exit() {
+    unsafe extern "C" {
+        fn atexit(function: extern "C" fn()) -> i32;
+    }
+    extern "C" fn restart() {
+        let Ok(executable) = std::env::current_exe() else {
+            error!("Failed to get Sunshine path");
+            return;
+        };
+        let startup = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        let mut info = PROCESS_INFORMATION::default();
+        let started = unsafe {
+            CreateProcessW(
+                &HSTRING::from(executable.as_path()),
+                Some(PWSTR(GetCommandLineW().0.cast_mut())),
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT,
+                None,
+                None,
+                &startup,
+                &mut info,
+            )
+        };
+        match started {
+            Ok(()) => drop((own(info.hProcess), own(info.hThread))),
+            Err(e) => error!("Unable to restart Sunshine: {e}"),
+        }
+    }
+    if !unsafe { GetConsoleWindow() }.is_invalid() {
+        unsafe { atexit(restart) };
+    }
 }

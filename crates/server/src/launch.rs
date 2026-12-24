@@ -2,8 +2,7 @@
 //! admit to RTSP
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::c_void;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use log::{debug, error, info, warn};
@@ -19,7 +18,7 @@ use crate::remote_session::{self, Control, Role};
 use crate::rtsp::launches;
 use crate::session::runtime;
 use crate::settings::{self, Text};
-use crate::{WriteBytes, audio, clients, monitor, network, nvhttp, topology, video};
+use crate::{audio, clients, monitor, network, nvhttp, topology, video};
 
 const DISABLED: u8 = 0;
 #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
@@ -29,15 +28,6 @@ const EXCLUSIVE: u8 = 0;
 const VERIFY_ONLY: u8 = 1;
 const ENSURE_ACTIVE: u8 = 2;
 const ENCRYPTION_MODE_MANDATORY: i32 = 2;
-
-/// Called on the route worker with the stream lifecycle gate held
-#[repr(C)]
-pub struct Platform {
-    /// platf::display_names(), one write each
-    get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
 
 #[cfg(windows)]
 static SHARED_GUID: Mutex<String> = Mutex::new(String::new());
@@ -68,25 +58,6 @@ pub fn supports_resolution_catalog() -> bool {
 #[cfg(windows)]
 pub fn request_capture_reinit() {
     video::switch_display(-1);
-}
-
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
-}
-
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_launch_init wasn't called")
-}
-
-fn read_list(read: impl FnOnce(*mut c_void, WriteBytes)) -> Vec<String> {
-    unsafe extern "C" fn push(context: *mut c_void, data: *const u8, length: usize) {
-        let bytes = unsafe { std::slice::from_raw_parts(data, length) };
-        unsafe { &mut *context.cast::<Vec<String>>() }
-            .push(String::from_utf8_lossy(bytes).into_owned());
-    }
-    let mut list = Vec::new();
-    read((&raw mut list).cast(), push);
-    list
 }
 
 #[cfg(target_os = "linux")]
@@ -146,11 +117,6 @@ fn get_active_game() -> ActiveGame {
 
 pub fn cleanup_idle_display() {
     monitor::cleanup_idle_displays();
-}
-
-/// The names capture opens the outputs with
-pub fn get_capture_outputs() -> Vec<String> {
-    read_list(|context, write| unsafe { (platform().get_capture_outputs)(context, write) })
 }
 
 #[cfg(windows)]
@@ -2352,8 +2318,7 @@ fn resume(
             .map(Text::to_str)
             .filter(|output| !output.is_empty())
     {
-        let capture_outputs =
-            get_capture_outputs();
+        let capture_outputs = video::get_display_names();
         #[cfg_attr(not(windows), allow(unused_mut))]
         let mut capture_name = retained.clone();
         // Normal virtual outputs retain a device UUID, while capture enumeration publishes GDI

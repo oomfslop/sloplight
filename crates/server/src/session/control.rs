@@ -1,7 +1,6 @@
 //! The control stream's side of the sessions: what clients send, and the controller feedback, HDR
 //! mode and host cursor they get
 
-use std::ffi::c_void;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -9,11 +8,12 @@ use std::time::{Duration, Instant};
 use log::{debug, error, info, trace, warn};
 use parking_lot::Mutex;
 
-use super::platform::{RawCursor, RawFeedback, platform};
+use super::platform::RawFeedback;
 use super::haptics::Gain;
 #[cfg(windows)]
 use super::RUNNING;
 use super::Session;
+use crate::host_cursor::{Cursor, Watcher};
 use crate::remote_session::Role;
 use crate::rtsp::launches;
 use crate::stream::{self, Event, Handler, Stream};
@@ -36,62 +36,25 @@ pub struct State {
     cursor_images: Vec<u64>,
 }
 
-struct Cursor {
-    is_visible: bool,
-    position: [i32; 4],
-    image_id: u64,
-    system_cursor: i32,
-    hotspot: [i32; 2],
-    width: usize,
-    height: usize,
-    bgra: Vec<u8>,
-}
-
 /// The host cursor and how many times it changed
 type Latest = Mutex<(u64, Option<Arc<Cursor>>)>;
 
 struct CursorWatcher {
-    watcher: *mut c_void,
-    latest: Box<Latest>,
-}
-
-unsafe extern "C" fn change_cursor(context: *mut c_void, cursor: *const RawCursor) {
-    let cursor = unsafe { &*cursor };
-    let changed = Arc::new(Cursor {
-        is_visible: cursor.visible,
-        position: [cursor.x, cursor.y, cursor.display_width, cursor.display_height],
-        image_id: cursor.image_id,
-        system_cursor: cursor.system_cursor,
-        hotspot: [cursor.hot_x, cursor.hot_y],
-        width: cursor.width.max(0) as usize,
-        height: cursor.height.max(0) as usize,
-        bgra: if cursor.length == 0 {
-            Vec::new()
-        } else {
-            unsafe { std::slice::from_raw_parts(cursor.bgra, cursor.length) }.to_vec()
-        },
-    });
-    let mut latest = unsafe { &*context.cast::<Latest>() }.lock();
-    latest.0 += 1;
-    latest.1 = Some(changed);
+    /// None where the cursor can't be watched
+    watcher: Option<Watcher>,
+    latest: Arc<Latest>,
 }
 
 impl CursorWatcher {
     fn new() -> Self {
-        let latest: Box<Latest> = Box::default();
-        let context = (&raw const *latest).cast_mut().cast();
-        CursorWatcher {
-            watcher: unsafe { (platform().watch_cursor)(context, change_cursor) },
-            latest,
-        }
-    }
-}
-
-impl Drop for CursorWatcher {
-    fn drop(&mut self) {
-        if !self.watcher.is_null() {
-            unsafe { (platform().unwatch_cursor)(self.watcher) };
-        }
+        let latest = Arc::<Latest>::default();
+        let changed = latest.clone();
+        let watcher = Watcher::start(move |cursor| {
+            let mut latest = changed.lock();
+            latest.0 += 1;
+            latest.1 = Some(Arc::new(cursor));
+        });
+        CursorWatcher { watcher, latest }
     }
 }
 
@@ -213,7 +176,7 @@ impl Handler for Loop<'_> {
         let is_watching = self
             .cursor
             .as_ref()
-            .is_some_and(|cursor| !cursor.watcher.is_null());
+            .is_some_and(|cursor| cursor.watcher.is_some());
         Some(if has_controller || is_watching { 5 } else { 150 })
     }
 

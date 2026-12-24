@@ -138,7 +138,7 @@ mod platform {
     use super::refuse_maintenance;
     use crate::apps::parse_int_prefix;
     use crate::webui::platform;
-    use crate::{dhhost, launcher, rtss, settings, spawn, win};
+    use crate::{dhhost, input, launcher, rtss, settings, spawn, vulkan_hdr_layer, win};
 
     fn from_wide(text: &[u16]) -> String {
         let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
@@ -269,12 +269,6 @@ mod platform {
         ))
     }
 
-    fn is_gamepad_driver_missing() -> bool {
-        platform()
-            .is_gamepad_driver_available
-            .is_none_or(|is_available| !is_available())
-    }
-
     fn find_vigem_driver() -> Option<std::fs::Metadata> {
         let mut directory = [0u16; MAX_PATH as usize];
         let length = unsafe { GetSystemDirectoryW(Some(&mut directory)) };
@@ -292,7 +286,7 @@ mod platform {
         let mut output = json!({
             "installed": driver.is_some(),
             // ViGEmBus is only a requirement when nothing else can provide a virtual controller.
-            "required": is_gamepad_driver_missing(),
+            "required": !input::has_gamepad_driver(),
         });
         if let Some(driver) = driver {
             output["version"] = driver.len().to_string().into();
@@ -302,7 +296,7 @@ mod platform {
 
     fn describe_vulkan_hdr_layer() -> Value {
         json!({
-            "installed": platform().is_vulkan_hdr_layer_registered.is_some_and(|get| get()),
+            "installed": vulkan_hdr_layer::is_registered(),
             "enabled": settings::get().video.dd.vulkan_hdr_layer,
         })
     }
@@ -312,9 +306,7 @@ mod platform {
     }
 
     pub fn register_vulkan_hdr_layer(_: &[u8]) -> Result<Value, String> {
-        let registered = platform()
-            .set_vulkan_hdr_layer
-            .is_some_and(|set| unsafe { set(true) });
+        let registered = vulkan_hdr_layer::set_registered(true);
         let mut output = describe_vulkan_hdr_layer();
         output["status"] = registered.into();
         Ok(output)
@@ -338,7 +330,7 @@ mod platform {
             "packaged_version": String::from_utf8_lossy(unsafe { platform().vigembus_version.as_bytes() }),
             // Drives whether the UI presents a missing ViGEmBus as a problem or as an
             // unused option: Vibeshine's own driver provides controllers without it.
-            "required": is_gamepad_driver_missing(),
+            "required": !input::has_gamepad_driver(),
         }))
     }
 

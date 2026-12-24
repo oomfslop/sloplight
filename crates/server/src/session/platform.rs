@@ -31,23 +31,6 @@ impl RawFeedback {
 }
 
 #[repr(C)]
-pub struct RawCursor {
-    pub visible: bool,
-    pub x: i32,
-    pub y: i32,
-    pub display_width: i32,
-    pub display_height: i32,
-    pub image_id: u64,
-    pub system_cursor: i32,
-    pub hot_x: i32,
-    pub hot_y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub bgra: *const u8,
-    pub length: usize,
-}
-
-#[repr(C)]
 pub struct Platform {
     open_input_link: extern "C" fn() -> *mut c_void,
     close_input_link: unsafe extern "C" fn(link: *mut c_void),
@@ -59,15 +42,6 @@ pub struct Platform {
         send: unsafe extern "C" fn(context: *mut c_void, message: *const RawFeedback) -> bool,
     ),
     pub get_features: extern "C" fn() -> Features,
-    pub watch_cursor: unsafe extern "C" fn(
-        context: *mut c_void,
-        on_change: unsafe extern "C" fn(context: *mut c_void, cursor: *const RawCursor),
-    ) -> *mut c_void,
-    pub unwatch_cursor: unsafe extern "C" fn(watcher: *mut c_void),
-    #[cfg(windows)]
-    pub prepare_streaming: extern "C" fn(),
-    #[cfg(windows)]
-    pub finish_streaming: extern "C" fn(),
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();

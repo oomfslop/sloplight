@@ -11,8 +11,6 @@ extern "C" {
   bool rust_linux_capture_select();
   // Whether a managed virtual display is captured
   bool rust_linux_capture_is_managed();
-  // Writes every name separately
-  void rust_linux_capture_get_names(void *context, rust_write_bytes_t write);
   // After a config was applied
   void rust_linux_rtx_hdr_update_settings();
   // Critical for a capture, else high

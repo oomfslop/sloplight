@@ -44,8 +44,6 @@
 
   #include "src/rust_games.h"
   #include "src/rust_win_platform.h"
-  #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/utf_utils.h"
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
@@ -214,51 +212,6 @@ std::map<std::string_view, std::function<int(const char *name, int argc, char **
 #endif
 };
 
-#ifdef _WIN32
-LRESULT CALLBACK SessionMonitorWindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
-  switch (uMsg) {
-    case WM_CLOSE:
-      DestroyWindow(hwnd);
-      return 0;
-    case WM_DESTROY:
-      PostQuitMessage(0);
-      return 0;
-    case WM_ENDSESSION:
-      {
-        if (!wParam) {
-          return 0;
-        }
-
-        // Trigger async shutdown so the message loop keeps pumping.
-        // When the main thread's cleanup guard runs, it will
-        // PostMessage(WM_CLOSE) to this window, which dispatches
-        // through the outer GetMessage loop → WM_CLOSE → DestroyWindow
-        // → WM_DESTROY → PostQuitMessage → GetMessage returns 0 →
-        // thread exits.
-        //
-        // Previously this called exit_sunshine(0, false) which blocked
-        // the thread in a sleep loop, starving the message pump.  That
-        // prevented WM_CLOSE from ever being processed, the join
-        // timed out, the thread was detached, and the still-running
-        // thread crashed during CRT atexit cleanup (abort/FAST_FAIL).
-        BOOST_LOG(info) << "Received WM_ENDSESSION"sv;
-        lifetime::exit_sunshine(0, true);
-        return 0;
-      }
-    default:
-      return DefWindowProc(hwnd, uMsg, wParam, lParam);
-  }
-}
-
-WINAPI BOOL ConsoleCtrlHandler(DWORD type) {
-  if (type == CTRL_CLOSE_EVENT) {
-    BOOST_LOG(info) << "Console closed handler called";
-    lifetime::exit_sunshine(0, false);
-  }
-  return FALSE;
-}
-#endif
-
 int main(int argc, char *argv[]) {
 #ifndef _WIN32
   // A write to a connection that the peer closed raises it
@@ -335,7 +288,7 @@ int main(int argc, char *argv[]) {
 
   // Launched as the signed-in user by the host's clipboard sync
   if (argc == 3 && argv[1] == "--clipboard-read"sv) {
-    return platf::run_clipboard_read_command(std::strtoull(argv[2], nullptr, 10));
+    return rust_clipboard_run_reader(std::strtoull(argv[2], nullptr, 10));
   }
 #endif
 
@@ -508,7 +461,7 @@ int main(int argc, char *argv[]) {
 
   rust_config_log_settings();
 
-#ifndef __linux__
+#ifdef __APPLE__
   video::register_backends();
 #endif
 
@@ -609,149 +562,18 @@ int main(int argc, char *argv[]) {
 
 #ifdef WIN32
   // Modify relevant NVIDIA control panel settings if the system has corresponding gpu
-  rust_nvprefs_apply(config::video.nv_opengl_vulkan_on_dxgi, config::video.nv_sunshine_high_power_mode);
+  rust_nvprefs_apply();
 
-  // Wait as long as possible to terminate Sunshine.exe during logoff/shutdown
-  SetProcessShutdownParameters(0x100, SHUTDOWN_NORETRY);
-
-  // We must create a hidden window to receive shutdown notifications since we load gdi32.dll
-  std::promise<HWND> session_monitor_hwnd_promise;
-  auto session_monitor_hwnd_future = session_monitor_hwnd_promise.get_future().share();
-  std::promise<DWORD> session_monitor_thread_id_promise;
-  auto session_monitor_thread_id_future = session_monitor_thread_id_promise.get_future().share();
-  std::promise<void> session_monitor_join_thread_promise;
-  auto session_monitor_join_thread_future = session_monitor_join_thread_promise.get_future();
-
-  std::thread session_monitor_thread([&]() {
-    platf::set_thread_name("session_monitor");
-    session_monitor_join_thread_promise.set_value_at_thread_exit();
-
-    // Create a message queue immediately so shutdown can always fall back
-    // to PostThreadMessage(WM_QUIT), even if window creation fails.
-    MSG msg {};
-    PeekMessage(&msg, nullptr, 0, 0, PM_NOREMOVE);
-    session_monitor_thread_id_promise.set_value(GetCurrentThreadId());
-
-    WNDCLASSA wnd_class {};
-    wnd_class.lpszClassName = "SunshineSessionMonitorClass";
-    wnd_class.lpfnWndProc = SessionMonitorWindowProc;
-    if (!RegisterClassA(&wnd_class)) {
-      session_monitor_hwnd_promise.set_value(nullptr);
-      BOOST_LOG(error) << "Failed to register session monitor window class"sv << std::endl;
-      return;
-    }
-
-    auto wnd = CreateWindowExA(
-      0,
-      wnd_class.lpszClassName,
-      "Sunshine Session Monitor Window",
-      0,
-      CW_USEDEFAULT,
-      CW_USEDEFAULT,
-      CW_USEDEFAULT,
-      CW_USEDEFAULT,
-      nullptr,
-      nullptr,
-      nullptr,
-      nullptr
-    );
-
-    session_monitor_hwnd_promise.set_value(wnd);
-
-    if (!wnd) {
-      BOOST_LOG(error) << "Failed to create session monitor window"sv << std::endl;
-      return;
-    }
-
-    ShowWindow(wnd, SW_HIDE);
-
-    // Run the message loop for our window
-    while (GetMessage(&msg, nullptr, 0, 0) > 0) {
-      TranslateMessage(&msg);
-      DispatchMessage(&msg);
-    }
+  rust_session_monitor_start([](int code) {
+    lifetime::exit_sunshine(code, true);
   });
-
-  auto shutdown_session_monitor = [&]() {
-    if (!session_monitor_thread.joinable()) {
-      return;
-    }
-
-    // This cleanup guard covers early returns before shutdown_event->view().
-    // Arm the owned deadline before any potentially unbounded join so that a
-    // pathological message loop cannot hang process teardown indefinitely.
-    shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_window_future);
+  auto stop_session_monitor = [&]() {
+    // Early returns get here too, and the message loop could hang
     shutdown_deadline.arm();
-
-    auto request_session_monitor_shutdown = [&](bool force_quit_only) {
-      if (!force_quit_only) {
-        shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_window_future);
-        if (session_monitor_hwnd_future.wait_for(1s) == std::future_status::ready) {
-          if (HWND session_monitor_hwnd = session_monitor_hwnd_future.get()) {
-            if (PostMessage(session_monitor_hwnd, WM_CLOSE, 0, 0)) {
-              return true;
-            }
-
-            BOOST_LOG(warning) << "Failed to post WM_CLOSE to session monitor window: "sv << GetLastError();
-          } else {
-            BOOST_LOG(warning) << "Session monitor window was not created"sv;
-          }
-        } else {
-          BOOST_LOG(warning) << "session_monitor_hwnd_future reached timeout";
-        }
-      }
-
-      shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_thread_id_future);
-      if (session_monitor_thread_id_future.wait_for(1s) != std::future_status::ready) {
-        BOOST_LOG(warning) << "session_monitor_thread_id_future reached timeout";
-        return false;
-      }
-
-      const DWORD session_monitor_thread_id = session_monitor_thread_id_future.get();
-      if (!session_monitor_thread_id) {
-        BOOST_LOG(warning) << "Session monitor thread id was not set"sv;
-        return false;
-      }
-
-      if (PostThreadMessage(session_monitor_thread_id, WM_QUIT, 0, 0)) {
-        return true;
-      }
-
-      BOOST_LOG(warning) << "Failed to post WM_QUIT to session monitor thread: "sv << GetLastError();
-      return false;
-    };
-
-    request_session_monitor_shutdown(false);
-
-    shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_join_wait);
-    if (session_monitor_join_thread_future.wait_for(3s) == std::future_status::ready) {
-      shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_join);
-      session_monitor_thread.join();
-      return;
-    }
-
-    BOOST_LOG(warning) << "session_monitor_join_thread_future reached timeout";
-    request_session_monitor_shutdown(true);
-
-    // This thread owns a window/message queue and may access logging and
-    // process globals. It must never escape into CRT teardown. The shutdown
-    // deadline is armed before the normal call site below, so an unexpected
-    // stuck message loop is diagnosed instead of being detached unsafely.
-    shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_force_quit_wait);
-    if (session_monitor_join_thread_future.wait_for(5s) == std::future_status::ready) {
-      shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_forced_join);
-      session_monitor_thread.join();
-    } else {
-      BOOST_LOG(error) << "session_monitor_thread still running after forced WM_QUIT; waiting for owned thread exit";
-      shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_forced_join);
-      session_monitor_thread.join();
-    }
+    shutdown_phase_state.set(shutdown_phase::phase_e::session_monitor_stop);
+    rust_session_monitor_stop();
   };
-
-  auto session_monitor_join_thread_guard = util::fail_guard([&]() {
-    shutdown_session_monitor();
-  });
-
+  auto session_monitor_guard = util::fail_guard(stop_session_monitor);
 #endif
 
   task_pool.start(1);
@@ -760,9 +582,11 @@ int main(int argc, char *argv[]) {
   // Keep tray shutdown inside main's lifetime, including early startup returns.
   if (config::sunshine.system_tray) {
     static const rust_tray_platform_t tray_platform {
+  #ifndef _WIN32
       .open_url = [](const char *url) {
         platf::open_url(url);
       },
+  #endif
       .restart = platf::restart,
       .exit = [](int code) {
         lifetime::exit_sunshine(code, true);
@@ -812,11 +636,6 @@ int main(int argc, char *argv[]) {
     }
   #endif
   });
-#endif
-
-#ifdef _WIN32
-  // Terminate gracefully on Windows when console window is closed
-  SetConsoleCtrlHandler(ConsoleCtrlHandler, TRUE);
 #endif
 
   confighttp::init();
@@ -874,9 +693,7 @@ int main(int argc, char *argv[]) {
   // the Web UI toggle authoritative over the installer's unconditional registration and self-heals
   // when the installer's (now best-effort) registration was skipped or failed. Only attempt when
   // running as SYSTEM, since it writes HKLM; the call short-circuits when already in the desired state.
-  if (platf::is_running_as_system()) {
-    platf::set_vulkan_hdr_layer_enabled(config::video.dd.vulkan_hdr_layer);
-  }
+  rust_vulkan_hdr_layer_reconcile();
 #endif
 
   rust_host_stats_start();
@@ -1044,10 +861,8 @@ int main(int argc, char *argv[]) {
   shutdown_deadline.arm();
 
 #ifdef WIN32
-  // Join the hidden shutdown-notification window while the deadline watchdog
-  // is still armed. The guard remains for early-return paths only.
-  shutdown_session_monitor();
-  session_monitor_join_thread_guard.disable();
+  stop_session_monitor();
+  session_monitor_guard.disable();
 #endif
 
 #ifdef _WIN32

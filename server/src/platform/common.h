@@ -30,7 +30,6 @@
 // local includes
 #include "capture.h"
 #include "src/controller_speaker_pcm.h"
-#include "src/boost_process_shim.h"
 #include "src/rust.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
@@ -785,10 +784,6 @@ namespace platf {
   // the active platform capture backend for its unfiltered/default view.
   std::vector<std::string> display_names(mem_type_e hwdevice_type = mem_type_e::unknown);
 
-  namespace bp = boost_process_shim;
-
-  bp::child run_command(bool elevated, bool interactive, const std::string &cmd, boost::filesystem::path &working_dir, const bp::environment &env, FILE *file, std::error_code &ec);
-
   enum class thread_priority_e : int {
     low,  ///< Low priority
     normal,  ///< Normal priority
@@ -802,12 +797,6 @@ namespace platf {
    * @note On Linux this will be truncated after 15 characters.
    */
   void set_thread_name(const std::string &name);
-
-  void enable_mouse_keys();
-
-  // Allow OS-specific actions to be taken to prepare for streaming
-  void streaming_will_start();
-  void streaming_will_stop();
 
   void restart();
 
@@ -971,45 +960,4 @@ namespace platf {
    * @return A unique pointer to timer
    */
   std::unique_ptr<high_precision_timer> create_high_precision_timer();
-
-  struct host_cursor_t {
-    bool visible = false;
-    // Host pixels, relative to the cursor's display
-    int x = 0;
-    int y = 0;
-    int display_width = 0;
-    int display_height = 0;
-    std::uint64_t image_id = 0;  ///< hash of the image below; 0: no image
-    int system_cursor = 0;  ///< IDC_* id of a standard Windows cursor, 0 otherwise
-    int hot_x = 0;
-    int hot_y = 0;
-    int width = 0;
-    int height = 0;
-    std::vector<std::uint8_t> bgra;  ///< straight-alpha BGRA, rows top-down
-  };
-
-  /**
-   * Calls `on_change` (on its own thread) with the host cursor now and whenever its
-   * visibility or shape changes, until the returned object is destroyed.
-   * Returns nullptr where the host cursor can't be watched.
-   */
-  std::unique_ptr<deinit_t> watch_host_cursor(std::function<void(host_cursor_t)> on_change);
-
-  /** Host clipboard text as UTF-8 (empty when unavailable). */
-  std::string get_clipboard();
-  /** Replace the host clipboard with UTF-8 text; false on failure. */
-  bool set_clipboard(const std::string &content);
-
-  /** Changes whenever the host clipboard does (0 when unavailable). */
-  std::uint32_t get_clipboard_sequence();
-  /**
-   * Every host clipboard format, translated ones first, at most `max_bytes` in total:
-   * [u32be type length][type][u32be data length][data] per format. Types are
-   * "text/plain" (UTF-8), "text/html", "image/png", "text/rtf",
-   * "application/x-chromium-web-custom-data", or a native format name.
-   */
-  std::string get_clipboard_formats(std::size_t max_bytes);
-  /** Replace the host clipboard with formats encoded like the above; false when none could be set. */
-  bool set_clipboard_formats(std::string_view formats);
-
 }  // namespace platf

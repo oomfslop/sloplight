@@ -450,7 +450,8 @@ extern "C" fn rust_nvprefs_restore_undo() {
 
 /// Applies our driver settings, again when they were changed externally
 #[unsafe(no_mangle)]
-extern "C" fn rust_nvprefs_apply(opengl_vulkan_on_dxgi: bool, high_power_mode: bool) {
+pub extern "C" fn rust_nvprefs_apply() {
+    let video = crate::settings::get().video;
     let mut prefs = lock_prefs();
     if !prefs.load() {
         return;
@@ -461,7 +462,7 @@ extern "C" fn rust_nvprefs_apply(opengl_vulkan_on_dxgi: bool, high_power_mode: b
     let Some(session) = &prefs.session else {
         return;
     };
-    match modify_application_profile(session, high_power_mode) {
+    match modify_application_profile(session, video.nv_sunshine_high_power_mode) {
         None => error!("nvprefs: Failed to modify application profile settings"),
         Some(false) => info!("nvprefs: No need to modify application profile settings"),
         Some(true) if save_settings(session) => {
@@ -469,7 +470,7 @@ extern "C" fn rust_nvprefs_apply(opengl_vulkan_on_dxgi: bool, high_power_mode: b
         }
         Some(true) => error!("nvprefs: Couldn't save application profile settings"),
     }
-    let change = if opengl_vulkan_on_dxgi {
+    let change = if video.nv_opengl_vulkan_on_dxgi {
         modify_global_profile(session)
     } else {
         Some(None)

@@ -21,11 +21,7 @@
 #include "video.h"
 #include "web_ui.h"
 
-#ifdef _WIN32
-  #include "platform/windows/misc.h"
-
-  #include <windows.h>
-#elif defined(__linux__)
+#ifdef __linux__
   #include "rust_linux_capture.h"
 #endif
 
@@ -91,15 +87,8 @@ namespace confighttp {
         {PROJECT_RELEASE_DATE, sizeof(PROJECT_RELEASE_DATE) - 1},
       },
       .has_encoder_probe_failed = rust_video_has_failed_probe,
-#ifdef _WIN32
-      .set_vulkan_hdr_layer = platf::set_vulkan_hdr_layer_enabled,
-#else
-      .set_vulkan_hdr_layer = nullptr,
-#endif
       .get_metadata = rust_run_query<get_metadata>,
 #ifdef _WIN32
-      .is_vulkan_hdr_layer_registered = platf::is_vulkan_hdr_layer_registered,
-      .is_gamepad_driver_available = platf::is_virtual_gamepad_driver_available,
       .vigembus_version = {VIGEMBUS_PACKAGED_VERSION, sizeof(VIGEMBUS_PACKAGED_VERSION) - 1},
 #endif
     };

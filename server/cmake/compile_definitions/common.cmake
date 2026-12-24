@@ -68,8 +68,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/main.h"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/nvhttp.h"
-        "${CMAKE_SOURCE_DIR}/src/power_action.h"
-        "${CMAKE_SOURCE_DIR}/src/power_action_native.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.cpp"
         "${CMAKE_SOURCE_DIR}/src/confighttp.h"
         "${CMAKE_SOURCE_DIR}/src/stream_platform.cpp"
@@ -90,7 +88,6 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/common_services.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/common_services.h"
         "${CMAKE_SOURCE_DIR}/src/steam_controller_protocol.h"
-        "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp"
         "${CMAKE_SOURCE_DIR}/src/move_by_copy.h"
         "${CMAKE_SOURCE_DIR}/src/task_pool.h"
         "${CMAKE_SOURCE_DIR}/src/thread_pool.h"
@@ -101,7 +98,10 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/stat_trackers.cpp"
         "${CMAKE_SOURCE_DIR}/src/rswrapper.h"
         ${PLATFORM_TARGET_FILES})
-if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(NOT WIN32)
+    list(APPEND SUNSHINE_TARGET_FILES "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp")
+endif()
+if(APPLE)
     list(APPEND SUNSHINE_TARGET_FILES
             "${CMAKE_SOURCE_DIR}/src/video_backends.cpp"
             "${CMAKE_SOURCE_DIR}/src/pyrowave_host.cpp")

@@ -69,6 +69,16 @@ pub fn is_cleaning_up() -> bool {
     CLEANUPS.load(Ordering::Acquire) != 0
 }
 
+/// Whether something streams or will, or displays are being restored after it
+#[cfg(windows)]
+pub fn is_busy() -> bool {
+    // Each writer publishes its successor before it ends, so sampling the cleanups on both sides
+    // misses neither handoff: a launch's cleanup reservation to its pending launch, and a teardown
+    // to its cleanup reservation
+    let is_restoring = || dhhost::is_cleanup_in_progress() || is_cleaning_up();
+    is_restoring() || launches::has_activity(true) || is_restoring()
+}
+
 /// Doesn't need the lifecycle gate
 pub fn is_tearing_down() -> bool {
     TEARDOWNS.load(Ordering::Acquire) != 0
@@ -155,7 +165,7 @@ pub fn start_platform() {
     shared.platform_started = true;
     drop(shared);
     #[cfg(windows)]
-    (super::platform().prepare_streaming)();
+    crate::host_tuning::start();
 }
 
 /// Restores the shared state once nothing owns it, false when something still does
@@ -230,7 +240,7 @@ pub fn finalize(reason: &str, options: Finalize) -> bool {
     let was_started = std::mem::take(&mut SHARED.lock().platform_started);
     if was_started {
         #[cfg(windows)]
-        (super::platform().finish_streaming)();
+        crate::host_tuning::stop();
     }
     // A Remote Input or Monitor record can own the runtime settings without ever launching a
     // process. Restore them once the last shared owner is gone, but keep a paused app's.

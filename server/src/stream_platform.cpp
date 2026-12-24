@@ -12,9 +12,6 @@
 #include "rust_stream.h"
 #include "stream_platform.h"
 #include "thread_safe.h"
-#ifdef _WIN32
-  #include "platform/windows/misc.h"
-#endif
 
 namespace stream {
   namespace {
@@ -67,14 +64,6 @@ namespace stream {
       }
     }
 
-    void *watch_cursor(void *context, void (*on_change)(void *context, const rust_host_cursor_t *cursor)) {
-      return platf::watch_host_cursor([=](platf::host_cursor_t cursor) {
-               const rust_host_cursor_t raw {cursor.visible, cursor.x, cursor.y, cursor.display_width, cursor.display_height, cursor.image_id, cursor.system_cursor, cursor.hot_x, cursor.hot_y, cursor.width, cursor.height, cursor.bgra.data(), cursor.bgra.size()};
-               on_change(context, &raw);
-             })
-        .release();
-    }
-
     const rust_stream_platform_t platform {
       .open_input_link = []() -> void * {
         return new input_link_t;
@@ -97,14 +86,6 @@ namespace stream {
           .flags = platf::get_capabilities() | platf::platform_caps::client_key_repeat,
         };
       },
-      .watch_cursor = watch_cursor,
-      .unwatch_cursor = [](void *watcher) {
-        delete static_cast<platf::deinit_t *>(watcher);
-      },
-#ifdef _WIN32
-      .prepare_streaming = platf::streaming_will_start,
-      .finish_streaming = platf::streaming_will_stop,
-#endif
     };
   }  // namespace
 

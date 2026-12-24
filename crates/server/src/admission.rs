@@ -135,11 +135,4 @@ impl Lifecycle {
     pub fn try_lock() -> Option<Lifecycle> {
         LIFECYCLE.try_lock().map(Lifecycle)
     }
-
-    /// # Safety
-    /// The calling side entered it with a Lifecycle it forgot
-    #[cfg(windows)]
-    pub unsafe fn unlock_forgotten() {
-        unsafe { LIFECYCLE.force_unlock() };
-    }
 }

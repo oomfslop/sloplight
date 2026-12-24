@@ -1,6 +1,7 @@
 //! Launches the signed-in user's Start menu apps and commands
 
 use std::collections::HashMap;
+use std::ffi::c_char;
 use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -55,6 +56,23 @@ pub fn get_environment() -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// Opens it in the signed-in user's browser
+pub fn open_url(url: &str) {
+    let command = format!("explorer.exe \"{url}\"");
+    match spawn::spawn(&command, "", &get_environment(), false, false, None, None) {
+        Ok(child) => {
+            info!("Opened url [{url}]");
+            child.detach();
+        }
+        Err(e) => warn!("Couldn't open url [{url}]: System: {}", describe_error(&e)),
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_open_url(url: *const c_char) {
+    open_url(&crate::to_str(url));
 }
 
 pub fn describe_error(error: &io::Error) -> String {

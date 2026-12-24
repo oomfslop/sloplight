@@ -12,12 +12,7 @@ TEST(ShutdownPhase, EveryPublishedPhaseHasAStableDiagnosticName) {
     std::pair {phase_e::waiting_for_shutdown_event, "waiting-for-shutdown-event"},
     std::pair {phase_e::linux_private_display_preserve, "linux-private-display-preserve"},
     std::pair {phase_e::termination_signal_monitor_stop, "termination-signal-monitor-stop"},
-    std::pair {phase_e::session_monitor_window_future, "session-monitor-window-future"},
-    std::pair {phase_e::session_monitor_thread_id_future, "session-monitor-thread-id-future"},
-    std::pair {phase_e::session_monitor_join_wait, "session-monitor-join-wait"},
-    std::pair {phase_e::session_monitor_join, "session-monitor-join"},
-    std::pair {phase_e::session_monitor_force_quit_wait, "session-monitor-force-quit-wait"},
-    std::pair {phase_e::session_monitor_forced_join, "session-monitor-forced-join"},
+    std::pair {phase_e::session_monitor_stop, "session-monitor-stop"},
     std::pair {phase_e::deferred_virtual_output_shutdown, "deferred-virtual-output-shutdown"},
     std::pair {phase_e::orphan_recovery_monitor_shutdown, "orphan-recovery-monitor-shutdown"},
     std::pair {phase_e::virtual_display_recovery_shutdown, "virtual-display-recovery-shutdown"},
@@ -52,6 +47,6 @@ TEST(ShutdownPhase, WatchdogReadsTheMostRecentlyPublishedMainThreadPhase) {
   EXPECT_EQ(phase.current(), shutdown_phase::phase_e::http_thread_join);
   EXPECT_EQ(phase.current_name(), "http-thread-join");
 
-  phase.set(shutdown_phase::phase_e::session_monitor_forced_join);
-  EXPECT_EQ(phase.current_name(), "session-monitor-forced-join");
+  phase.set(shutdown_phase::phase_e::session_monitor_stop);
+  EXPECT_EQ(phase.current_name(), "session-monitor-stop");
 }

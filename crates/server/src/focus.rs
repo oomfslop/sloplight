@@ -1,93 +1,107 @@
-use std::cmp::Reverse;
-use std::ffi::c_void;
-use std::thread::sleep;
-use std::time::Duration;
+//! Brings the windows of a launched app to the front as they appear
 
-use windows::Win32::Foundation::HWND;
-use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+#[cfg(windows)]
+mod windows;
 
-use crate::WriteBytes;
-use crate::http::RawStr;
-use crate::lossless::{
-    enum_windows, get_process_ids, get_short_image_path, is_candidate_window, is_eligible_window,
-    sample_usage, try_focus,
-};
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-/// The visible top-level windows of the processes under the directory, the largest process first
-pub fn find_game_windows(directory: &str) -> Vec<HWND> {
-    let normalize = |path: &str| path.replace('/', "\\").to_lowercase();
-    let mut directory = normalize(directory);
-    directory.truncate(directory.trim_end_matches('\\').len());
-    let is_drive_root = directory.len() == 2 && directory.ends_with(':');
-    if directory.is_empty() || is_drive_root {
-        return Vec::new();
+use crate::settings;
+
+#[cfg(windows)]
+pub use windows::{find_game_windows, start};
+
+/// Discovery and focus have separate bounds. Wait for eligible windows for at most
+/// max(180s, timeout); a newly observed one arms the configured focus window without
+/// moving that hard cap or replenishing confirmations.
+/// Adapted from Jonathan Malmaud's Vibepollo PR573 (026775b930ce).
+pub struct Budget<W> {
+    attempts: i32,
+    timeout: Duration,
+    exit_on_first: bool,
+    hard_deadline: Instant,
+    seen: HashMap<W, Instant>,
+    successes: i32,
+}
+
+impl<W: Eq + Hash> Budget<W> {
+    pub fn from_settings() -> Option<Self> {
+        let settings = settings::get().app_focus;
+        if settings.attempts <= 0 || settings.timeout_secs <= 0 {
+            return None;
+        }
+        let timeout = Duration::from_secs(settings.timeout_secs as u64);
+        Some(Self {
+            attempts: settings.attempts,
+            timeout,
+            exit_on_first: settings.exit_on_first,
+            hard_deadline: Instant::now() + timeout.max(Duration::from_secs(180)),
+            seen: HashMap::new(),
+            successes: 0,
+        })
     }
-    directory.push('\\');
-    let mut processes: Vec<(u32, Vec<HWND>)> = Vec::new();
-    for pid in get_process_ids() {
-        if pid != 0
-            && get_short_image_path(pid)
-                .is_some_and(|path| normalize(&path).starts_with(&directory))
-        {
-            processes.push((pid, Vec::new()));
+
+    // Continue cheap discovery after a focus window expires: a replacement game
+    // window may still appear. No stale window may be activated during that wait.
+    fn is_active(&self) -> bool {
+        self.successes < self.attempts && Instant::now() < self.hard_deadline
+    }
+
+    pub fn can_focus(&self, window: &W) -> bool {
+        self.is_active()
+            && self
+                .seen
+                .get(window)
+                .is_some_and(|deadline| Instant::now() < *deadline)
+    }
+
+    pub fn observe(&mut self, window: W) {
+        if self.is_active() {
+            let deadline = (Instant::now() + self.timeout).min(self.hard_deadline);
+            self.seen.entry(window).or_insert(deadline);
         }
     }
-    enum_windows(|window| {
-        for (pid, windows) in &mut processes {
-            if is_candidate_window(window, *pid) {
-                windows.push(window);
+
+    pub fn confirm(&mut self) {
+        self.successes += if self.exit_on_first { self.attempts } else { 1 };
+    }
+}
+
+/// Until dropped
+pub struct Focus {
+    stop: Option<Sender<()>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Focus {
+    /// Tries every second, while the budget lasts
+    pub fn start<W: Eq + Hash + Send + 'static>(
+        mut budget: Budget<W>,
+        mut try_focus: impl FnMut(&mut Budget<W>, &dyn Fn() -> bool) + Send + 'static,
+    ) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let is_stopped = || !matches!(stopped.try_recv(), Err(TryRecvError::Empty));
+            while !is_stopped() && budget.is_active() {
+                try_focus(&mut budget, &is_stopped);
+                let _ = stopped.recv_timeout(Duration::from_secs(1));
             }
+        });
+        Self {
+            stop: Some(stop),
+            worker: Some(worker),
         }
-        true
-    });
-    processes.retain(|(_, windows)| !windows.is_empty());
-    processes
-        .sort_by_cached_key(|(pid, _)| Reverse(sample_usage(*pid).map_or(0, |(_, memory)| memory)));
-    processes
-        .into_iter()
-        .flat_map(|(_, windows)| windows)
-        .collect()
-}
-
-/// Writes the window handles, 8 bytes each
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_focus_find_game_windows(
-    directory: RawStr,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    let directory = String::from_utf8_lossy(unsafe { directory.as_bytes() });
-    for window in find_game_windows(&directory) {
-        let handle = (window.0 as u64).to_ne_bytes();
-        unsafe { write(context, handle.as_ptr(), handle.len()) };
     }
 }
 
-/// Whether the window is in the foreground and can show the game
-#[unsafe(no_mangle)]
-extern "C" fn rust_focus_is_foreground(window: u64) -> bool {
-    let window = HWND(window as *mut c_void);
-    is_eligible_window(window) && unsafe { GetForegroundWindow() == window }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_focus_activate(
-    window: u64,
-    context: *mut c_void,
-    is_cancelled: unsafe extern "C" fn(context: *mut c_void) -> bool,
-) -> bool {
-    let window = HWND(window as *mut c_void);
-    let is_cancelled = || unsafe { is_cancelled(context) };
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-    if is_cancelled() || !is_candidate_window(window, pid) || !is_eligible_window(window) {
-        return false;
-    }
-    if unsafe { GetForegroundWindow() } != window {
-        if !try_focus(window) {
-            return false;
+impl Drop for Focus {
+    fn drop(&mut self) {
+        self.stop = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
         }
-        sleep(Duration::from_millis(100));
     }
-    !is_cancelled() && unsafe { GetForegroundWindow() } == window && is_eligible_window(window)
 }

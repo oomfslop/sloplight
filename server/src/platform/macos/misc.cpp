@@ -48,41 +48,12 @@ namespace platf {
     pthread_setname_np(name.c_str());
   }
 
-  void enable_mouse_keys() {}
-
-  void streaming_will_start() {}
-
-  void streaming_will_stop() {}
-
   void restart() {
     // Gracefully clean up and restart ourselves instead of exiting
     std::atexit(rust_macos_restart);
     lifetime::exit_sunshine(0, true);
   }
 
-  std::unique_ptr<deinit_t> watch_host_cursor(std::function<void(host_cursor_t)>) {
-    return nullptr;
-  }
-
-  std::string get_clipboard() {
-    return {};
-  }
-
-  bool set_clipboard(const std::string &) {
-    return false;
-  }
-
-  std::uint32_t get_clipboard_sequence() {
-    return 0;
-  }
-
-  std::string get_clipboard_formats(std::size_t) {
-    return {};
-  }
-
-  bool set_clipboard_formats(std::string_view) {
-    return false;
-  }
 }  // namespace platf
 
 namespace managed_app_focus {
@@ -96,7 +67,7 @@ namespace managed_app_focus {
       dirs.push_back({dir.native().data(), dir.native().size()});
     }
     auto result = std::make_unique<macos_session_t>();
-    result->focus.reset(rust_macos_focus_start(dirs.data(), dirs.size(), options.attempts, options.timeout_secs, options.exit_on_first));
+    result->focus.reset(rust_macos_focus_start(dirs.data(), dirs.size()));
     return result;
   }
 }  // namespace managed_app_focus

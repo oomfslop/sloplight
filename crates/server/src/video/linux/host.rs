@@ -27,9 +27,6 @@ pub fn probe_pyrowave(_adapter: Option<AdapterId>) -> Result<(), String> {
     Err("this build has PyroWave disabled (SUNSHINE_ENABLE_PYROWAVE=OFF)".into())
 }
 
-/// The cursor is captured without a mouse too
-pub fn enable_mouse_keys() {}
-
 /// The peak brightness RTX HDR converts to, in nits, and which change it's from; 0 for none
 pub fn get_rtx_hdr_peak() -> (u32, i32) {
     let settings = rtx_hdr::get_settings();

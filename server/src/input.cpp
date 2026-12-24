@@ -13,9 +13,6 @@
 #include "input.h"
 #include "rust_video.h"
 #include "video.h"
-#ifdef _WIN32
-  #include "platform/windows/misc.h"
-#endif
 #ifndef __APPLE__
   #include "rust_input.h"
 #endif
