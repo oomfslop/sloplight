@@ -28,8 +28,7 @@ static SHOWS_CURSOR: AtomicBool = AtomicBool::new(true);
 /// The sessions that draw their own cursor
 static CURSOR_HIDE_REQUESTS: AtomicI32 = AtomicI32::new(0);
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_toggle_cursor() {
+pub fn toggle_cursor() {
     SHOWS_CURSOR.fetch_not(Ordering::AcqRel);
 }
 

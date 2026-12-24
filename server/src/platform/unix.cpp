@@ -6,7 +6,6 @@
 
 #include "src/entry_handler.h"
 #include "src/platform/common.h"
-#include "src/rust_input.h"
 #include "src/rust_platform.h"
 
 namespace platf {
@@ -38,23 +37,12 @@ namespace platf {
 #endif
   }
 
-  std::vector<supported_gamepad_t> &supported_gamepads(input_t *) {
-    static std::vector<supported_gamepad_t> gamepads {
+  std::vector<std::string> supported_gamepads() {
 #ifdef __APPLE__
-      {"", false, "gamepads.macos_not_implemented"},
+    return {""};
 #else
-      {"auto", false, ""},
-      {"xone", false, ""},
-      {"ds4", false, ""},
-      {"ds5", false, ""},
-      {"switch", false, ""},
+    return {"auto", "xone", "ds4", "ds5", "switch"};
 #endif
-    };
-    return gamepads;
-  }
-
-  platform_caps::caps_t get_capabilities() {
-    return rust_input_get_capabilities();
   }
 
   void restart() {

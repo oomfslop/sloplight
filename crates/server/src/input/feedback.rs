@@ -1,36 +1,11 @@
 //! The session's queue of messages for the client's controllers, which the control stream drains
 
-use std::ffi::{c_int, c_void};
-use std::ptr;
+use std::collections::VecDeque;
+use std::mem::{Discriminant, discriminant};
+use std::sync::{Arc, Weak};
 
-use super::injector::host;
+use parking_lot::Mutex;
 
-#[repr(C)]
-pub struct Host {
-    open: unsafe extern "C" fn(context: *mut c_void) -> *mut c_void,
-    close: unsafe extern "C" fn(queue: *mut c_void),
-    raise: unsafe extern "C" fn(
-        queue: *mut c_void,
-        message: *const RawMessage,
-        admission: Admission,
-    ) -> bool,
-    discard: unsafe extern "C" fn(queue: *mut c_void, controller: u16, kind: c_int),
-    create_speaker_epoch: extern "C" fn() -> *mut c_void,
-    reset_speaker_epoch: unsafe extern "C" fn(epoch: *mut c_void, generation: u32),
-    free_speaker_epoch: unsafe extern "C" fn(epoch: *mut c_void),
-}
-
-#[repr(C)]
-struct RawMessage {
-    kind: c_int,
-    controller: u16,
-    from_vigem: bool,
-    speaker_epoch: *mut c_void,
-    data: *const u8,
-    length: usize,
-}
-
-#[repr(C)]
 #[derive(Clone, Copy)]
 pub enum Admission {
     /// Replaces the same state, evicts ordinary events when full
@@ -40,9 +15,6 @@ pub enum Admission {
     /// Only if there is room
     Append,
 }
-
-pub const HAPTICS_PCM: c_int = 5;
-pub const SPEAKER_PCM: c_int = 8;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TriggerEffect {
@@ -92,67 +64,80 @@ pub enum Message {
     },
 }
 
+/// What a message waits as when the queue is full
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Class {
+    /// Never evicted: a newer message replaces it
+    State,
+    Settings,
+    Event,
+}
+
 impl Message {
-    fn encode(&self) -> (c_int, Vec<u8>) {
-        match self {
-            Message::Rumble { low, high } => (0, [low.to_ne_bytes(), high.to_ne_bytes()].concat()),
-            Message::TriggerRumble { left, right } => {
-                (1, [left.to_ne_bytes(), right.to_ne_bytes()].concat())
-            }
-            Message::RequestMotion { kind, rate } => {
-                (2, [&rate.to_ne_bytes()[..], &[*kind]].concat())
-            }
-            Message::Led(color) => (3, color.to_vec()),
-            Message::TriggerEffects { flags, left, right } => (
-                4,
-                [
-                    &[0, 0, *flags, left.mode, right.mode][..],
-                    &left.parameters,
-                    &right.parameters,
-                ]
-                .concat(),
-            ),
-            Message::HapticsPcm { sequence, samples } => {
-                (HAPTICS_PCM, [&sequence.to_ne_bytes()[..], samples].concat())
-            }
-            Message::SteamHaptic { length, report } => (6, [&[*length][..], report].concat()),
-            Message::SteamSettings {
-                command,
-                count,
-                triples,
-            } => (7, [&[*command, *count][..], triples].concat()),
-            Message::SpeakerPcm {
-                owner,
-                generation,
-                sequence,
-                position,
-                samples,
-            } => (
-                SPEAKER_PCM,
-                [
-                    &owner.to_ne_bytes()[..],
-                    &generation.to_ne_bytes(),
-                    &sequence.to_ne_bytes(),
-                    &position.to_ne_bytes(),
-                    &u16::from(*position == 0).to_ne_bytes(),
-                    samples,
-                ]
-                .concat(),
-            ),
+    /// Of the state that a later message with the same key replaces
+    fn get_state_key(&self) -> Option<(Discriminant<Message>, u16)> {
+        let key = match self {
+            Message::Rumble { .. } | Message::TriggerRumble { .. } | Message::Led(_) => 0,
+            Message::RequestMotion {
+                kind: kind @ 1..=2, ..
+            } => (*kind).into(),
+            Message::TriggerEffects { flags, .. } if flags & 0x0c != 0 => (flags & 0x0c).into(),
+            Message::SteamHaptic { length, report } => match (report[0], length) {
+                (0x80, 10..) => 0x80 << 2 | 3,
+                // Pulses and commands are events, except those that stop their motors
+                (id @ 0x81, 8..) if report[2..4] == [0; 2] || report[6..8] == [0; 2] => {
+                    get_stop_key(id, report[1])?
+                }
+                (id @ 0x82, 4..) if report[2] == 0 => get_stop_key(id, report[1])?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        Some((discriminant(self), key))
+    }
+
+    fn get_class(&self) -> Class {
+        if self.get_state_key().is_some() {
+            Class::State
+        } else if matches!(self, Message::SteamSettings { .. }) {
+            Class::Settings
+        } else {
+            Class::Event
         }
     }
 }
 
-/// Outlives the session: a stopped queue rejects messages
-pub struct Queue(*mut c_void);
+fn is_same_kind(a: &Message, b: &Message) -> bool {
+    match (a, b) {
+        (Message::RequestMotion { kind: a, .. }, Message::RequestMotion { kind: b, .. }) => a == b,
+        _ => discriminant(a) == discriminant(b),
+    }
+}
 
-unsafe impl Send for Queue {}
-unsafe impl Sync for Queue {}
+/// The report and a bit for each motor
+fn get_stop_key(report: u8, motor: u8) -> Option<u16> {
+    let motors = match motor {
+        0 | 1 => 1 << motor,
+        2 => 3,
+        _ => return None,
+    };
+    Some(u16::from(report) << 2 | motors)
+}
+
+pub struct Pending {
+    pub controller: u16,
+    pub message: Message,
+    pub from_vigem: bool,
+    /// Of speaker samples only
+    epoch: Option<Weak<Mutex<u32>>>,
+}
+
+/// Outlives the session, whose controllers may stay connected
+#[derive(Clone, Default)]
+pub struct Queue(Arc<Mutex<VecDeque<Pending>>>);
 
 impl Queue {
-    pub fn open(context: *mut c_void) -> Queue {
-        Queue(unsafe { (host().feedback.open)(context) })
-    }
+    const CAPACITY: usize = 256;
 
     pub fn raise(&self, controller: u16, message: &Message) -> bool {
         self.send(controller, message, Admission::Coalesce, false, None)
@@ -181,49 +166,173 @@ impl Queue {
         message: &Message,
         admission: Admission,
         from_vigem: bool,
-        speaker_epoch: Option<&SpeakerEpoch>,
+        epoch: Option<&SpeakerEpoch>,
     ) -> bool {
-        let (kind, data) = message.encode();
-        let message = RawMessage {
-            kind,
+        let pending = Pending {
             controller,
+            message: message.clone(),
             from_vigem,
-            speaker_epoch: speaker_epoch.map_or(ptr::null_mut(), |epoch| epoch.0),
-            data: data.as_ptr(),
-            length: data.len(),
+            epoch: epoch.map(|epoch| Arc::downgrade(&epoch.0)),
         };
-        unsafe { (host().feedback.raise)(self.0, &message, admission) }
+        let mut queue = self.0.lock();
+        match admission {
+            Admission::Coalesce => return coalesce(&mut queue, pending),
+            Admission::ReplaceKind => {
+                if let Some(old) = queue
+                    .iter_mut()
+                    .find(|old| old.controller == controller && is_same_kind(&old.message, message))
+                {
+                    *old = pending;
+                    return true;
+                }
+            }
+            Admission::Append => {}
+        }
+        let has_room = queue.len() < Self::CAPACITY;
+        if has_room {
+            queue.push_back(pending);
+        }
+        has_room
     }
 
-    /// Drops the controller's pending messages, of one kind or of all
-    pub fn discard(&self, controller: u16, kind: Option<c_int>) {
-        unsafe { (host().feedback.discard)(self.0, controller, kind.unwrap_or(-1)) };
+    pub fn discard(&self, controller: u16, is_dropped: impl Fn(&Message) -> bool) {
+        self.0
+            .lock()
+            .retain(|pending| pending.controller != controller || !is_dropped(&pending.message));
+    }
+
+    /// Passes the pending messages to `send`, except outdated speaker samples
+    pub fn drain(&self, mut send: impl FnMut(&Pending)) {
+        loop {
+            let Some(pending) = self.0.lock().pop_front() else {
+                return;
+            };
+            let Message::SpeakerPcm { generation, .. } = pending.message else {
+                send(&pending);
+                continue;
+            };
+            let Some(epoch) = pending.epoch.as_ref().and_then(Weak::upgrade) else {
+                continue;
+            };
+            // Held while sending: nothing old goes out once the epoch was reset
+            let current = epoch.lock();
+            if *current == generation {
+                send(&pending);
+            }
+        }
     }
 }
 
-impl Drop for Queue {
-    fn drop(&mut self) {
-        unsafe { (host().feedback.close)(self.0) };
+fn coalesce(queue: &mut VecDeque<Pending>, pending: Pending) -> bool {
+    let class = pending.message.get_class();
+    if let Some(key) = pending.message.get_state_key() {
+        queue.retain(|old| {
+            old.controller != pending.controller || old.message.get_state_key() != Some(key)
+        });
     }
+    let find = |class| {
+        queue
+            .iter()
+            .position(|old| old.message.get_class() == class)
+    };
+    let limit = match class {
+        Class::State => usize::MAX,
+        Class::Settings => 16,
+        Class::Event => 32,
+    };
+    let count = queue
+        .iter()
+        .filter(|old| old.message.get_class() == class)
+        .count();
+    let victim = if count >= limit {
+        find(class)
+    } else if queue.len() >= Queue::CAPACITY {
+        find(Class::Event).or_else(|| (class != Class::Event).then(|| find(Class::Settings))?)
+    } else {
+        queue.push_back(pending);
+        return true;
+    };
+    let Some(victim) = victim else { return false };
+    queue.remove(victim);
+    queue.push_back(pending);
+    true
 }
 
 /// Invalidates speaker messages of older generations, even ones already taken from the queue
-pub struct SpeakerEpoch(*mut c_void);
-
-unsafe impl Send for SpeakerEpoch {}
+#[derive(Default)]
+pub struct SpeakerEpoch(Arc<Mutex<u32>>);
 
 impl SpeakerEpoch {
-    pub fn new() -> SpeakerEpoch {
-        SpeakerEpoch((host().feedback.create_speaker_epoch)())
-    }
-
     pub fn reset(&self, generation: u32) {
-        unsafe { (host().feedback.reset_speaker_epoch)(self.0, generation) };
+        *self.0.lock() = generation;
     }
 }
 
-impl Drop for SpeakerEpoch {
-    fn drop(&mut self) {
-        unsafe { (host().feedback.free_speaker_epoch)(self.0) };
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rumble(low: u16) -> Message {
+        Message::Rumble { low, high: 0 }
+    }
+
+    fn pulse(duration: u8) -> Message {
+        let mut report = [0; 12];
+        report[0] = 0x81;
+        report[2] = duration;
+        report[6] = 1;
+        Message::SteamHaptic { length: 8, report }
+    }
+
+    #[test]
+    fn keeps_every_controllers_state_in_a_haptic_burst() {
+        let queue = Queue::default();
+        for controller in 0..16 {
+            assert!(queue.raise(controller, &rumble(1)));
+        }
+        for _ in 0..1000 {
+            assert!(queue.raise(0, &pulse(1)));
+        }
+        for controller in 0..16 {
+            assert!(queue.raise(controller, &pulse(0)));
+            assert!(queue.raise(controller, &rumble(0)));
+        }
+
+        let (mut pulses, mut stopped) = (0, Vec::new());
+        queue.drain(|pending| match &pending.message {
+            Message::Rumble { low, .. } => stopped.push((pending.controller, *low)),
+            message if *message == pulse(1) => pulses += 1,
+            _ => {}
+        });
+        assert_eq!(pulses, 32);
+        assert_eq!(stopped, Vec::from_iter((0..16).map(|id| (id, 0))));
+    }
+
+    #[test]
+    fn drops_speaker_samples_of_a_replaced_stream() {
+        let queue = Queue::default();
+        let epoch = SpeakerEpoch::default();
+        let send = |generation| {
+            let message = Message::SpeakerPcm {
+                owner: 1,
+                generation,
+                sequence: 0,
+                position: 0,
+                samples: [0; 960],
+            };
+            queue.send(0, &message, Admission::Append, false, Some(&epoch))
+        };
+        epoch.reset(1);
+        assert!(send(1));
+        epoch.reset(2);
+        assert!(send(2));
+
+        let mut generations = Vec::new();
+        queue.drain(|pending| {
+            if let Message::SpeakerPcm { generation, .. } = pending.message {
+                generations.push(generation);
+            }
+        });
+        assert_eq!(generations, [2]);
     }
 }

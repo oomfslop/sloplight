@@ -14,7 +14,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -23,10 +26,10 @@
 #include "confighttp.h"
 #include "entry_handler.h"
 #include "globals.h"
-#include "input.h"
 #include "logging.h"
 #include "main.h"
 #include "nvhttp.h"
+#include "platform/common.h"
 #include "shutdown_phase.h"
 #include "rust.h"
 #include "rust_desk.h"
@@ -35,10 +38,11 @@
 #include "rust_video.h"
 #include "rust_web.h"
 #include "rust_stream.h"
-#include "stream_platform.h"
 
 #include <nlohmann/json.hpp>
 #ifdef _WIN32
+  #include <WinSock2.h>
+  #include <Windows.h>
   #include <shellapi.h>
   #include <shobjidl.h>
 
@@ -310,10 +314,7 @@ int main(int argc, char *argv[]) {
   static const rust_config_platform_t config_platform {
     .get_context = [](void *context, rust_write_bytes_t write) {
       return catch_exception([&] {
-        nlohmann::json gamepads = nlohmann::json::array();
-        for (const auto &gamepad : platf::supported_gamepads(nullptr)) {
-          gamepads.push_back(gamepad.name);
-        }
+        const auto gamepads = platf::supported_gamepads();
         const auto json = nlohmann::json {
           {"appdata", platf::appdata().string()},
           {"assets", SUNSHINE_ASSETS_DIR},
@@ -551,8 +552,6 @@ int main(int argc, char *argv[]) {
   auto session_monitor_guard = util::fail_guard(stop_session_monitor);
 #endif
 
-  task_pool.start(1);
-
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
   // Keep tray shutdown inside main's lifetime, including early startup returns.
   if (config::sunshine.system_tray) {
@@ -615,7 +614,6 @@ int main(int argc, char *argv[]) {
 
   confighttp::init();
   nvhttp::init_process();
-  stream::init();
   rust_process_refresh();
 
   // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
@@ -650,8 +648,7 @@ int main(int argc, char *argv[]) {
 #endif
 
   // Steam's catalog can change while the server is running. The watcher is
-  // started after logging/platform initialization and owns its shutdown
-  // thread independently of the task pool.
+  // started after logging/platform initialization and owns its thread.
   rust_steam_start();
   auto steam_autosync_guard = util::fail_guard([]() {
     rust_steam_stop();
@@ -686,11 +683,8 @@ int main(int argc, char *argv[]) {
   }
 
   reed_solomon_init();
-  auto input_deinit_guard = input::init();
-
-  if (input::probe_gamepads()) {
-    BOOST_LOG(warning) << "No gamepad input is available"sv;
-  }
+  rust_input_start();
+  auto input_guard = util::fail_guard(rust_input_stop);
 
 #ifdef _WIN32
   constexpr auto is_streaming = [] {
@@ -886,10 +880,9 @@ int main(int argc, char *argv[]) {
   rust_virtual_display_close();
 #endif
 
-  shutdown_phase_state.set(shutdown_phase::phase_e::task_pool_stop);
-  task_pool.stop();
-  shutdown_phase_state.set(shutdown_phase::phase_e::task_pool_join);
-  task_pool.join();
+  shutdown_phase_state.set(shutdown_phase::phase_e::input_stop);
+  rust_input_stop();
+  input_guard.disable();
 
   // stop system tray
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1

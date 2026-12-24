@@ -6,11 +6,9 @@
 
 // standard includes
 #include <atomic>
+#include <optional>
+#include <string>
 #include <string_view>
-
-// local includes
-#include "thread_pool.h"
-#include "thread_safe.h"
 
 /**
  * @brief Launch the Web UI.

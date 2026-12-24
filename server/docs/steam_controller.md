@@ -109,7 +109,7 @@ with the next arrival.
 
 The new client type and capability bits are defined in
 `crates/server/src/input/gamepad.rs`, the control packet types in
-`src/steam_controller_protocol.h`.
+`crates/server/src/session/control.rs`.
 The bits and packet types are additive: a client that does not advertise a
 capability never receives the corresponding packet.
 
@@ -120,7 +120,3 @@ feedback types, the per-slot feedback counters and the
 `set_steam_controller_attributes` call are part of the libvirtualgamepad
 protocol, which `crates/server/src/input/vhf_protocol.rs` follows. An
 installed driver without the profile falls back as described above.
-
-## Tests
-
-* `tests/input/test_haptic_queue.py`: see `tests/input/README.md`.

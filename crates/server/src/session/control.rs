@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use log::{debug, error, info, trace, warn};
+use log::{debug, info, trace, warn};
 use parking_lot::Mutex;
 
-use super::platform::RawFeedback;
 use super::haptics::Gain;
 #[cfg(windows)]
 use super::RUNNING;
 use super::Session;
 use crate::host_cursor::{Cursor, Watcher};
+use crate::input::feedback::{self, Pending};
 use crate::remote_session::Role;
 use crate::rtsp::launches;
 use crate::stream::{self, Event, Handler, Stream};
@@ -139,7 +139,8 @@ impl Handler for Loop<'_> {
 
             session
                 .link
-                .drain_feedback(|message| session.send_feedback(&transport, message));
+                .feedback
+                .drain(|message| session.send_feedback(&transport, message));
             while let Some(metadata) = session.video.take_hdr_mode() {
                 let enabled = metadata.is_some();
                 let mut message = Message::new(0x010e);
@@ -256,25 +257,16 @@ impl Message {
 
 impl State {
     /// None: the message must not be sent
-    fn encode_feedback(&mut self, session: &Session, message: &RawFeedback) -> Option<Vec<u8>> {
+    fn encode_feedback(&mut self, session: &Session, pending: &Pending) -> Option<Vec<u8>> {
         let features = session.config.announce.ml_feature_flags;
-        let data = unsafe { message.data() };
-        let read = |offset: usize| u16::from_ne_bytes([data[offset], data[offset + 1]]);
-        let read_long = |offset: usize| {
-            u64::from_ne_bytes(data[offset..offset + 8].try_into().unwrap())
-        };
-        let read_int = |offset: usize| {
-            u32::from_ne_bytes(data[offset..offset + 4].try_into().unwrap())
-        };
-        let id = message.controller;
+        let id = pending.controller;
         let start = |kind: u16| {
             let mut encoded = Message::new(kind);
             encoded.push(id);
             encoded
         };
-        let encoded = match message.kind {
-            0 => {
-                let (low, high) = (read(0), read(2));
+        let encoded = match pending.message {
+            feedback::Message::Rumble { low, high } => {
                 trace!("Rumble: {id} :: {low:04X} :: {high:04X}");
                 let mut encoded = Message::new(0x010b);
                 encoded.0.extend(0x00C0_FFEEu32.to_le_bytes());
@@ -283,36 +275,36 @@ impl State {
                 }
                 encoded
             }
-            1 => {
-                let (left, right) = (read(0), read(2));
+            feedback::Message::TriggerRumble { left, right } => {
                 trace!("Rumble triggers: {id} :: {left:04X} :: {right:04X}");
                 let mut encoded = start(0x5500);
                 encoded.push(left);
                 encoded.push(right);
                 encoded
             }
-            2 => {
-                let (rate, kind) = (read(0), data[2]);
+            feedback::Message::RequestMotion { kind, rate } => {
                 trace!("Motion event state: {id} :: {rate:04X} :: {kind:02X}");
                 let mut encoded = start(0x5501);
                 encoded.push(rate);
                 encoded.0.push(kind);
                 encoded
             }
-            3 => {
-                trace!("RGB: {id} :: {:02X}{:02X}{:02X}", data[0], data[1], data[2]);
+            feedback::Message::Led(color) => {
+                let [r, g, b] = color;
+                trace!("RGB: {id} :: {r:02X}{g:02X}{b:02X}");
                 let mut encoded = start(0x5502);
-                encoded.0.extend(&data[..3]);
+                encoded.0.extend(color);
                 encoded
             }
-            // 0x04: right trigger, 0x08: left trigger; then their types and effects, after the
-            // controller number the struct starts with
-            4 => {
+            // 0x04: right trigger, 0x08: left trigger; then their types and effects
+            feedback::Message::TriggerEffects { flags, left, right } => {
                 let mut encoded = start(0x5503);
-                encoded.0.extend(&data[2..25]);
+                encoded.0.extend([flags, left.mode, right.mode]);
+                encoded.0.extend(left.parameters);
+                encoded.0.extend(right.parameters);
                 encoded
             }
-            5 => {
+            feedback::Message::HapticsPcm { sequence, samples } => {
                 if features & FEATURE_HAPTICS_PCM == 0 {
                     // PCM arrives in frequent chunks; report missing negotiation once per session.
                     if !std::mem::replace(&mut self.warned_about_haptics, true) {
@@ -322,18 +314,17 @@ impl State {
                     }
                     return None;
                 }
-                let sequence = read_int(0);
                 let mut encoded = Message::new(0x5601);
                 encoded.0.extend([1, 1]);
                 encoded.push(id);
                 encoded.0.extend(sequence.to_le_bytes());
                 encoded.push(240);
                 encoded.push(0);
-                let samples = encoded.0.len();
-                encoded.0.extend(&data[4..964]);
+                let start = encoded.0.len();
+                encoded.0.extend(samples);
                 if let Some(gain) = self.gains.get_mut(usize::from(id)) {
                     gain.apply(
-                        &mut encoded.0[samples..],
+                        &mut encoded.0[start..],
                         settings::get().input.dualsense_haptics_gain,
                         sequence,
                         Instant::now(),
@@ -342,28 +333,37 @@ impl State {
                 encoded
             }
             // The report's length and the report as the host wrote it, ID first
-            6 => {
+            feedback::Message::SteamHaptic { length, report } => {
                 let mut encoded = start(0x5504);
-                encoded.0.extend(&data[..13]);
+                encoded.0.push(length);
+                encoded.0.extend(report);
                 encoded
             }
             // The command (0x87 or 0x8E), the number of (ID, low, high) triples and all of them: the
             // client reads the whole array and trusts the count
-            7 => {
+            feedback::Message::SteamSettings {
+                command,
+                count,
+                triples,
+            } => {
                 let mut encoded = start(0x5505);
-                encoded.0.extend(&data[..29]);
+                encoded.0.extend([command, count]);
+                encoded.0.extend(triples);
                 encoded
             }
-            8 => {
-                let (owner, generation) = (read_long(0), read_int(8));
-                let (sequence, position, flags) = (read_int(12), read_long(16), read(24));
+            feedback::Message::SpeakerPcm {
+                owner,
+                generation,
+                sequence,
+                position,
+                samples,
+            } => {
                 if session.config.announce.control_protocol_type != 13
                     || features & FEATURE_SPEAKER_PCM == 0
                     || usize::from(id) >= GAMEPADS
                     || generation == 0
                     || owner == 0
                     || position > u64::MAX - 240
-                    || flags & !1 != 0
                 {
                     return None;
                 }
@@ -374,14 +374,10 @@ impl State {
                 encoded.0.extend(sequence.to_le_bytes());
                 encoded.0.extend(position.to_le_bytes());
                 encoded.push(240);
-                encoded.push(flags);
+                encoded.push(u16::from(position == 0));
                 encoded.0.extend(owner.to_le_bytes());
-                encoded.0.extend(&data[26..986]);
+                encoded.0.extend(samples);
                 encoded
-            }
-            _ => {
-                error!("Unknown gamepad feedback message type");
-                return None;
             }
         };
         Some(encoded.finish())
@@ -446,32 +442,33 @@ impl State {
 }
 
 impl Session {
-    /// Whether the message was sent or dropped on purpose
-    fn send_feedback(&self, transport: &stream::Session, message: &RawFeedback) -> bool {
-        const HAPTICS: i32 = 5;
-        const SPEAKER: i32 = 8;
+    fn send_feedback(&self, transport: &stream::Session, pending: &Pending) {
         let mut control = self.control.lock();
-        let Some(encoded) = control.encode_feedback(self, message) else {
-            return true;
+        let Some(encoded) = control.encode_feedback(self, pending) else {
+            return;
         };
-        let is_audio = matches!(message.kind, HAPTICS | SPEAKER);
-        let sent = transport.send_control(&encoded, is_audio);
+        let is_haptics = matches!(pending.message, feedback::Message::HapticsPcm { .. });
+        let is_speaker = matches!(pending.message, feedback::Message::SpeakerPcm { .. });
+        let sent = transport.send_control(&encoded, is_haptics || is_speaker);
 
-        let id = usize::from(message.controller);
+        let id = usize::from(pending.controller);
         let claim_log = |logged: &mut [[bool; 2]; GAMEPADS]| {
             logged
                 .get_mut(id)
                 .is_some_and(|logged| !std::mem::replace(&mut logged[usize::from(sent)], true))
         };
         let result = if sent { 0 } else { -1 };
-        if message.kind == HAPTICS && claim_log(&mut control.logged_haptics) {
+        if is_haptics && claim_log(&mut control.logged_haptics) {
             debug!(
                 "Waveform haptics ENet queue {} frame; client-relative controller index={id}; mlFeatureFlags={}; result={result}",
                 if sent { "accepted" } else { "rejected" },
                 self.config.announce.ml_feature_flags
             );
         }
-        if message.from_vigem && message.kind == 0 && claim_log(&mut control.logged_vigem) {
+        if pending.from_vigem
+            && matches!(pending.message, feedback::Message::Rumble { .. })
+            && claim_log(&mut control.logged_vigem)
+        {
             if sent {
                 info!(
                     "control_server.send() returned success after ENet accepted the packet into its outgoing queue for sending; ViGEm client-relative controller index={id}"
@@ -485,6 +482,5 @@ impl Session {
         if !sent {
             warn!("Couldn't send gamepad feedback");
         }
-        sent
     }
 }

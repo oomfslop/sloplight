@@ -343,7 +343,7 @@ impl Vhf {
                 warn!("Couldn't destroy VHF gamepad {id} [{e:08X}]");
             }
         }
-        slot.queue.discard(slot.controller, None);
+        slot.queue.discard(slot.controller, |_| true);
         if state.has_gamepads() {
             return;
         }

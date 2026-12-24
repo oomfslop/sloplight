@@ -4,7 +4,6 @@ mod broadcast;
 mod control;
 mod ffi;
 mod haptics;
-mod platform;
 pub mod runtime;
 
 use std::panic::{self, AssertUnwindSafe};
@@ -21,7 +20,7 @@ use serde_json::{Value, json};
 use crate::admission::Lifecycle;
 #[cfg(target_os = "linux")]
 use crate::display_power;
-use crate::input::Input;
+use crate::input::{Input, Link};
 use crate::launch::Holds;
 use crate::remote_session::Role;
 use crate::rtsp::Announce;
@@ -39,7 +38,6 @@ use crate::{desk, keyboard_language, win, win_capture};
 #[cfg(windows)]
 pub use broadcast::get_video_clock;
 use broadcast::BroadcastRef;
-pub use platform::{InputLink, platform};
 #[cfg(windows)]
 pub use runtime::{is_busy, terminate_from_host};
 use runtime::{Finalize, RUNNING, Reservation, TEARDOWNS};
@@ -173,7 +171,7 @@ pub struct Session {
     started: Instant,
     gpu_model: Mutex<String>,
     video: Arc<Client>,
-    link: Arc<InputLink>,
+    link: Arc<Link>,
     input: Arc<Input>,
     transport: Mutex<Option<Arc<stream::Session>>>,
     resources: Mutex<Resources>,
@@ -290,9 +288,9 @@ impl Session {
         }
 
         let broadcast = BroadcastRef::acquire().map_err(|()| None)?;
-        let link = Arc::new(InputLink::new());
+        let link = Arc::new(Link::default());
         let input = Input::new(
-            link.open_input(),
+            link.clone(),
             options.guide_button.0,
             options.guide_button.1,
             options.gcpersist,

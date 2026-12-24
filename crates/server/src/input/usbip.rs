@@ -10,7 +10,7 @@ use std::time::Duration;
 use log::{debug, error, info};
 
 use super::dualsense::{LEFT_TRIGGER_EFFECT, Output, RIGHT_TRIGGER_EFFECT, Sensors};
-use super::feedback::{Admission, HAPTICS_PCM, Message, Queue, SPEAKER_PCM, SpeakerEpoch};
+use super::feedback::{Admission, Message, Queue, SpeakerEpoch};
 use super::gamepad::{
     self, Arrival, Contacts, MotionKind, Packetizer, PadTouch, Touch, capabilities, get_pad_event,
     normalize_touch, to_milli,
@@ -128,7 +128,7 @@ pub fn create_gamepad(id: usize, arrival: &Arrival, open_queue: &dyn Fn() -> Que
             pending: Pending::default(),
             haptics: Packetizer::default(),
             speaker: Packetizer::default(),
-            speaker_epoch: SpeakerEpoch::new(),
+            speaker_epoch: SpeakerEpoch::default(),
             speaker_generation: 0,
             speaker_sequence: 0,
             speaker_position: 0,
@@ -381,7 +381,9 @@ impl Slot {
             let send = || queue.send(controller, &message, Admission::Append, false, None);
             // Never waits, and never displaces what other controllers have to say
             let queued = send() || {
-                queue.discard(controller, Some(HAPTICS_PCM));
+                queue.discard(controller, |message| {
+                    matches!(message, Message::HapticsPcm { .. })
+                });
                 send()
             };
             let result = if queued {
@@ -517,7 +519,9 @@ impl State {
     fn clear_haptics(&mut self) {
         self.haptics = Packetizer::default();
         if let Some(queue) = &self.queue {
-            queue.discard(self.client_controller, Some(HAPTICS_PCM));
+            queue.discard(self.client_controller, |message| {
+                matches!(message, Message::HapticsPcm { .. })
+            });
         }
     }
 
@@ -533,7 +537,9 @@ impl State {
         };
         self.speaker_epoch.reset(self.speaker_generation);
         if let Some(queue) = &self.queue {
-            queue.discard(self.client_controller, Some(SPEAKER_PCM));
+            queue.discard(self.client_controller, |message| {
+                matches!(message, Message::SpeakerPcm { .. })
+            });
         }
     }
 }

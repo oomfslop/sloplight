@@ -22,8 +22,7 @@ namespace shutdown_phase {
     steam_autosync_stop,
     display_helper_watchdog_stop,
     virtual_display_device_close,
-    task_pool_stop,
-    task_pool_join,
+    input_stop,
     system_tray_stop,
     restore_nvprefs,
     session_history_shutdown,
@@ -68,10 +67,8 @@ namespace shutdown_phase {
         return "display-helper-watchdog-stop";
       case phase_e::virtual_display_device_close:
         return "virtual-display-device-close";
-      case phase_e::task_pool_stop:
-        return "task-pool-stop";
-      case phase_e::task_pool_join:
-        return "task-pool-join";
+      case phase_e::input_stop:
+        return "input-stop";
       case phase_e::system_tray_stop:
         return "system-tray-stop";
       case phase_e::restore_nvprefs:

@@ -1,7 +1,7 @@
 //! Injects input into Windows
 
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::sync::atomic::Ordering;
 
 use log::{debug, error, info, warn};
@@ -64,8 +64,7 @@ pub struct Injector {
     pub vigem: Vigem,
     has_usbip: bool,
     gamepads: [Option<Backend>; GAMEPADS],
-    /// Of clients, by their context
-    pub pointers: HashMap<usize, PointerDevices>,
+    pub pointers: HashMap<u64, PointerDevices>,
     has_virtual_keyboard_mouse: bool,
     key_routes: HashMap<u16, KeyRoute>,
     /// Buttons that the virtual mouse holds
@@ -343,8 +342,8 @@ impl Injector {
         }
     }
 
-    pub fn create_gamepad(&mut self, context: *mut c_void, id: usize, arrival: &Arrival) -> bool {
-        self.gamepads[id] = self.create_on_backend(&|| Queue::open(context), id, arrival);
+    pub fn create_gamepad(&mut self, queue: &Queue, id: usize, arrival: &Arrival) -> bool {
+        self.gamepads[id] = self.create_on_backend(&|| queue.clone(), id, arrival);
         self.gamepads[id].is_some()
     }
 
@@ -541,17 +540,17 @@ impl Injector {
         self.uses_virtual_keyboard_mouse()
     }
 
-    pub fn touch(&mut self, context: usize, pen: bool, viewport: &Viewport, contact: &Contact) {
-        let devices = self.pointers.entry(context).or_default();
+    pub fn touch(&mut self, client: u64, pen: bool, viewport: &Viewport, contact: &Contact) {
+        let devices = self.pointers.entry(client).or_default();
         if pen {
-            devices.pen(context, viewport, contact);
+            devices.pen(client, viewport, contact);
         } else {
-            devices.touch(context, viewport, contact);
+            devices.touch(client, viewport, contact);
         }
     }
 
-    pub fn trackpad(&mut self, context: usize, trackpad: &Trackpad) {
-        self.pointers.entry(context).or_default().trackpad(trackpad);
+    pub fn trackpad(&mut self, client: u64, trackpad: &Trackpad) {
+        self.pointers.entry(client).or_default().trackpad(trackpad);
     }
 }
 
@@ -603,8 +602,7 @@ fn make_key_event(key: u16, release: bool, flags: u8) -> INPUT {
 }
 
 /// Whether some driver can provide a virtual controller, with what is missing in the log
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_probe_gamepads() -> bool {
+pub fn probe_gamepads() -> bool {
     let mut any = false;
     with_injector(|injector| {
         let (vigem, vhf) = (injector.vigem.available, injector.vhf.available);
@@ -642,8 +640,7 @@ extern "C" fn rust_input_probe_gamepads() -> bool {
 }
 
 /// The input that the client may send, as platform_caps
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_get_capabilities() -> u32 {
+pub fn get_capabilities() -> u32 {
     const PEN_TOUCH: u32 = 0x01;
     const CONTROLLER_TOUCH: u32 = 0x02;
     const TRACKPAD: u32 = 0x10;

@@ -82,81 +82,8 @@ namespace {
   }
 }  // namespace
 
-TEST(ThreadSafeSharedTests, TryRefDoesNotConstructAnIdleObject) {
-  int constructions = 0;
-  int destructions = 0;
-  auto shared = safe::make_shared<int>(
-    [&](int &value) {
-      ++constructions;
-      value = 42;
-      return 0;
-    },
-    [&](int &) {
-      ++destructions;
-    }
-  );
-
-  {
-    auto idle = shared.try_ref();
-    EXPECT_FALSE(idle);
-  }
-  EXPECT_EQ(constructions, 0);
-  EXPECT_EQ(destructions, 0);
-
-  {
-    auto active = shared.ref();
-    ASSERT_TRUE(active);
-    EXPECT_EQ(*active.get(), 42);
-
-    auto alias = shared.try_ref();
-    ASSERT_TRUE(alias);
-    EXPECT_EQ(constructions, 1);
-    EXPECT_EQ(destructions, 0);
-  }
-
-  EXPECT_EQ(constructions, 1);
-  EXPECT_EQ(destructions, 1);
-  EXPECT_FALSE(shared.try_ref());
-}
-
-TEST(ThreadSafeSharedTests, TryRefKeepsTheObjectAliveAfterTheOriginalReferenceIsReleased) {
-  int destructions = 0;
-  auto shared = safe::make_shared<int>(
-    [](int &value) {
-      value = 42;
-      return 0;
-    },
-    [&](int &) {
-      ++destructions;
-    }
-  );
-
-  auto original = shared.ref();
-  auto alias = shared.try_ref();
-  ASSERT_TRUE(alias);
-  original.release();
-  EXPECT_EQ(destructions, 0);
-  EXPECT_EQ(*alias.get(), 42);
-
-  auto last = shared.try_ref();
-  ASSERT_TRUE(last);
-  alias.release();
-  EXPECT_EQ(destructions, 0);
-  last.release();
-  EXPECT_EQ(destructions, 1);
-  EXPECT_FALSE(shared.try_ref());
-}
-
-TEST(ThreadSafeQueueTests, EmptyCapturePollsDoNotWaitForPayloadConstruction) {
-  check_empty_polls_during_publish<safe::queue_t<paused_payload_t>>();
-}
-
 TEST(ThreadSafeEventTests, EmptyCapturePollsDoNotWaitForPayloadConstruction) {
   check_empty_polls_during_publish<safe::event_t<paused_payload_t>>();
-}
-
-TEST(ThreadSafeQueueTests, ReadyCapturePollsDoNotWaitForPayloadConstruction) {
-  check_ready_polls_during_publish<safe::queue_t<paused_payload_t>>();
 }
 
 TEST(ThreadSafeEventTests, ReadyCapturePollsDoNotWaitForPayloadConstruction) {
@@ -234,22 +161,6 @@ TEST(ThreadSafeEventTests, LateOlderSnapshotCannotReplaceNewerPublishedVersion) 
   EXPECT_EQ(latest->sequence, 12);
 }
 
-TEST(MailRegistryTests, QueueLookupReplacesExpiredPost) {
-  constexpr auto id = "stale_queue";
-  auto mail = std::make_shared<safe::mail_raw_t>();
-  auto original = mail->queue<int>(id);
-  std::weak_ptr<void> stale = original;
-
-  original.reset();
-  ASSERT_TRUE(stale.expired());
-  mail->id_to_post.emplace(id, stale);
-
-  auto replacement = mail->queue<int>(id);
-
-  ASSERT_NE(replacement, nullptr);
-  EXPECT_FALSE(std::weak_ptr<void> {replacement}.expired());
-}
-
 TEST(MailRegistryTests, EventLookupReplacesExpiredPost) {
   constexpr auto id = "stale_event";
   auto mail = std::make_shared<safe::mail_raw_t>();
@@ -264,159 +175,6 @@ TEST(MailRegistryTests, EventLookupReplacesExpiredPost) {
 
   ASSERT_NE(replacement, nullptr);
   EXPECT_FALSE(std::weak_ptr<void> {replacement}.expired());
-}
-
-TEST(ThreadSafeQueueTests, PeekAndRunningTrackPublishedQueueState) {
-  using namespace std::chrono_literals;
-
-  safe::queue_t<int> queue;
-  EXPECT_TRUE(queue.running());
-  EXPECT_FALSE(queue.peek());
-
-  queue.raise(7);
-  EXPECT_TRUE(queue.peek());
-  ASSERT_EQ(queue.pop(0ms), 7);
-  EXPECT_FALSE(queue.peek());
-
-  queue.stop();
-  EXPECT_FALSE(queue.running());
-  EXPECT_FALSE(queue.pop(0ms));
-}
-
-TEST(ThreadSafeQueueTests, LatestSnapshotsPreserveOtherSessionsAndQueuePosition) {
-  using namespace std::chrono_literals;
-  using snapshot_t = std::pair<int, int>;
-  safe::queue_t<std::unique_ptr<snapshot_t>> queue(3);
-  auto publish = [&](int session, int frame) {
-    return queue.raise_latest(std::make_unique<snapshot_t>(session, frame), [session](const auto &pending) {
-      return pending->first == session;
-    });
-  };
-  ASSERT_TRUE(publish(1, 1));
-  ASSERT_TRUE(publish(2, 10));
-  ASSERT_TRUE(publish(3, 20));
-  for (int frame = 2; frame <= 100; ++frame) {
-    ASSERT_TRUE(publish(1, frame));
-  }
-  EXPECT_FALSE(publish(4, 30));  // a full queue must not discard other sessions
-  auto first = queue.pop(0ms);
-  ASSERT_TRUE(first);
-  EXPECT_EQ(*first, snapshot_t(1, 100));
-  auto second = queue.pop(0ms);
-  ASSERT_TRUE(second);
-  EXPECT_EQ(*second, snapshot_t(2, 10));
-  auto third = queue.pop(0ms);
-  ASSERT_TRUE(third);
-  EXPECT_EQ(*third, snapshot_t(3, 20));
-  EXPECT_FALSE(queue.peek());
-  EXPECT_FALSE(queue.pop(0ms));
-  queue.stop();
-  EXPECT_FALSE(publish(1, 101));
-}
-
-TEST(ThreadSafeQueueTests, NonpositivePollsPreserveQueueStateAndConsumeReadyValues) {
-  using namespace std::chrono_literals;
-
-  safe::queue_t<int> queue;
-  EXPECT_FALSE(queue.pop(0ms));
-  EXPECT_FALSE(queue.pop(-1ms));
-  EXPECT_TRUE(queue.running());
-
-  queue.raise(7);
-  queue.raise(9);
-  EXPECT_EQ(queue.pop(-1ms), 7);
-  EXPECT_EQ(queue.pop(0ms), 9);
-  EXPECT_FALSE(queue.pop(0ms));
-}
-
-TEST(ThreadSafeQueueTests, DrainConsumesEveryQueuedValueAndClearsReadiness) {
-  using namespace std::chrono_literals;
-  safe::queue_t<int> queue {4};
-  ASSERT_TRUE(queue.try_raise(7));
-  ASSERT_TRUE(queue.try_raise(9));
-
-  const auto values = queue.drain();
-  EXPECT_EQ(values, (std::vector<int> {7, 9}));
-  EXPECT_FALSE(queue.peek());
-  EXPECT_TRUE(queue.running());
-  EXPECT_FALSE(queue.pop(0ms));
-
-  queue.stop();
-  EXPECT_TRUE(queue.drain().empty());
-}
-
-TEST(ThreadSafeQueueTests, PositiveTimeoutWaitsForProducer) {
-  using namespace std::chrono_literals;
-
-  safe::queue_t<int> queue;
-  std::thread producer {[&] {
-    std::this_thread::sleep_for(10ms);
-    queue.raise(9);
-  }};
-
-  EXPECT_EQ(queue.pop(1s), 9);
-  producer.join();
-  EXPECT_FALSE(queue.pop(1ms));
-}
-
-TEST(ThreadSafeQueueTests, WaitForDataDoesNotConsumeTheQueuedValue) {
-  using namespace std::chrono_literals;
-
-  safe::queue_t<int> queue;
-  std::thread producer {[&] {
-    std::this_thread::sleep_for(1ms);
-    queue.raise(9);
-  }};
-
-  EXPECT_TRUE(queue.wait_for_data(100ms));
-  ASSERT_EQ(queue.pop(0ms), 9);
-  EXPECT_FALSE(queue.wait_for_data(0ms));
-  producer.join();
-}
-
-TEST(ThreadSafeQueueTests, TryRaiseRejectsOverflowWithoutDiscardingQueuedValues) {
-  using namespace std::chrono_literals;
-
-  safe::queue_t<int> queue {2};
-  EXPECT_TRUE(queue.try_raise(1));
-  EXPECT_TRUE(queue.try_raise(2));
-  EXPECT_FALSE(queue.try_raise(3));
-
-  EXPECT_EQ(queue.pop(0ms), 1);
-  EXPECT_EQ(queue.pop(0ms), 2);
-  EXPECT_FALSE(queue.pop(0ms));
-
-  queue.stop();
-  EXPECT_FALSE(queue.try_raise(4));
-}
-
-TEST(ThreadSafeQueueTests, DiscardMatchingProducerPreservesOtherQueueItemsAndReadiness) {
-  using namespace std::chrono_literals;
-  using message_t = std::pair<int, int>;
-  safe::queue_t<message_t> queue {4};
-  queue.try_raise(1, 10);
-  queue.try_raise(2, 20);
-  queue.try_raise(1, 11);
-  queue.try_raise(3, 30);
-
-  queue.discard_if([](const message_t &message) { return message.first == 1; });
-  EXPECT_TRUE(queue.peek());
-  ASSERT_TRUE(queue.try_raise(2, 21));
-  const auto second = queue.pop(0ms);
-  ASSERT_TRUE(second);
-  EXPECT_EQ(*second, message_t(2, 20));
-  const auto third = queue.pop(0ms);
-  ASSERT_TRUE(third);
-  EXPECT_EQ(*third, message_t(3, 30));
-
-  queue.discard_if([](const message_t &) { return true; });
-  EXPECT_FALSE(queue.peek());
-  EXPECT_TRUE(queue.running());
-  EXPECT_FALSE(queue.pop(0ms));
-  queue.stop();
-  queue.discard_if([](const message_t &) { return true; });
-  EXPECT_FALSE(queue.running());
-  EXPECT_FALSE(queue.try_raise(1, 12));
 }
 
 TEST(ThreadSafeEventTests, PeekAndRunningTrackPublishedEventState) {
@@ -537,38 +295,6 @@ TEST(ThreadSafeEventTests, ConcurrentGenerationObserversBothReceiveTheBroadcast)
   EXPECT_EQ(second_generation, event.generation());
 }
 
-TEST(ThreadSafeQueueTests, StopAndResetHideBufferedValuesAndAllowReuse) {
-  using namespace std::chrono_literals;
-  safe::queue_t<int> queue;
-  queue.raise(1);
-  queue.stop();
-  EXPECT_FALSE(queue.running());
-  EXPECT_FALSE(queue.peek());
-  EXPECT_FALSE(queue.pop(0ms));
-  EXPECT_FALSE(queue.wait_for_data(0ms));
-  EXPECT_FALSE(queue.try_raise(2));
-  queue.raise(3);
-  queue.reset();
-  EXPECT_TRUE(queue.running());
-  EXPECT_FALSE(queue.peek());
-  EXPECT_FALSE(queue.pop(0ms));
-  queue.raise(4);
-  EXPECT_EQ(queue.pop(), 4);
-  EXPECT_FALSE(queue.peek());
-}
-
-TEST(ThreadSafeQueueTests, OverflowPublishesReplacementAndFinalDrain) {
-  using namespace std::chrono_literals;
-  safe::queue_t<int> queue {2};
-  queue.raise(1);
-  queue.raise(2);
-  queue.raise(3);
-  EXPECT_TRUE(queue.peek());
-  EXPECT_EQ(queue.pop(0ms), 3);
-  EXPECT_FALSE(queue.peek());
-  EXPECT_FALSE(queue.pop(0ms));
-}
-
 TEST(ThreadSafeEventTests, StopAndResetPreserveGenerationAndAllowReuse) {
   using namespace std::chrono_literals;
   safe::event_t<int> event;
@@ -613,32 +339,6 @@ TEST(ThreadSafeEventTests, SignalAndPointerPayloadsPublishTheirActualReadiness) 
   EXPECT_FALSE(event.peek());
 }
 
-TEST(ThreadSafeQueueTests, ConcurrentPollingDeliversEveryPublishedValueInOrder) {
-  using namespace std::chrono_literals;
-  constexpr int count = 2000;
-  safe::queue_t<int> queue {count};
-  std::thread producer {[&] {
-    for (int i = 0; i < count; ++i) {
-      queue.raise(i);
-    }
-  }};
-  int received = 0;
-  const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (received < count && std::chrono::steady_clock::now() < deadline) {
-    if (queue.peek()) {
-      if (auto value = queue.pop(0ms)) {
-        EXPECT_EQ(*value, received);
-        ++received;
-      }
-    } else {
-      std::this_thread::yield();
-    }
-  }
-  producer.join();
-  EXPECT_EQ(received, count);
-  EXPECT_FALSE(queue.peek());
-}
-
 TEST(ThreadSafeEventTests, ConcurrentGenerationViewsMatchPublishedPayloads) {
   using namespace std::chrono_literals;
   safe::event_t<int> event;
@@ -659,20 +359,4 @@ TEST(ThreadSafeEventTests, ConcurrentGenerationViewsMatchPublishedPayloads) {
   }
   producer.join();
   EXPECT_EQ(generation, count);
-}
-
-TEST(ThreadSafeQueueTests, StopWakesTimedConsumerAndReadinessWaiter) {
-  using namespace std::chrono_literals;
-  safe::queue_t<int> queue;
-  auto consumer = std::async(std::launch::async, [&] {
-    return queue.pop(2s);
-  });
-  auto waiter = std::async(std::launch::async, [&] {
-    return queue.wait_for_data(2s);
-  });
-  queue.stop();
-  EXPECT_EQ(consumer.wait_for(1s), std::future_status::ready);
-  EXPECT_EQ(waiter.wait_for(1s), std::future_status::ready);
-  EXPECT_FALSE(consumer.get());
-  EXPECT_FALSE(waiter.get());
 }

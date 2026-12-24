@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::env;
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::fs::File;
 use std::io::{self, PipeReader, PipeWriter, pipe};
 use std::thread::{self, JoinHandle};
@@ -77,8 +77,7 @@ pub struct Injector {
     mouse: Option<Mouse>,
     keyboard: Option<Keyboard>,
     gamepads: [Option<Gamepad>; GAMEPADS],
-    /// Of clients, by their context
-    pub pointers: HashMap<usize, Pointers>,
+    pub pointers: HashMap<u64, Pointers>,
 }
 
 fn accept<T>(created: io::Result<T>, what: &str) -> Option<T> {
@@ -88,13 +87,13 @@ fn accept<T>(created: io::Result<T>, what: &str) -> Option<T> {
 }
 
 /// Called when a session starts, for the compositor to know the devices before the first contact
-pub fn open_pointers(context: *mut c_void) {
+pub fn open_pointers(client: u64) {
     let pointers = Pointers {
         touchscreen: accept(Touchscreen::create(), "touch screen"),
         pen: accept(Pen::create(), "pen tablet"),
     };
     with_injector(|injector| {
-        injector.pointers.insert(context as usize, pointers);
+        injector.pointers.insert(client, pointers);
     });
 }
 
@@ -168,7 +167,7 @@ impl Injector {
         }
     }
 
-    pub fn create_gamepad(&mut self, context: *mut c_void, id: usize, arrival: &Arrival) -> bool {
+    pub fn create_gamepad(&mut self, queue: &Queue, id: usize, arrival: &Arrival) -> bool {
         let settings = settings::get().input;
         let has = |capability| arrival.capabilities & capability != 0;
         let has_motion = has(capabilities::ACCELEROMETER | capabilities::GYROSCOPE);
@@ -232,7 +231,7 @@ impl Injector {
             }
         }
 
-        let queue = Queue::open(context);
+        let queue = queue.clone();
         let created = if is_playstation {
             Playstation::create(profile == Profile::DualSense, id as u8, arrival, queue)
                 .map(Gamepad::Playstation)
@@ -286,8 +285,8 @@ impl Injector {
     /// No virtual device presents a Steam Controller
     pub fn set_attributes(&mut self, _id: usize, _attributes: &SteamAttributes) {}
 
-    pub fn touch(&mut self, context: usize, pen: bool, viewport: &Viewport, contact: &Contact) {
-        let Some(pointers) = self.pointers.get_mut(&context) else {
+    pub fn touch(&mut self, client: u64, pen: bool, viewport: &Viewport, contact: &Contact) {
+        let Some(pointers) = self.pointers.get_mut(&client) else {
             return;
         };
         if pen {
@@ -295,18 +294,16 @@ impl Injector {
                 pen.place(contact);
             }
         } else if let Some(touchscreen) = &pointers.touchscreen {
-            let output = String::from_utf8_lossy(unsafe { viewport.output_name.as_bytes() });
-            touchscreen.submit(&output, contact);
+            touchscreen.submit(viewport.output, contact);
         }
     }
 
     /// Not advertised to clients
-    pub fn trackpad(&mut self, _context: usize, _trackpad: &Trackpad) {}
+    pub fn trackpad(&mut self, _client: u64, _trackpad: &Trackpad) {}
 }
 
 /// Whether some driver can provide a virtual controller, with what is missing in the log
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_probe_gamepads() -> bool {
+pub fn probe_gamepads() -> bool {
     let open = |path| File::options().read(true).write(true).open(path);
     let mut any = false;
     for (names, access) in [
@@ -330,8 +327,7 @@ extern "C" fn rust_input_probe_gamepads() -> bool {
 }
 
 /// The input that the client may send, as platform_caps
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_get_capabilities() -> u32 {
+pub fn get_capabilities() -> u32 {
     const PEN_TOUCH: u32 = 0x01;
     const CONTROLLER_TOUCH: u32 = 0x02;
     let gamepad = settings::get().input.gamepad;

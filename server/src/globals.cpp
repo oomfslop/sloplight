@@ -6,4 +6,3 @@
 #include "globals.h"
 
 safe::mail_t mail::man;
-thread_pool_util::ThreadPool task_pool;

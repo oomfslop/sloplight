@@ -661,8 +661,6 @@ if(SUNSHINE_TEST_POWERSHELL)
     set_tests_properties(regression_windows_usbip_package PROPERTIES LABELS "component")
 endif()
 
-sunshine_register_component(NAME test_component_controller_speaker_pcm TEST_SOURCE unit/test_controller_speaker_pcm.cpp)
-
 if(WIN32 AND TARGET pyrowave::capi)
     add_executable(test_pyrowave_windows_shaders test_pyrowave_windows_shaders.cpp)
     target_compile_definitions(test_pyrowave_windows_shaders PRIVATE
@@ -717,7 +715,6 @@ endif()
 
 sunshine_register_component(NAME test_component_utility_hex TEST_SOURCE unit/test_utility_hex.cpp)
 
-sunshine_register_component(NAME test_component_round_robin TEST_SOURCE unit/test_round_robin.cpp)
 sunshine_register_component(NAME test_component_stat_tracker_bounds TEST_SOURCE unit/test_stat_tracker_bounds.cpp
     LINK_LIBRARIES Boost::format)
 

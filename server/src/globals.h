@@ -6,12 +6,7 @@
 
 // local includes
 #include "entry_handler.h"
-#include "thread_pool.h"
-
-/**
- * @brief A thread pool for processing tasks.
- */
-extern thread_pool_util::ThreadPool task_pool;
+#include "thread_safe.h"
 
 /**
  * @brief Handles process-wide communication.
@@ -29,10 +24,6 @@ namespace mail {
 
   // Global mail
   MAIL(shutdown);
-
-  // Local mail
-  MAIL(touch_port);
-  MAIL(gamepad_feedback);
 #undef MAIL
 
 }  // namespace mail

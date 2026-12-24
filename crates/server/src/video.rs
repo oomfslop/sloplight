@@ -34,7 +34,7 @@ use linux::host as cpp;
 use macos as cpp;
 pub use backend::{StreamConfig, VideoFormat};
 pub use capture::add_cursor_hide_request;
-pub use client::{Client, Packet, RawTouchPort, Replacement};
+pub use client::{Client, Packet, Replacement};
 pub use cpp::set_thread_priority;
 #[cfg(windows)]
 pub use probe::{clear_adapter_hint, mark_adapter_hint_ready, set_preferred_adapter_hint};
@@ -44,7 +44,7 @@ pub use probe::{
 #[cfg(any(windows, target_os = "linux"))]
 pub use request::get_pace;
 pub use request::{Request, Source};
-#[cfg(windows)]
+pub use capture::toggle_cursor;
 pub use source::switch_display;
 pub use stream::run;
 

@@ -1,6 +1,5 @@
 //! The streaming session behind a capture
 
-use std::ffi::c_int;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -10,8 +9,7 @@ use parking_lot::Mutex;
 use super::backend::{HdrMetadata, StreamConfig};
 use super::ffmpeg;
 use super::source::OpenDisplay;
-use crate::http::RawStr;
-use crate::session::InputLink;
+use crate::input::{Geometry, Link};
 use crate::stream::Frames;
 
 pub enum PacketData {
@@ -64,27 +62,6 @@ impl Packet {
     }
 }
 
-/// input::touch_port_t
-#[repr(C)]
-pub struct RawTouchPort {
-    offset_x: c_int,
-    offset_y: c_int,
-    width: c_int,
-    height: c_int,
-    env_width: c_int,
-    env_height: c_int,
-    client_offset_x: f32,
-    client_offset_y: f32,
-    inverse_scale: f32,
-    logical_scale: f32,
-    env_logical_width: c_int,
-    env_logical_height: c_int,
-    generation: u64,
-    sequence: u64,
-    is_valid: bool,
-    output: RawStr,
-}
-
 /// What was asked for and not taken yet
 #[derive(Default)]
 struct Requests {
@@ -98,7 +75,7 @@ struct Requests {
 pub struct Client {
     channel: usize,
     frames: Arc<Frames>,
-    link: Arc<InputLink>,
+    link: Arc<Link>,
     is_shut_down: AtomicBool,
     needs_idr: AtomicBool,
     requests: Mutex<Requests>,
@@ -110,7 +87,7 @@ pub struct Client {
 
 impl Client {
     /// Sends to the channel of the frames
-    pub fn new(channel: usize, frames: Arc<Frames>, link: Arc<InputLink>) -> Arc<Self> {
+    pub fn new(channel: usize, frames: Arc<Frames>, link: Arc<Link>) -> Arc<Self> {
         Arc::new(Self {
             channel,
             frames,
@@ -214,7 +191,7 @@ impl Client {
             && geometry.logical_height > 0
             && geometry.env_logical_width > 0
             && geometry.env_logical_height > 0;
-        let mut port = RawTouchPort {
+        let mut port = Geometry {
             offset_x: geometry.offset_x,
             offset_y: geometry.offset_y,
             width: stream.width,
@@ -242,7 +219,7 @@ impl Client {
             generation: version.0,
             sequence: version.1,
             is_valid: version.2,
-            output: display.get_input_output().into(),
+            output: display.get_input_output().to_owned(),
         };
         if let Some(input) = input.filter(|input| input.is_valid) {
             port.offset_x = input.offset_x;
@@ -258,6 +235,6 @@ impl Client {
             port.offset_x = x;
             port.offset_y = y;
         }
-        self.link.publish_touch_port(&port);
+        self.link.publish_geometry(port);
     }
 }

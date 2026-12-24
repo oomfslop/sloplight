@@ -10,26 +10,6 @@
 #include <cstdint>
 
 extern "C" {
-  // input::touch_port_t
-  struct rust_video_touch_port_t {
-    int offset_x;
-    int offset_y;
-    int width;
-    int height;
-    int env_width;
-    int env_height;
-    float client_offset_x;
-    float client_offset_y;
-    float inverse_scale;
-    float logical_scale;
-    int env_logical_width;
-    int env_logical_height;
-    std::uint64_t generation;
-    std::uint64_t sequence;
-    bool valid;
-    rust_str_t output;
-  };
-
   // Of HEVC and AV1 1 is unsupported, 2 is 8 bits and 3 is HDR too; of PyroWave 2 is supported.
   // 0 is unknown.
   struct rust_video_modes_t {
@@ -52,8 +32,4 @@ extern "C" {
   // Returns whether the encoders are known
   bool rust_video_probe_at_startup(bool (*is_streaming)());
 #endif
-
-  // Below 0 opens the current one again
-  void rust_video_switch_display(int index);
-  void rust_video_toggle_cursor();
 }

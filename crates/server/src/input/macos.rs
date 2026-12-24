@@ -1,6 +1,6 @@
 //! Keyboard and mouse input through Quartz events
 
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::time::{Duration, Instant};
 
 use log::{debug, info, warn};
@@ -15,6 +15,7 @@ use objc2_core_graphics::{
     CGWarpMouseCursorPosition,
 };
 
+use super::feedback::Queue;
 use super::gamepad::{Arrival, MotionKind, Touch};
 use super::{Contact, GamepadState, SteamAttributes, Trackpad, Viewport};
 use crate::macos::capture::find_display;
@@ -281,7 +282,7 @@ impl Injector {
         info!("unicode: Unicode input not yet implemented for MacOS.");
     }
 
-    pub fn create_gamepad(&self, _context: *mut c_void, _id: usize, _arrival: &Arrival) -> bool {
+    pub fn create_gamepad(&self, _queue: &Queue, _id: usize, _arrival: &Arrival) -> bool {
         info!("alloc_gamepad: Gamepad not yet implemented for MacOS.");
         false
     }
@@ -298,20 +299,18 @@ impl Injector {
 
     pub fn set_attributes(&self, _id: usize, _attributes: &SteamAttributes) {}
 
-    pub fn touch(&self, _context: usize, _pen: bool, _viewport: &Viewport, _contact: &Contact) {}
+    pub fn touch(&self, _client: u64, _pen: bool, _viewport: &Viewport, _contact: &Contact) {}
 
-    pub fn trackpad(&self, _context: usize, _trackpad: &Trackpad) {}
+    pub fn trackpad(&self, _client: u64, _trackpad: &Trackpad) {}
 }
 
 /// Whether some driver can provide a virtual controller
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_probe_gamepads() -> bool {
+pub fn probe_gamepads() -> bool {
     false
 }
 
 /// The input that the client may send, as platform_caps
-#[unsafe(no_mangle)]
-extern "C" fn rust_input_get_capabilities() -> u32 {
+pub fn get_capabilities() -> u32 {
     0
 }
 

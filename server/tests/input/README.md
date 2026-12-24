@@ -23,14 +23,3 @@ Use Moonlight with two connected clients:
 7. Repeat disconnect while capture teardown is delayed. Input cleanup should
    run before the capture joins finish. Verify healthy Alt+Tab, typing, mouse,
    controller and pen/touch use after reconnect.
-
-# Controller feedback regressions
-
-These harnesses slice the production code out of the host sources by marker
-and compile it with fake controller slots under ASan/UBSan. `nlohmann/json`
-headers are needed (`AUDIT_JSON_INCLUDE` can override the include directory).
-
-`python3 tests/input/test_haptic_queue.py` runs the gamepad feedback mailbox
-policy: stop-key coalescing behind an older effect, per-side stops surviving a
-full queue, and every controller's state keys surviving a sustained haptic burst
-with a bounded event backlog.

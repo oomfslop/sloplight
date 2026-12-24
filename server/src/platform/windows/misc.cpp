@@ -11,7 +11,6 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rust_audio.h"
-#include "src/rust_input.h"
 #include "src/rust_win_capture.h"
 #include "src/rust_win_platform.h"
 
@@ -25,18 +24,8 @@ namespace platf {
     return std::filesystem::path {sunshine_path}.remove_filename() / L"config";
   }
 
-  std::vector<supported_gamepad_t> &supported_gamepads(input_t *) {
-    static std::vector<supported_gamepad_t> names;
-    if (names.empty()) {
-      for (const auto name : {"auto", "x360", "ds4", "vhf", "vhf_xbox", "vhf_xbox_one", "vhf_ds4", "vhf_ds5", "usbip_ds5", "vhf_switch", "vhf_steam"}) {
-        names.push_back({name, false, ""});
-      }
-    }
-    return names;
-  }
-
-  platform_caps::caps_t get_capabilities() {
-    return rust_input_get_capabilities();
+  std::vector<std::string> supported_gamepads() {
+    return {"auto", "x360", "ds4", "vhf", "vhf_xbox", "vhf_xbox_one", "vhf_ds4", "vhf_ds5", "usbip_ds5", "vhf_switch", "vhf_steam"};
   }
 
   void open_url(const std::string &url) {

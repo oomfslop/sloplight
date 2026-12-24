@@ -154,25 +154,10 @@ extern "C" {
   void rust_linux_display_preserve_for_shutdown();
 #endif
 
-  // input::touch_port_t
-  struct rust_input_geometry_t {
-    int offset_x;
-    int offset_y;
-    int width;
-    int height;
-    int env_width;
-    int env_height;
-    int env_logical_width;
-    int env_logical_height;
-    float client_offset_x;
-    float client_offset_y;
-    float scalar_inv;
-    float scalar_tpcoords;
-    std::uint64_t capture_generation;
-    std::uint64_t geometry_sequence;
-    bool valid;
-    rust_str_t output_name;
-  };
+  // Creates the host's input devices
+  void rust_input_start();
+  // After the sessions ended
+  void rust_input_stop();
 }
 
 inline void rust_write_string(void *context, const std::uint8_t *data, std::size_t length) {

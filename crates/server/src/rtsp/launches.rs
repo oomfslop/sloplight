@@ -711,7 +711,7 @@ fn create_config(
     // desktop or any non-matching app, so we can turn RTX HDR off without changing
     // WGC capture format or reinitializing the encoder.
     let is_rtx_hdr_active = launch::is_rtx_hdr_enabled()
-        && ((session::platform().get_features)().truehdr || !is_pyrowave)
+        && (cfg!(windows) || option_env!("TRUEHDR_RUNTIME_DIR").is_some() || !is_pyrowave)
         && announce.dynamic_range > 0
         && !prefers_sdr_10bit
         && !options.force_sdr;

@@ -239,13 +239,13 @@ pub struct PointerDevices {
 unsafe impl Send for PointerDevices {}
 
 /// Windows cancels interactions that aren't updated within about a second
-fn schedule_refresh(context: usize, pen: bool, generation: u64) {
+fn schedule_refresh(client: u64, pen: bool, generation: u64) {
     schedule(Duration::from_millis(50), move || {
         with_injector(|injector| {
-            if let Some(devices) = injector.pointers.get_mut(&context)
+            if let Some(devices) = injector.pointers.get_mut(&client)
                 && devices.refresh(pen, generation)
             {
-                schedule_refresh(context, pen, generation);
+                schedule_refresh(client, pen, generation);
             }
         });
     });
@@ -353,7 +353,7 @@ impl PointerDevices {
         true
     }
 
-    pub fn touch(&mut self, context: usize, viewport: &Viewport, contact: &Contact) {
+    pub fn touch(&mut self, client: u64, viewport: &Viewport, contact: &Contact) {
         let Some(api) = &*API else {
             warn!("Touch input requires Windows 10 1809 or later");
             return;
@@ -420,11 +420,11 @@ impl PointerDevices {
             return;
         }
         if finish_frame(&mut touch.contacts[index].pointerInfo) || touch.contacts.len() > 1 {
-            schedule_refresh(context, false, self.touch_generation);
+            schedule_refresh(client, false, self.touch_generation);
         }
     }
 
-    pub fn pen(&mut self, context: usize, viewport: &Viewport, contact: &Contact) {
+    pub fn pen(&mut self, client: u64, viewport: &Viewport, contact: &Contact) {
         const TOOL_UNKNOWN: u8 = 0;
         const TOOL_ERASER: u8 = 2;
         const TILT_UNKNOWN: u8 = 0xFF;
@@ -500,7 +500,7 @@ impl PointerDevices {
             return;
         }
         if finish_frame(&mut pen.info.pointerInfo) {
-            schedule_refresh(context, true, self.pen_generation);
+            schedule_refresh(client, true, self.pen_generation);
         }
     }
 

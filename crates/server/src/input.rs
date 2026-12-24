@@ -1,27 +1,27 @@
 //! Input packets of the control stream: decoded on the control thread, then mapped and
-//! injected through the platform on the server's task pool thread. That one thread also runs
+//! injected on the input thread. That one thread also runs
 //! the platform backends' own input timers, which rely on being serialized with this.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
-use std::ffi::{c_int, c_void};
+use std::ffi::c_int;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
-use std::{mem, ptr, thread};
+use std::{mem, thread};
 
 use log::{debug, error, trace, warn};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::http::RawStr;
+use crate::video;
 
 #[cfg(windows)]
 mod device;
 #[cfg(any(windows, target_os = "linux"))]
 mod dualsense;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod feedback;
+pub mod feedback;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod gamepad;
 mod injector;
@@ -35,6 +35,7 @@ mod macos;
 mod playstation;
 #[cfg(windows)]
 mod pointer;
+mod tasks;
 #[cfg(target_os = "linux")]
 mod touch;
 #[cfg(target_os = "linux")]
@@ -56,6 +57,15 @@ mod vigem;
 #[cfg(windows)]
 mod windows;
 
+use gamepad::{Arrival, MotionKind, Touch};
+use injector::with_injector;
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
+use tasks::schedule;
+#[cfg(windows)]
+use windows as platform;
 #[cfg(windows)]
 pub use windows::has_gamepad_driver;
 
@@ -113,73 +123,18 @@ const KEY_FLAG_REPEAT: u8 = 0x02;
 /// The client sends this key's repeats itself
 const KEY_FLAG_CLIENT_REPEATS: u8 = 0x04;
 
-#[repr(C)]
-pub struct Platform {
-    run: unsafe extern "C" fn(
-        task: unsafe extern "C" fn(*mut c_void),
-        context: *mut c_void,
-        delay_us: i64,
-    ),
-    move_mouse: unsafe extern "C" fn(delta_x: c_int, delta_y: c_int),
-    move_mouse_to: unsafe extern "C" fn(viewport: *const Viewport, x: f32, y: f32),
-    press_mouse: unsafe extern "C" fn(button: c_int, release: bool),
-    scroll: unsafe extern "C" fn(distance: c_int, horizontal: bool),
-    requires_scroll_ticks: unsafe extern "C" fn() -> bool,
-    press_key: unsafe extern "C" fn(key: u16, release: bool, flags: u8),
-    repeats_key_natively: unsafe extern "C" fn(key: u16) -> bool,
-    type_text: unsafe extern "C" fn(text: *const u8, length: usize),
-    switch_display: unsafe extern "C" fn(index: c_int),
-    toggle_cursor: unsafe extern "C" fn(),
-    create_gamepad: unsafe extern "C" fn(
-        context: *mut c_void,
-        id: c_int,
-        controller: u8,
-        kind: u8,
-        capabilities: u16,
-        supported_buttons: u32,
-        persist: bool,
-        speaker_owner: u64,
-    ) -> bool,
-    update_gamepad: unsafe extern "C" fn(id: c_int, state: *const GamepadState),
-    remove_gamepad: unsafe extern "C" fn(id: c_int),
-    touch_gamepad: unsafe extern "C" fn(
-        id: c_int,
-        controller: u8,
-        event_type: u8,
-        pointer_id: u32,
-        x: f32,
-        y: f32,
-        pressure: f32,
-        touchpad: u8,
-    ),
-    move_gamepad:
-        unsafe extern "C" fn(id: c_int, controller: u8, motion_type: u8, x: f32, y: f32, z: f32),
-    report_gamepad_battery:
-        unsafe extern "C" fn(id: c_int, controller: u8, state: u8, percentage: u8),
-    set_gamepad_attributes: unsafe extern "C" fn(attributes: *const SteamAttributes),
-    touch: unsafe extern "C" fn(
-        context: *mut c_void,
-        pen: bool,
-        viewport: *const Viewport,
-        contact: *const Contact,
-    ),
-    trackpad: unsafe extern "C" fn(context: *mut c_void, trackpad: *const Trackpad),
-    view_geometry:
-        unsafe extern "C" fn(context: *mut c_void, generation: *mut u64) -> *const Geometry,
-    free_context: unsafe extern "C" fn(context: *mut c_void),
-}
-
-#[repr(C)]
-pub struct Viewport {
+#[allow(dead_code, reason = "not every platform uses all of it")]
+pub struct Viewport<'a> {
     offset_x: c_int,
     offset_y: c_int,
     width: c_int,
     height: c_int,
-    output_name: RawStr,
+    /// The compositor's name of the display, for touch
+    output: &'a str,
 }
 
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct GamepadState {
     buttons: u32,
     left_trigger: u8,
@@ -190,8 +145,8 @@ pub struct GamepadState {
     right_stick_y: i16,
 }
 
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Contact {
     event_type: u8,
     tool_type: u8,
@@ -206,16 +161,16 @@ pub struct Contact {
     contact_area_minor: f32,
 }
 
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct TrackpadContact {
     id: u32,
     x: f32,
     y: f32,
 }
 
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Trackpad {
     count: u8,
     contacts: [TrackpadContact; 5],
@@ -224,10 +179,9 @@ pub struct Trackpad {
     timestamp: u32,
 }
 
-#[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct SteamAttributes {
-    id: c_int,
     controller: u8,
     transport: u8,
     valid_mask: u8,
@@ -242,30 +196,30 @@ pub struct SteamAttributes {
     board_serial: [u8; 16],
 }
 
-#[repr(C)]
+/// Where the captured display is on the desktop, and on the client's surface
+#[derive(Clone)]
 pub struct Geometry {
-    offset_x: c_int,
-    offset_y: c_int,
-    width: c_int,
-    height: c_int,
-    env_width: c_int,
-    env_height: c_int,
-    env_logical_width: c_int,
-    env_logical_height: c_int,
-    client_offset_x: f32,
-    client_offset_y: f32,
-    scalar_inv: f32,
-    scalar_tpcoords: f32,
-    capture_generation: u64,
-    geometry_sequence: u64,
-    valid: bool,
-    /// Valid during the call only
-    output_name: RawStr,
+    pub offset_x: c_int,
+    pub offset_y: c_int,
+    pub width: c_int,
+    pub height: c_int,
+    pub env_width: c_int,
+    pub env_height: c_int,
+    pub client_offset_x: f32,
+    pub client_offset_y: f32,
+    pub inverse_scale: f32,
+    pub logical_scale: f32,
+    pub env_logical_width: c_int,
+    pub env_logical_height: c_int,
+    pub generation: u64,
+    pub sequence: u64,
+    pub is_valid: bool,
+    pub output: String,
 }
 
 impl Geometry {
-    fn is_valid(&self) -> bool {
-        self.valid
+    fn is_usable(&self) -> bool {
+        self.is_valid
             && self.width != 0
             && self.height != 0
             && self.env_width != 0
@@ -273,14 +227,39 @@ impl Geometry {
     }
 }
 
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM.get().expect("rust_input_init was not called")
+/// What a session's capture and control stream share with its input
+#[derive(Default)]
+pub struct Link {
+    geometry: Mutex<Option<Arc<Geometry>>>,
+    pub feedback: feedback::Queue,
 }
 
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
+impl Link {
+    pub fn publish_geometry(&self, geometry: Geometry) {
+        *self.geometry.lock().unwrap() = Some(Arc::new(geometry));
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_input_start() {
+    injector::start();
+    tasks::start();
+    if !platform::probe_gamepads() {
+        warn!("No gamepad input is available");
+    }
+}
+
+/// After the sessions ended
+#[unsafe(no_mangle)]
+extern "C" fn rust_input_stop() {
+    tasks::stop();
+    injector::stop();
+}
+
+/// The input that the client may send, as LI_FF_*
+pub fn get_capabilities() -> u32 {
+    const CLIENT_KEY_REPEAT: u32 = 0x08;
+    platform::get_capabilities() | CLIENT_KEY_REPEAT
 }
 
 #[derive(Deserialize)]
@@ -311,17 +290,6 @@ pub fn configure(settings: &Value) {
         Ok(settings) => *SETTINGS.write().unwrap() = settings,
         Err(e) => error!("input settings: {e}"),
     }
-}
-
-/// Runs the task on the task pool thread
-fn schedule(delay: Duration, task: impl FnOnce() + Send + 'static) {
-    unsafe extern "C" fn run(task: *mut c_void) {
-        let task = unsafe { Box::from_raw(task.cast::<Box<dyn FnOnce() + Send>>()) };
-        task();
-    }
-    let task: Box<Box<dyn FnOnce() + Send>> = Box::new(Box::new(task));
-    let delay_us = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
-    unsafe { (platform().run)(run, Box::into_raw(task).cast(), delay_us) };
 }
 
 /// Identifies sessions and timers
@@ -367,7 +335,6 @@ enum Packet {
         controller: u8,
         kind: u8,
         capabilities: u16,
-        supported_buttons: u32,
     },
     GamepadTouch {
         controller: u8,
@@ -550,7 +517,6 @@ fn parse(data: &[u8]) -> Option<Packet> {
             controller: data[8],
             kind: data[9],
             capabilities: u16_at(10),
-            supported_buttons: u32_at(12),
         },
         CONTROLLER_TOUCH => Packet::GamepadTouch {
             controller: data[8],
@@ -595,7 +561,6 @@ fn parse(data: &[u8]) -> Option<Packet> {
             Packet::Trackpad(trackpad)
         }
         STEAM_ATTRIBUTES => Packet::SteamAttributes(SteamAttributes {
-            id: -1,
             controller: data[8],
             transport: data[9],
             valid_mask: data[10],
@@ -810,7 +775,6 @@ fn get_modifier(key: u16) -> u8 {
 
 /// Synthetic modifiers are temporary, a real modifier held by any session is never released
 fn send_key(host: &Host, held: HeldKey, shortcut: u8) {
-    let platform = platform();
     let mut synthetic = 0;
     for (mask, generic, left, right) in MODIFIERS {
         if held.modifiers & mask != 0
@@ -819,13 +783,13 @@ fn send_key(host: &Host, held: HeldKey, shortcut: u8) {
             && !host.keys.contains_key(&right)
         {
             synthetic |= mask;
-            unsafe { (platform.press_key)(generic, false, held.flags) };
+            with_injector(|injector| injector.press_key(generic, false, held.flags));
         }
     }
-    unsafe { (platform.press_key)(held.key, false, held.flags) };
+    with_injector(|injector| injector.press_key(held.key, false, held.flags));
     for (mask, generic, ..) in MODIFIERS {
         if synthetic & mask != 0 {
-            unsafe { (platform.press_key)(generic, true, held.flags) };
+            with_injector(|injector| injector.press_key(generic, true, held.flags));
         }
     }
 }
@@ -835,10 +799,14 @@ fn release_key(host: &mut Host, held: &HeldKey) {
     if let Some(host_key) = host.keys.get_mut(&key) {
         host_key.owners -= 1;
         if host_key.owners == 0 {
-            unsafe { (platform().press_key)(host_key.key, true, host_key.flags) };
+            with_injector(|injector| injector.press_key(host_key.key, true, host_key.flags));
             host.keys.remove(&key);
         }
     }
+}
+
+fn repeats_key_natively(key: u16) -> bool {
+    with_injector(|injector| injector.repeats_key_natively(key)) == Some(true)
 }
 
 /// The held key as the host pressed it, which may be another session's mapping
@@ -854,7 +822,7 @@ fn get_pressed_key(host: &Host, held: &HeldKey) -> Option<HeldKey> {
 
 #[derive(Default)]
 struct Gamepad {
-    id: Option<c_int>,
+    id: Option<usize>,
     state: GamepadState,
     guide_key_down: bool,
     back_timer: Option<u64>,
@@ -874,22 +842,21 @@ impl Gamepad {
         if self.guide_key_down {
             state.buttons |= GAMEPAD_HOME;
         }
-        unsafe { (platform().update_gamepad)(id, &state) };
+        with_injector(|injector| injector.update_gamepad(id, &state));
     }
 
     fn reset(&mut self) {
         if let Some(id) = self.id {
-            let platform = platform();
-            unsafe {
-                (platform.update_gamepad)(id, &GamepadState::default());
-                (platform.remove_gamepad)(id);
-            }
+            with_injector(|injector| {
+                injector.update_gamepad(id, &GamepadState::default());
+                injector.remove_gamepad(id);
+            });
             HOST.lock().unwrap().gamepad_ids &= !(1 << id);
         }
         *self = Gamepad::default();
     }
 
-    fn forward_attributes(&self, mut attributes: SteamAttributes) {
+    fn forward_attributes(&self, attributes: SteamAttributes) {
         let Some(id) = self.id else { return };
         if self.arrival_kind != CONTROLLER_TYPE_STEAM
             || self.arrival_capabilities & CAPABILITY_STEAM_ATTRIBUTES == 0
@@ -900,14 +867,14 @@ impl Gamepad {
             );
             return;
         }
-        attributes.id = id;
-        unsafe { (platform().set_gamepad_attributes)(&attributes) };
+        with_injector(|injector| injector.set_attributes(id, &attributes));
     }
 }
 
 struct State {
-    /// The C++ session context, null once released
-    context: *mut c_void,
+    id: u64,
+    /// None once released
+    link: Option<Arc<Link>>,
     guide_key: u16,
     guide_controller: usize,
     guide_key_pressed: bool,
@@ -918,9 +885,7 @@ struct State {
     repeat: Option<(u16, u64)>,
     gamepads: [Gamepad; GAMEPADS],
     speaker_owners: [u64; GAMEPADS],
-    geometry: Option<Geometry>,
-    output_name: String,
-    geometry_generation: u64,
+    geometry: Option<Arc<Geometry>>,
     /// Contacts down on the current geometry, as (pen, pointer)
     contacts: HashSet<(bool, u32)>,
     /// Contacts down on a previous geometry, whose events are dropped until they lift
@@ -929,9 +894,6 @@ struct State {
     left_release_pending: bool,
     scroll_remainders: [i32; 2],
 }
-
-// The context and the geometry's name are only used on the task pool thread
-unsafe impl Send for State {}
 
 struct Queue {
     packets: VecDeque<Packet>,
@@ -948,20 +910,22 @@ pub struct Input {
 
 impl Input {
     pub fn new(
-        context: *mut c_void,
+        link: Arc<Link>,
         guide_key: c_int,
         guide_controller: c_int,
         persist_gamepads: bool,
     ) -> Arc<Input> {
+        let id = TOKENS.fetch_add(1, Ordering::Relaxed);
         let input = Arc::new(Input {
-            id: TOKENS.fetch_add(1, Ordering::Relaxed),
+            id,
             queue: Mutex::new(Queue {
                 packets: VecDeque::new(),
                 scheduled: false,
                 closed: false,
             }),
             state: Mutex::new(State {
-                context,
+                id,
+                link: Some(link),
                 guide_key: u16::try_from(guide_key).unwrap_or(0),
                 guide_controller: usize::try_from(guide_controller).unwrap_or(usize::MAX),
                 guide_key_pressed: false,
@@ -972,8 +936,6 @@ impl Input {
                 gamepads: Default::default(),
                 speaker_owners: [0; GAMEPADS],
                 geometry: None,
-                output_name: String::new(),
-                geometry_generation: 0,
                 contacts: HashSet::new(),
                 quarantined: HashSet::new(),
                 absolute_mouse: true,
@@ -983,15 +945,14 @@ impl Input {
             gamepads: AtomicU32::new(0),
         });
         #[cfg(target_os = "linux")]
-        linux::open_pointers(context);
+        linux::open_pointers(id);
         refresh_geometry_periodically(Arc::downgrade(&input));
         // Makes the capture produce a frame for the new client
         schedule(Duration::from_millis(100), || {
-            let platform = platform();
-            unsafe {
-                (platform.move_mouse)(1, 1);
-                (platform.move_mouse)(-1, -1);
-            }
+            with_injector(|injector| {
+                injector.move_mouse(1, 1);
+                injector.move_mouse(-1, -1);
+            });
         });
         input
     }
@@ -1063,7 +1024,6 @@ impl Input {
     }
 
     fn release(&self) {
-        let platform = platform();
         let mut state = self.state.lock().unwrap();
         state.repeat = None;
         state.left_release_pending = false;
@@ -1071,7 +1031,7 @@ impl Input {
             let mut host = HOST.lock().unwrap();
             for button in 1..MOUSE_BUTTONS {
                 if host.mouse_owners[button] == Some(self.id) {
-                    unsafe { (platform.press_mouse)(button as c_int, true) };
+                    with_injector(|injector| injector.press_mouse(button as c_int, true));
                     host.mouse_pressed[button] = false;
                     host.mouse_owners[button] = None;
                 }
@@ -1086,10 +1046,9 @@ impl Input {
         state.gamepads.iter_mut().for_each(Gamepad::reset);
         self.gamepads.store(0, Ordering::Relaxed);
         state.cancel_contacts(&[false, true]);
-        let context = mem::replace(&mut state.context, ptr::null_mut());
-        if !context.is_null() {
-            unsafe { (platform.free_context)(context) };
-        }
+        state.link = None;
+        #[cfg(not(target_os = "macos"))]
+        with_injector(|injector| injector.pointers.remove(&self.id));
         state.scroll_remainders = [0; 2];
         debug!("Released disconnected client's keyboard, mouse, controllers, touch and pen input");
     }
@@ -1108,7 +1067,7 @@ impl Input {
             return;
         };
         // Windows repeats HID keyboard keys itself
-        if !unsafe { (platform().repeats_key_natively)(held.key) } {
+        if !repeats_key_natively(held.key) {
             send_key(&host, held, state.shortcut);
         }
         drop((host, state));
@@ -1125,7 +1084,7 @@ impl Input {
         if host.mouse_pressed[BUTTON_LEFT] || host.mouse_owners[BUTTON_LEFT] != Some(self.id) {
             return;
         }
-        unsafe { (platform().press_mouse)(BUTTON_LEFT as c_int, true) };
+        with_injector(|injector| injector.press_mouse(BUTTON_LEFT as c_int, true));
         host.mouse_owners[BUTTON_LEFT] = None;
     }
 
@@ -1152,7 +1111,7 @@ fn refresh_geometry_periodically(input: Weak<Input>) {
     schedule(Duration::from_millis(50), move || {
         let Some(input) = input.upgrade() else { return };
         let mut state = input.state.lock().unwrap();
-        if state.context.is_null() {
+        if state.link.is_none() {
             return;
         }
         state.refresh_geometry();
@@ -1163,12 +1122,11 @@ fn refresh_geometry_periodically(input: Weak<Input>) {
 
 impl State {
     fn handle(&mut self, input: &Arc<Input>, packet: Packet, settings: &Settings) {
-        let platform = platform();
         match packet {
             Packet::MouseMove { x, y } => {
                 if settings.mouse {
                     self.absolute_mouse = false;
-                    unsafe { (platform.move_mouse)(x.into(), y.into()) };
+                    with_injector(|injector| injector.move_mouse(x.into(), y.into()));
                 }
             }
             Packet::MousePosition {
@@ -1192,7 +1150,7 @@ impl State {
                 }
                 let remainder = &mut self.scroll_remainders[usize::from(horizontal)];
                 let distance = if settings.high_resolution_scrolling
-                    && !unsafe { (platform.requires_scroll_ticks)() }
+                    && with_injector(|injector| injector.requires_scroll_ticks()) == Some(false)
                 {
                     // A partial detent kept while ticks were required still goes out
                     mem::take(remainder) + i32::from(amount)
@@ -1203,7 +1161,7 @@ impl State {
                     ticks * 120
                 };
                 if distance != 0 {
-                    unsafe { (platform.scroll)(distance, horizontal) };
+                    with_injector(|injector| injector.scroll(distance, horizontal));
                 }
             }
             Packet::Key {
@@ -1214,7 +1172,9 @@ impl State {
             } => self.press_key(input, code & 0xFF, modifiers, flags, release, settings),
             Packet::Text(text) => {
                 if settings.keyboard {
-                    unsafe { (platform.type_text)(text.as_ptr(), text.len()) };
+                    if let Ok(text) = str::from_utf8(&text) {
+                        with_injector(|injector| injector.type_text(text));
+                    }
                 }
             }
             Packet::Gamepad {
@@ -1228,8 +1188,8 @@ impl State {
                 }
             }
             Packet::Trackpad(trackpad) => {
-                if settings.mouse && !self.context.is_null() {
-                    unsafe { (platform.trackpad)(self.context, &trackpad) };
+                if settings.mouse && self.link.is_some() {
+                    with_injector(|injector| injector.trackpad(self.id, &trackpad));
                 }
             }
             _ if !settings.controller => {}
@@ -1242,7 +1202,6 @@ impl State {
                 controller,
                 kind,
                 capabilities,
-                supported_buttons,
             } => {
                 let n = usize::from(controller);
                 if n >= GAMEPADS {
@@ -1258,14 +1217,7 @@ impl State {
                 gamepad.alloc_failed = false;
                 gamepad.arrival_kind = kind;
                 gamepad.arrival_capabilities = capabilities;
-                if self.create_gamepad(
-                    input,
-                    n,
-                    kind,
-                    capabilities,
-                    supported_buttons,
-                    speaker_owner,
-                ) {
+                if self.create_gamepad(input, n, kind, capabilities, speaker_owner) {
                     let gamepad = &mut self.gamepads[n];
                     if let Some(attributes) = gamepad.pending_attributes.take() {
                         gamepad.forward_attributes(attributes);
@@ -1294,16 +1246,15 @@ impl State {
                 pressure,
             } => {
                 if let Some(id) = self.find_gamepad(controller) {
-                    let (x, y, pressure) = (
-                        x.clamp(0.0, 1.0),
-                        y.clamp(0.0, 1.0),
-                        pressure.clamp(0.0, 1.0),
-                    );
-                    unsafe {
-                        (platform.touch_gamepad)(
-                            id, controller, event_type, pointer_id, x, y, pressure, touchpad,
-                        )
+                    let touch = Touch {
+                        touchpad,
+                        event_type,
+                        pointer_id,
+                        x: x.clamp(0.0, 1.0),
+                        y: y.clamp(0.0, 1.0),
+                        pressure: pressure.clamp(0.0, 1.0),
                     };
+                    with_injector(|injector| injector.touch_gamepad(id, &touch));
                 }
             }
             Packet::GamepadMotion {
@@ -1313,8 +1264,10 @@ impl State {
                 y,
                 z,
             } => {
-                if let Some(id) = self.find_gamepad(controller) {
-                    unsafe { (platform.move_gamepad)(id, controller, motion_type, x, y, z) };
+                if let Some(id) = self.find_gamepad(controller)
+                    && let Some(kind) = MotionKind::parse(motion_type)
+                {
+                    with_injector(|injector| injector.move_gamepad(id, kind, [x, y, z]));
                 }
             }
             Packet::GamepadBattery {
@@ -1323,24 +1276,20 @@ impl State {
                 percentage,
             } => {
                 if let Some(id) = self.find_gamepad(controller) {
-                    unsafe { (platform.report_gamepad_battery)(id, controller, state, percentage) };
+                    with_injector(|injector| injector.report_battery(id, state, percentage));
                 }
             }
         }
     }
 
     fn refresh_geometry(&mut self) {
-        if self.context.is_null() {
-            return;
-        }
-        let latest =
-            unsafe { (platform().view_geometry)(self.context, &mut self.geometry_generation) };
-        let Some(latest) = (unsafe { latest.as_ref() }) else {
+        let Some(link) = &self.link else { return };
+        let Some(latest) = link.geometry.lock().unwrap().clone() else {
             return;
         };
-        let version = (latest.capture_generation, latest.geometry_sequence);
+        let version = (latest.generation, latest.sequence);
         if let Some(current) = &self.geometry {
-            let current = (current.capture_generation, current.geometry_sequence);
+            let current = (current.generation, current.sequence);
             if version < current {
                 return;
             }
@@ -1350,13 +1299,11 @@ impl State {
                 self.quarantined.extend(self.contacts.drain());
             }
         }
-        self.output_name =
-            String::from_utf8_lossy(unsafe { latest.output_name.as_bytes() }).into_owned();
-        self.geometry = Some(unsafe { ptr::read(latest) });
+        self.geometry = Some(latest);
     }
 
     fn cancel_contacts(&self, pens: &[bool]) {
-        if self.context.is_null() {
+        if self.link.is_none() {
             return;
         }
         let viewport = Viewport {
@@ -1364,14 +1311,14 @@ impl State {
             offset_y: 0,
             width: 0,
             height: 0,
-            output_name: RawStr::from(""),
+            output: "",
         };
         let cancel = Contact {
             event_type: TOUCH_CANCEL_ALL,
             ..Contact::default()
         };
         for &pen in pens {
-            unsafe { (platform().touch)(self.context, pen, &viewport, &cancel) };
+            with_injector(|injector| injector.touch(self.id, pen, &viewport, &cancel));
         }
     }
 
@@ -1383,7 +1330,7 @@ impl State {
         width: f32,
         height: f32,
     ) -> Option<(&Geometry, f32, f32)> {
-        let Some(geometry) = self.geometry.as_ref().filter(|g| g.is_valid()) else {
+        let Some(geometry) = self.geometry.as_deref().filter(|g| g.is_usable()) else {
             trace!("Ignoring absolute input while capture geometry is unavailable");
             return None;
         };
@@ -1398,11 +1345,11 @@ impl State {
         let y = (y.clamp(0.0, height) * scale_y)
             .max(offset_y)
             .min(height * scale_y - offset_y);
-        let x = (x - offset_x) * geometry.scalar_inv;
-        let y = (y - offset_y) * geometry.scalar_inv;
+        let x = (x - offset_x) * geometry.inverse_scale;
+        let y = (y - offset_y) * geometry.inverse_scale;
         // Linux coordinates are logical and desktop-relative, Windows and macOS add the
         // monitor offset when injecting
-        let scale = geometry.scalar_tpcoords;
+        let scale = geometry.logical_scale;
         if cfg!(target_os = "linux") {
             Some((
                 geometry,
@@ -1436,16 +1383,15 @@ impl State {
             offset_y: geometry.offset_y,
             width,
             height,
-            output_name: RawStr::from(""),
+            output: "",
         };
-        unsafe { (platform().move_mouse_to)(&viewport, x, y) };
+        with_injector(|injector| injector.move_mouse_to(&viewport, x, y));
     }
 
     fn press_mouse(&mut self, input: &Arc<Input>, button: usize, release: bool) {
         if button == 0 || button >= MOUSE_BUTTONS {
             return;
         }
-        let platform = platform();
         let mut host = HOST.lock().unwrap();
         // Another client's overlapping press was ignored, so must be its release
         if release && host.mouse_owners[button] != Some(input.id) {
@@ -1467,15 +1413,15 @@ impl State {
             return;
         }
         if button == BUTTON_RIGHT && !release && self.absolute_mouse && self.left_release_pending {
-            unsafe {
-                (platform.press_mouse)(BUTTON_RIGHT as c_int, false);
-                (platform.press_mouse)(BUTTON_RIGHT as c_int, true);
-            }
+            with_injector(|injector| {
+                injector.press_mouse(BUTTON_RIGHT as c_int, false);
+                injector.press_mouse(BUTTON_RIGHT as c_int, true);
+            });
             host.mouse_pressed[BUTTON_RIGHT] = false;
             host.mouse_owners[BUTTON_RIGHT] = None;
             return;
         }
-        unsafe { (platform.press_mouse)(button as c_int, release) };
+        with_injector(|injector| injector.press_mouse(button as c_int, release));
         host.mouse_owners[button] = (!release).then_some(input.id);
     }
 
@@ -1562,7 +1508,7 @@ impl State {
         // HID keyboard keys itself
         if settings.key_repeat_delay > 0
             && flags & KEY_FLAG_CLIENT_REPEATS == 0
-            && !unsafe { (platform().repeats_key_natively)(host_key) }
+            && !repeats_key_natively(host_key)
         {
             let token = TOKENS.fetch_add(1, Ordering::Relaxed);
             self.repeat = Some((key, token));
@@ -1636,7 +1582,7 @@ impl State {
         let present = active & (1 << n) != 0;
         // Legacy clients announce controllers with their first state instead of an arrival
         if present && self.gamepads[n].id.is_none() && !self.gamepads[n].alloc_failed {
-            self.create_gamepad(input, n, 0, 0, 0, 0);
+            self.create_gamepad(input, n, 0, 0, 0);
         }
         let gamepad = &mut self.gamepads[n];
         if gamepad.id.is_none() {
@@ -1674,28 +1620,27 @@ impl State {
         n: usize,
         kind: u8,
         capabilities: u16,
-        supported_buttons: u32,
         speaker_owner: u64,
     ) -> bool {
+        let Some(link) = &self.link else { return false };
         let id = {
             let mut host = HOST.lock().unwrap();
-            let free = (!host.gamepad_ids).trailing_zeros();
-            (free < 16).then(|| {
+            let free = (!host.gamepad_ids).trailing_zeros() as usize;
+            (free < GAMEPADS).then(|| {
                 host.gamepad_ids |= 1 << free;
-                free as c_int
+                free
             })
         };
-        let created = id.filter(|&id| unsafe {
-            (platform().create_gamepad)(
-                self.context,
-                id,
-                n as u8,
-                kind,
-                capabilities,
-                supported_buttons,
-                self.persist_gamepads,
-                speaker_owner,
-            )
+        let arrival = Arrival {
+            controller: n as u16,
+            kind,
+            capabilities,
+            persist: self.persist_gamepads,
+            speaker_owner,
+        };
+        let created = id.filter(|&id| {
+            with_injector(|injector| injector.create_gamepad(&link.feedback, id, &arrival))
+                == Some(true)
         });
         let gamepad = &mut self.gamepads[n];
         if let Some(id) = created {
@@ -1715,7 +1660,7 @@ impl State {
         false
     }
 
-    fn find_gamepad(&self, controller: u8) -> Option<c_int> {
+    fn find_gamepad(&self, controller: u8) -> Option<usize> {
         let Some(gamepad) = self.gamepads.get(usize::from(controller)) else {
             warn!("ControllerNumber out of range [{controller}]");
             return None;
@@ -1749,7 +1694,7 @@ impl State {
     }
 
     fn touch(&mut self, pen: bool, contact: Contact) {
-        if self.context.is_null() {
+        if self.link.is_none() {
             return;
         }
         if contact.event_type == TOUCH_CANCEL_ALL {
@@ -1758,7 +1703,7 @@ impl State {
             self.cancel_contacts(&[pen]);
             return;
         }
-        let mapped = self.geometry.as_ref().is_some_and(Geometry::is_valid);
+        let mapped = self.geometry.as_deref().is_some_and(Geometry::is_usable);
         if !self.admit_contact(pen, contact.event_type, contact.pointer_id, mapped) {
             return;
         }
@@ -1770,8 +1715,8 @@ impl State {
         ) else {
             return;
         };
-        let width = geometry.width as f32 * geometry.scalar_inv / geometry.scalar_tpcoords;
-        let height = geometry.height as f32 * geometry.scalar_inv / geometry.scalar_tpcoords;
+        let width = geometry.width as f32 * geometry.inverse_scale / geometry.logical_scale;
+        let height = geometry.height as f32 * geometry.inverse_scale / geometry.logical_scale;
         if !(width > 0.0 && height > 0.0) {
             warn!("Ignoring touch/pen input due to invalid logical touch dimensions");
             return;
@@ -1789,7 +1734,7 @@ impl State {
             offset_y: geometry.offset_y,
             width: width as c_int,
             height: height as c_int,
-            output_name: RawStr::from(self.output_name.as_str()),
+            output: &geometry.output,
         };
 
         let rotation = if contact.rotation == ROTATION_UNKNOWN {
@@ -1822,16 +1767,15 @@ impl State {
             contact_area_minor: scale(minor, angle + FRAC_PI_2),
             ..contact
         };
-        unsafe { (platform().touch)(self.context, pen, &viewport, &contact) };
+        with_injector(|injector| injector.touch(self.id, pen, &viewport, &contact));
     }
 }
 
 fn apply_shortcut(key: u16) -> bool {
     trace!("Apply Shortcut: 0x{key:02x}");
-    let platform = platform();
     match key {
-        0x70..=0x7C => unsafe { (platform.switch_display)(c_int::from(key - 0x70)) },
-        0x4E => unsafe { (platform.toggle_cursor)() },
+        0x70..=0x7C => video::switch_display(i32::from(key - 0x70)),
+        0x4E => video::toggle_cursor(),
         _ => return false,
     }
     true

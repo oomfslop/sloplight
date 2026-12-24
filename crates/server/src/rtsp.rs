@@ -381,7 +381,7 @@ fn create_description(launch: &Launch, address: &str) -> String {
     writeln!(
         sdp,
         "a=x-ss-general.featureFlags:{}",
-        (session::platform().get_features)().flags
+        crate::input::get_capabilities()
     )
     .unwrap();
 
