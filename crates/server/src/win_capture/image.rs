@@ -2,6 +2,7 @@ use std::os::windows::io::OwnedHandle;
 use std::sync::Arc;
 
 use log::error;
+use windows::Win32::Foundation::{S_OK, WAIT_ABANDONED};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
     D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, ID3D11Device,
@@ -9,9 +10,9 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{DXGI_SHARED_RESOURCE_READ, IDXGIKeyedMutex, IDXGIResource1};
-use windows::core::{Interface as _, PCWSTR};
+use windows::core::{HRESULT, Interface as _, PCWSTR};
 
-use crate::video::backend::Image;
+use crate::video::backend::{Image, Pixels};
 use crate::win::own;
 
 /// A texture encoders open on their own devices. Its keyed mutex, with the key 0, orders their
@@ -25,10 +26,6 @@ pub struct Surface {
     pub handle: OwnedHandle,
     pub format: DXGI_FORMAT,
 }
-
-// D3D11 resources are free-threaded
-unsafe impl Send for Surface {}
-unsafe impl Sync for Surface {}
 
 impl Surface {
     /// Doesn't use the immediate context, so any thread can call it
@@ -79,6 +76,33 @@ impl Surface {
     }
 }
 
+/// Held until it's dropped
+pub struct TextureLock<'a>(&'a IDXGIKeyedMutex);
+
+impl<'a> TextureLock<'a> {
+    /// Gives up after a while: during a re-init or once a device is lost the other side may never
+    /// let go
+    pub fn acquire(mutex: &'a IDXGIKeyedMutex) -> Option<Self> {
+        // The method of the windows crate takes a timeout for a success
+        let result: HRESULT = unsafe { (mutex.vtable().AcquireSync)(mutex.as_raw(), 0, 3000) };
+        if result == HRESULT(WAIT_ABANDONED.0 as i32) {
+            error!("Keyed mutex was abandoned; continuing with lock held");
+        } else if result != S_OK {
+            error!("Failed to acquire texture mutex [0x{:08x}]", result.0);
+            return None;
+        }
+        Some(Self(mutex))
+    }
+}
+
+impl Drop for TextureLock<'_> {
+    fn drop(&mut self) {
+        if let Err(e) = unsafe { self.0.ReleaseSync(0) } {
+            log::warn!("Failed to release texture mutex: {e}");
+        }
+    }
+}
+
 /// An image in video memory
 pub struct D3dImage {
     /// Before the rotation of the display
@@ -91,8 +115,45 @@ pub struct D3dImage {
     pub is_blank: bool,
 }
 
+impl D3dImage {
+    /// The surface to draw into, with a new one unless it has one of the format. The image isn't
+    /// blank after that.
+    pub fn prepare(&mut self, device: &ID3D11Device, format: DXGI_FORMAT) -> Option<Arc<Surface>> {
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|surface| surface.format != format || surface.target.is_none())
+        {
+            self.surface = None;
+            self.surface = Some(Arc::new(Surface::create(
+                device,
+                self.width,
+                self.height,
+                format,
+            )?));
+        }
+        self.is_blank = false;
+        self.surface.clone()
+    }
+}
+
 impl Image for D3dImage {
     fn is_shared_with_devices(&self) -> bool {
         true
+    }
+}
+
+/// An image in memory
+pub struct MemoryImage {
+    pub data: Vec<u8>,
+    pub row_pitch: usize,
+}
+
+impl Image for MemoryImage {
+    fn get_pixels(&self) -> Option<Pixels<'_>> {
+        Some(Pixels {
+            data: &self.data,
+            row_pitch: self.row_pitch,
+        })
     }
 }

@@ -236,8 +236,6 @@ pub fn get_background_cells(cells: &mut Vec<[i32; 5]>) -> u64 {
     hash
 }
 
-/// The capture thread: `texture` is the frame just captured of the display at (x, y) w x h
-/// (virtual screen), at `fps`. The COM pointers are borrowed for the call.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn rust_desk_hold_frame(
     device: *mut c_void,
@@ -249,21 +247,6 @@ unsafe extern "C" fn rust_desk_hold_frame(
     h: c_int,
     fps: c_int,
 ) {
-    let (layouts, atlas) = {
-        let mut state = STATE.lock();
-        let State { shown, stats, .. } = &mut *state;
-        stats.frames += 1;
-        stats.rect = [x, y, w, h];
-        stats.fps = fps;
-        let Some(shown) = shown
-            .as_ref()
-            .filter(|shown| to_bounds(&shown.monitor) == [x, y, w, h])
-        else {
-            return;
-        };
-        stats.matched += 1;
-        (shown.layouts.clone(), shown.atlas)
-    };
     let (Some(device), Some(context), Some(texture)) = (unsafe {
         (
             ID3D11Device::from_raw_borrowed(&device),
@@ -272,6 +255,33 @@ unsafe extern "C" fn rust_desk_hold_frame(
         )
     }) else {
         return;
+    };
+    hold_frame(device, context, texture, [x, y, w, h], fps);
+}
+
+/// The capture thread: `texture` is the frame just captured of the display at (x, y) w x h
+/// (virtual screen), at `fps`
+pub fn hold_frame(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    texture: &ID3D11Texture2D,
+    bounds: [i32; 4],
+    fps: i32,
+) {
+    let (layouts, atlas) = {
+        let mut state = STATE.lock();
+        let State { shown, stats, .. } = &mut *state;
+        stats.frames += 1;
+        stats.rect = bounds;
+        stats.fps = fps;
+        let Some(shown) = shown
+            .as_ref()
+            .filter(|shown| to_bounds(&shown.monitor) == bounds)
+        else {
+            return;
+        };
+        stats.matched += 1;
+        (shown.layouts.clone(), shown.atlas)
     };
     let Some((newest, _)) = layouts.back().filter(|_| fps > 0) else {
         return;

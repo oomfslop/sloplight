@@ -42,7 +42,7 @@ use crate::nvhttp::{get_identity, log_request, send_json, send_status};
 #[cfg(windows)]
 pub use ffi::platform;
 #[cfg(windows)]
-pub use hold::get_background_cells;
+pub use hold::{get_background_cells, hold_frame};
 #[cfg(windows)]
 pub use layout::is_standing_by;
 #[cfg(windows)]
@@ -50,7 +50,9 @@ pub use routes::{
     act_on_window, get_desk_layout, get_window_icon, hit_test_window, list_windows, update_desk,
 };
 #[cfg(windows)]
-pub use state::{POINTER_SHIFT, get_input_origin, get_options};
+pub use state::{
+    EnteredDesktop, POINTER_SHIFT, enter_input_desktop, get_input_origin, get_options,
+};
 
 /// The display of the client's open desk and the one its sessions capture
 pub fn get_displays(client: &str) -> Option<(String, String)> {
