@@ -9,6 +9,7 @@ use log::error;
 
 #[cfg(unix)]
 use crate::platform as system;
+use crate::session;
 #[cfg(windows)]
 use crate::win as system;
 
@@ -135,12 +136,5 @@ fn watch_teardown(is_machine_host: bool) {
         server_log::flush();
         unsafe { libc::_exit(get_exit_code()) };
     }
-    #[cfg(windows)]
-    unsafe {
-        windows::Win32::System::Diagnostics::Debug::DebugBreak();
-    }
-    #[cfg(unix)]
-    unsafe {
-        libc::raise(libc::SIGTRAP);
-    }
+    session::trap();
 }

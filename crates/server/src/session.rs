@@ -879,7 +879,10 @@ fn get_adapter_name() -> String {
     String::new()
 }
 
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+fn spawn<T: Send + 'static>(
+    name: &str,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> JoinHandle<T> {
     thread::Builder::new()
         .name(name.into())
         .spawn(run)
@@ -887,18 +890,21 @@ fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
 }
 
 /// A thread all the sessions need: the service restarts the server if it panics
-pub fn spawn_shared(name: &'static str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
+pub fn spawn_shared<T: Send + 'static>(
+    name: &'static str,
+    run: impl FnOnce() -> T + Send + 'static,
+) -> JoinHandle<T> {
     spawn(name, move || {
-        if panic::catch_unwind(AssertUnwindSafe(run)).is_err() {
+        panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
             error!("{name} panicked, ending the server");
             log::logger().flush();
-            std::process::abort();
-        }
+            std::process::abort()
+        })
     })
 }
 
 /// Stops in the debugger, or ends the process
-fn trap() {
+pub fn trap() {
     #[cfg(windows)]
     unsafe {
         windows::Win32::System::Diagnostics::Debug::DebugBreak();

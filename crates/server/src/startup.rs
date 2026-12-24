@@ -6,18 +6,19 @@ mod signals;
 mod windows;
 
 use std::path::{Path, PathBuf};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 use std::{env, fs, panic};
 
 use log::{LevelFilter, error, info, warn};
 
 use crate::build_info::{self, COMMIT, NAME, VERSION};
 use crate::rtsp::launches;
+use crate::session::spawn_shared;
 use crate::settings::Launch;
 use crate::shutdown::{self, log_fatal, set_phase};
 use crate::{
-    auth, config, history, host_stats, input, process, recovery, servers, settings,
-    state, steam, stream, tray, video,
+    auth, config, history, host_stats, input, process, recovery, servers, settings, state, steam,
+    stream, tray, video,
 };
 #[cfg(target_os = "linux")]
 use crate::{linux_capture::capability, linux_display, lutris, maintenance};
@@ -54,8 +55,8 @@ impl<F: FnMut()> Drop for OnDrop<F> {
 struct Background<T>(Option<JoinHandle<T>>);
 
 impl<T: Send + 'static> Background<T> {
-    fn start(run: fn() -> T) -> Self {
-        Self(Some(thread::spawn(run)))
+    fn start(name: &'static str, run: fn() -> T) -> Self {
+        Self(Some(spawn_shared(name, run)))
     }
 }
 
@@ -63,13 +64,6 @@ impl<T> Drop for Background<T> {
     fn drop(&mut self) {
         let _ = self.0.take().map(JoinHandle::join);
     }
-}
-
-fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> JoinHandle<()> {
-    thread::Builder::new()
-        .name(name.into())
-        .spawn(run)
-        .unwrap_or_else(|e| panic!("couldn't start the {name} thread: {e}"))
 }
 
 fn print_help() {
@@ -405,7 +399,7 @@ extern "C" fn rust_main() -> i32 {
         windows::warn_about_manual_launch();
         return -1;
     }
-    let web_ui = spawn("confighttp", servers::run_web_ui);
+    let web_ui = spawn_shared("confighttp", servers::run_web_ui);
 
     // Produce the capability cache before discovery can advertise the service
     // or GameStream discovery/launch can observe it. The config UI remains
@@ -421,13 +415,13 @@ extern "C" fn rust_main() -> i32 {
         return shutdown::get_exit_code();
     }
 
-    let _publication = Background::start(servers::publish);
-    let _port_mapper = Background::start(servers::map_ports);
+    let _publication = Background::start("mdns", servers::publish);
+    let _port_mapper = Background::start("map_ports", servers::map_ports);
     #[cfg(windows)]
     // Windows a previous run left on a desk display that is gone now
-    thread::spawn(crate::desk::rescue_stranded_windows);
-    let gamestream = spawn("nvhttp", move || servers::run_gamestream(is_machine_host));
-    let rtsp = spawn("rtsp", || {
+    spawn_shared("rescue_windows", crate::desk::rescue_stranded_windows);
+    let gamestream = spawn_shared("nvhttp", move || servers::run_gamestream(is_machine_host));
+    let rtsp = spawn_shared("rtsp", || {
         if !launches::run() {
             shutdown::request();
         }
