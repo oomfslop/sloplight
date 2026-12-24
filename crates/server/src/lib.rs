@@ -121,6 +121,9 @@ mod video;
 mod webui;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+#[allow(dead_code, reason = "the capture is still in C++")]
+mod win_capture;
 
 const SERVICE_TYPE: &str = "_nvstream._tcp";
 
