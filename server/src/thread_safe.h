@@ -73,37 +73,8 @@ namespace safe {
         _status = status_t {std::forward<Args>(args)...};
       }
       _poll_state.set_ready((bool) _status);
-      _generation.fetch_add(1, std::memory_order_release);
 
       _cv.notify_all();
-    }
-
-    // Publish a replaceable snapshot without allowing a late producer with an
-    // older version to overwrite a newer one. Unlike a queue, an event keeps
-    // only its latest payload, so ordering must be enforced under the same
-    // mutex that updates the payload. `is_older` compares the candidate with
-    // the greatest version ever published through this method since reset,
-    // even if a consumer has already popped that payload.
-    template<class IsOlder>
-    bool raise_monotonic(T value, IsOlder &&is_older) {
-      std::lock_guard lg {_lock};
-      if (!_poll_state.running()) {
-        return false;
-      }
-      if (_last_monotonic_raise && std::invoke(is_older, value, *_last_monotonic_raise)) {
-        return false;
-      }
-
-      _last_monotonic_raise = value;
-      if constexpr (std::is_same_v<std::optional<T>, status_t>) {
-        _status = std::make_optional<T>(std::move(value));
-      } else {
-        _status = status_t {std::move(value)};
-      }
-      _poll_state.set_ready((bool) _status);
-      _generation.fetch_add(1, std::memory_order_release);
-      _cv.notify_all();
-      return true;
     }
 
     // pop and view should not be used interchangeably
@@ -208,24 +179,6 @@ namespace safe {
       return _poll_state.peek();
     }
 
-    [[nodiscard]] std::uint64_t generation() const {
-      return _generation.load(std::memory_order_acquire);
-    }
-
-    status_t view_if_newer(std::uint64_t &observed_generation) {
-      if (generation() == observed_generation) {
-        return util::false_v<status_t>;
-      }
-      std::lock_guard lg {_lock};
-      const auto current_generation = generation();
-      if (!_poll_state.running() || !_status || observed_generation == current_generation) {
-        return util::false_v<status_t>;
-      }
-
-      observed_generation = current_generation;
-      return _status;
-    }
-
     void stop() {
       std::lock_guard lg {_lock};
 
@@ -238,7 +191,6 @@ namespace safe {
       std::lock_guard lg {_lock};
 
       _status = util::false_v<status_t>;
-      _last_monotonic_raise.reset();
       _poll_state.set_ready(false);
     }
 
@@ -249,14 +201,10 @@ namespace safe {
   private:
     detail::poll_state_t _poll_state;
     status_t _status {util::false_v<status_t>};
-    std::optional<T> _last_monotonic_raise;
-    std::atomic<std::uint64_t> _generation {};
 
     std::condition_variable _cv;
     std::mutex _lock;
   };
-
-  using signal_t = event_t<bool>;
 
   class mail_raw_t;
   using mail_t = std::shared_ptr<mail_raw_t>;

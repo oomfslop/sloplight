@@ -90,77 +90,6 @@ TEST(ThreadSafeEventTests, ReadyCapturePollsDoNotWaitForPayloadConstruction) {
   check_ready_polls_during_publish<safe::event_t<paused_payload_t>>();
 }
 
-TEST(ThreadSafeEventTests, UnchangedGenerationDoesNotWaitForPayloadConstruction) {
-  using namespace std::chrono_literals;
-  safe::event_t<paused_payload_t> event;
-  auto generation = event.generation();
-  std::promise<void> entered;
-  auto entered_future = entered.get_future();
-  std::promise<void> resume;
-  auto resume_future = resume.get_future().share();
-  std::thread producer {[&] {
-    event.raise(entered, resume_future);
-  }};
-  const auto producer_status = entered_future.wait_for(2s);
-  auto observer = std::async(std::launch::async, [&] {
-    return !event.view_if_newer(generation);
-  });
-  const auto observer_status = observer.wait_for(1s);
-  resume.set_value();
-  producer.join();
-  EXPECT_EQ(producer_status, std::future_status::ready);
-  EXPECT_EQ(observer_status, std::future_status::ready);
-  if (observer_status == std::future_status::ready) {
-    EXPECT_TRUE(observer.get());
-    EXPECT_TRUE(event.view_if_newer(generation));
-    EXPECT_FALSE(event.view_if_newer(generation));
-  }
-}
-
-TEST(ThreadSafeEventTests, LateOlderSnapshotCannotReplaceNewerPublishedVersion) {
-  using namespace std::chrono_literals;
-  struct snapshot_t {
-    std::uint64_t generation;
-    std::uint64_t sequence;
-  };
-  const auto is_older = [](const snapshot_t &candidate, const snapshot_t &current) {
-    return candidate.generation < current.generation ||
-           (candidate.generation == current.generation && candidate.sequence < current.sequence);
-  };
-
-  safe::event_t<snapshot_t> event;
-  std::promise<void> older_snapshot_ready;
-  auto older_snapshot_ready_future = older_snapshot_ready.get_future();
-  std::promise<void> allow_older_raise;
-  auto allow_older_raise_future = allow_older_raise.get_future().share();
-  std::atomic_bool older_accepted {true};
-  std::thread older_publisher {[&] {
-    const snapshot_t stale {9, 11};
-    older_snapshot_ready.set_value();
-    allow_older_raise_future.wait();
-    older_accepted.store(event.raise_monotonic(stale, is_older), std::memory_order_release);
-  }};
-
-  const auto older_ready = older_snapshot_ready_future.wait_for(2s) == std::future_status::ready;
-  if (older_ready) {
-    EXPECT_TRUE(event.raise_monotonic(snapshot_t {9, 12}, is_older));
-    const auto latest_before = event.view(0ms);
-    EXPECT_TRUE(latest_before);
-    if (latest_before) {
-      EXPECT_EQ(latest_before->sequence, 12);
-    }
-  }
-  allow_older_raise.set_value();
-  older_publisher.join();
-
-  ASSERT_TRUE(older_ready);
-  EXPECT_FALSE(older_accepted.load(std::memory_order_acquire));
-  const auto latest = event.view(0ms);
-  ASSERT_TRUE(latest);
-  EXPECT_EQ(latest->generation, 9);
-  EXPECT_EQ(latest->sequence, 12);
-}
-
 TEST(MailRegistryTests, EventLookupReplacesExpiredPost) {
   constexpr auto id = "stale_event";
   auto mail = std::make_shared<safe::mail_raw_t>();
@@ -236,82 +165,19 @@ TEST(ThreadSafeEventTests, NonblockingDrainCannotWaitAfterAnotherConsumerWins) {
   EXPECT_LT(std::chrono::steady_clock::now() - drain_started, 50ms);
 }
 
-TEST(ThreadSafeEventTests, GenerationViewsBroadcastOncePerObserver) {
-  safe::event_t<int> event;
-  std::uint64_t first_observer {};
-  std::uint64_t second_observer {};
-
-  event.raise(7);
-  EXPECT_EQ(event.view_if_newer(first_observer), 7);
-  EXPECT_EQ(event.view_if_newer(second_observer), 7);
-  EXPECT_FALSE(event.view_if_newer(first_observer));
-  EXPECT_FALSE(event.view_if_newer(second_observer));
-
-  event.raise(9);
-  EXPECT_EQ(event.view_if_newer(first_observer), 9);
-  EXPECT_EQ(event.view_if_newer(second_observer), 9);
-}
-
-TEST(ThreadSafeEventTests, ObserverCanBaselinePastAStickyHistoricalValue) {
-  safe::event_t<int> event;
-  event.raise(7);
-
-  auto observed_generation = event.generation();
-  EXPECT_FALSE(event.view_if_newer(observed_generation));
-
-  event.raise(9);
-  EXPECT_EQ(event.view_if_newer(observed_generation), 9);
-}
-
-TEST(ThreadSafeEventTests, ConcurrentGenerationObserversBothReceiveTheBroadcast) {
-  safe::event_t<int> event;
-  std::uint64_t first_generation {};
-  std::uint64_t second_generation {};
-  std::optional<int> first_value;
-  std::optional<int> second_value;
-  std::atomic<bool> start {false};
-
-  event.raise(11);
-  std::thread first {[&] {
-    while (!start.load(std::memory_order_acquire)) {
-      std::this_thread::yield();
-    }
-    first_value = event.view_if_newer(first_generation);
-  }};
-  std::thread second {[&] {
-    while (!start.load(std::memory_order_acquire)) {
-      std::this_thread::yield();
-    }
-    second_value = event.view_if_newer(second_generation);
-  }};
-
-  start.store(true, std::memory_order_release);
-  first.join();
-  second.join();
-
-  EXPECT_EQ(first_value, 11);
-  EXPECT_EQ(second_value, 11);
-  EXPECT_EQ(first_generation, event.generation());
-  EXPECT_EQ(second_generation, event.generation());
-}
-
-TEST(ThreadSafeEventTests, StopAndResetPreserveGenerationAndAllowReuse) {
+TEST(ThreadSafeEventTests, StopAndResetAllowReuse) {
   using namespace std::chrono_literals;
   safe::event_t<int> event;
   event.raise(1);
-  auto generation = event.generation();
   event.stop();
   EXPECT_FALSE(event.peek());
   EXPECT_FALSE(event.pop(0ms));
   EXPECT_FALSE(event.view(0ms));
   event.raise(2);
-  EXPECT_EQ(event.generation(), generation);
   event.reset();
   EXPECT_TRUE(event.running());
   EXPECT_FALSE(event.peek());
-  EXPECT_FALSE(event.view_if_newer(generation));
   event.raise(3);
-  EXPECT_EQ(event.view_if_newer(generation), 3);
   EXPECT_EQ(event.view(0ms), 3);
   EXPECT_TRUE(event.peek());
   EXPECT_EQ(event.pop(0ms), 3);
@@ -320,7 +186,7 @@ TEST(ThreadSafeEventTests, StopAndResetPreserveGenerationAndAllowReuse) {
 
 TEST(ThreadSafeEventTests, SignalAndPointerPayloadsPublishTheirActualReadiness) {
   using namespace std::chrono_literals;
-  safe::signal_t signal;
+  safe::event_t<bool> signal;
   signal.raise(false);
   EXPECT_FALSE(signal.peek());
   EXPECT_FALSE(signal.pop(0ms));
@@ -337,26 +203,4 @@ TEST(ThreadSafeEventTests, SignalAndPointerPayloadsPublishTheirActualReadiness) 
   EXPECT_TRUE(event.peek());
   EXPECT_EQ(event.pop(0ms), &value);
   EXPECT_FALSE(event.peek());
-}
-
-TEST(ThreadSafeEventTests, ConcurrentGenerationViewsMatchPublishedPayloads) {
-  using namespace std::chrono_literals;
-  safe::event_t<int> event;
-  constexpr int count = 2000;
-  std::thread producer {[&] {
-    for (int i = 1; i <= count; ++i) {
-      event.raise(i);
-    }
-  }};
-  std::uint64_t generation = 0;
-  const auto deadline = std::chrono::steady_clock::now() + 3s;
-  while (generation < count && std::chrono::steady_clock::now() < deadline) {
-    if (auto value = event.view_if_newer(generation)) {
-      EXPECT_EQ(*value, generation);
-    } else {
-      std::this_thread::yield();
-    }
-  }
-  producer.join();
-  EXPECT_EQ(generation, count);
 }
