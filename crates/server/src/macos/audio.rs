@@ -1,7 +1,7 @@
 //! Host audio: a CoreAudio tap of the whole system, or an input device through AVFoundation
 
 use std::any::Any;
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, c_void};
 use std::ptr::{self, NonNull};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -51,8 +51,6 @@ use objc2_core_media::CMSampleBuffer;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSObject, NSString, NSUUID};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::to_str;
-
 /// Real-time safe
 struct SampleSink {
     samples: Producer<f32>,
@@ -70,13 +68,13 @@ impl SampleSink {
 }
 
 pub struct AudioCapture {
-    _source: Box<dyn Any>,
+    source: Option<Box<dyn Any>>,
     samples: Consumer<f32>,
     arrived: DispatchRetained<DispatchSemaphore>,
 }
 
 impl AudioCapture {
-    fn open(
+    pub fn open(
         sink: &str,
         channels: u32,
         sample_rate: u32,
@@ -125,14 +123,14 @@ impl AudioCapture {
             Box::new(microphone)
         };
         Some(AudioCapture {
-            _source: source,
+            source: Some(source),
             samples,
             arrived,
         })
     }
 
     /// Fills the output, with silence and false after 5 seconds without audio
-    fn read(&mut self, output: &mut [f32]) -> bool {
+    pub fn read(&mut self, output: &mut [f32]) -> bool {
         let mut filled = 0;
         while filled < output.len() {
             let count = self.samples.slots().min(output.len() - filled);
@@ -153,6 +151,12 @@ impl AudioCapture {
             filled += count;
         }
         true
+    }
+}
+
+impl Drop for AudioCapture {
+    fn drop(&mut self) {
+        autoreleasepool(|_| drop(self.source.take()));
     }
 }
 
@@ -771,41 +775,4 @@ impl Drop for Microphone {
         }
         self.queue.exec_sync(|| {});
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_audio_open(
-    sink: *const c_char,
-    channels: c_int,
-    sample_rate: u32,
-    frame_size: u32,
-    plays_on_host: bool,
-) -> *mut AudioCapture {
-    autoreleasepool(|_| {
-        AudioCapture::open(
-            &to_str(sink),
-            channels as u32,
-            sample_rate,
-            frame_size,
-            plays_on_host,
-        )
-        .map_or(ptr::null_mut(), |capture| Box::into_raw(Box::new(capture)))
-    })
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_audio_free(capture: *mut AudioCapture) {
-    autoreleasepool(|_| drop(unsafe { Box::from_raw(capture) }));
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_macos_audio_read(
-    capture: *mut AudioCapture,
-    samples: *mut f32,
-    count: usize,
-) -> bool {
-    if count == 0 {
-        return true;
-    }
-    unsafe { (*capture).read(slice::from_raw_parts_mut(samples, count)) }
 }

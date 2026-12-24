@@ -3,7 +3,6 @@
  * @brief FFmpeg Dolby encoding for the Rust audio pipeline.
  */
 #include <algorithm>
-#include <vector>
 
 // Use the build's existing FFmpeg linkage for optional Dolby audio encoding.
 extern "C" {
@@ -148,13 +147,6 @@ namespace audio {
       int channels_ {0};
     };
 
-#ifdef __APPLE__
-    struct microphone_t {
-      std::unique_ptr<platf::mic_t> mic;
-      std::vector<float> samples;
-    };
-#endif
-
     const rust_audio_platform_t platform {
       .get_settings = [] {
         const auto &audio = config::audio;
@@ -179,20 +171,6 @@ namespace audio {
       .free_dolby = [](void *encoder) {
         delete static_cast<ffmpeg_audio_encoder_t *>(encoder);
       },
-#ifdef __APPLE__
-      .open_microphone = [](const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous, bool host_audio) -> void * {
-        auto mic = platf::audio_control()->microphone(mapping, channels, sample_rate, frame_size, continuous, host_audio);
-        return mic ? new microphone_t {std::move(mic), std::vector<float>(frame_size * channels)} : nullptr;
-      },
-      .sample = [](void *microphone, const float **samples) {
-        auto &m = *static_cast<microphone_t *>(microphone);
-        *samples = m.samples.data();
-        return static_cast<int>(m.mic->sample(m.samples));
-      },
-      .free_microphone = [](void *microphone) {
-        delete static_cast<microphone_t *>(microphone);
-      },
-#endif
     };
   }  // namespace
 

@@ -36,13 +36,6 @@ extern "C" {
     // Returns the packet length, or -1
     int (*encode_dolby)(void *encoder, const float *samples, std::size_t count, std::uint8_t *packet, std::size_t capacity);
     void (*free_dolby)(void *encoder);
-#ifdef __APPLE__
-    // microphone is a platf::mic_t
-    void *(*open_microphone)(const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous, bool host_audio);
-    // Returns a platf::capture_e and on success points samples at a frame valid until the next call
-    int (*sample)(void *microphone, const float **samples);
-    void (*free_microphone)(void *microphone);
-#endif
   };
 
   void rust_audio_init(const rust_audio_platform_t *platform);

@@ -103,20 +103,6 @@ struct Platform {
         capacity: usize,
     ) -> c_int,
     free_dolby: unsafe extern "C" fn(encoder: *mut c_void),
-    #[cfg(target_os = "macos")]
-    open_microphone: unsafe extern "C" fn(
-        mapping: *const u8,
-        channels: c_int,
-        sample_rate: u32,
-        frame_size: u32,
-        continuous: bool,
-        host_audio: bool,
-    ) -> *mut c_void,
-    /// platf::capture_e: 0 ok, 1 reinit, 2 timeout, else stop
-    #[cfg(target_os = "macos")]
-    sample: unsafe extern "C" fn(microphone: *mut c_void, samples: *mut *const f32) -> c_int,
-    #[cfg(target_os = "macos")]
-    free_microphone: unsafe extern "C" fn(microphone: *mut c_void),
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -153,20 +139,18 @@ fn get_settings() -> Settings {
 }
 
 /// What to capture: as many channels as mapped, in frames of `frame_size` samples per channel
+#[allow(dead_code)]
 struct Request<'a> {
     mapping: &'a [u8],
     frame_size: usize,
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     continuous: bool,
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     host_audio: bool,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 enum Sample {
     Frame(Vec<f32>),
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Reinit,
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Timeout,
     Stop,
 }

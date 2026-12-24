@@ -4,14 +4,16 @@
  */
 #pragma once
 
-#include "../audio.h"
+#include "../capture.h"
 #include "hdr_policy.h"
 
+#include <cstdint>
 #include <cstring>
 #include <drm_mode.h>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <xf86drmMode.h>
 
 namespace platf::kms::hdr {

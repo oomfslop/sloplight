@@ -11,7 +11,7 @@ use objc2_core_graphics::{CGPreflightScreenCaptureAccess, CGRequestScreenCapture
 
 use crate::{WriteBytes, providers, to_str};
 
-mod audio;
+pub mod audio;
 mod capture;
 mod focus;
 mod input;

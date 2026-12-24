@@ -50,13 +50,6 @@ extern "C" {
   // Calls on_frame, which takes the frame, on another thread until it returns false
   bool rust_macos_capture_run(const rust_macos_capture_t *capture, void *context, bool (*on_frame)(void *context, rust_macos_frame_t *frame));
 
-  struct rust_macos_audio_t;
-  // Taps the system's audio if the sink is empty
-  rust_macos_audio_t *rust_macos_audio_open(const char *sink, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool plays_on_host);
-  void rust_macos_audio_free(rust_macos_audio_t *audio);
-  // False on a timeout, with silence
-  bool rust_macos_audio_read(rust_macos_audio_t *audio, float *samples, std::size_t count);
-
   struct rust_macos_input_t;
   rust_macos_input_t *rust_macos_input_new(const char *display_name);
   void rust_macos_input_free(rust_macos_input_t *input);

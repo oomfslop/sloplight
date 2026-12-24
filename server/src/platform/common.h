@@ -27,7 +27,7 @@
 #endif
 
 // local includes
-#include "audio.h"
+#include "capture.h"
 #include "src/controller_speaker_pcm.h"
 #include "src/input_geometry_snapshot.h"
 #include "src/boost_process_shim.h"
@@ -913,10 +913,6 @@ namespace platf {
 
   std::string from_sockaddr(const sockaddr *const);
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const);
-
-#ifdef __APPLE__
-  std::unique_ptr<audio_control_t> audio_control();
-#endif
 
   /**
    * @brief Get the display_t instance for the given hwdevice_type.

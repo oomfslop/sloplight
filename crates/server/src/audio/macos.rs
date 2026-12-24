@@ -1,7 +1,7 @@
-use std::ffi::c_void;
-use std::{ptr, slice};
+use objc2::rc::autoreleasepool;
 
-use super::{Request, SAMPLE_RATE, Sample, platform};
+use super::{Request, SAMPLE_RATE, Sample, get_settings};
+use crate::macos::audio::AudioCapture;
 
 pub struct Control;
 
@@ -21,42 +21,35 @@ impl Control {
     pub fn restore(&self, _sink: &str) {}
 
     pub fn open_microphone(&self, request: &Request) -> Option<Microphone> {
-        let microphone = unsafe {
-            (platform().open_microphone)(
-                request.mapping.as_ptr(),
-                request.mapping.len() as i32,
+        let channels = request.mapping.len();
+        let capture = autoreleasepool(|_| {
+            AudioCapture::open(
+                &get_settings().sink,
+                channels as u32,
                 SAMPLE_RATE as u32,
                 request.frame_size as u32,
-                request.continuous,
                 request.host_audio,
             )
-        };
-        (!microphone.is_null()).then_some(Microphone {
-            microphone,
-            samples: request.frame_size * request.mapping.len(),
+        })?;
+        Some(Microphone {
+            capture,
+            samples: request.frame_size * channels,
         })
     }
 }
 
 pub struct Microphone {
-    microphone: *mut c_void,
+    capture: AudioCapture,
     samples: usize,
 }
 
 impl Microphone {
     pub fn sample(&mut self) -> Sample {
-        let mut samples = ptr::null();
-        match unsafe { (platform().sample)(self.microphone, &mut samples) } {
-            0 => Sample::Frame(unsafe { slice::from_raw_parts(samples, self.samples) }.to_vec()),
-            1 => Sample::Reinit,
-            2 => Sample::Timeout,
-            _ => Sample::Stop,
+        let mut frame = vec![0.0; self.samples];
+        if self.capture.read(&mut frame) {
+            Sample::Frame(frame)
+        } else {
+            Sample::Timeout
         }
-    }
-}
-
-impl Drop for Microphone {
-    fn drop(&mut self) {
-        unsafe { (platform().free_microphone)(self.microphone) };
     }
 }
