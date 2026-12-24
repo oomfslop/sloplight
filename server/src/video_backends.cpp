@@ -2,6 +2,7 @@
  * @file src/video_backends.cpp
  * @brief Hands the capture and encode backends still in C++ to crates/server.
  */
+#include "display_device.h"
 #include "nvenc/nvenc_encoder.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
@@ -13,6 +14,10 @@
 #ifdef _WIN32
   #include "amf/amf_d3d11.h"
   #include "platform/windows/display_vram.h"
+  #include "platform/windows/virtual_display.h"
+#endif
+#ifdef __linux__
+  #include "platform/linux/rtx_hdr_runtime.h"
 #endif
 #if defined(__linux__) && defined(SUNSHINE_BUILD_CUDA)
   #include "platform/linux/cuda.h"
@@ -496,6 +501,28 @@ namespace video {
       .start_pyrowave_frame = [](auto *self, std::int64_t ago_ns) {
         self->encoder->on_frame(clock::now() - std::chrono::nanoseconds {ago_ns});
       },
+      .map_output_name = [](rust_str_t name, void *context, rust_write_bytes_t write) {
+        const auto mapped = display_device::map_output_name({name.data, name.length});
+        write(context, reinterpret_cast<const std::uint8_t *>(mapped.data()), mapped.size());
+      },
+      .set_thread_priority = [](bool critical) {
+        platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
+      },
+      .enable_mouse_keys = platf::enable_mouse_keys,
+#ifdef __linux__
+      .get_rtx_hdr_peak = []([[maybe_unused]] std::uint32_t *generation) {
+#ifdef SUNSHINE_ENABLE_NV_TRUEHDR
+        const auto state = platf::rtx_hdr::live_output_metadata_state();
+        *generation = state.generation;
+        return state.generation ? state.peak_brightness : 0;
+#else
+        return 0;
+#endif
+      },
+#endif
+#ifdef _WIN32
+      .has_active_physical_display = VDISPLAY::has_active_physical_display,
+#endif
     };
     rust_video_set_backends(&backends);
   }

@@ -215,6 +215,14 @@ pub struct Backends {
     ) -> c_int,
     set_pyrowave_bitrate: unsafe extern "C" fn(*mut RawPyrowave, c_int),
     start_pyrowave_frame: unsafe extern "C" fn(*mut RawPyrowave, i64),
+
+    map_output_name: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes),
+    set_thread_priority: unsafe extern "C" fn(is_critical: bool),
+    enable_mouse_keys: unsafe extern "C" fn(),
+    #[cfg(target_os = "linux")]
+    get_rtx_hdr_peak: unsafe extern "C" fn(generation: *mut u32) -> c_int,
+    #[cfg(windows)]
+    has_active_physical_display: unsafe extern "C" fn() -> bool,
 }
 
 static BACKENDS: OnceLock<Backends> = OnceLock::new();
@@ -703,4 +711,34 @@ pub fn open_synthetic_display(
     CppDisplay::wrap(unsafe {
         (backends().open_synthetic_display)(memory as c_int, &config.into(), adapter, is_black)
     })
+}
+
+/// The capture's name of an output configured by its device ID
+pub fn map_output_name(name: &str) -> String {
+    let mut mapped = Vec::new();
+    unsafe { (backends().map_output_name)(name.into(), (&raw mut mapped).cast(), extend_bytes) };
+    String::from_utf8_lossy(&mapped).into_owned()
+}
+
+/// Critical for a capture, else high
+pub fn set_thread_priority(is_critical: bool) {
+    unsafe { (backends().set_thread_priority)(is_critical) };
+}
+
+/// Makes the system draw a cursor also when no mouse is attached, as after a KVM switch
+pub fn enable_mouse_keys() {
+    unsafe { (backends().enable_mouse_keys)() };
+}
+
+/// The peak brightness RTX HDR converts to, in nits, and which change it's from; 0 for none
+#[cfg(target_os = "linux")]
+pub fn get_rtx_hdr_peak() -> (u32, i32) {
+    let mut generation = 0;
+    let peak = unsafe { (backends().get_rtx_hdr_peak)(&mut generation) };
+    (generation, peak)
+}
+
+#[cfg(windows)]
+pub fn has_active_physical_display() -> bool {
+    unsafe { (backends().has_active_physical_display)() }
 }

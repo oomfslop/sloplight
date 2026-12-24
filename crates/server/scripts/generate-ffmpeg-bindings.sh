@@ -8,6 +8,8 @@ HEADERS="$(mktemp -d "${TMPDIR:-/tmp}/ffmpeg.XXXXXX")"
 trap 'rm -rf "$HEADERS"' EXIT
 cat > "$HEADERS/ffmpeg.h" <<'HEADER'
 #include <libavcodec/avcodec.h>
+#include <libavcodec/cbs_h264.h>
+#include <libavcodec/cbs_h265.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/mastering_display_metadata.h>
@@ -28,6 +30,7 @@ FUNCTIONS=(
   av_packet_{alloc,free}
   av_pix_fmt_{count_planes,desc_get}
   av_strerror
+  ff_cbs_{close,fragment_free,init,insert_unit_content,read_packet,write_fragment_data}
   sws_{alloc_context,freeContext,getCoefficients,init_context,scale_frame,setColorspaceDetails}
 )
 CONSTANTS=(
@@ -61,7 +64,7 @@ join() { (IFS='|'; echo "$*"); }
 bindgen "$HEADERS/ffmpeg.h" \
   --allowlist-function "$(join "${FUNCTIONS[@]}")" \
   --allowlist-var "$(join "${CONSTANTS[@]}")" \
-  --allowlist-type 'AV(Content|Mastering).*Metadata|AVHWDeviceContext|AVHWFramesContext|AVHWFrameTransferDirection|SwsFlags' \
+  --allowlist-type 'CodedBitstreamH26[45]Context|AV(Content|Mastering).*Metadata|AVHWDeviceContext|AVHWFramesContext|AVHWFrameTransferDirection|SwsFlags' \
   --blocklist-type "$(join "${OPAQUE[@]}")|AVOption.*|AVProfile|SwsVector" "${RAW[@]}" \
   --default-macro-constant-type signed \
   --no-prepend-enum-name --no-doc-comments --use-core --merge-extern-blocks --rust-edition 2024 --rust-target 1.85 \

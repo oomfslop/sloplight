@@ -155,8 +155,9 @@ else()
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
         set_target_properties(vibeshine_provider_scan PROPERTIES OUTPUT_NAME "vibeshine-provider-scan")
         target_include_directories(vibeshine_provider_scan PRIVATE "${CMAKE_SOURCE_DIR}")
-        # The Rust library's system dependencies, as for the server
-        set(_vibeshine_rust_libraries rust_server ${CMAKE_THREAD_LIBS_INIT} ${SQLITE3_LIBRARIES} ${Opus_LIBRARY})
+        # The Rust library's system dependencies, as for the server. Without the unused sections it
+        # needs no FFmpeg.
+        set(_vibeshine_rust_libraries -Wl,--gc-sections rust_server ${CMAKE_THREAD_LIBS_INIT} ${SQLITE3_LIBRARIES} ${Opus_LIBRARY})
         target_link_libraries(vibeshine_provider_scan PRIVATE ${_vibeshine_rust_libraries})
         add_executable(vibeshine_app_focus
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-focus.cpp"

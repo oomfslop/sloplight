@@ -257,6 +257,29 @@ impl ImagePool {
             pool: self.0.clone(),
         })
     }
+
+    /// How many images there are and how many of them are in use, without those taken
+    pub fn count(&self) -> (usize, usize) {
+        let images = self.0.lock();
+        let used = images
+            .iter()
+            .filter(|image| Arc::strong_count(image) > 1)
+            .count();
+        (images.len(), used)
+    }
+
+    /// Drops the free images that were unused for the longest time
+    pub fn trim(&self, mut count: usize) {
+        self.0.lock().retain(|image| {
+            let is_kept = count == 0 || Arc::strong_count(image) > 1;
+            count -= usize::from(!is_kept);
+            is_kept
+        });
+    }
+
+    pub fn take_all(&self) -> Vec<Arc<dyn Image>> {
+        std::mem::take(&mut self.0.lock())
+    }
 }
 
 /// An image nothing else uses. It returns to its pool when dropped.
@@ -266,6 +289,10 @@ pub struct FreeImage {
 }
 
 impl FreeImage {
+    pub fn get(&self) -> &dyn Image {
+        &**self.image.as_ref().expect("only taken by share and drop")
+    }
+
     /// The image to fill, None if it's not a `T`
     pub fn get_mut<T: Image>(&mut self) -> Option<&mut T> {
         let image: &mut dyn Any = Arc::get_mut(self.image.as_mut()?)?;

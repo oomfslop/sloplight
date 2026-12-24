@@ -1,8 +1,13 @@
 //! Capturing and encoding the screen
 
-#[allow(dead_code, reason = "the capture and encode loops are still in C++")]
+#![allow(dead_code, reason = "the encode loops are still in C++")]
+
 pub mod backend;
-#[allow(dead_code, reason = "the capture and encode loops are still in C++")]
+mod capture;
+mod client;
 mod cpp;
-#[allow(dead_code, reason = "the capture and encode loops are still in C++")]
 pub mod ffmpeg;
+#[cfg(windows)]
+pub mod recovery;
+mod request;
+mod source;

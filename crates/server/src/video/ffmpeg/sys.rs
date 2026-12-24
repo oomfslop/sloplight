@@ -943,6 +943,1985 @@ const _: () = {
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamType {
+    _unused: [u8; 0],
+}
+pub type CodedBitstreamUnitType = u32;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamUnit {
+    pub type_: CodedBitstreamUnitType,
+    pub data: *mut u8,
+    pub data_size: usize,
+    pub data_bit_padding: usize,
+    pub data_ref: *mut AVBufferRef,
+    pub content: *mut ::core::ffi::c_void,
+    pub content_ref: *mut ::core::ffi::c_void,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamUnit"][::core::mem::size_of::<CodedBitstreamUnit>() - 56usize];
+    ["Alignment of CodedBitstreamUnit"][::core::mem::align_of::<CodedBitstreamUnit>() - 8usize];
+    ["Offset of field: CodedBitstreamUnit::type_"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, type_) - 0usize];
+    ["Offset of field: CodedBitstreamUnit::data"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, data) - 8usize];
+    ["Offset of field: CodedBitstreamUnit::data_size"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, data_size) - 16usize];
+    ["Offset of field: CodedBitstreamUnit::data_bit_padding"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, data_bit_padding) - 24usize];
+    ["Offset of field: CodedBitstreamUnit::data_ref"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, data_ref) - 32usize];
+    ["Offset of field: CodedBitstreamUnit::content"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, content) - 40usize];
+    ["Offset of field: CodedBitstreamUnit::content_ref"]
+        [::core::mem::offset_of!(CodedBitstreamUnit, content_ref) - 48usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamFragment {
+    pub data: *mut u8,
+    pub data_size: usize,
+    pub data_bit_padding: usize,
+    pub data_ref: *mut AVBufferRef,
+    pub nb_units: ::core::ffi::c_int,
+    pub nb_units_allocated: ::core::ffi::c_int,
+    pub units: *mut CodedBitstreamUnit,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamFragment"][::core::mem::size_of::<CodedBitstreamFragment>() - 48usize];
+    ["Alignment of CodedBitstreamFragment"]
+        [::core::mem::align_of::<CodedBitstreamFragment>() - 8usize];
+    ["Offset of field: CodedBitstreamFragment::data"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, data) - 0usize];
+    ["Offset of field: CodedBitstreamFragment::data_size"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, data_size) - 8usize];
+    ["Offset of field: CodedBitstreamFragment::data_bit_padding"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, data_bit_padding) - 16usize];
+    ["Offset of field: CodedBitstreamFragment::data_ref"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, data_ref) - 24usize];
+    ["Offset of field: CodedBitstreamFragment::nb_units"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, nb_units) - 32usize];
+    ["Offset of field: CodedBitstreamFragment::nb_units_allocated"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, nb_units_allocated) - 36usize];
+    ["Offset of field: CodedBitstreamFragment::units"]
+        [::core::mem::offset_of!(CodedBitstreamFragment, units) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct PutBitContext {
+    _unused: [u8; 0],
+}
+pub type CBSTraceReadCallback = ::core::option::Option<
+    unsafe extern "C" fn(
+        trace_context: *mut ::core::ffi::c_void,
+        gbc: *mut GetBitContext,
+        start_position: ::core::ffi::c_int,
+        name: *const ::core::ffi::c_char,
+        subscripts: *const ::core::ffi::c_int,
+        value: i64,
+    ),
+>;
+pub type CBSTraceWriteCallback = ::core::option::Option<
+    unsafe extern "C" fn(
+        trace_context: *mut ::core::ffi::c_void,
+        pbc: *mut PutBitContext,
+        start_position: ::core::ffi::c_int,
+        name: *const ::core::ffi::c_char,
+        subscripts: *const ::core::ffi::c_int,
+        value: i64,
+    ),
+>;
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamContext {
+    pub log_ctx: *mut ::core::ffi::c_void,
+    pub codec: *const CodedBitstreamType,
+    pub priv_data: *mut ::core::ffi::c_void,
+    pub decompose_unit_types: *const CodedBitstreamUnitType,
+    pub nb_decompose_unit_types: ::core::ffi::c_int,
+    pub trace_enable: ::core::ffi::c_int,
+    pub trace_level: ::core::ffi::c_int,
+    pub trace_context: *mut ::core::ffi::c_void,
+    pub trace_read_callback: CBSTraceReadCallback,
+    pub trace_write_callback: CBSTraceWriteCallback,
+    pub write_buffer: *mut u8,
+    pub write_buffer_size: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamContext"][::core::mem::size_of::<CodedBitstreamContext>() - 88usize];
+    ["Alignment of CodedBitstreamContext"]
+        [::core::mem::align_of::<CodedBitstreamContext>() - 8usize];
+    ["Offset of field: CodedBitstreamContext::log_ctx"]
+        [::core::mem::offset_of!(CodedBitstreamContext, log_ctx) - 0usize];
+    ["Offset of field: CodedBitstreamContext::codec"]
+        [::core::mem::offset_of!(CodedBitstreamContext, codec) - 8usize];
+    ["Offset of field: CodedBitstreamContext::priv_data"]
+        [::core::mem::offset_of!(CodedBitstreamContext, priv_data) - 16usize];
+    ["Offset of field: CodedBitstreamContext::decompose_unit_types"]
+        [::core::mem::offset_of!(CodedBitstreamContext, decompose_unit_types) - 24usize];
+    ["Offset of field: CodedBitstreamContext::nb_decompose_unit_types"]
+        [::core::mem::offset_of!(CodedBitstreamContext, nb_decompose_unit_types) - 32usize];
+    ["Offset of field: CodedBitstreamContext::trace_enable"]
+        [::core::mem::offset_of!(CodedBitstreamContext, trace_enable) - 36usize];
+    ["Offset of field: CodedBitstreamContext::trace_level"]
+        [::core::mem::offset_of!(CodedBitstreamContext, trace_level) - 40usize];
+    ["Offset of field: CodedBitstreamContext::trace_context"]
+        [::core::mem::offset_of!(CodedBitstreamContext, trace_context) - 48usize];
+    ["Offset of field: CodedBitstreamContext::trace_read_callback"]
+        [::core::mem::offset_of!(CodedBitstreamContext, trace_read_callback) - 56usize];
+    ["Offset of field: CodedBitstreamContext::trace_write_callback"]
+        [::core::mem::offset_of!(CodedBitstreamContext, trace_write_callback) - 64usize];
+    ["Offset of field: CodedBitstreamContext::write_buffer"]
+        [::core::mem::offset_of!(CodedBitstreamContext, write_buffer) - 72usize];
+    ["Offset of field: CodedBitstreamContext::write_buffer_size"]
+        [::core::mem::offset_of!(CodedBitstreamContext, write_buffer_size) - 80usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GetBitContext {
+    pub buffer: *const u8,
+    pub index: ::core::ffi::c_int,
+    pub size_in_bits: ::core::ffi::c_int,
+    pub size_in_bits_plus8: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of GetBitContext"][::core::mem::size_of::<GetBitContext>() - 24usize];
+    ["Alignment of GetBitContext"][::core::mem::align_of::<GetBitContext>() - 8usize];
+    ["Offset of field: GetBitContext::buffer"]
+        [::core::mem::offset_of!(GetBitContext, buffer) - 0usize];
+    ["Offset of field: GetBitContext::index"]
+        [::core::mem::offset_of!(GetBitContext, index) - 8usize];
+    ["Offset of field: GetBitContext::size_in_bits"]
+        [::core::mem::offset_of!(GetBitContext, size_in_bits) - 12usize];
+    ["Offset of field: GetBitContext::size_in_bits_plus8"]
+        [::core::mem::offset_of!(GetBitContext, size_in_bits_plus8) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H2645NAL {
+    pub data: *const u8,
+    pub size: ::core::ffi::c_int,
+    pub size_bits: ::core::ffi::c_int,
+    pub raw_size: ::core::ffi::c_int,
+    pub raw_data: *const u8,
+    pub gb: GetBitContext,
+    pub type_: ::core::ffi::c_int,
+    pub ref_idc: ::core::ffi::c_int,
+    pub temporal_id: ::core::ffi::c_int,
+    pub nuh_layer_id: ::core::ffi::c_int,
+    pub skipped_bytes: ::core::ffi::c_int,
+    pub skipped_bytes_pos_size: ::core::ffi::c_int,
+    pub skipped_bytes_pos: *mut ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H2645NAL"][::core::mem::size_of::<H2645NAL>() - 88usize];
+    ["Alignment of H2645NAL"][::core::mem::align_of::<H2645NAL>() - 8usize];
+    ["Offset of field: H2645NAL::data"][::core::mem::offset_of!(H2645NAL, data) - 0usize];
+    ["Offset of field: H2645NAL::size"][::core::mem::offset_of!(H2645NAL, size) - 8usize];
+    ["Offset of field: H2645NAL::size_bits"]
+        [::core::mem::offset_of!(H2645NAL, size_bits) - 12usize];
+    ["Offset of field: H2645NAL::raw_size"][::core::mem::offset_of!(H2645NAL, raw_size) - 16usize];
+    ["Offset of field: H2645NAL::raw_data"][::core::mem::offset_of!(H2645NAL, raw_data) - 24usize];
+    ["Offset of field: H2645NAL::gb"][::core::mem::offset_of!(H2645NAL, gb) - 32usize];
+    ["Offset of field: H2645NAL::type_"][::core::mem::offset_of!(H2645NAL, type_) - 56usize];
+    ["Offset of field: H2645NAL::ref_idc"][::core::mem::offset_of!(H2645NAL, ref_idc) - 60usize];
+    ["Offset of field: H2645NAL::temporal_id"]
+        [::core::mem::offset_of!(H2645NAL, temporal_id) - 64usize];
+    ["Offset of field: H2645NAL::nuh_layer_id"]
+        [::core::mem::offset_of!(H2645NAL, nuh_layer_id) - 68usize];
+    ["Offset of field: H2645NAL::skipped_bytes"]
+        [::core::mem::offset_of!(H2645NAL, skipped_bytes) - 72usize];
+    ["Offset of field: H2645NAL::skipped_bytes_pos_size"]
+        [::core::mem::offset_of!(H2645NAL, skipped_bytes_pos_size) - 76usize];
+    ["Offset of field: H2645NAL::skipped_bytes_pos"]
+        [::core::mem::offset_of!(H2645NAL, skipped_bytes_pos) - 80usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H2645RBSP {
+    pub rbsp_buffer: *mut u8,
+    pub rbsp_buffer_ref: *mut AVBufferRef,
+    pub rbsp_buffer_alloc_size: ::core::ffi::c_int,
+    pub rbsp_buffer_size: ::core::ffi::c_int,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H2645RBSP"][::core::mem::size_of::<H2645RBSP>() - 24usize];
+    ["Alignment of H2645RBSP"][::core::mem::align_of::<H2645RBSP>() - 8usize];
+    ["Offset of field: H2645RBSP::rbsp_buffer"]
+        [::core::mem::offset_of!(H2645RBSP, rbsp_buffer) - 0usize];
+    ["Offset of field: H2645RBSP::rbsp_buffer_ref"]
+        [::core::mem::offset_of!(H2645RBSP, rbsp_buffer_ref) - 8usize];
+    ["Offset of field: H2645RBSP::rbsp_buffer_alloc_size"]
+        [::core::mem::offset_of!(H2645RBSP, rbsp_buffer_alloc_size) - 16usize];
+    ["Offset of field: H2645RBSP::rbsp_buffer_size"]
+        [::core::mem::offset_of!(H2645RBSP, rbsp_buffer_size) - 20usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H2645Packet {
+    pub nals: *mut H2645NAL,
+    pub rbsp: H2645RBSP,
+    pub nb_nals: ::core::ffi::c_int,
+    pub nals_allocated: ::core::ffi::c_int,
+    pub nal_buffer_size: ::core::ffi::c_uint,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H2645Packet"][::core::mem::size_of::<H2645Packet>() - 48usize];
+    ["Alignment of H2645Packet"][::core::mem::align_of::<H2645Packet>() - 8usize];
+    ["Offset of field: H2645Packet::nals"][::core::mem::offset_of!(H2645Packet, nals) - 0usize];
+    ["Offset of field: H2645Packet::rbsp"][::core::mem::offset_of!(H2645Packet, rbsp) - 8usize];
+    ["Offset of field: H2645Packet::nb_nals"]
+        [::core::mem::offset_of!(H2645Packet, nb_nals) - 32usize];
+    ["Offset of field: H2645Packet::nals_allocated"]
+        [::core::mem::offset_of!(H2645Packet, nals_allocated) - 36usize];
+    ["Offset of field: H2645Packet::nal_buffer_size"]
+        [::core::mem::offset_of!(H2645Packet, nal_buffer_size) - 40usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamH2645Context {
+    pub mp4: ::core::ffi::c_int,
+    pub nal_length_size: ::core::ffi::c_int,
+    pub read_packet: H2645Packet,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamH2645Context"]
+        [::core::mem::size_of::<CodedBitstreamH2645Context>() - 56usize];
+    ["Alignment of CodedBitstreamH2645Context"]
+        [::core::mem::align_of::<CodedBitstreamH2645Context>() - 8usize];
+    ["Offset of field: CodedBitstreamH2645Context::mp4"]
+        [::core::mem::offset_of!(CodedBitstreamH2645Context, mp4) - 0usize];
+    ["Offset of field: CodedBitstreamH2645Context::nal_length_size"]
+        [::core::mem::offset_of!(CodedBitstreamH2645Context, nal_length_size) - 4usize];
+    ["Offset of field: CodedBitstreamH2645Context::read_packet"]
+        [::core::mem::offset_of!(CodedBitstreamH2645Context, read_packet) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawNALUnitHeader {
+    pub nal_ref_idc: u8,
+    pub nal_unit_type: u8,
+    pub svc_extension_flag: u8,
+    pub avc_3d_extension_flag: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawNALUnitHeader"][::core::mem::size_of::<H264RawNALUnitHeader>() - 4usize];
+    ["Alignment of H264RawNALUnitHeader"][::core::mem::align_of::<H264RawNALUnitHeader>() - 1usize];
+    ["Offset of field: H264RawNALUnitHeader::nal_ref_idc"]
+        [::core::mem::offset_of!(H264RawNALUnitHeader, nal_ref_idc) - 0usize];
+    ["Offset of field: H264RawNALUnitHeader::nal_unit_type"]
+        [::core::mem::offset_of!(H264RawNALUnitHeader, nal_unit_type) - 1usize];
+    ["Offset of field: H264RawNALUnitHeader::svc_extension_flag"]
+        [::core::mem::offset_of!(H264RawNALUnitHeader, svc_extension_flag) - 2usize];
+    ["Offset of field: H264RawNALUnitHeader::avc_3d_extension_flag"]
+        [::core::mem::offset_of!(H264RawNALUnitHeader, avc_3d_extension_flag) - 3usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawScalingList {
+    pub delta_scale: [i8; 64usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawScalingList"][::core::mem::size_of::<H264RawScalingList>() - 64usize];
+    ["Alignment of H264RawScalingList"][::core::mem::align_of::<H264RawScalingList>() - 1usize];
+    ["Offset of field: H264RawScalingList::delta_scale"]
+        [::core::mem::offset_of!(H264RawScalingList, delta_scale) - 0usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawHRD {
+    pub cpb_cnt_minus1: u8,
+    pub bit_rate_scale: u8,
+    pub cpb_size_scale: u8,
+    pub bit_rate_value_minus1: [u32; 32usize],
+    pub cpb_size_value_minus1: [u32; 32usize],
+    pub cbr_flag: [u8; 32usize],
+    pub initial_cpb_removal_delay_length_minus1: u8,
+    pub cpb_removal_delay_length_minus1: u8,
+    pub dpb_output_delay_length_minus1: u8,
+    pub time_offset_length: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawHRD"][::core::mem::size_of::<H264RawHRD>() - 296usize];
+    ["Alignment of H264RawHRD"][::core::mem::align_of::<H264RawHRD>() - 4usize];
+    ["Offset of field: H264RawHRD::cpb_cnt_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, cpb_cnt_minus1) - 0usize];
+    ["Offset of field: H264RawHRD::bit_rate_scale"]
+        [::core::mem::offset_of!(H264RawHRD, bit_rate_scale) - 1usize];
+    ["Offset of field: H264RawHRD::cpb_size_scale"]
+        [::core::mem::offset_of!(H264RawHRD, cpb_size_scale) - 2usize];
+    ["Offset of field: H264RawHRD::bit_rate_value_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, bit_rate_value_minus1) - 4usize];
+    ["Offset of field: H264RawHRD::cpb_size_value_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, cpb_size_value_minus1) - 132usize];
+    ["Offset of field: H264RawHRD::cbr_flag"]
+        [::core::mem::offset_of!(H264RawHRD, cbr_flag) - 260usize];
+    ["Offset of field: H264RawHRD::initial_cpb_removal_delay_length_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, initial_cpb_removal_delay_length_minus1) - 292usize];
+    ["Offset of field: H264RawHRD::cpb_removal_delay_length_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, cpb_removal_delay_length_minus1) - 293usize];
+    ["Offset of field: H264RawHRD::dpb_output_delay_length_minus1"]
+        [::core::mem::offset_of!(H264RawHRD, dpb_output_delay_length_minus1) - 294usize];
+    ["Offset of field: H264RawHRD::time_offset_length"]
+        [::core::mem::offset_of!(H264RawHRD, time_offset_length) - 295usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawVUI {
+    pub aspect_ratio_info_present_flag: u8,
+    pub aspect_ratio_idc: u8,
+    pub sar_width: u16,
+    pub sar_height: u16,
+    pub overscan_info_present_flag: u8,
+    pub overscan_appropriate_flag: u8,
+    pub video_signal_type_present_flag: u8,
+    pub video_format: u8,
+    pub video_full_range_flag: u8,
+    pub colour_description_present_flag: u8,
+    pub colour_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coefficients: u8,
+    pub chroma_loc_info_present_flag: u8,
+    pub chroma_sample_loc_type_top_field: u8,
+    pub chroma_sample_loc_type_bottom_field: u8,
+    pub timing_info_present_flag: u8,
+    pub num_units_in_tick: u32,
+    pub time_scale: u32,
+    pub fixed_frame_rate_flag: u8,
+    pub nal_hrd_parameters_present_flag: u8,
+    pub nal_hrd_parameters: H264RawHRD,
+    pub vcl_hrd_parameters_present_flag: u8,
+    pub vcl_hrd_parameters: H264RawHRD,
+    pub low_delay_hrd_flag: u8,
+    pub pic_struct_present_flag: u8,
+    pub bitstream_restriction_flag: u8,
+    pub motion_vectors_over_pic_boundaries_flag: u8,
+    pub max_bytes_per_pic_denom: u8,
+    pub max_bits_per_mb_denom: u8,
+    pub log2_max_mv_length_horizontal: u8,
+    pub log2_max_mv_length_vertical: u8,
+    pub max_num_reorder_frames: u8,
+    pub max_dec_frame_buffering: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawVUI"][::core::mem::size_of::<H264RawVUI>() - 640usize];
+    ["Alignment of H264RawVUI"][::core::mem::align_of::<H264RawVUI>() - 4usize];
+    ["Offset of field: H264RawVUI::aspect_ratio_info_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, aspect_ratio_info_present_flag) - 0usize];
+    ["Offset of field: H264RawVUI::aspect_ratio_idc"]
+        [::core::mem::offset_of!(H264RawVUI, aspect_ratio_idc) - 1usize];
+    ["Offset of field: H264RawVUI::sar_width"]
+        [::core::mem::offset_of!(H264RawVUI, sar_width) - 2usize];
+    ["Offset of field: H264RawVUI::sar_height"]
+        [::core::mem::offset_of!(H264RawVUI, sar_height) - 4usize];
+    ["Offset of field: H264RawVUI::overscan_info_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, overscan_info_present_flag) - 6usize];
+    ["Offset of field: H264RawVUI::overscan_appropriate_flag"]
+        [::core::mem::offset_of!(H264RawVUI, overscan_appropriate_flag) - 7usize];
+    ["Offset of field: H264RawVUI::video_signal_type_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, video_signal_type_present_flag) - 8usize];
+    ["Offset of field: H264RawVUI::video_format"]
+        [::core::mem::offset_of!(H264RawVUI, video_format) - 9usize];
+    ["Offset of field: H264RawVUI::video_full_range_flag"]
+        [::core::mem::offset_of!(H264RawVUI, video_full_range_flag) - 10usize];
+    ["Offset of field: H264RawVUI::colour_description_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, colour_description_present_flag) - 11usize];
+    ["Offset of field: H264RawVUI::colour_primaries"]
+        [::core::mem::offset_of!(H264RawVUI, colour_primaries) - 12usize];
+    ["Offset of field: H264RawVUI::transfer_characteristics"]
+        [::core::mem::offset_of!(H264RawVUI, transfer_characteristics) - 13usize];
+    ["Offset of field: H264RawVUI::matrix_coefficients"]
+        [::core::mem::offset_of!(H264RawVUI, matrix_coefficients) - 14usize];
+    ["Offset of field: H264RawVUI::chroma_loc_info_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, chroma_loc_info_present_flag) - 15usize];
+    ["Offset of field: H264RawVUI::chroma_sample_loc_type_top_field"]
+        [::core::mem::offset_of!(H264RawVUI, chroma_sample_loc_type_top_field) - 16usize];
+    ["Offset of field: H264RawVUI::chroma_sample_loc_type_bottom_field"]
+        [::core::mem::offset_of!(H264RawVUI, chroma_sample_loc_type_bottom_field) - 17usize];
+    ["Offset of field: H264RawVUI::timing_info_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, timing_info_present_flag) - 18usize];
+    ["Offset of field: H264RawVUI::num_units_in_tick"]
+        [::core::mem::offset_of!(H264RawVUI, num_units_in_tick) - 20usize];
+    ["Offset of field: H264RawVUI::time_scale"]
+        [::core::mem::offset_of!(H264RawVUI, time_scale) - 24usize];
+    ["Offset of field: H264RawVUI::fixed_frame_rate_flag"]
+        [::core::mem::offset_of!(H264RawVUI, fixed_frame_rate_flag) - 28usize];
+    ["Offset of field: H264RawVUI::nal_hrd_parameters_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, nal_hrd_parameters_present_flag) - 29usize];
+    ["Offset of field: H264RawVUI::nal_hrd_parameters"]
+        [::core::mem::offset_of!(H264RawVUI, nal_hrd_parameters) - 32usize];
+    ["Offset of field: H264RawVUI::vcl_hrd_parameters_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, vcl_hrd_parameters_present_flag) - 328usize];
+    ["Offset of field: H264RawVUI::vcl_hrd_parameters"]
+        [::core::mem::offset_of!(H264RawVUI, vcl_hrd_parameters) - 332usize];
+    ["Offset of field: H264RawVUI::low_delay_hrd_flag"]
+        [::core::mem::offset_of!(H264RawVUI, low_delay_hrd_flag) - 628usize];
+    ["Offset of field: H264RawVUI::pic_struct_present_flag"]
+        [::core::mem::offset_of!(H264RawVUI, pic_struct_present_flag) - 629usize];
+    ["Offset of field: H264RawVUI::bitstream_restriction_flag"]
+        [::core::mem::offset_of!(H264RawVUI, bitstream_restriction_flag) - 630usize];
+    ["Offset of field: H264RawVUI::motion_vectors_over_pic_boundaries_flag"]
+        [::core::mem::offset_of!(H264RawVUI, motion_vectors_over_pic_boundaries_flag) - 631usize];
+    ["Offset of field: H264RawVUI::max_bytes_per_pic_denom"]
+        [::core::mem::offset_of!(H264RawVUI, max_bytes_per_pic_denom) - 632usize];
+    ["Offset of field: H264RawVUI::max_bits_per_mb_denom"]
+        [::core::mem::offset_of!(H264RawVUI, max_bits_per_mb_denom) - 633usize];
+    ["Offset of field: H264RawVUI::log2_max_mv_length_horizontal"]
+        [::core::mem::offset_of!(H264RawVUI, log2_max_mv_length_horizontal) - 634usize];
+    ["Offset of field: H264RawVUI::log2_max_mv_length_vertical"]
+        [::core::mem::offset_of!(H264RawVUI, log2_max_mv_length_vertical) - 635usize];
+    ["Offset of field: H264RawVUI::max_num_reorder_frames"]
+        [::core::mem::offset_of!(H264RawVUI, max_num_reorder_frames) - 636usize];
+    ["Offset of field: H264RawVUI::max_dec_frame_buffering"]
+        [::core::mem::offset_of!(H264RawVUI, max_dec_frame_buffering) - 637usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawSPS {
+    pub nal_unit_header: H264RawNALUnitHeader,
+    pub profile_idc: u8,
+    pub constraint_set0_flag: u8,
+    pub constraint_set1_flag: u8,
+    pub constraint_set2_flag: u8,
+    pub constraint_set3_flag: u8,
+    pub constraint_set4_flag: u8,
+    pub constraint_set5_flag: u8,
+    pub reserved_zero_2bits: u8,
+    pub level_idc: u8,
+    pub seq_parameter_set_id: u8,
+    pub chroma_format_idc: u8,
+    pub separate_colour_plane_flag: u8,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub qpprime_y_zero_transform_bypass_flag: u8,
+    pub seq_scaling_matrix_present_flag: u8,
+    pub seq_scaling_list_present_flag: [u8; 12usize],
+    pub scaling_list_4x4: [H264RawScalingList; 6usize],
+    pub scaling_list_8x8: [H264RawScalingList; 6usize],
+    pub log2_max_frame_num_minus4: u8,
+    pub pic_order_cnt_type: u8,
+    pub log2_max_pic_order_cnt_lsb_minus4: u8,
+    pub delta_pic_order_always_zero_flag: u8,
+    pub offset_for_non_ref_pic: i32,
+    pub offset_for_top_to_bottom_field: i32,
+    pub num_ref_frames_in_pic_order_cnt_cycle: u8,
+    pub offset_for_ref_frame: [i32; 256usize],
+    pub max_num_ref_frames: u8,
+    pub gaps_in_frame_num_allowed_flag: u8,
+    pub pic_width_in_mbs_minus1: u16,
+    pub pic_height_in_map_units_minus1: u16,
+    pub frame_mbs_only_flag: u8,
+    pub mb_adaptive_frame_field_flag: u8,
+    pub direct_8x8_inference_flag: u8,
+    pub frame_cropping_flag: u8,
+    pub frame_crop_left_offset: u16,
+    pub frame_crop_right_offset: u16,
+    pub frame_crop_top_offset: u16,
+    pub frame_crop_bottom_offset: u16,
+    pub vui_parameters_present_flag: u8,
+    pub vui: H264RawVUI,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawSPS"][::core::mem::size_of::<H264RawSPS>() - 2500usize];
+    ["Alignment of H264RawSPS"][::core::mem::align_of::<H264RawSPS>() - 4usize];
+    ["Offset of field: H264RawSPS::nal_unit_header"]
+        [::core::mem::offset_of!(H264RawSPS, nal_unit_header) - 0usize];
+    ["Offset of field: H264RawSPS::profile_idc"]
+        [::core::mem::offset_of!(H264RawSPS, profile_idc) - 4usize];
+    ["Offset of field: H264RawSPS::constraint_set0_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set0_flag) - 5usize];
+    ["Offset of field: H264RawSPS::constraint_set1_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set1_flag) - 6usize];
+    ["Offset of field: H264RawSPS::constraint_set2_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set2_flag) - 7usize];
+    ["Offset of field: H264RawSPS::constraint_set3_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set3_flag) - 8usize];
+    ["Offset of field: H264RawSPS::constraint_set4_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set4_flag) - 9usize];
+    ["Offset of field: H264RawSPS::constraint_set5_flag"]
+        [::core::mem::offset_of!(H264RawSPS, constraint_set5_flag) - 10usize];
+    ["Offset of field: H264RawSPS::reserved_zero_2bits"]
+        [::core::mem::offset_of!(H264RawSPS, reserved_zero_2bits) - 11usize];
+    ["Offset of field: H264RawSPS::level_idc"]
+        [::core::mem::offset_of!(H264RawSPS, level_idc) - 12usize];
+    ["Offset of field: H264RawSPS::seq_parameter_set_id"]
+        [::core::mem::offset_of!(H264RawSPS, seq_parameter_set_id) - 13usize];
+    ["Offset of field: H264RawSPS::chroma_format_idc"]
+        [::core::mem::offset_of!(H264RawSPS, chroma_format_idc) - 14usize];
+    ["Offset of field: H264RawSPS::separate_colour_plane_flag"]
+        [::core::mem::offset_of!(H264RawSPS, separate_colour_plane_flag) - 15usize];
+    ["Offset of field: H264RawSPS::bit_depth_luma_minus8"]
+        [::core::mem::offset_of!(H264RawSPS, bit_depth_luma_minus8) - 16usize];
+    ["Offset of field: H264RawSPS::bit_depth_chroma_minus8"]
+        [::core::mem::offset_of!(H264RawSPS, bit_depth_chroma_minus8) - 17usize];
+    ["Offset of field: H264RawSPS::qpprime_y_zero_transform_bypass_flag"]
+        [::core::mem::offset_of!(H264RawSPS, qpprime_y_zero_transform_bypass_flag) - 18usize];
+    ["Offset of field: H264RawSPS::seq_scaling_matrix_present_flag"]
+        [::core::mem::offset_of!(H264RawSPS, seq_scaling_matrix_present_flag) - 19usize];
+    ["Offset of field: H264RawSPS::seq_scaling_list_present_flag"]
+        [::core::mem::offset_of!(H264RawSPS, seq_scaling_list_present_flag) - 20usize];
+    ["Offset of field: H264RawSPS::scaling_list_4x4"]
+        [::core::mem::offset_of!(H264RawSPS, scaling_list_4x4) - 32usize];
+    ["Offset of field: H264RawSPS::scaling_list_8x8"]
+        [::core::mem::offset_of!(H264RawSPS, scaling_list_8x8) - 416usize];
+    ["Offset of field: H264RawSPS::log2_max_frame_num_minus4"]
+        [::core::mem::offset_of!(H264RawSPS, log2_max_frame_num_minus4) - 800usize];
+    ["Offset of field: H264RawSPS::pic_order_cnt_type"]
+        [::core::mem::offset_of!(H264RawSPS, pic_order_cnt_type) - 801usize];
+    ["Offset of field: H264RawSPS::log2_max_pic_order_cnt_lsb_minus4"]
+        [::core::mem::offset_of!(H264RawSPS, log2_max_pic_order_cnt_lsb_minus4) - 802usize];
+    ["Offset of field: H264RawSPS::delta_pic_order_always_zero_flag"]
+        [::core::mem::offset_of!(H264RawSPS, delta_pic_order_always_zero_flag) - 803usize];
+    ["Offset of field: H264RawSPS::offset_for_non_ref_pic"]
+        [::core::mem::offset_of!(H264RawSPS, offset_for_non_ref_pic) - 804usize];
+    ["Offset of field: H264RawSPS::offset_for_top_to_bottom_field"]
+        [::core::mem::offset_of!(H264RawSPS, offset_for_top_to_bottom_field) - 808usize];
+    ["Offset of field: H264RawSPS::num_ref_frames_in_pic_order_cnt_cycle"]
+        [::core::mem::offset_of!(H264RawSPS, num_ref_frames_in_pic_order_cnt_cycle) - 812usize];
+    ["Offset of field: H264RawSPS::offset_for_ref_frame"]
+        [::core::mem::offset_of!(H264RawSPS, offset_for_ref_frame) - 816usize];
+    ["Offset of field: H264RawSPS::max_num_ref_frames"]
+        [::core::mem::offset_of!(H264RawSPS, max_num_ref_frames) - 1840usize];
+    ["Offset of field: H264RawSPS::gaps_in_frame_num_allowed_flag"]
+        [::core::mem::offset_of!(H264RawSPS, gaps_in_frame_num_allowed_flag) - 1841usize];
+    ["Offset of field: H264RawSPS::pic_width_in_mbs_minus1"]
+        [::core::mem::offset_of!(H264RawSPS, pic_width_in_mbs_minus1) - 1842usize];
+    ["Offset of field: H264RawSPS::pic_height_in_map_units_minus1"]
+        [::core::mem::offset_of!(H264RawSPS, pic_height_in_map_units_minus1) - 1844usize];
+    ["Offset of field: H264RawSPS::frame_mbs_only_flag"]
+        [::core::mem::offset_of!(H264RawSPS, frame_mbs_only_flag) - 1846usize];
+    ["Offset of field: H264RawSPS::mb_adaptive_frame_field_flag"]
+        [::core::mem::offset_of!(H264RawSPS, mb_adaptive_frame_field_flag) - 1847usize];
+    ["Offset of field: H264RawSPS::direct_8x8_inference_flag"]
+        [::core::mem::offset_of!(H264RawSPS, direct_8x8_inference_flag) - 1848usize];
+    ["Offset of field: H264RawSPS::frame_cropping_flag"]
+        [::core::mem::offset_of!(H264RawSPS, frame_cropping_flag) - 1849usize];
+    ["Offset of field: H264RawSPS::frame_crop_left_offset"]
+        [::core::mem::offset_of!(H264RawSPS, frame_crop_left_offset) - 1850usize];
+    ["Offset of field: H264RawSPS::frame_crop_right_offset"]
+        [::core::mem::offset_of!(H264RawSPS, frame_crop_right_offset) - 1852usize];
+    ["Offset of field: H264RawSPS::frame_crop_top_offset"]
+        [::core::mem::offset_of!(H264RawSPS, frame_crop_top_offset) - 1854usize];
+    ["Offset of field: H264RawSPS::frame_crop_bottom_offset"]
+        [::core::mem::offset_of!(H264RawSPS, frame_crop_bottom_offset) - 1856usize];
+    ["Offset of field: H264RawSPS::vui_parameters_present_flag"]
+        [::core::mem::offset_of!(H264RawSPS, vui_parameters_present_flag) - 1858usize];
+    ["Offset of field: H264RawSPS::vui"][::core::mem::offset_of!(H264RawSPS, vui) - 1860usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H264RawPPS {
+    pub nal_unit_header: H264RawNALUnitHeader,
+    pub pic_parameter_set_id: u8,
+    pub seq_parameter_set_id: u8,
+    pub entropy_coding_mode_flag: u8,
+    pub bottom_field_pic_order_in_frame_present_flag: u8,
+    pub num_slice_groups_minus1: u8,
+    pub slice_group_map_type: u8,
+    pub run_length_minus1: [u16; 8usize],
+    pub top_left: [u16; 8usize],
+    pub bottom_right: [u16; 8usize],
+    pub slice_group_change_direction_flag: u8,
+    pub slice_group_change_rate_minus1: u16,
+    pub pic_size_in_map_units_minus1: u16,
+    pub slice_group_id: *mut u8,
+    pub slice_group_id_ref: *mut AVBufferRef,
+    pub num_ref_idx_l0_default_active_minus1: u8,
+    pub num_ref_idx_l1_default_active_minus1: u8,
+    pub weighted_pred_flag: u8,
+    pub weighted_bipred_idc: u8,
+    pub pic_init_qp_minus26: i8,
+    pub pic_init_qs_minus26: i8,
+    pub chroma_qp_index_offset: i8,
+    pub deblocking_filter_control_present_flag: u8,
+    pub constrained_intra_pred_flag: u8,
+    pub more_rbsp_data: u8,
+    pub redundant_pic_cnt_present_flag: u8,
+    pub transform_8x8_mode_flag: u8,
+    pub pic_scaling_matrix_present_flag: u8,
+    pub pic_scaling_list_present_flag: [u8; 12usize],
+    pub scaling_list_4x4: [H264RawScalingList; 6usize],
+    pub scaling_list_8x8: [H264RawScalingList; 6usize],
+    pub second_chroma_qp_index_offset: i8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H264RawPPS"][::core::mem::size_of::<H264RawPPS>() - 880usize];
+    ["Alignment of H264RawPPS"][::core::mem::align_of::<H264RawPPS>() - 8usize];
+    ["Offset of field: H264RawPPS::nal_unit_header"]
+        [::core::mem::offset_of!(H264RawPPS, nal_unit_header) - 0usize];
+    ["Offset of field: H264RawPPS::pic_parameter_set_id"]
+        [::core::mem::offset_of!(H264RawPPS, pic_parameter_set_id) - 4usize];
+    ["Offset of field: H264RawPPS::seq_parameter_set_id"]
+        [::core::mem::offset_of!(H264RawPPS, seq_parameter_set_id) - 5usize];
+    ["Offset of field: H264RawPPS::entropy_coding_mode_flag"]
+        [::core::mem::offset_of!(H264RawPPS, entropy_coding_mode_flag) - 6usize];
+    ["Offset of field: H264RawPPS::bottom_field_pic_order_in_frame_present_flag"][::core::mem::offset_of!(
+        H264RawPPS,
+        bottom_field_pic_order_in_frame_present_flag
+    ) - 7usize];
+    ["Offset of field: H264RawPPS::num_slice_groups_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, num_slice_groups_minus1) - 8usize];
+    ["Offset of field: H264RawPPS::slice_group_map_type"]
+        [::core::mem::offset_of!(H264RawPPS, slice_group_map_type) - 9usize];
+    ["Offset of field: H264RawPPS::run_length_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, run_length_minus1) - 10usize];
+    ["Offset of field: H264RawPPS::top_left"]
+        [::core::mem::offset_of!(H264RawPPS, top_left) - 26usize];
+    ["Offset of field: H264RawPPS::bottom_right"]
+        [::core::mem::offset_of!(H264RawPPS, bottom_right) - 42usize];
+    ["Offset of field: H264RawPPS::slice_group_change_direction_flag"]
+        [::core::mem::offset_of!(H264RawPPS, slice_group_change_direction_flag) - 58usize];
+    ["Offset of field: H264RawPPS::slice_group_change_rate_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, slice_group_change_rate_minus1) - 60usize];
+    ["Offset of field: H264RawPPS::pic_size_in_map_units_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, pic_size_in_map_units_minus1) - 62usize];
+    ["Offset of field: H264RawPPS::slice_group_id"]
+        [::core::mem::offset_of!(H264RawPPS, slice_group_id) - 64usize];
+    ["Offset of field: H264RawPPS::slice_group_id_ref"]
+        [::core::mem::offset_of!(H264RawPPS, slice_group_id_ref) - 72usize];
+    ["Offset of field: H264RawPPS::num_ref_idx_l0_default_active_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, num_ref_idx_l0_default_active_minus1) - 80usize];
+    ["Offset of field: H264RawPPS::num_ref_idx_l1_default_active_minus1"]
+        [::core::mem::offset_of!(H264RawPPS, num_ref_idx_l1_default_active_minus1) - 81usize];
+    ["Offset of field: H264RawPPS::weighted_pred_flag"]
+        [::core::mem::offset_of!(H264RawPPS, weighted_pred_flag) - 82usize];
+    ["Offset of field: H264RawPPS::weighted_bipred_idc"]
+        [::core::mem::offset_of!(H264RawPPS, weighted_bipred_idc) - 83usize];
+    ["Offset of field: H264RawPPS::pic_init_qp_minus26"]
+        [::core::mem::offset_of!(H264RawPPS, pic_init_qp_minus26) - 84usize];
+    ["Offset of field: H264RawPPS::pic_init_qs_minus26"]
+        [::core::mem::offset_of!(H264RawPPS, pic_init_qs_minus26) - 85usize];
+    ["Offset of field: H264RawPPS::chroma_qp_index_offset"]
+        [::core::mem::offset_of!(H264RawPPS, chroma_qp_index_offset) - 86usize];
+    ["Offset of field: H264RawPPS::deblocking_filter_control_present_flag"]
+        [::core::mem::offset_of!(H264RawPPS, deblocking_filter_control_present_flag) - 87usize];
+    ["Offset of field: H264RawPPS::constrained_intra_pred_flag"]
+        [::core::mem::offset_of!(H264RawPPS, constrained_intra_pred_flag) - 88usize];
+    ["Offset of field: H264RawPPS::more_rbsp_data"]
+        [::core::mem::offset_of!(H264RawPPS, more_rbsp_data) - 89usize];
+    ["Offset of field: H264RawPPS::redundant_pic_cnt_present_flag"]
+        [::core::mem::offset_of!(H264RawPPS, redundant_pic_cnt_present_flag) - 90usize];
+    ["Offset of field: H264RawPPS::transform_8x8_mode_flag"]
+        [::core::mem::offset_of!(H264RawPPS, transform_8x8_mode_flag) - 91usize];
+    ["Offset of field: H264RawPPS::pic_scaling_matrix_present_flag"]
+        [::core::mem::offset_of!(H264RawPPS, pic_scaling_matrix_present_flag) - 92usize];
+    ["Offset of field: H264RawPPS::pic_scaling_list_present_flag"]
+        [::core::mem::offset_of!(H264RawPPS, pic_scaling_list_present_flag) - 93usize];
+    ["Offset of field: H264RawPPS::scaling_list_4x4"]
+        [::core::mem::offset_of!(H264RawPPS, scaling_list_4x4) - 105usize];
+    ["Offset of field: H264RawPPS::scaling_list_8x8"]
+        [::core::mem::offset_of!(H264RawPPS, scaling_list_8x8) - 489usize];
+    ["Offset of field: H264RawPPS::second_chroma_qp_index_offset"]
+        [::core::mem::offset_of!(H264RawPPS, second_chroma_qp_index_offset) - 873usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamH264Context {
+    pub common: CodedBitstreamH2645Context,
+    pub sps: [*mut H264RawSPS; 32usize],
+    pub pps: [*mut H264RawPPS; 256usize],
+    pub active_sps: *const H264RawSPS,
+    pub active_pps: *const H264RawPPS,
+    pub last_slice_nal_unit_type: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamH264Context"]
+        [::core::mem::size_of::<CodedBitstreamH264Context>() - 2384usize];
+    ["Alignment of CodedBitstreamH264Context"]
+        [::core::mem::align_of::<CodedBitstreamH264Context>() - 8usize];
+    ["Offset of field: CodedBitstreamH264Context::common"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, common) - 0usize];
+    ["Offset of field: CodedBitstreamH264Context::sps"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, sps) - 56usize];
+    ["Offset of field: CodedBitstreamH264Context::pps"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, pps) - 312usize];
+    ["Offset of field: CodedBitstreamH264Context::active_sps"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, active_sps) - 2360usize];
+    ["Offset of field: CodedBitstreamH264Context::active_pps"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, active_pps) - 2368usize];
+    ["Offset of field: CodedBitstreamH264Context::last_slice_nal_unit_type"]
+        [::core::mem::offset_of!(CodedBitstreamH264Context, last_slice_nal_unit_type) - 2376usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawNALUnitHeader {
+    pub nal_unit_type: u8,
+    pub nuh_layer_id: u8,
+    pub nuh_temporal_id_plus1: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawNALUnitHeader"][::core::mem::size_of::<H265RawNALUnitHeader>() - 3usize];
+    ["Alignment of H265RawNALUnitHeader"][::core::mem::align_of::<H265RawNALUnitHeader>() - 1usize];
+    ["Offset of field: H265RawNALUnitHeader::nal_unit_type"]
+        [::core::mem::offset_of!(H265RawNALUnitHeader, nal_unit_type) - 0usize];
+    ["Offset of field: H265RawNALUnitHeader::nuh_layer_id"]
+        [::core::mem::offset_of!(H265RawNALUnitHeader, nuh_layer_id) - 1usize];
+    ["Offset of field: H265RawNALUnitHeader::nuh_temporal_id_plus1"]
+        [::core::mem::offset_of!(H265RawNALUnitHeader, nuh_temporal_id_plus1) - 2usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawProfileTierLevel {
+    pub general_profile_space: u8,
+    pub general_tier_flag: u8,
+    pub general_profile_idc: u8,
+    pub general_profile_compatibility_flag: [u8; 32usize],
+    pub general_progressive_source_flag: u8,
+    pub general_interlaced_source_flag: u8,
+    pub general_non_packed_constraint_flag: u8,
+    pub general_frame_only_constraint_flag: u8,
+    pub general_max_12bit_constraint_flag: u8,
+    pub general_max_10bit_constraint_flag: u8,
+    pub general_max_8bit_constraint_flag: u8,
+    pub general_max_422chroma_constraint_flag: u8,
+    pub general_max_420chroma_constraint_flag: u8,
+    pub general_max_monochrome_constraint_flag: u8,
+    pub general_intra_constraint_flag: u8,
+    pub general_one_picture_only_constraint_flag: u8,
+    pub general_lower_bit_rate_constraint_flag: u8,
+    pub general_max_14bit_constraint_flag: u8,
+    pub general_inbld_flag: u8,
+    pub general_level_idc: u8,
+    pub sub_layer_profile_present_flag: [u8; 7usize],
+    pub sub_layer_level_present_flag: [u8; 7usize],
+    pub sub_layer_profile_space: [u8; 7usize],
+    pub sub_layer_tier_flag: [u8; 7usize],
+    pub sub_layer_profile_idc: [u8; 7usize],
+    pub sub_layer_profile_compatibility_flag: [[u8; 32usize]; 7usize],
+    pub sub_layer_progressive_source_flag: [u8; 7usize],
+    pub sub_layer_interlaced_source_flag: [u8; 7usize],
+    pub sub_layer_non_packed_constraint_flag: [u8; 7usize],
+    pub sub_layer_frame_only_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_12bit_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_10bit_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_8bit_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_422chroma_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_420chroma_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_monochrome_constraint_flag: [u8; 7usize],
+    pub sub_layer_intra_constraint_flag: [u8; 7usize],
+    pub sub_layer_one_picture_only_constraint_flag: [u8; 7usize],
+    pub sub_layer_lower_bit_rate_constraint_flag: [u8; 7usize],
+    pub sub_layer_max_14bit_constraint_flag: [u8; 7usize],
+    pub sub_layer_inbld_flag: [u8; 7usize],
+    pub sub_layer_level_idc: [u8; 7usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawProfileTierLevel"]
+        [::core::mem::size_of::<H265RawProfileTierLevel>() - 422usize];
+    ["Alignment of H265RawProfileTierLevel"]
+        [::core::mem::align_of::<H265RawProfileTierLevel>() - 1usize];
+    ["Offset of field: H265RawProfileTierLevel::general_profile_space"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_profile_space) - 0usize];
+    ["Offset of field: H265RawProfileTierLevel::general_tier_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_tier_flag) - 1usize];
+    ["Offset of field: H265RawProfileTierLevel::general_profile_idc"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_profile_idc) - 2usize];
+    ["Offset of field: H265RawProfileTierLevel::general_profile_compatibility_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_profile_compatibility_flag
+    ) - 3usize];
+    ["Offset of field: H265RawProfileTierLevel::general_progressive_source_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_progressive_source_flag
+    ) - 35usize];
+    ["Offset of field: H265RawProfileTierLevel::general_interlaced_source_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_interlaced_source_flag
+    ) - 36usize];
+    ["Offset of field: H265RawProfileTierLevel::general_non_packed_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_non_packed_constraint_flag
+    ) - 37usize];
+    ["Offset of field: H265RawProfileTierLevel::general_frame_only_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_frame_only_constraint_flag
+    ) - 38usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_12bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_12bit_constraint_flag
+    ) - 39usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_10bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_10bit_constraint_flag
+    ) - 40usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_8bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_8bit_constraint_flag
+    ) - 41usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_422chroma_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_422chroma_constraint_flag
+    )
+        - 42usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_420chroma_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_420chroma_constraint_flag
+    )
+        - 43usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_monochrome_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_monochrome_constraint_flag
+    )
+        - 44usize];
+    ["Offset of field: H265RawProfileTierLevel::general_intra_constraint_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_intra_constraint_flag) - 45usize];
+    ["Offset of field: H265RawProfileTierLevel::general_one_picture_only_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_one_picture_only_constraint_flag
+    )
+        - 46usize];
+    ["Offset of field: H265RawProfileTierLevel::general_lower_bit_rate_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_lower_bit_rate_constraint_flag
+    )
+        - 47usize];
+    ["Offset of field: H265RawProfileTierLevel::general_max_14bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        general_max_14bit_constraint_flag
+    ) - 48usize];
+    ["Offset of field: H265RawProfileTierLevel::general_inbld_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_inbld_flag) - 49usize];
+    ["Offset of field: H265RawProfileTierLevel::general_level_idc"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, general_level_idc) - 50usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_profile_present_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_profile_present_flag
+    ) - 51usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_level_present_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_level_present_flag) - 58usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_profile_space"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_profile_space) - 65usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_tier_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_tier_flag) - 72usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_profile_idc"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_profile_idc) - 79usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_profile_compatibility_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_profile_compatibility_flag
+    ) - 86usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_progressive_source_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_progressive_source_flag
+    ) - 310usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_interlaced_source_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_interlaced_source_flag
+    ) - 317usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_non_packed_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_non_packed_constraint_flag
+    )
+        - 324usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_frame_only_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_frame_only_constraint_flag
+    )
+        - 331usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_12bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_12bit_constraint_flag
+    ) - 338usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_10bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_10bit_constraint_flag
+    ) - 345usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_8bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_8bit_constraint_flag
+    ) - 352usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_422chroma_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_422chroma_constraint_flag
+    )
+        - 359usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_420chroma_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_420chroma_constraint_flag
+    )
+        - 366usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_monochrome_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_monochrome_constraint_flag
+    )
+        - 373usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_intra_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_intra_constraint_flag
+    ) - 380usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_one_picture_only_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_one_picture_only_constraint_flag
+    )
+        - 387usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_lower_bit_rate_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_lower_bit_rate_constraint_flag
+    )
+        - 394usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_max_14bit_constraint_flag"][::core::mem::offset_of!(
+        H265RawProfileTierLevel,
+        sub_layer_max_14bit_constraint_flag
+    ) - 401usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_inbld_flag"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_inbld_flag) - 408usize];
+    ["Offset of field: H265RawProfileTierLevel::sub_layer_level_idc"]
+        [::core::mem::offset_of!(H265RawProfileTierLevel, sub_layer_level_idc) - 415usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawSubLayerHRDParameters {
+    pub bit_rate_value_minus1: [u32; 32usize],
+    pub cpb_size_value_minus1: [u32; 32usize],
+    pub cpb_size_du_value_minus1: [u32; 32usize],
+    pub bit_rate_du_value_minus1: [u32; 32usize],
+    pub cbr_flag: [u8; 32usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawSubLayerHRDParameters"]
+        [::core::mem::size_of::<H265RawSubLayerHRDParameters>() - 544usize];
+    ["Alignment of H265RawSubLayerHRDParameters"]
+        [::core::mem::align_of::<H265RawSubLayerHRDParameters>() - 4usize];
+    ["Offset of field: H265RawSubLayerHRDParameters::bit_rate_value_minus1"]
+        [::core::mem::offset_of!(H265RawSubLayerHRDParameters, bit_rate_value_minus1) - 0usize];
+    ["Offset of field: H265RawSubLayerHRDParameters::cpb_size_value_minus1"]
+        [::core::mem::offset_of!(H265RawSubLayerHRDParameters, cpb_size_value_minus1) - 128usize];
+    ["Offset of field: H265RawSubLayerHRDParameters::cpb_size_du_value_minus1"][::core::mem::offset_of!(
+        H265RawSubLayerHRDParameters,
+        cpb_size_du_value_minus1
+    ) - 256usize];
+    ["Offset of field: H265RawSubLayerHRDParameters::bit_rate_du_value_minus1"][::core::mem::offset_of!(
+        H265RawSubLayerHRDParameters,
+        bit_rate_du_value_minus1
+    ) - 384usize];
+    ["Offset of field: H265RawSubLayerHRDParameters::cbr_flag"]
+        [::core::mem::offset_of!(H265RawSubLayerHRDParameters, cbr_flag) - 512usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawHRDParameters {
+    pub nal_hrd_parameters_present_flag: u8,
+    pub vcl_hrd_parameters_present_flag: u8,
+    pub sub_pic_hrd_params_present_flag: u8,
+    pub tick_divisor_minus2: u8,
+    pub du_cpb_removal_delay_increment_length_minus1: u8,
+    pub sub_pic_cpb_params_in_pic_timing_sei_flag: u8,
+    pub dpb_output_delay_du_length_minus1: u8,
+    pub bit_rate_scale: u8,
+    pub cpb_size_scale: u8,
+    pub cpb_size_du_scale: u8,
+    pub initial_cpb_removal_delay_length_minus1: u8,
+    pub au_cpb_removal_delay_length_minus1: u8,
+    pub dpb_output_delay_length_minus1: u8,
+    pub fixed_pic_rate_general_flag: [u8; 7usize],
+    pub fixed_pic_rate_within_cvs_flag: [u8; 7usize],
+    pub elemental_duration_in_tc_minus1: [u16; 7usize],
+    pub low_delay_hrd_flag: [u8; 7usize],
+    pub cpb_cnt_minus1: [u8; 7usize],
+    pub nal_sub_layer_hrd_parameters: [H265RawSubLayerHRDParameters; 7usize],
+    pub vcl_sub_layer_hrd_parameters: [H265RawSubLayerHRDParameters; 7usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawHRDParameters"][::core::mem::size_of::<H265RawHRDParameters>() - 7672usize];
+    ["Alignment of H265RawHRDParameters"][::core::mem::align_of::<H265RawHRDParameters>() - 4usize];
+    ["Offset of field: H265RawHRDParameters::nal_hrd_parameters_present_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, nal_hrd_parameters_present_flag) - 0usize];
+    ["Offset of field: H265RawHRDParameters::vcl_hrd_parameters_present_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, vcl_hrd_parameters_present_flag) - 1usize];
+    ["Offset of field: H265RawHRDParameters::sub_pic_hrd_params_present_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, sub_pic_hrd_params_present_flag) - 2usize];
+    ["Offset of field: H265RawHRDParameters::tick_divisor_minus2"]
+        [::core::mem::offset_of!(H265RawHRDParameters, tick_divisor_minus2) - 3usize];
+    ["Offset of field: H265RawHRDParameters::du_cpb_removal_delay_increment_length_minus1"][::core::mem::offset_of!(
+        H265RawHRDParameters,
+        du_cpb_removal_delay_increment_length_minus1
+    )
+        - 4usize];
+    ["Offset of field: H265RawHRDParameters::sub_pic_cpb_params_in_pic_timing_sei_flag"][::core::mem::offset_of!(
+        H265RawHRDParameters,
+        sub_pic_cpb_params_in_pic_timing_sei_flag
+    )
+        - 5usize];
+    ["Offset of field: H265RawHRDParameters::dpb_output_delay_du_length_minus1"]
+        [::core::mem::offset_of!(H265RawHRDParameters, dpb_output_delay_du_length_minus1) - 6usize];
+    ["Offset of field: H265RawHRDParameters::bit_rate_scale"]
+        [::core::mem::offset_of!(H265RawHRDParameters, bit_rate_scale) - 7usize];
+    ["Offset of field: H265RawHRDParameters::cpb_size_scale"]
+        [::core::mem::offset_of!(H265RawHRDParameters, cpb_size_scale) - 8usize];
+    ["Offset of field: H265RawHRDParameters::cpb_size_du_scale"]
+        [::core::mem::offset_of!(H265RawHRDParameters, cpb_size_du_scale) - 9usize];
+    ["Offset of field: H265RawHRDParameters::initial_cpb_removal_delay_length_minus1"][::core::mem::offset_of!(
+        H265RawHRDParameters,
+        initial_cpb_removal_delay_length_minus1
+    ) - 10usize];
+    ["Offset of field: H265RawHRDParameters::au_cpb_removal_delay_length_minus1"][::core::mem::offset_of!(
+        H265RawHRDParameters,
+        au_cpb_removal_delay_length_minus1
+    ) - 11usize];
+    ["Offset of field: H265RawHRDParameters::dpb_output_delay_length_minus1"]
+        [::core::mem::offset_of!(H265RawHRDParameters, dpb_output_delay_length_minus1) - 12usize];
+    ["Offset of field: H265RawHRDParameters::fixed_pic_rate_general_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, fixed_pic_rate_general_flag) - 13usize];
+    ["Offset of field: H265RawHRDParameters::fixed_pic_rate_within_cvs_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, fixed_pic_rate_within_cvs_flag) - 20usize];
+    ["Offset of field: H265RawHRDParameters::elemental_duration_in_tc_minus1"]
+        [::core::mem::offset_of!(H265RawHRDParameters, elemental_duration_in_tc_minus1) - 28usize];
+    ["Offset of field: H265RawHRDParameters::low_delay_hrd_flag"]
+        [::core::mem::offset_of!(H265RawHRDParameters, low_delay_hrd_flag) - 42usize];
+    ["Offset of field: H265RawHRDParameters::cpb_cnt_minus1"]
+        [::core::mem::offset_of!(H265RawHRDParameters, cpb_cnt_minus1) - 49usize];
+    ["Offset of field: H265RawHRDParameters::nal_sub_layer_hrd_parameters"]
+        [::core::mem::offset_of!(H265RawHRDParameters, nal_sub_layer_hrd_parameters) - 56usize];
+    ["Offset of field: H265RawHRDParameters::vcl_sub_layer_hrd_parameters"]
+        [::core::mem::offset_of!(H265RawHRDParameters, vcl_sub_layer_hrd_parameters) - 3864usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawVUI {
+    pub aspect_ratio_info_present_flag: u8,
+    pub aspect_ratio_idc: u8,
+    pub sar_width: u16,
+    pub sar_height: u16,
+    pub overscan_info_present_flag: u8,
+    pub overscan_appropriate_flag: u8,
+    pub video_signal_type_present_flag: u8,
+    pub video_format: u8,
+    pub video_full_range_flag: u8,
+    pub colour_description_present_flag: u8,
+    pub colour_primaries: u8,
+    pub transfer_characteristics: u8,
+    pub matrix_coefficients: u8,
+    pub chroma_loc_info_present_flag: u8,
+    pub chroma_sample_loc_type_top_field: u8,
+    pub chroma_sample_loc_type_bottom_field: u8,
+    pub neutral_chroma_indication_flag: u8,
+    pub field_seq_flag: u8,
+    pub frame_field_info_present_flag: u8,
+    pub default_display_window_flag: u8,
+    pub def_disp_win_left_offset: u16,
+    pub def_disp_win_right_offset: u16,
+    pub def_disp_win_top_offset: u16,
+    pub def_disp_win_bottom_offset: u16,
+    pub vui_timing_info_present_flag: u8,
+    pub vui_num_units_in_tick: u32,
+    pub vui_time_scale: u32,
+    pub vui_poc_proportional_to_timing_flag: u8,
+    pub vui_num_ticks_poc_diff_one_minus1: u32,
+    pub vui_hrd_parameters_present_flag: u8,
+    pub hrd_parameters: H265RawHRDParameters,
+    pub bitstream_restriction_flag: u8,
+    pub tiles_fixed_structure_flag: u8,
+    pub motion_vectors_over_pic_boundaries_flag: u8,
+    pub restricted_ref_pic_lists_flag: u8,
+    pub min_spatial_segmentation_idc: u16,
+    pub max_bytes_per_pic_denom: u8,
+    pub max_bits_per_min_cu_denom: u8,
+    pub log2_max_mv_length_horizontal: u8,
+    pub log2_max_mv_length_vertical: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawVUI"][::core::mem::size_of::<H265RawVUI>() - 7736usize];
+    ["Alignment of H265RawVUI"][::core::mem::align_of::<H265RawVUI>() - 4usize];
+    ["Offset of field: H265RawVUI::aspect_ratio_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, aspect_ratio_info_present_flag) - 0usize];
+    ["Offset of field: H265RawVUI::aspect_ratio_idc"]
+        [::core::mem::offset_of!(H265RawVUI, aspect_ratio_idc) - 1usize];
+    ["Offset of field: H265RawVUI::sar_width"]
+        [::core::mem::offset_of!(H265RawVUI, sar_width) - 2usize];
+    ["Offset of field: H265RawVUI::sar_height"]
+        [::core::mem::offset_of!(H265RawVUI, sar_height) - 4usize];
+    ["Offset of field: H265RawVUI::overscan_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, overscan_info_present_flag) - 6usize];
+    ["Offset of field: H265RawVUI::overscan_appropriate_flag"]
+        [::core::mem::offset_of!(H265RawVUI, overscan_appropriate_flag) - 7usize];
+    ["Offset of field: H265RawVUI::video_signal_type_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, video_signal_type_present_flag) - 8usize];
+    ["Offset of field: H265RawVUI::video_format"]
+        [::core::mem::offset_of!(H265RawVUI, video_format) - 9usize];
+    ["Offset of field: H265RawVUI::video_full_range_flag"]
+        [::core::mem::offset_of!(H265RawVUI, video_full_range_flag) - 10usize];
+    ["Offset of field: H265RawVUI::colour_description_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, colour_description_present_flag) - 11usize];
+    ["Offset of field: H265RawVUI::colour_primaries"]
+        [::core::mem::offset_of!(H265RawVUI, colour_primaries) - 12usize];
+    ["Offset of field: H265RawVUI::transfer_characteristics"]
+        [::core::mem::offset_of!(H265RawVUI, transfer_characteristics) - 13usize];
+    ["Offset of field: H265RawVUI::matrix_coefficients"]
+        [::core::mem::offset_of!(H265RawVUI, matrix_coefficients) - 14usize];
+    ["Offset of field: H265RawVUI::chroma_loc_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, chroma_loc_info_present_flag) - 15usize];
+    ["Offset of field: H265RawVUI::chroma_sample_loc_type_top_field"]
+        [::core::mem::offset_of!(H265RawVUI, chroma_sample_loc_type_top_field) - 16usize];
+    ["Offset of field: H265RawVUI::chroma_sample_loc_type_bottom_field"]
+        [::core::mem::offset_of!(H265RawVUI, chroma_sample_loc_type_bottom_field) - 17usize];
+    ["Offset of field: H265RawVUI::neutral_chroma_indication_flag"]
+        [::core::mem::offset_of!(H265RawVUI, neutral_chroma_indication_flag) - 18usize];
+    ["Offset of field: H265RawVUI::field_seq_flag"]
+        [::core::mem::offset_of!(H265RawVUI, field_seq_flag) - 19usize];
+    ["Offset of field: H265RawVUI::frame_field_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, frame_field_info_present_flag) - 20usize];
+    ["Offset of field: H265RawVUI::default_display_window_flag"]
+        [::core::mem::offset_of!(H265RawVUI, default_display_window_flag) - 21usize];
+    ["Offset of field: H265RawVUI::def_disp_win_left_offset"]
+        [::core::mem::offset_of!(H265RawVUI, def_disp_win_left_offset) - 22usize];
+    ["Offset of field: H265RawVUI::def_disp_win_right_offset"]
+        [::core::mem::offset_of!(H265RawVUI, def_disp_win_right_offset) - 24usize];
+    ["Offset of field: H265RawVUI::def_disp_win_top_offset"]
+        [::core::mem::offset_of!(H265RawVUI, def_disp_win_top_offset) - 26usize];
+    ["Offset of field: H265RawVUI::def_disp_win_bottom_offset"]
+        [::core::mem::offset_of!(H265RawVUI, def_disp_win_bottom_offset) - 28usize];
+    ["Offset of field: H265RawVUI::vui_timing_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, vui_timing_info_present_flag) - 30usize];
+    ["Offset of field: H265RawVUI::vui_num_units_in_tick"]
+        [::core::mem::offset_of!(H265RawVUI, vui_num_units_in_tick) - 32usize];
+    ["Offset of field: H265RawVUI::vui_time_scale"]
+        [::core::mem::offset_of!(H265RawVUI, vui_time_scale) - 36usize];
+    ["Offset of field: H265RawVUI::vui_poc_proportional_to_timing_flag"]
+        [::core::mem::offset_of!(H265RawVUI, vui_poc_proportional_to_timing_flag) - 40usize];
+    ["Offset of field: H265RawVUI::vui_num_ticks_poc_diff_one_minus1"]
+        [::core::mem::offset_of!(H265RawVUI, vui_num_ticks_poc_diff_one_minus1) - 44usize];
+    ["Offset of field: H265RawVUI::vui_hrd_parameters_present_flag"]
+        [::core::mem::offset_of!(H265RawVUI, vui_hrd_parameters_present_flag) - 48usize];
+    ["Offset of field: H265RawVUI::hrd_parameters"]
+        [::core::mem::offset_of!(H265RawVUI, hrd_parameters) - 52usize];
+    ["Offset of field: H265RawVUI::bitstream_restriction_flag"]
+        [::core::mem::offset_of!(H265RawVUI, bitstream_restriction_flag) - 7724usize];
+    ["Offset of field: H265RawVUI::tiles_fixed_structure_flag"]
+        [::core::mem::offset_of!(H265RawVUI, tiles_fixed_structure_flag) - 7725usize];
+    ["Offset of field: H265RawVUI::motion_vectors_over_pic_boundaries_flag"]
+        [::core::mem::offset_of!(H265RawVUI, motion_vectors_over_pic_boundaries_flag) - 7726usize];
+    ["Offset of field: H265RawVUI::restricted_ref_pic_lists_flag"]
+        [::core::mem::offset_of!(H265RawVUI, restricted_ref_pic_lists_flag) - 7727usize];
+    ["Offset of field: H265RawVUI::min_spatial_segmentation_idc"]
+        [::core::mem::offset_of!(H265RawVUI, min_spatial_segmentation_idc) - 7728usize];
+    ["Offset of field: H265RawVUI::max_bytes_per_pic_denom"]
+        [::core::mem::offset_of!(H265RawVUI, max_bytes_per_pic_denom) - 7730usize];
+    ["Offset of field: H265RawVUI::max_bits_per_min_cu_denom"]
+        [::core::mem::offset_of!(H265RawVUI, max_bits_per_min_cu_denom) - 7731usize];
+    ["Offset of field: H265RawVUI::log2_max_mv_length_horizontal"]
+        [::core::mem::offset_of!(H265RawVUI, log2_max_mv_length_horizontal) - 7732usize];
+    ["Offset of field: H265RawVUI::log2_max_mv_length_vertical"]
+        [::core::mem::offset_of!(H265RawVUI, log2_max_mv_length_vertical) - 7733usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawExtensionData {
+    pub data: *mut u8,
+    pub data_ref: *mut AVBufferRef,
+    pub bit_length: usize,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawExtensionData"][::core::mem::size_of::<H265RawExtensionData>() - 24usize];
+    ["Alignment of H265RawExtensionData"][::core::mem::align_of::<H265RawExtensionData>() - 8usize];
+    ["Offset of field: H265RawExtensionData::data"]
+        [::core::mem::offset_of!(H265RawExtensionData, data) - 0usize];
+    ["Offset of field: H265RawExtensionData::data_ref"]
+        [::core::mem::offset_of!(H265RawExtensionData, data_ref) - 8usize];
+    ["Offset of field: H265RawExtensionData::bit_length"]
+        [::core::mem::offset_of!(H265RawExtensionData, bit_length) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawVPS {
+    pub nal_unit_header: H265RawNALUnitHeader,
+    pub vps_video_parameter_set_id: u8,
+    pub vps_base_layer_internal_flag: u8,
+    pub vps_base_layer_available_flag: u8,
+    pub vps_max_layers_minus1: u8,
+    pub vps_max_sub_layers_minus1: u8,
+    pub vps_temporal_id_nesting_flag: u8,
+    pub profile_tier_level: H265RawProfileTierLevel,
+    pub vps_sub_layer_ordering_info_present_flag: u8,
+    pub vps_max_dec_pic_buffering_minus1: [u8; 7usize],
+    pub vps_max_num_reorder_pics: [u8; 7usize],
+    pub vps_max_latency_increase_plus1: [u32; 7usize],
+    pub vps_max_layer_id: u8,
+    pub vps_num_layer_sets_minus1: u16,
+    pub layer_id_included_flag: [[u8; 63usize]; 1024usize],
+    pub vps_timing_info_present_flag: u8,
+    pub vps_num_units_in_tick: u32,
+    pub vps_time_scale: u32,
+    pub vps_poc_proportional_to_timing_flag: u8,
+    pub vps_num_ticks_poc_diff_one_minus1: u32,
+    pub vps_num_hrd_parameters: u16,
+    pub hrd_layer_set_idx: [u16; 1024usize],
+    pub cprms_present_flag: [u8; 1024usize],
+    pub hrd_parameters: [H265RawHRDParameters; 1024usize],
+    pub vps_extension_flag: u8,
+    pub extension_data: H265RawExtensionData,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawVPS"][::core::mem::size_of::<H265RawVPS>() - 7924248usize];
+    ["Alignment of H265RawVPS"][::core::mem::align_of::<H265RawVPS>() - 8usize];
+    ["Offset of field: H265RawVPS::nal_unit_header"]
+        [::core::mem::offset_of!(H265RawVPS, nal_unit_header) - 0usize];
+    ["Offset of field: H265RawVPS::vps_video_parameter_set_id"]
+        [::core::mem::offset_of!(H265RawVPS, vps_video_parameter_set_id) - 3usize];
+    ["Offset of field: H265RawVPS::vps_base_layer_internal_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_base_layer_internal_flag) - 4usize];
+    ["Offset of field: H265RawVPS::vps_base_layer_available_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_base_layer_available_flag) - 5usize];
+    ["Offset of field: H265RawVPS::vps_max_layers_minus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_layers_minus1) - 6usize];
+    ["Offset of field: H265RawVPS::vps_max_sub_layers_minus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_sub_layers_minus1) - 7usize];
+    ["Offset of field: H265RawVPS::vps_temporal_id_nesting_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_temporal_id_nesting_flag) - 8usize];
+    ["Offset of field: H265RawVPS::profile_tier_level"]
+        [::core::mem::offset_of!(H265RawVPS, profile_tier_level) - 9usize];
+    ["Offset of field: H265RawVPS::vps_sub_layer_ordering_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_sub_layer_ordering_info_present_flag) - 431usize];
+    ["Offset of field: H265RawVPS::vps_max_dec_pic_buffering_minus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_dec_pic_buffering_minus1) - 432usize];
+    ["Offset of field: H265RawVPS::vps_max_num_reorder_pics"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_num_reorder_pics) - 439usize];
+    ["Offset of field: H265RawVPS::vps_max_latency_increase_plus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_latency_increase_plus1) - 448usize];
+    ["Offset of field: H265RawVPS::vps_max_layer_id"]
+        [::core::mem::offset_of!(H265RawVPS, vps_max_layer_id) - 476usize];
+    ["Offset of field: H265RawVPS::vps_num_layer_sets_minus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_num_layer_sets_minus1) - 478usize];
+    ["Offset of field: H265RawVPS::layer_id_included_flag"]
+        [::core::mem::offset_of!(H265RawVPS, layer_id_included_flag) - 480usize];
+    ["Offset of field: H265RawVPS::vps_timing_info_present_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_timing_info_present_flag) - 64992usize];
+    ["Offset of field: H265RawVPS::vps_num_units_in_tick"]
+        [::core::mem::offset_of!(H265RawVPS, vps_num_units_in_tick) - 64996usize];
+    ["Offset of field: H265RawVPS::vps_time_scale"]
+        [::core::mem::offset_of!(H265RawVPS, vps_time_scale) - 65000usize];
+    ["Offset of field: H265RawVPS::vps_poc_proportional_to_timing_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_poc_proportional_to_timing_flag) - 65004usize];
+    ["Offset of field: H265RawVPS::vps_num_ticks_poc_diff_one_minus1"]
+        [::core::mem::offset_of!(H265RawVPS, vps_num_ticks_poc_diff_one_minus1) - 65008usize];
+    ["Offset of field: H265RawVPS::vps_num_hrd_parameters"]
+        [::core::mem::offset_of!(H265RawVPS, vps_num_hrd_parameters) - 65012usize];
+    ["Offset of field: H265RawVPS::hrd_layer_set_idx"]
+        [::core::mem::offset_of!(H265RawVPS, hrd_layer_set_idx) - 65014usize];
+    ["Offset of field: H265RawVPS::cprms_present_flag"]
+        [::core::mem::offset_of!(H265RawVPS, cprms_present_flag) - 67062usize];
+    ["Offset of field: H265RawVPS::hrd_parameters"]
+        [::core::mem::offset_of!(H265RawVPS, hrd_parameters) - 68088usize];
+    ["Offset of field: H265RawVPS::vps_extension_flag"]
+        [::core::mem::offset_of!(H265RawVPS, vps_extension_flag) - 7924216usize];
+    ["Offset of field: H265RawVPS::extension_data"]
+        [::core::mem::offset_of!(H265RawVPS, extension_data) - 7924224usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawSTRefPicSet {
+    pub inter_ref_pic_set_prediction_flag: u8,
+    pub delta_idx_minus1: u8,
+    pub delta_rps_sign: u8,
+    pub abs_delta_rps_minus1: u16,
+    pub used_by_curr_pic_flag: [u8; 16usize],
+    pub use_delta_flag: [u8; 16usize],
+    pub num_negative_pics: u8,
+    pub num_positive_pics: u8,
+    pub delta_poc_s0_minus1: [u16; 16usize],
+    pub used_by_curr_pic_s0_flag: [u8; 16usize],
+    pub delta_poc_s1_minus1: [u16; 16usize],
+    pub used_by_curr_pic_s1_flag: [u8; 16usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawSTRefPicSet"][::core::mem::size_of::<H265RawSTRefPicSet>() - 136usize];
+    ["Alignment of H265RawSTRefPicSet"][::core::mem::align_of::<H265RawSTRefPicSet>() - 2usize];
+    ["Offset of field: H265RawSTRefPicSet::inter_ref_pic_set_prediction_flag"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, inter_ref_pic_set_prediction_flag) - 0usize];
+    ["Offset of field: H265RawSTRefPicSet::delta_idx_minus1"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, delta_idx_minus1) - 1usize];
+    ["Offset of field: H265RawSTRefPicSet::delta_rps_sign"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, delta_rps_sign) - 2usize];
+    ["Offset of field: H265RawSTRefPicSet::abs_delta_rps_minus1"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, abs_delta_rps_minus1) - 4usize];
+    ["Offset of field: H265RawSTRefPicSet::used_by_curr_pic_flag"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, used_by_curr_pic_flag) - 6usize];
+    ["Offset of field: H265RawSTRefPicSet::use_delta_flag"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, use_delta_flag) - 22usize];
+    ["Offset of field: H265RawSTRefPicSet::num_negative_pics"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, num_negative_pics) - 38usize];
+    ["Offset of field: H265RawSTRefPicSet::num_positive_pics"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, num_positive_pics) - 39usize];
+    ["Offset of field: H265RawSTRefPicSet::delta_poc_s0_minus1"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, delta_poc_s0_minus1) - 40usize];
+    ["Offset of field: H265RawSTRefPicSet::used_by_curr_pic_s0_flag"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, used_by_curr_pic_s0_flag) - 72usize];
+    ["Offset of field: H265RawSTRefPicSet::delta_poc_s1_minus1"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, delta_poc_s1_minus1) - 88usize];
+    ["Offset of field: H265RawSTRefPicSet::used_by_curr_pic_s1_flag"]
+        [::core::mem::offset_of!(H265RawSTRefPicSet, used_by_curr_pic_s1_flag) - 120usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawScalingList {
+    pub scaling_list_pred_mode_flag: [[u8; 6usize]; 4usize],
+    pub scaling_list_pred_matrix_id_delta: [[u8; 6usize]; 4usize],
+    pub scaling_list_dc_coef_minus8: [[i16; 6usize]; 4usize],
+    pub scaling_list_delta_coeff: [[[i8; 64usize]; 6usize]; 4usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawScalingList"][::core::mem::size_of::<H265RawScalingList>() - 1632usize];
+    ["Alignment of H265RawScalingList"][::core::mem::align_of::<H265RawScalingList>() - 2usize];
+    ["Offset of field: H265RawScalingList::scaling_list_pred_mode_flag"]
+        [::core::mem::offset_of!(H265RawScalingList, scaling_list_pred_mode_flag) - 0usize];
+    ["Offset of field: H265RawScalingList::scaling_list_pred_matrix_id_delta"]
+        [::core::mem::offset_of!(H265RawScalingList, scaling_list_pred_matrix_id_delta) - 24usize];
+    ["Offset of field: H265RawScalingList::scaling_list_dc_coef_minus8"]
+        [::core::mem::offset_of!(H265RawScalingList, scaling_list_dc_coef_minus8) - 48usize];
+    ["Offset of field: H265RawScalingList::scaling_list_delta_coeff"]
+        [::core::mem::offset_of!(H265RawScalingList, scaling_list_delta_coeff) - 96usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawSPS {
+    pub nal_unit_header: H265RawNALUnitHeader,
+    pub sps_video_parameter_set_id: u8,
+    pub sps_max_sub_layers_minus1: u8,
+    pub sps_ext_or_max_sub_layers_minus1: u8,
+    pub sps_temporal_id_nesting_flag: u8,
+    pub profile_tier_level: H265RawProfileTierLevel,
+    pub sps_seq_parameter_set_id: u8,
+    pub update_rep_format_flag: u8,
+    pub sps_rep_format_idx: u8,
+    pub chroma_format_idc: u8,
+    pub separate_colour_plane_flag: u8,
+    pub pic_width_in_luma_samples: u16,
+    pub pic_height_in_luma_samples: u16,
+    pub conformance_window_flag: u8,
+    pub conf_win_left_offset: u16,
+    pub conf_win_right_offset: u16,
+    pub conf_win_top_offset: u16,
+    pub conf_win_bottom_offset: u16,
+    pub bit_depth_luma_minus8: u8,
+    pub bit_depth_chroma_minus8: u8,
+    pub log2_max_pic_order_cnt_lsb_minus4: u8,
+    pub sps_sub_layer_ordering_info_present_flag: u8,
+    pub sps_max_dec_pic_buffering_minus1: [u8; 7usize],
+    pub sps_max_num_reorder_pics: [u8; 7usize],
+    pub sps_max_latency_increase_plus1: [u32; 7usize],
+    pub log2_min_luma_coding_block_size_minus3: u8,
+    pub log2_diff_max_min_luma_coding_block_size: u8,
+    pub log2_min_luma_transform_block_size_minus2: u8,
+    pub log2_diff_max_min_luma_transform_block_size: u8,
+    pub max_transform_hierarchy_depth_inter: u8,
+    pub max_transform_hierarchy_depth_intra: u8,
+    pub scaling_list_enabled_flag: u8,
+    pub sps_infer_scaling_list_flag: u8,
+    pub sps_scaling_list_ref_layer_id: u8,
+    pub sps_scaling_list_data_present_flag: u8,
+    pub scaling_list: H265RawScalingList,
+    pub amp_enabled_flag: u8,
+    pub sample_adaptive_offset_enabled_flag: u8,
+    pub pcm_enabled_flag: u8,
+    pub pcm_sample_bit_depth_luma_minus1: u8,
+    pub pcm_sample_bit_depth_chroma_minus1: u8,
+    pub log2_min_pcm_luma_coding_block_size_minus3: u8,
+    pub log2_diff_max_min_pcm_luma_coding_block_size: u8,
+    pub pcm_loop_filter_disabled_flag: u8,
+    pub num_short_term_ref_pic_sets: u8,
+    pub st_ref_pic_set: [H265RawSTRefPicSet; 64usize],
+    pub long_term_ref_pics_present_flag: u8,
+    pub num_long_term_ref_pics_sps: u8,
+    pub lt_ref_pic_poc_lsb_sps: [u16; 32usize],
+    pub used_by_curr_pic_lt_sps_flag: [u8; 32usize],
+    pub sps_temporal_mvp_enabled_flag: u8,
+    pub strong_intra_smoothing_enabled_flag: u8,
+    pub vui_parameters_present_flag: u8,
+    pub vui: H265RawVUI,
+    pub sps_extension_present_flag: u8,
+    pub sps_range_extension_flag: u8,
+    pub sps_multilayer_extension_flag: u8,
+    pub sps_3d_extension_flag: u8,
+    pub sps_scc_extension_flag: u8,
+    pub sps_extension_4bits: u8,
+    pub extension_data: H265RawExtensionData,
+    pub transform_skip_rotation_enabled_flag: u8,
+    pub transform_skip_context_enabled_flag: u8,
+    pub implicit_rdpcm_enabled_flag: u8,
+    pub explicit_rdpcm_enabled_flag: u8,
+    pub extended_precision_processing_flag: u8,
+    pub intra_smoothing_disabled_flag: u8,
+    pub high_precision_offsets_enabled_flag: u8,
+    pub persistent_rice_adaptation_enabled_flag: u8,
+    pub cabac_bypass_alignment_enabled_flag: u8,
+    pub sps_curr_pic_ref_enabled_flag: u8,
+    pub palette_mode_enabled_flag: u8,
+    pub palette_max_size: u8,
+    pub delta_palette_max_predictor_size: u8,
+    pub sps_palette_predictor_initializer_present_flag: u8,
+    pub sps_num_palette_predictor_initializer_minus1: u8,
+    pub sps_palette_predictor_initializers: [[u16; 128usize]; 3usize],
+    pub motion_vector_resolution_control_idc: u8,
+    pub intra_boundary_filtering_disable_flag: u8,
+    pub inter_view_mv_vert_constraint_flag: u8,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawSPS"][::core::mem::size_of::<H265RawSPS>() - 19520usize];
+    ["Alignment of H265RawSPS"][::core::mem::align_of::<H265RawSPS>() - 8usize];
+    ["Offset of field: H265RawSPS::nal_unit_header"]
+        [::core::mem::offset_of!(H265RawSPS, nal_unit_header) - 0usize];
+    ["Offset of field: H265RawSPS::sps_video_parameter_set_id"]
+        [::core::mem::offset_of!(H265RawSPS, sps_video_parameter_set_id) - 3usize];
+    ["Offset of field: H265RawSPS::sps_max_sub_layers_minus1"]
+        [::core::mem::offset_of!(H265RawSPS, sps_max_sub_layers_minus1) - 4usize];
+    ["Offset of field: H265RawSPS::sps_ext_or_max_sub_layers_minus1"]
+        [::core::mem::offset_of!(H265RawSPS, sps_ext_or_max_sub_layers_minus1) - 5usize];
+    ["Offset of field: H265RawSPS::sps_temporal_id_nesting_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_temporal_id_nesting_flag) - 6usize];
+    ["Offset of field: H265RawSPS::profile_tier_level"]
+        [::core::mem::offset_of!(H265RawSPS, profile_tier_level) - 7usize];
+    ["Offset of field: H265RawSPS::sps_seq_parameter_set_id"]
+        [::core::mem::offset_of!(H265RawSPS, sps_seq_parameter_set_id) - 429usize];
+    ["Offset of field: H265RawSPS::update_rep_format_flag"]
+        [::core::mem::offset_of!(H265RawSPS, update_rep_format_flag) - 430usize];
+    ["Offset of field: H265RawSPS::sps_rep_format_idx"]
+        [::core::mem::offset_of!(H265RawSPS, sps_rep_format_idx) - 431usize];
+    ["Offset of field: H265RawSPS::chroma_format_idc"]
+        [::core::mem::offset_of!(H265RawSPS, chroma_format_idc) - 432usize];
+    ["Offset of field: H265RawSPS::separate_colour_plane_flag"]
+        [::core::mem::offset_of!(H265RawSPS, separate_colour_plane_flag) - 433usize];
+    ["Offset of field: H265RawSPS::pic_width_in_luma_samples"]
+        [::core::mem::offset_of!(H265RawSPS, pic_width_in_luma_samples) - 434usize];
+    ["Offset of field: H265RawSPS::pic_height_in_luma_samples"]
+        [::core::mem::offset_of!(H265RawSPS, pic_height_in_luma_samples) - 436usize];
+    ["Offset of field: H265RawSPS::conformance_window_flag"]
+        [::core::mem::offset_of!(H265RawSPS, conformance_window_flag) - 438usize];
+    ["Offset of field: H265RawSPS::conf_win_left_offset"]
+        [::core::mem::offset_of!(H265RawSPS, conf_win_left_offset) - 440usize];
+    ["Offset of field: H265RawSPS::conf_win_right_offset"]
+        [::core::mem::offset_of!(H265RawSPS, conf_win_right_offset) - 442usize];
+    ["Offset of field: H265RawSPS::conf_win_top_offset"]
+        [::core::mem::offset_of!(H265RawSPS, conf_win_top_offset) - 444usize];
+    ["Offset of field: H265RawSPS::conf_win_bottom_offset"]
+        [::core::mem::offset_of!(H265RawSPS, conf_win_bottom_offset) - 446usize];
+    ["Offset of field: H265RawSPS::bit_depth_luma_minus8"]
+        [::core::mem::offset_of!(H265RawSPS, bit_depth_luma_minus8) - 448usize];
+    ["Offset of field: H265RawSPS::bit_depth_chroma_minus8"]
+        [::core::mem::offset_of!(H265RawSPS, bit_depth_chroma_minus8) - 449usize];
+    ["Offset of field: H265RawSPS::log2_max_pic_order_cnt_lsb_minus4"]
+        [::core::mem::offset_of!(H265RawSPS, log2_max_pic_order_cnt_lsb_minus4) - 450usize];
+    ["Offset of field: H265RawSPS::sps_sub_layer_ordering_info_present_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_sub_layer_ordering_info_present_flag) - 451usize];
+    ["Offset of field: H265RawSPS::sps_max_dec_pic_buffering_minus1"]
+        [::core::mem::offset_of!(H265RawSPS, sps_max_dec_pic_buffering_minus1) - 452usize];
+    ["Offset of field: H265RawSPS::sps_max_num_reorder_pics"]
+        [::core::mem::offset_of!(H265RawSPS, sps_max_num_reorder_pics) - 459usize];
+    ["Offset of field: H265RawSPS::sps_max_latency_increase_plus1"]
+        [::core::mem::offset_of!(H265RawSPS, sps_max_latency_increase_plus1) - 468usize];
+    ["Offset of field: H265RawSPS::log2_min_luma_coding_block_size_minus3"]
+        [::core::mem::offset_of!(H265RawSPS, log2_min_luma_coding_block_size_minus3) - 496usize];
+    ["Offset of field: H265RawSPS::log2_diff_max_min_luma_coding_block_size"]
+        [::core::mem::offset_of!(H265RawSPS, log2_diff_max_min_luma_coding_block_size) - 497usize];
+    ["Offset of field: H265RawSPS::log2_min_luma_transform_block_size_minus2"]
+        [::core::mem::offset_of!(H265RawSPS, log2_min_luma_transform_block_size_minus2) - 498usize];
+    ["Offset of field: H265RawSPS::log2_diff_max_min_luma_transform_block_size"][::core::mem::offset_of!(
+        H265RawSPS,
+        log2_diff_max_min_luma_transform_block_size
+    ) - 499usize];
+    ["Offset of field: H265RawSPS::max_transform_hierarchy_depth_inter"]
+        [::core::mem::offset_of!(H265RawSPS, max_transform_hierarchy_depth_inter) - 500usize];
+    ["Offset of field: H265RawSPS::max_transform_hierarchy_depth_intra"]
+        [::core::mem::offset_of!(H265RawSPS, max_transform_hierarchy_depth_intra) - 501usize];
+    ["Offset of field: H265RawSPS::scaling_list_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, scaling_list_enabled_flag) - 502usize];
+    ["Offset of field: H265RawSPS::sps_infer_scaling_list_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_infer_scaling_list_flag) - 503usize];
+    ["Offset of field: H265RawSPS::sps_scaling_list_ref_layer_id"]
+        [::core::mem::offset_of!(H265RawSPS, sps_scaling_list_ref_layer_id) - 504usize];
+    ["Offset of field: H265RawSPS::sps_scaling_list_data_present_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_scaling_list_data_present_flag) - 505usize];
+    ["Offset of field: H265RawSPS::scaling_list"]
+        [::core::mem::offset_of!(H265RawSPS, scaling_list) - 506usize];
+    ["Offset of field: H265RawSPS::amp_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, amp_enabled_flag) - 2138usize];
+    ["Offset of field: H265RawSPS::sample_adaptive_offset_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sample_adaptive_offset_enabled_flag) - 2139usize];
+    ["Offset of field: H265RawSPS::pcm_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, pcm_enabled_flag) - 2140usize];
+    ["Offset of field: H265RawSPS::pcm_sample_bit_depth_luma_minus1"]
+        [::core::mem::offset_of!(H265RawSPS, pcm_sample_bit_depth_luma_minus1) - 2141usize];
+    ["Offset of field: H265RawSPS::pcm_sample_bit_depth_chroma_minus1"]
+        [::core::mem::offset_of!(H265RawSPS, pcm_sample_bit_depth_chroma_minus1) - 2142usize];
+    ["Offset of field: H265RawSPS::log2_min_pcm_luma_coding_block_size_minus3"][::core::mem::offset_of!(
+        H265RawSPS,
+        log2_min_pcm_luma_coding_block_size_minus3
+    ) - 2143usize];
+    ["Offset of field: H265RawSPS::log2_diff_max_min_pcm_luma_coding_block_size"][::core::mem::offset_of!(
+        H265RawSPS,
+        log2_diff_max_min_pcm_luma_coding_block_size
+    ) - 2144usize];
+    ["Offset of field: H265RawSPS::pcm_loop_filter_disabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, pcm_loop_filter_disabled_flag) - 2145usize];
+    ["Offset of field: H265RawSPS::num_short_term_ref_pic_sets"]
+        [::core::mem::offset_of!(H265RawSPS, num_short_term_ref_pic_sets) - 2146usize];
+    ["Offset of field: H265RawSPS::st_ref_pic_set"]
+        [::core::mem::offset_of!(H265RawSPS, st_ref_pic_set) - 2148usize];
+    ["Offset of field: H265RawSPS::long_term_ref_pics_present_flag"]
+        [::core::mem::offset_of!(H265RawSPS, long_term_ref_pics_present_flag) - 10852usize];
+    ["Offset of field: H265RawSPS::num_long_term_ref_pics_sps"]
+        [::core::mem::offset_of!(H265RawSPS, num_long_term_ref_pics_sps) - 10853usize];
+    ["Offset of field: H265RawSPS::lt_ref_pic_poc_lsb_sps"]
+        [::core::mem::offset_of!(H265RawSPS, lt_ref_pic_poc_lsb_sps) - 10854usize];
+    ["Offset of field: H265RawSPS::used_by_curr_pic_lt_sps_flag"]
+        [::core::mem::offset_of!(H265RawSPS, used_by_curr_pic_lt_sps_flag) - 10918usize];
+    ["Offset of field: H265RawSPS::sps_temporal_mvp_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_temporal_mvp_enabled_flag) - 10950usize];
+    ["Offset of field: H265RawSPS::strong_intra_smoothing_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, strong_intra_smoothing_enabled_flag) - 10951usize];
+    ["Offset of field: H265RawSPS::vui_parameters_present_flag"]
+        [::core::mem::offset_of!(H265RawSPS, vui_parameters_present_flag) - 10952usize];
+    ["Offset of field: H265RawSPS::vui"][::core::mem::offset_of!(H265RawSPS, vui) - 10956usize];
+    ["Offset of field: H265RawSPS::sps_extension_present_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_extension_present_flag) - 18692usize];
+    ["Offset of field: H265RawSPS::sps_range_extension_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_range_extension_flag) - 18693usize];
+    ["Offset of field: H265RawSPS::sps_multilayer_extension_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_multilayer_extension_flag) - 18694usize];
+    ["Offset of field: H265RawSPS::sps_3d_extension_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_3d_extension_flag) - 18695usize];
+    ["Offset of field: H265RawSPS::sps_scc_extension_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_scc_extension_flag) - 18696usize];
+    ["Offset of field: H265RawSPS::sps_extension_4bits"]
+        [::core::mem::offset_of!(H265RawSPS, sps_extension_4bits) - 18697usize];
+    ["Offset of field: H265RawSPS::extension_data"]
+        [::core::mem::offset_of!(H265RawSPS, extension_data) - 18704usize];
+    ["Offset of field: H265RawSPS::transform_skip_rotation_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, transform_skip_rotation_enabled_flag) - 18728usize];
+    ["Offset of field: H265RawSPS::transform_skip_context_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, transform_skip_context_enabled_flag) - 18729usize];
+    ["Offset of field: H265RawSPS::implicit_rdpcm_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, implicit_rdpcm_enabled_flag) - 18730usize];
+    ["Offset of field: H265RawSPS::explicit_rdpcm_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, explicit_rdpcm_enabled_flag) - 18731usize];
+    ["Offset of field: H265RawSPS::extended_precision_processing_flag"]
+        [::core::mem::offset_of!(H265RawSPS, extended_precision_processing_flag) - 18732usize];
+    ["Offset of field: H265RawSPS::intra_smoothing_disabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, intra_smoothing_disabled_flag) - 18733usize];
+    ["Offset of field: H265RawSPS::high_precision_offsets_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, high_precision_offsets_enabled_flag) - 18734usize];
+    ["Offset of field: H265RawSPS::persistent_rice_adaptation_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, persistent_rice_adaptation_enabled_flag) - 18735usize];
+    ["Offset of field: H265RawSPS::cabac_bypass_alignment_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, cabac_bypass_alignment_enabled_flag) - 18736usize];
+    ["Offset of field: H265RawSPS::sps_curr_pic_ref_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, sps_curr_pic_ref_enabled_flag) - 18737usize];
+    ["Offset of field: H265RawSPS::palette_mode_enabled_flag"]
+        [::core::mem::offset_of!(H265RawSPS, palette_mode_enabled_flag) - 18738usize];
+    ["Offset of field: H265RawSPS::palette_max_size"]
+        [::core::mem::offset_of!(H265RawSPS, palette_max_size) - 18739usize];
+    ["Offset of field: H265RawSPS::delta_palette_max_predictor_size"]
+        [::core::mem::offset_of!(H265RawSPS, delta_palette_max_predictor_size) - 18740usize];
+    ["Offset of field: H265RawSPS::sps_palette_predictor_initializer_present_flag"][::core::mem::offset_of!(
+        H265RawSPS,
+        sps_palette_predictor_initializer_present_flag
+    ) - 18741usize];
+    ["Offset of field: H265RawSPS::sps_num_palette_predictor_initializer_minus1"][::core::mem::offset_of!(
+        H265RawSPS,
+        sps_num_palette_predictor_initializer_minus1
+    ) - 18742usize];
+    ["Offset of field: H265RawSPS::sps_palette_predictor_initializers"]
+        [::core::mem::offset_of!(H265RawSPS, sps_palette_predictor_initializers) - 18744usize];
+    ["Offset of field: H265RawSPS::motion_vector_resolution_control_idc"]
+        [::core::mem::offset_of!(H265RawSPS, motion_vector_resolution_control_idc) - 19512usize];
+    ["Offset of field: H265RawSPS::intra_boundary_filtering_disable_flag"]
+        [::core::mem::offset_of!(H265RawSPS, intra_boundary_filtering_disable_flag) - 19513usize];
+    ["Offset of field: H265RawSPS::inter_view_mv_vert_constraint_flag"]
+        [::core::mem::offset_of!(H265RawSPS, inter_view_mv_vert_constraint_flag) - 19514usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct H265RawPPS {
+    pub nal_unit_header: H265RawNALUnitHeader,
+    pub pps_pic_parameter_set_id: u8,
+    pub pps_seq_parameter_set_id: u8,
+    pub dependent_slice_segments_enabled_flag: u8,
+    pub output_flag_present_flag: u8,
+    pub num_extra_slice_header_bits: u8,
+    pub sign_data_hiding_enabled_flag: u8,
+    pub cabac_init_present_flag: u8,
+    pub num_ref_idx_l0_default_active_minus1: u8,
+    pub num_ref_idx_l1_default_active_minus1: u8,
+    pub init_qp_minus26: i8,
+    pub constrained_intra_pred_flag: u8,
+    pub transform_skip_enabled_flag: u8,
+    pub cu_qp_delta_enabled_flag: u8,
+    pub diff_cu_qp_delta_depth: u8,
+    pub pps_cb_qp_offset: i8,
+    pub pps_cr_qp_offset: i8,
+    pub pps_slice_chroma_qp_offsets_present_flag: u8,
+    pub weighted_pred_flag: u8,
+    pub weighted_bipred_flag: u8,
+    pub transquant_bypass_enabled_flag: u8,
+    pub tiles_enabled_flag: u8,
+    pub entropy_coding_sync_enabled_flag: u8,
+    pub num_tile_columns_minus1: u8,
+    pub num_tile_rows_minus1: u8,
+    pub uniform_spacing_flag: u8,
+    pub column_width_minus1: [u16; 20usize],
+    pub row_height_minus1: [u16; 22usize],
+    pub loop_filter_across_tiles_enabled_flag: u8,
+    pub pps_loop_filter_across_slices_enabled_flag: u8,
+    pub deblocking_filter_control_present_flag: u8,
+    pub deblocking_filter_override_enabled_flag: u8,
+    pub pps_deblocking_filter_disabled_flag: u8,
+    pub pps_beta_offset_div2: i8,
+    pub pps_tc_offset_div2: i8,
+    pub pps_scaling_list_data_present_flag: u8,
+    pub scaling_list: H265RawScalingList,
+    pub lists_modification_present_flag: u8,
+    pub log2_parallel_merge_level_minus2: u8,
+    pub slice_segment_header_extension_present_flag: u8,
+    pub pps_extension_present_flag: u8,
+    pub pps_range_extension_flag: u8,
+    pub pps_multilayer_extension_flag: u8,
+    pub pps_3d_extension_flag: u8,
+    pub pps_scc_extension_flag: u8,
+    pub pps_extension_4bits: u8,
+    pub extension_data: H265RawExtensionData,
+    pub log2_max_transform_skip_block_size_minus2: u8,
+    pub cross_component_prediction_enabled_flag: u8,
+    pub chroma_qp_offset_list_enabled_flag: u8,
+    pub diff_cu_chroma_qp_offset_depth: u8,
+    pub chroma_qp_offset_list_len_minus1: u8,
+    pub cb_qp_offset_list: [i8; 6usize],
+    pub cr_qp_offset_list: [i8; 6usize],
+    pub log2_sao_offset_scale_luma: u8,
+    pub log2_sao_offset_scale_chroma: u8,
+    pub pps_curr_pic_ref_enabled_flag: u8,
+    pub residual_adaptive_colour_transform_enabled_flag: u8,
+    pub pps_slice_act_qp_offsets_present_flag: u8,
+    pub pps_act_y_qp_offset_plus5: i8,
+    pub pps_act_cb_qp_offset_plus5: i8,
+    pub pps_act_cr_qp_offset_plus3: i8,
+    pub pps_palette_predictor_initializer_present_flag: u8,
+    pub pps_num_palette_predictor_initializer: u8,
+    pub monochrome_palette_flag: u8,
+    pub luma_bit_depth_entry_minus8: u8,
+    pub chroma_bit_depth_entry_minus8: u8,
+    pub pps_palette_predictor_initializers: [[u16; 128usize]; 3usize],
+    pub poc_reset_info_present_flag: u8,
+    pub pps_infer_scaling_list_flag: u8,
+    pub pps_scaling_list_ref_layer_id: u8,
+    pub num_ref_loc_offsets: u8,
+    pub ref_loc_offset_layer_id: [u8; 64usize],
+    pub scaled_ref_layer_offset_present_flag: [u8; 64usize],
+    pub scaled_ref_layer_left_offset: [i16; 64usize],
+    pub scaled_ref_layer_top_offset: [i16; 64usize],
+    pub scaled_ref_layer_right_offset: [i16; 64usize],
+    pub scaled_ref_layer_bottom_offset: [i16; 64usize],
+    pub ref_region_offset_present_flag: [u8; 64usize],
+    pub ref_region_left_offset: [i16; 64usize],
+    pub ref_region_top_offset: [i16; 64usize],
+    pub ref_region_right_offset: [i16; 64usize],
+    pub ref_region_bottom_offset: [i16; 64usize],
+    pub resample_phase_set_present_flag: [u8; 64usize],
+    pub phase_hor_luma: [u8; 64usize],
+    pub phase_ver_luma: [u8; 64usize],
+    pub phase_hor_chroma_plus8: [u8; 64usize],
+    pub phase_ver_chroma_plus8: [u8; 64usize],
+    pub colour_mapping_enabled_flag: u8,
+    pub num_cm_ref_layers_minus1: u8,
+    pub cm_ref_layer_id: [u8; 62usize],
+    pub cm_octant_depth: u8,
+    pub cm_y_part_num_log2: u8,
+    pub luma_bit_depth_cm_input_minus8: u8,
+    pub chroma_bit_depth_cm_input_minus8: u8,
+    pub luma_bit_depth_cm_output_minus8: u8,
+    pub chroma_bit_depth_cm_output_minus8: u8,
+    pub cm_res_quant_bits: u8,
+    pub cm_delta_flc_bits_minus1: u8,
+    pub cm_adapt_threshold_u_delta: i16,
+    pub cm_adapt_threshold_v_delta: i16,
+    pub split_octant_flag: [u8; 2usize],
+    pub coded_res_flag: [[[[u8; 4usize]; 2usize]; 2usize]; 12usize],
+    pub res_coeff_q: [[[[[u8; 3usize]; 4usize]; 2usize]; 2usize]; 12usize],
+    pub res_coeff_s: [[[[[u32; 3usize]; 4usize]; 2usize]; 2usize]; 12usize],
+    pub res_coeff_r: [[[[[u8; 3usize]; 4usize]; 2usize]; 2usize]; 12usize],
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of H265RawPPS"][::core::mem::size_of::<H265RawPPS>() - 7856usize];
+    ["Alignment of H265RawPPS"][::core::mem::align_of::<H265RawPPS>() - 8usize];
+    ["Offset of field: H265RawPPS::nal_unit_header"]
+        [::core::mem::offset_of!(H265RawPPS, nal_unit_header) - 0usize];
+    ["Offset of field: H265RawPPS::pps_pic_parameter_set_id"]
+        [::core::mem::offset_of!(H265RawPPS, pps_pic_parameter_set_id) - 3usize];
+    ["Offset of field: H265RawPPS::pps_seq_parameter_set_id"]
+        [::core::mem::offset_of!(H265RawPPS, pps_seq_parameter_set_id) - 4usize];
+    ["Offset of field: H265RawPPS::dependent_slice_segments_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, dependent_slice_segments_enabled_flag) - 5usize];
+    ["Offset of field: H265RawPPS::output_flag_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, output_flag_present_flag) - 6usize];
+    ["Offset of field: H265RawPPS::num_extra_slice_header_bits"]
+        [::core::mem::offset_of!(H265RawPPS, num_extra_slice_header_bits) - 7usize];
+    ["Offset of field: H265RawPPS::sign_data_hiding_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, sign_data_hiding_enabled_flag) - 8usize];
+    ["Offset of field: H265RawPPS::cabac_init_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, cabac_init_present_flag) - 9usize];
+    ["Offset of field: H265RawPPS::num_ref_idx_l0_default_active_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, num_ref_idx_l0_default_active_minus1) - 10usize];
+    ["Offset of field: H265RawPPS::num_ref_idx_l1_default_active_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, num_ref_idx_l1_default_active_minus1) - 11usize];
+    ["Offset of field: H265RawPPS::init_qp_minus26"]
+        [::core::mem::offset_of!(H265RawPPS, init_qp_minus26) - 12usize];
+    ["Offset of field: H265RawPPS::constrained_intra_pred_flag"]
+        [::core::mem::offset_of!(H265RawPPS, constrained_intra_pred_flag) - 13usize];
+    ["Offset of field: H265RawPPS::transform_skip_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, transform_skip_enabled_flag) - 14usize];
+    ["Offset of field: H265RawPPS::cu_qp_delta_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, cu_qp_delta_enabled_flag) - 15usize];
+    ["Offset of field: H265RawPPS::diff_cu_qp_delta_depth"]
+        [::core::mem::offset_of!(H265RawPPS, diff_cu_qp_delta_depth) - 16usize];
+    ["Offset of field: H265RawPPS::pps_cb_qp_offset"]
+        [::core::mem::offset_of!(H265RawPPS, pps_cb_qp_offset) - 17usize];
+    ["Offset of field: H265RawPPS::pps_cr_qp_offset"]
+        [::core::mem::offset_of!(H265RawPPS, pps_cr_qp_offset) - 18usize];
+    ["Offset of field: H265RawPPS::pps_slice_chroma_qp_offsets_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_slice_chroma_qp_offsets_present_flag) - 19usize];
+    ["Offset of field: H265RawPPS::weighted_pred_flag"]
+        [::core::mem::offset_of!(H265RawPPS, weighted_pred_flag) - 20usize];
+    ["Offset of field: H265RawPPS::weighted_bipred_flag"]
+        [::core::mem::offset_of!(H265RawPPS, weighted_bipred_flag) - 21usize];
+    ["Offset of field: H265RawPPS::transquant_bypass_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, transquant_bypass_enabled_flag) - 22usize];
+    ["Offset of field: H265RawPPS::tiles_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, tiles_enabled_flag) - 23usize];
+    ["Offset of field: H265RawPPS::entropy_coding_sync_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, entropy_coding_sync_enabled_flag) - 24usize];
+    ["Offset of field: H265RawPPS::num_tile_columns_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, num_tile_columns_minus1) - 25usize];
+    ["Offset of field: H265RawPPS::num_tile_rows_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, num_tile_rows_minus1) - 26usize];
+    ["Offset of field: H265RawPPS::uniform_spacing_flag"]
+        [::core::mem::offset_of!(H265RawPPS, uniform_spacing_flag) - 27usize];
+    ["Offset of field: H265RawPPS::column_width_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, column_width_minus1) - 28usize];
+    ["Offset of field: H265RawPPS::row_height_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, row_height_minus1) - 68usize];
+    ["Offset of field: H265RawPPS::loop_filter_across_tiles_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, loop_filter_across_tiles_enabled_flag) - 112usize];
+    ["Offset of field: H265RawPPS::pps_loop_filter_across_slices_enabled_flag"][::core::mem::offset_of!(
+        H265RawPPS,
+        pps_loop_filter_across_slices_enabled_flag
+    ) - 113usize];
+    ["Offset of field: H265RawPPS::deblocking_filter_control_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, deblocking_filter_control_present_flag) - 114usize];
+    ["Offset of field: H265RawPPS::deblocking_filter_override_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, deblocking_filter_override_enabled_flag) - 115usize];
+    ["Offset of field: H265RawPPS::pps_deblocking_filter_disabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_deblocking_filter_disabled_flag) - 116usize];
+    ["Offset of field: H265RawPPS::pps_beta_offset_div2"]
+        [::core::mem::offset_of!(H265RawPPS, pps_beta_offset_div2) - 117usize];
+    ["Offset of field: H265RawPPS::pps_tc_offset_div2"]
+        [::core::mem::offset_of!(H265RawPPS, pps_tc_offset_div2) - 118usize];
+    ["Offset of field: H265RawPPS::pps_scaling_list_data_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_scaling_list_data_present_flag) - 119usize];
+    ["Offset of field: H265RawPPS::scaling_list"]
+        [::core::mem::offset_of!(H265RawPPS, scaling_list) - 120usize];
+    ["Offset of field: H265RawPPS::lists_modification_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, lists_modification_present_flag) - 1752usize];
+    ["Offset of field: H265RawPPS::log2_parallel_merge_level_minus2"]
+        [::core::mem::offset_of!(H265RawPPS, log2_parallel_merge_level_minus2) - 1753usize];
+    ["Offset of field: H265RawPPS::slice_segment_header_extension_present_flag"][::core::mem::offset_of!(
+        H265RawPPS,
+        slice_segment_header_extension_present_flag
+    ) - 1754usize];
+    ["Offset of field: H265RawPPS::pps_extension_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_extension_present_flag) - 1755usize];
+    ["Offset of field: H265RawPPS::pps_range_extension_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_range_extension_flag) - 1756usize];
+    ["Offset of field: H265RawPPS::pps_multilayer_extension_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_multilayer_extension_flag) - 1757usize];
+    ["Offset of field: H265RawPPS::pps_3d_extension_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_3d_extension_flag) - 1758usize];
+    ["Offset of field: H265RawPPS::pps_scc_extension_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_scc_extension_flag) - 1759usize];
+    ["Offset of field: H265RawPPS::pps_extension_4bits"]
+        [::core::mem::offset_of!(H265RawPPS, pps_extension_4bits) - 1760usize];
+    ["Offset of field: H265RawPPS::extension_data"]
+        [::core::mem::offset_of!(H265RawPPS, extension_data) - 1768usize];
+    ["Offset of field: H265RawPPS::log2_max_transform_skip_block_size_minus2"][::core::mem::offset_of!(
+        H265RawPPS,
+        log2_max_transform_skip_block_size_minus2
+    ) - 1792usize];
+    ["Offset of field: H265RawPPS::cross_component_prediction_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, cross_component_prediction_enabled_flag) - 1793usize];
+    ["Offset of field: H265RawPPS::chroma_qp_offset_list_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, chroma_qp_offset_list_enabled_flag) - 1794usize];
+    ["Offset of field: H265RawPPS::diff_cu_chroma_qp_offset_depth"]
+        [::core::mem::offset_of!(H265RawPPS, diff_cu_chroma_qp_offset_depth) - 1795usize];
+    ["Offset of field: H265RawPPS::chroma_qp_offset_list_len_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, chroma_qp_offset_list_len_minus1) - 1796usize];
+    ["Offset of field: H265RawPPS::cb_qp_offset_list"]
+        [::core::mem::offset_of!(H265RawPPS, cb_qp_offset_list) - 1797usize];
+    ["Offset of field: H265RawPPS::cr_qp_offset_list"]
+        [::core::mem::offset_of!(H265RawPPS, cr_qp_offset_list) - 1803usize];
+    ["Offset of field: H265RawPPS::log2_sao_offset_scale_luma"]
+        [::core::mem::offset_of!(H265RawPPS, log2_sao_offset_scale_luma) - 1809usize];
+    ["Offset of field: H265RawPPS::log2_sao_offset_scale_chroma"]
+        [::core::mem::offset_of!(H265RawPPS, log2_sao_offset_scale_chroma) - 1810usize];
+    ["Offset of field: H265RawPPS::pps_curr_pic_ref_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_curr_pic_ref_enabled_flag) - 1811usize];
+    ["Offset of field: H265RawPPS::residual_adaptive_colour_transform_enabled_flag"][::core::mem::offset_of!(
+        H265RawPPS,
+        residual_adaptive_colour_transform_enabled_flag
+    ) - 1812usize];
+    ["Offset of field: H265RawPPS::pps_slice_act_qp_offsets_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_slice_act_qp_offsets_present_flag) - 1813usize];
+    ["Offset of field: H265RawPPS::pps_act_y_qp_offset_plus5"]
+        [::core::mem::offset_of!(H265RawPPS, pps_act_y_qp_offset_plus5) - 1814usize];
+    ["Offset of field: H265RawPPS::pps_act_cb_qp_offset_plus5"]
+        [::core::mem::offset_of!(H265RawPPS, pps_act_cb_qp_offset_plus5) - 1815usize];
+    ["Offset of field: H265RawPPS::pps_act_cr_qp_offset_plus3"]
+        [::core::mem::offset_of!(H265RawPPS, pps_act_cr_qp_offset_plus3) - 1816usize];
+    ["Offset of field: H265RawPPS::pps_palette_predictor_initializer_present_flag"][::core::mem::offset_of!(
+        H265RawPPS,
+        pps_palette_predictor_initializer_present_flag
+    ) - 1817usize];
+    ["Offset of field: H265RawPPS::pps_num_palette_predictor_initializer"]
+        [::core::mem::offset_of!(H265RawPPS, pps_num_palette_predictor_initializer) - 1818usize];
+    ["Offset of field: H265RawPPS::monochrome_palette_flag"]
+        [::core::mem::offset_of!(H265RawPPS, monochrome_palette_flag) - 1819usize];
+    ["Offset of field: H265RawPPS::luma_bit_depth_entry_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, luma_bit_depth_entry_minus8) - 1820usize];
+    ["Offset of field: H265RawPPS::chroma_bit_depth_entry_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, chroma_bit_depth_entry_minus8) - 1821usize];
+    ["Offset of field: H265RawPPS::pps_palette_predictor_initializers"]
+        [::core::mem::offset_of!(H265RawPPS, pps_palette_predictor_initializers) - 1822usize];
+    ["Offset of field: H265RawPPS::poc_reset_info_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, poc_reset_info_present_flag) - 2590usize];
+    ["Offset of field: H265RawPPS::pps_infer_scaling_list_flag"]
+        [::core::mem::offset_of!(H265RawPPS, pps_infer_scaling_list_flag) - 2591usize];
+    ["Offset of field: H265RawPPS::pps_scaling_list_ref_layer_id"]
+        [::core::mem::offset_of!(H265RawPPS, pps_scaling_list_ref_layer_id) - 2592usize];
+    ["Offset of field: H265RawPPS::num_ref_loc_offsets"]
+        [::core::mem::offset_of!(H265RawPPS, num_ref_loc_offsets) - 2593usize];
+    ["Offset of field: H265RawPPS::ref_loc_offset_layer_id"]
+        [::core::mem::offset_of!(H265RawPPS, ref_loc_offset_layer_id) - 2594usize];
+    ["Offset of field: H265RawPPS::scaled_ref_layer_offset_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, scaled_ref_layer_offset_present_flag) - 2658usize];
+    ["Offset of field: H265RawPPS::scaled_ref_layer_left_offset"]
+        [::core::mem::offset_of!(H265RawPPS, scaled_ref_layer_left_offset) - 2722usize];
+    ["Offset of field: H265RawPPS::scaled_ref_layer_top_offset"]
+        [::core::mem::offset_of!(H265RawPPS, scaled_ref_layer_top_offset) - 2850usize];
+    ["Offset of field: H265RawPPS::scaled_ref_layer_right_offset"]
+        [::core::mem::offset_of!(H265RawPPS, scaled_ref_layer_right_offset) - 2978usize];
+    ["Offset of field: H265RawPPS::scaled_ref_layer_bottom_offset"]
+        [::core::mem::offset_of!(H265RawPPS, scaled_ref_layer_bottom_offset) - 3106usize];
+    ["Offset of field: H265RawPPS::ref_region_offset_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, ref_region_offset_present_flag) - 3234usize];
+    ["Offset of field: H265RawPPS::ref_region_left_offset"]
+        [::core::mem::offset_of!(H265RawPPS, ref_region_left_offset) - 3298usize];
+    ["Offset of field: H265RawPPS::ref_region_top_offset"]
+        [::core::mem::offset_of!(H265RawPPS, ref_region_top_offset) - 3426usize];
+    ["Offset of field: H265RawPPS::ref_region_right_offset"]
+        [::core::mem::offset_of!(H265RawPPS, ref_region_right_offset) - 3554usize];
+    ["Offset of field: H265RawPPS::ref_region_bottom_offset"]
+        [::core::mem::offset_of!(H265RawPPS, ref_region_bottom_offset) - 3682usize];
+    ["Offset of field: H265RawPPS::resample_phase_set_present_flag"]
+        [::core::mem::offset_of!(H265RawPPS, resample_phase_set_present_flag) - 3810usize];
+    ["Offset of field: H265RawPPS::phase_hor_luma"]
+        [::core::mem::offset_of!(H265RawPPS, phase_hor_luma) - 3874usize];
+    ["Offset of field: H265RawPPS::phase_ver_luma"]
+        [::core::mem::offset_of!(H265RawPPS, phase_ver_luma) - 3938usize];
+    ["Offset of field: H265RawPPS::phase_hor_chroma_plus8"]
+        [::core::mem::offset_of!(H265RawPPS, phase_hor_chroma_plus8) - 4002usize];
+    ["Offset of field: H265RawPPS::phase_ver_chroma_plus8"]
+        [::core::mem::offset_of!(H265RawPPS, phase_ver_chroma_plus8) - 4066usize];
+    ["Offset of field: H265RawPPS::colour_mapping_enabled_flag"]
+        [::core::mem::offset_of!(H265RawPPS, colour_mapping_enabled_flag) - 4130usize];
+    ["Offset of field: H265RawPPS::num_cm_ref_layers_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, num_cm_ref_layers_minus1) - 4131usize];
+    ["Offset of field: H265RawPPS::cm_ref_layer_id"]
+        [::core::mem::offset_of!(H265RawPPS, cm_ref_layer_id) - 4132usize];
+    ["Offset of field: H265RawPPS::cm_octant_depth"]
+        [::core::mem::offset_of!(H265RawPPS, cm_octant_depth) - 4194usize];
+    ["Offset of field: H265RawPPS::cm_y_part_num_log2"]
+        [::core::mem::offset_of!(H265RawPPS, cm_y_part_num_log2) - 4195usize];
+    ["Offset of field: H265RawPPS::luma_bit_depth_cm_input_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, luma_bit_depth_cm_input_minus8) - 4196usize];
+    ["Offset of field: H265RawPPS::chroma_bit_depth_cm_input_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, chroma_bit_depth_cm_input_minus8) - 4197usize];
+    ["Offset of field: H265RawPPS::luma_bit_depth_cm_output_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, luma_bit_depth_cm_output_minus8) - 4198usize];
+    ["Offset of field: H265RawPPS::chroma_bit_depth_cm_output_minus8"]
+        [::core::mem::offset_of!(H265RawPPS, chroma_bit_depth_cm_output_minus8) - 4199usize];
+    ["Offset of field: H265RawPPS::cm_res_quant_bits"]
+        [::core::mem::offset_of!(H265RawPPS, cm_res_quant_bits) - 4200usize];
+    ["Offset of field: H265RawPPS::cm_delta_flc_bits_minus1"]
+        [::core::mem::offset_of!(H265RawPPS, cm_delta_flc_bits_minus1) - 4201usize];
+    ["Offset of field: H265RawPPS::cm_adapt_threshold_u_delta"]
+        [::core::mem::offset_of!(H265RawPPS, cm_adapt_threshold_u_delta) - 4202usize];
+    ["Offset of field: H265RawPPS::cm_adapt_threshold_v_delta"]
+        [::core::mem::offset_of!(H265RawPPS, cm_adapt_threshold_v_delta) - 4204usize];
+    ["Offset of field: H265RawPPS::split_octant_flag"]
+        [::core::mem::offset_of!(H265RawPPS, split_octant_flag) - 4206usize];
+    ["Offset of field: H265RawPPS::coded_res_flag"]
+        [::core::mem::offset_of!(H265RawPPS, coded_res_flag) - 4208usize];
+    ["Offset of field: H265RawPPS::res_coeff_q"]
+        [::core::mem::offset_of!(H265RawPPS, res_coeff_q) - 4400usize];
+    ["Offset of field: H265RawPPS::res_coeff_s"]
+        [::core::mem::offset_of!(H265RawPPS, res_coeff_s) - 4976usize];
+    ["Offset of field: H265RawPPS::res_coeff_r"]
+        [::core::mem::offset_of!(H265RawPPS, res_coeff_r) - 7280usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct CodedBitstreamH265Context {
+    pub common: CodedBitstreamH2645Context,
+    pub vps: [*mut H265RawVPS; 16usize],
+    pub sps: [*mut H265RawSPS; 16usize],
+    pub pps: [*mut H265RawPPS; 64usize],
+    pub active_vps: *const H265RawVPS,
+    pub active_sps: *const H265RawSPS,
+    pub active_pps: *const H265RawPPS,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of CodedBitstreamH265Context"]
+        [::core::mem::size_of::<CodedBitstreamH265Context>() - 848usize];
+    ["Alignment of CodedBitstreamH265Context"]
+        [::core::mem::align_of::<CodedBitstreamH265Context>() - 8usize];
+    ["Offset of field: CodedBitstreamH265Context::common"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, common) - 0usize];
+    ["Offset of field: CodedBitstreamH265Context::vps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, vps) - 56usize];
+    ["Offset of field: CodedBitstreamH265Context::sps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, sps) - 184usize];
+    ["Offset of field: CodedBitstreamH265Context::pps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, pps) - 312usize];
+    ["Offset of field: CodedBitstreamH265Context::active_vps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, active_vps) - 824usize];
+    ["Offset of field: CodedBitstreamH265Context::active_sps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, active_sps) - 832usize];
+    ["Offset of field: CodedBitstreamH265Context::active_pps"]
+        [::core::mem::offset_of!(CodedBitstreamH265Context, active_pps) - 840usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct AVComponentDescriptor {
     pub plane: ::core::ffi::c_int,
     pub step: ::core::ffi::c_int,
@@ -1136,6 +3115,29 @@ unsafe extern "C" {
     pub fn avcodec_receive_packet(
         avctx: *mut AVCodecContext,
         avpkt: *mut AVPacket,
+    ) -> ::core::ffi::c_int;
+    pub fn ff_cbs_init(
+        ctx: *mut *mut CodedBitstreamContext,
+        codec_id: AVCodecID,
+        log_ctx: *mut ::core::ffi::c_void,
+    ) -> ::core::ffi::c_int;
+    pub fn ff_cbs_close(ctx: *mut *mut CodedBitstreamContext);
+    pub fn ff_cbs_read_packet(
+        ctx: *mut CodedBitstreamContext,
+        frag: *mut CodedBitstreamFragment,
+        pkt: *const AVPacket,
+    ) -> ::core::ffi::c_int;
+    pub fn ff_cbs_write_fragment_data(
+        ctx: *mut CodedBitstreamContext,
+        frag: *mut CodedBitstreamFragment,
+    ) -> ::core::ffi::c_int;
+    pub fn ff_cbs_fragment_free(frag: *mut CodedBitstreamFragment);
+    pub fn ff_cbs_insert_unit_content(
+        frag: *mut CodedBitstreamFragment,
+        position: ::core::ffi::c_int,
+        type_: CodedBitstreamUnitType,
+        content: *mut ::core::ffi::c_void,
+        content_ref: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int;
     pub fn av_pix_fmt_desc_get(pix_fmt: AVPixelFormat) -> *const AVPixFmtDescriptor;
     pub fn av_pix_fmt_count_planes(pix_fmt: AVPixelFormat) -> ::core::ffi::c_int;

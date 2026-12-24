@@ -83,6 +83,11 @@ pub struct OptionalInt {
 
 impl OptionalInt {
     #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn get(self) -> Option<i32> {
+        self.has_value.then_some(self.value)
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn unwrap_or(self, default: i32) -> i32 {
         if self.has_value { self.value } else { default }
     }

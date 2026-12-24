@@ -215,6 +215,14 @@ fn get_snapshot_exclusions() -> Vec<String> {
 
 // Virtual displays of the configured driver
 
+pub fn is_driver_installed() -> bool {
+    if uses_sunshine_driver() {
+        sunshine_vd::is_installed()
+    } else {
+        sudovda::is_installed()
+    }
+}
+
 pub fn enumerate_virtual_displays() -> Vec<vdbackend::DisplayInfo> {
     if uses_sunshine_driver() {
         sunshine_vd::enumerate_displays()

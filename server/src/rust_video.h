@@ -170,6 +170,17 @@ extern "C" {
     int (*encode_pyrowave)(rust_video_pyrowave_t *encoder, rust_video_image_t *image, void *context, rust_write_bytes_t write, std::size_t *critical_bytes);
     void (*set_pyrowave_bitrate)(rust_video_pyrowave_t *encoder, int bitrate_kbps);
     void (*start_pyrowave_frame)(rust_video_pyrowave_t *encoder, std::int64_t ago_ns);
+
+    void (*map_output_name)(rust_str_t name, void *context, rust_write_bytes_t write);
+    void (*set_thread_priority)(bool critical);  ///< else high
+    void (*enable_mouse_keys)();
+#ifdef __linux__
+    // In nits, 0 for none. The generation changes with it.
+    int (*get_rtx_hdr_peak)(std::uint32_t *generation);
+#endif
+#ifdef _WIN32
+    bool (*has_active_physical_display)();
+#endif
   };
 
   // Once, before the first encoder probe

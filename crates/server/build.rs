@@ -12,6 +12,8 @@ fn check_ffmpeg_bindings() {
     let mut code = String::from(
         "#include <stddef.h>\n\
          #include <libavcodec/avcodec.h>\n\
+         #include <libavcodec/cbs_h264.h>\n\
+         #include <libavcodec/cbs_h265.h>\n\
          #include <libavutil/hwcontext.h>\n\
          #include <libavutil/mastering_display_metadata.h>\n\
          #include <libavutil/pixdesc.h>\n\
