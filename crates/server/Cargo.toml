@@ -60,6 +60,7 @@ windows = { version = "0.62", features = [
     "Wdk_System_SystemServices",
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_Display",
+    "Win32_Devices_FunctionDiscovery",
     "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D11",
@@ -67,6 +68,9 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
     "Win32_NetworkManagement_Dns",
     "Win32_Networking_WinSock",
     "Win32_Security",
@@ -77,9 +81,11 @@ windows = { version = "0.62", features = [
     "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
+    "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_IO",
     "Win32_System_JobObjects",
@@ -91,13 +97,16 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_UI_Accessibility",
     "Win32_UI_ColorSystem",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core = "0.62"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 dispatch2 = "0.3"
@@ -116,6 +125,8 @@ objc2-foundation = "0.3"
 rtrb = "0.3"
 
 [target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+libpulse-binding = "2.30"
+libpulse-simple-binding = "2.29"
 zbus = "5.19"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -26,6 +26,7 @@
 #include "stream_protocol.h"
 #include "remote_session.h"
 #include "rust.h"
+#include "rust_audio.h"
 
 namespace rtsp_stream {
   struct launch_session_t;

@@ -230,7 +230,6 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/present_timing_policy.h"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/audio.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
         ${SUNSHINE_WINDOWS_VDISPLAY_SOURCES}
         "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
@@ -295,14 +294,12 @@ set(OPENSSL_LIBRARIES
 list(PREPEND PLATFORM_LIBRARIES
         ${CURL_STATIC_LIBRARIES}
         advapi32
-        avrt
         cfgmgr32
         d3d11
         D3DCompiler
         dwmapi
         dxgi
         iphlpapi
-        ksuser
         libssp.a
         libstdc++.a
         libwinpthread.a

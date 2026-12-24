@@ -1,6 +1,6 @@
 /**
  * @file src/audio.cpp
- * @brief Platform audio capture and FFmpeg Dolby encoding for the Rust audio pipeline.
+ * @brief FFmpeg Dolby encoding for the Rust audio pipeline.
  */
 #include <algorithm>
 #include <vector>
@@ -17,7 +17,7 @@ extern "C" {
 #include "audio.h"
 #include "config.h"
 #include "platform/common.h"
-#include "rust.h"
+#include "rust_audio.h"
 
 namespace audio {
   namespace {
@@ -148,60 +148,23 @@ namespace audio {
       int channels_ {0};
     };
 
+#ifdef __APPLE__
     struct microphone_t {
       std::unique_ptr<platf::mic_t> mic;
       std::vector<float> samples;
     };
-
-    platf::audio_control_t &to_control(void *control) {
-      return *static_cast<platf::audio_control_t *>(control);
-    }
+#endif
 
     const rust_audio_platform_t platform {
-      .create_control = []() -> void * {
-        return platf::audio_control().release();
-      },
-      .free_control = [](void *control) {
-        delete &to_control(control);
-      },
-      .sink_info = [](void *control, void *context, void (*add)(void *context, rust_str_t sink)) {
-        const auto sink = to_control(control).sink_info();
-        if (!sink) {
-          return false;
-        }
-        add(context, {sink->host.data(), sink->host.size()});
-        if (sink->null) {
-          for (const auto *name : {&sink->null->stereo, &sink->null->surround51, &sink->null->surround71}) {
-            add(context, {name->data(), name->size()});
-          }
-        }
-        return true;
-      },
-      .set_sink = [](void *control, rust_str_t sink, bool capture_only) {
-        const std::string name {sink.data, sink.length};
-        return capture_only ? to_control(control).set_capture_sink(name) : to_control(control).set_sink(name);
-      },
-      .restore_sink = [](void *control, rust_str_t sink) {
-        const std::string name {sink.data, sink.length};
-        if (!name.empty()) {
-          to_control(control).restore_sink(name);
-        }
-        to_control(control).reset_default_device(name);
-      },
-      .open_microphone = [](void *control, const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous, bool host_audio) -> void * {
-        auto mic = to_control(control).microphone(mapping, channels, sample_rate, frame_size, continuous, host_audio);
-        return mic ? new microphone_t {std::move(mic), std::vector<float>(frame_size * channels)} : nullptr;
-      },
-      .sample = [](void *microphone, const float **samples) {
-        auto &m = *static_cast<microphone_t *>(microphone);
-        *samples = m.samples.data();
-        return static_cast<int>(m.mic->sample(m.samples));
-      },
-      .free_microphone = [](void *microphone) {
-        delete static_cast<microphone_t *>(microphone);
-      },
-      .app_active = [] {
-        return rust_process_get_app_id() > 0;
+      .get_settings = [] {
+        const auto &audio = config::audio;
+        return rust_audio_settings_t {
+          .stream = audio.stream,
+          .sink = {audio.sink.data(), audio.sink.size()},
+          .virtual_sink = {audio.virtual_sink.data(), audio.virtual_sink.size()},
+          .sink_capture_only = audio.sink_capture_only,
+          .install_steam_drivers = audio.install_steam_drivers,
+        };
       },
       .raise_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
@@ -216,31 +179,25 @@ namespace audio {
       .free_dolby = [](void *encoder) {
         delete static_cast<ffmpeg_audio_encoder_t *>(encoder);
       },
+#ifdef __APPLE__
+      .open_microphone = [](const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous, bool host_audio) -> void * {
+        auto mic = platf::audio_control()->microphone(mapping, channels, sample_rate, frame_size, continuous, host_audio);
+        return mic ? new microphone_t {std::move(mic), std::vector<float>(frame_size * channels)} : nullptr;
+      },
+      .sample = [](void *microphone, const float **samples) {
+        auto &m = *static_cast<microphone_t *>(microphone);
+        *samples = m.samples.data();
+        return static_cast<int>(m.mic->sample(m.samples));
+      },
+      .free_microphone = [](void *microphone) {
+        delete static_cast<microphone_t *>(microphone);
+      },
+#endif
     };
-
-    int dolby_bitrate_kbps(bool eac3, bool high_quality, int channels) {
-      if (channels == 2) return high_quality ? 192 : 128;
-      if (channels == 6) {
-        if (eac3) return high_quality ? 384 : 192;
-        return high_quality ? 640 : 384;
-      }
-      return 0;
-    }
   }  // namespace
 
   void init() {
     rust_audio_init(&platform);
-  }
-
-  std::shared_ptr<void> capture_before_display_change() {
-#ifdef _WIN32
-    if (config::audio.stream) {
-      if (auto hold = rust_audio_hold()) {
-        return {hold, rust_audio_release};
-      }
-    }
-#endif
-    return {};
   }
 
   bool ac3_available() {
@@ -249,42 +206,5 @@ namespace audio {
 
   bool eac3_available() {
     return avcodec_find_encoder(AV_CODEC_ID_EAC3) != nullptr;
-  }
-
-  dolby_codec_e configure_dolby_audio(
-    rust_audio_config_t &config,
-    std::string_view offered,
-    std::string_view accepted,
-    bool ac3_encoder_available,
-    bool eac3_encoder_available,
-    bool high_quality
-  ) {
-    using enum audio::dolby_codec_e;
-    const bool supported_channels = config.channels == 2 || config.channels == 6;
-    auto selected = opus;
-    if (supported_channels && offered == "AC3" && accepted == offered && ac3_encoder_available) {
-      selected = ac3;
-    } else if (supported_channels && offered == "EAC3" && accepted == offered && eac3_encoder_available) {
-      selected = eac3;
-    }
-    config.codec = static_cast<int>(selected);
-    config.dolby_bitrate_kbps = 0;
-    if (selected != opus) {
-      config.packet_duration = 32;
-      config.high_quality = true;
-      config.custom_streams = 0;
-      config.dolby_bitrate_kbps = dolby_bitrate_kbps(selected == eac3, high_quality, config.channels);
-    }
-    return selected;
-  }
-
-  std::string_view dolby_codec_name(dolby_codec_e codec) {
-    using enum audio::dolby_codec_e;
-    switch (codec) {
-      case ac3: return "AC3";
-      case eac3: return "EAC3";
-      case opus:
-      default: return "Opus";
-    }
   }
 }  // namespace audio

@@ -1102,12 +1102,9 @@ namespace rtsp_stream {
       rust_rtsp_reply(reply.get(), 400, nullptr);
       return;
     }
-    const auto selected_audio_codec = audio::configure_dolby_audio(
-      config.audio,
-      session->audio_codec_offered,
-      accepted_audio_codec,
-      ac3_encoder_available,
-      eac3_encoder_available,
+    const auto *selected_audio_codec = rust_audio_configure_codec(
+      &config.audio,
+      client_accepted_audio_codec ? request->audio_codec_accept : rust_str_t {},
       config::audio.high_quality_audio
     );
     if (config::audio.format != "opus"sv && session->audio_codec_offered.empty()) {
@@ -1207,7 +1204,7 @@ namespace rtsp_stream {
 
       // Account for the selected audio codec's bitrate without changing the Opus calculation.
       int audioBitrateAdjustment {};
-      if (config.audio.codec != static_cast<int>(audio::dolby_codec_e::opus)) {
+      if (config.audio.codec != 0) {
         audioBitrateAdjustment = config.audio.dolby_bitrate_kbps;
       } else {
         audioBitrateAdjustment = (config.audio.high_quality ? 256 : 96) * config.audio.channels;
@@ -1327,7 +1324,7 @@ namespace rtsp_stream {
           }
           rust_rtsp_reply(reply.get(), 500, nullptr);
         } else {
-          rust_rtsp_reply(reply.get(), 200, std::string(audio::dolby_codec_name(selected_audio_codec)).c_str());
+          rust_rtsp_reply(reply.get(), 200, selected_audio_codec);
         }
       }, intake_ticket);
     } catch (const std::exception &e) {

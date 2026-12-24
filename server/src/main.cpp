@@ -41,6 +41,7 @@
 #include "shutdown_phase.h"
 #include "rust.h"
 #include "rust_desk.h"
+#include "rust_audio.h"
 #ifdef _WIN32
   #include <shobjidl.h>
 
@@ -861,6 +862,9 @@ int main(int argc, char *argv[]) {
   // If any of the following fail, we log an error and continue event though sunshine will not function correctly.
   // This allows access to the UI to fix configuration problems or view the logs.
 
+#ifdef _WIN32
+  auto audio_restore_guard = util::fail_guard(rust_audio_stop_restore);
+#endif
   auto platf_deinit_guard = platf::init();
   if (!platf_deinit_guard) {
     BOOST_LOG(error) << "Platform failed to initialize"sv;

@@ -73,6 +73,7 @@
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rust.h"
+#include "src/rust_audio.h"
 #include "src/utility.h"
 #include "image_convert.h"
 #include "utf_utils.h"
@@ -3308,5 +3309,28 @@ namespace platf {
     _setmode(_fileno(stdout), _O_BINARY);
     const std::string encoded = encode_clipboard_formats(read_clipboard_formats(max_bytes));
     return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 1;
+  }
+
+  namespace dxgi {
+    int init();
+  }
+
+  std::unique_ptr<deinit_t> init() {
+    class platform_t: public deinit_t {
+    public:
+      platform_t() {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_SPEED_OVER_MEMORY);
+        rust_audio_recover();
+      }
+
+      ~platform_t() override {
+        CoUninitialize();
+      }
+    };
+
+    if (dxgi::init()) {
+      return nullptr;
+    }
+    return std::make_unique<platform_t>();
   }
 }  // namespace platf

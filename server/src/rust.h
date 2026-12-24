@@ -642,57 +642,6 @@ extern "C" {
   void rust_stream_send_video(const rust_stream_session_t *session, const rust_video_frame_t *frame);
   void rust_stream_video_stats(const rust_stream_session_t *session, rust_stream_video_stats_t *stats);
 
-  struct rust_audio_config_t {
-    int channels;
-    int packet_duration;
-    bool high_quality;
-    bool host_audio;
-    bool continuous;
-    int custom_streams;  ///< 0 unless the client's surround params apply
-    int custom_coupled_streams;
-    std::uint8_t custom_mapping[8];
-    int codec;  ///< audio::dolby_codec_e
-    int dolby_bitrate_kbps;
-  };
-
-  struct rust_audio_settings_t {
-    bool stream;
-    rust_str_t sink;
-    rust_str_t virtual_sink;
-    bool sink_capture_only;
-  };
-
-  // control is a platf::audio_control_t, microphone a platf::mic_t. Called on the audio threads.
-  struct rust_audio_platform_t {
-    void *(*create_control)();
-    void (*free_control)(void *control);
-    // Adds the host sink, then the virtual stereo, 5.1 and 7.1 sinks if there are any
-    bool (*sink_info)(void *control, void *context, void (*add)(void *context, rust_str_t sink));
-    int (*set_sink)(void *control, rust_str_t sink, bool capture_only);
-    void (*restore_sink)(void *control, rust_str_t sink);
-    void *(*open_microphone)(void *control, const std::uint8_t *mapping, int channels, std::uint32_t sample_rate, std::uint32_t frame_size, bool continuous, bool host_audio);
-    // Returns a platf::capture_e and on success points samples at a frame valid until the next call
-    int (*sample)(void *microphone, const float **samples);
-    void (*free_microphone)(void *microphone);
-    bool (*app_active)();
-    void (*raise_thread_priority)(bool critical);
-    void *(*open_dolby)(bool eac3, std::int64_t bitrate, int channels);
-    // Returns the packet length, or -1
-    int (*encode_dolby)(void *encoder, const float *samples, std::size_t count, std::uint8_t *packet, std::size_t capacity);
-    void (*free_dolby)(void *encoder);
-  };
-
-  void rust_audio_init(const rust_audio_platform_t *platform);
-  // Captures, encodes and sends the session's audio until wait_shutdown, which waits up to timeout_ms
-  // (-1 for ever) for the session to shut down, returns true
-  void rust_audio_capture(const rust_stream_session_t *session, const rust_audio_config_t *config, const rust_audio_settings_t *settings, void *context, bool (*wait_shutdown)(void *context, std::int64_t timeout_ms));
-  // Keeps the host's audio state until released, null if there's no audio
-  void *rust_audio_hold();
-  void rust_audio_release(void *hold);
-  void rust_audio_handle_app_start();
-  // Restores the audio state retained for the app
-  void rust_audio_handle_app_termination();
-
   struct rust_process_stop_t {
     std::size_t terminate_sent;
     std::size_t kill_sent;

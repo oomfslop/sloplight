@@ -341,7 +341,7 @@ namespace platf::dualsense_usbip {
           continue;
         }
         IAudioClient *raw_client = nullptr;
-        if (FAILED(device->Activate(IID_IAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&raw_client)))) {
+        if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&raw_client)))) {
           continue;
         }
         com_ptr<IAudioClient> client(raw_client);
@@ -676,7 +676,7 @@ namespace platf::dualsense_usbip {
       return false;
     }
     IMMDeviceEnumerator *raw_enumerator = nullptr;
-    if (FAILED(CoCreateInstance(CLSID_MMDeviceEnumerator, nullptr, CLSCTX_ALL, IID_IMMDeviceEnumerator, reinterpret_cast<void **>(&raw_enumerator)))) {
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&raw_enumerator)))) {
       return false;
     }
     com_ptr<IMMDeviceEnumerator> enumerator(raw_enumerator);

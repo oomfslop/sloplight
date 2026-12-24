@@ -6,7 +6,6 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         $<TARGET_OBJECTS:sunshine_rc_object>
         Windowsapp.lib
         Wtsapi32.lib
-        avrt.lib
         Mscms.lib
         version.lib)
 

@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::{ptr, slice, thread};
+use std::{ptr, thread};
 
 use log::{error, info, warn};
 use opusic_sys::{
@@ -13,7 +13,19 @@ use opusic_sys::{
 };
 
 use crate::http::RawStr;
+use crate::process;
 use crate::stream::Session;
+
+#[cfg_attr(windows, path = "audio/windows.rs")]
+#[cfg_attr(target_os = "macos", path = "audio/macos.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "audio/pulse.rs")]
+mod imp;
+#[cfg(target_os = "linux")]
+mod session;
+#[cfg(windows)]
+mod timeline;
+
+use imp::Control;
 
 const SAMPLE_RATE: c_int = 48000;
 const RETAIN_FOR_APP: bool = cfg!(not(target_os = "macos"));
@@ -70,29 +82,17 @@ pub const STREAM_CONFIGS: [StreamConfig; 6] = [
 pub const MAPPING: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 #[repr(C)]
-pub struct Platform {
-    create_control: unsafe extern "C" fn() -> *mut c_void,
-    free_control: unsafe extern "C" fn(control: *mut c_void),
-    sink_info: unsafe extern "C" fn(
-        control: *mut c_void,
-        context: *mut c_void,
-        add: unsafe extern "C" fn(context: *mut c_void, sink: RawStr),
-    ) -> bool,
-    set_sink: unsafe extern "C" fn(control: *mut c_void, sink: RawStr, capture_only: bool) -> c_int,
-    restore_sink: unsafe extern "C" fn(control: *mut c_void, sink: RawStr),
-    open_microphone: unsafe extern "C" fn(
-        control: *mut c_void,
-        mapping: *const u8,
-        channels: c_int,
-        sample_rate: u32,
-        frame_size: u32,
-        continuous: bool,
-        host_audio: bool,
-    ) -> *mut c_void,
-    /// platf::capture_e: 0 ok, 1 reinit, 2 timeout, else stop
-    sample: unsafe extern "C" fn(microphone: *mut c_void, samples: *mut *const f32) -> c_int,
-    free_microphone: unsafe extern "C" fn(microphone: *mut c_void),
-    app_active: unsafe extern "C" fn() -> bool,
+struct RawSettings {
+    stream: bool,
+    sink: RawStr,
+    virtual_sink: RawStr,
+    sink_capture_only: bool,
+    install_steam_drivers: bool,
+}
+
+#[repr(C)]
+struct Platform {
+    get_settings: unsafe extern "C" fn() -> RawSettings,
     raise_thread_priority: unsafe extern "C" fn(critical: bool),
     open_dolby: unsafe extern "C" fn(eac3: bool, bitrate: i64, channels: c_int) -> *mut c_void,
     encode_dolby: unsafe extern "C" fn(
@@ -103,6 +103,20 @@ pub struct Platform {
         capacity: usize,
     ) -> c_int,
     free_dolby: unsafe extern "C" fn(encoder: *mut c_void),
+    #[cfg(target_os = "macos")]
+    open_microphone: unsafe extern "C" fn(
+        mapping: *const u8,
+        channels: c_int,
+        sample_rate: u32,
+        frame_size: u32,
+        continuous: bool,
+        host_audio: bool,
+    ) -> *mut c_void,
+    /// platf::capture_e: 0 ok, 1 reinit, 2 timeout, else stop
+    #[cfg(target_os = "macos")]
+    sample: unsafe extern "C" fn(microphone: *mut c_void, samples: *mut *const f32) -> c_int,
+    #[cfg(target_os = "macos")]
+    free_microphone: unsafe extern "C" fn(microphone: *mut c_void),
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -111,12 +125,54 @@ fn platform() -> &'static Platform {
     PLATFORM.get().expect("rust_audio_init was not called")
 }
 
-pub fn init(platform: Platform) {
-    let _ = PLATFORM.set(platform);
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_audio_init(platform: *const Platform) {
+    let _ = PLATFORM.set(unsafe { ptr::read(platform) });
+}
+
+struct Settings {
+    stream: bool,
+    sink: String,
+    virtual_sink: String,
+    sink_capture_only: bool,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    install_steam_drivers: bool,
+}
+
+fn get_settings() -> Settings {
+    let raw = unsafe { (platform().get_settings)() };
+    let to_text =
+        |text: RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).replace('\0', "");
+    Settings {
+        stream: raw.stream,
+        sink: to_text(raw.sink),
+        virtual_sink: to_text(raw.virtual_sink),
+        sink_capture_only: raw.sink_capture_only,
+        install_steam_drivers: raw.install_steam_drivers,
+    }
+}
+
+/// What to capture: as many channels as mapped, in frames of `frame_size` samples per channel
+struct Request<'a> {
+    mapping: &'a [u8],
+    frame_size: usize,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    continuous: bool,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    host_audio: bool,
+}
+
+enum Sample {
+    Frame(Vec<f32>),
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Reinit,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Timeout,
+    Stop,
 }
 
 fn is_app_active() -> bool {
-    unsafe { (platform().app_active)() }
+    process::get_app_id() > 0
 }
 
 #[repr(C)]
@@ -129,28 +185,9 @@ pub struct RawConfig {
     custom_streams: c_int,
     custom_coupled_streams: c_int,
     custom_mapping: [u8; 8],
-    /// audio::dolby_codec_e: 0 Opus, 1 AC-3, 2 E-AC-3
+    /// 0 Opus, 1 AC-3, 2 E-AC-3
     codec: c_int,
     dolby_bitrate_kbps: c_int,
-}
-
-#[repr(C)]
-pub struct RawSettings {
-    stream: bool,
-    sink: RawStr,
-    virtual_sink: RawStr,
-    sink_capture_only: bool,
-}
-
-struct Control(*mut c_void);
-
-unsafe impl Send for Control {}
-unsafe impl Sync for Control {}
-
-impl Drop for Control {
-    fn drop(&mut self) {
-        unsafe { (platform().free_control)(self.0) };
-    }
 }
 
 struct Context {
@@ -164,7 +201,7 @@ struct Context {
 impl Context {
     fn restore(&self) {
         if let (Some(control), Some(sink)) = (&self.control, self.restore.get()) {
-            unsafe { (platform().restore_sink)(control.0, sink.as_str().into()) };
+            control.restore(sink);
         }
     }
 }
@@ -218,16 +255,13 @@ fn create_context() -> Arc<Context> {
             return context;
         }
     }
-    let mut sinks = Vec::<String>::new();
-    unsafe extern "C" fn add(context: *mut c_void, sink: RawStr) {
-        let sinks = unsafe { &mut *context.cast::<Vec<String>>() };
-        sinks.push(String::from_utf8_lossy(unsafe { sink.as_bytes() }).into_owned());
-    }
-    let control = Some(Control(unsafe { (platform().create_control)() }))
-        .filter(|control| !control.0.is_null())
-        .filter(|control| unsafe {
-            (platform().sink_info)(control.0, (&raw mut sinks).cast(), add)
-        });
+    let (control, sinks) = match Control::open() {
+        Some(control) => match control.get_sinks() {
+            Some(sinks) => (Some(control), sinks),
+            None => (None, Vec::new()),
+        },
+        None => (None, Vec::new()),
+    };
     if control.is_none() {
         warn!("There will be no audio");
     }
@@ -291,14 +325,6 @@ pub fn handle_app_termination() {
     drop(context);
     LIFECYCLE.lock().unwrap().restoring = false;
     RESTORED.notify_all();
-}
-
-struct Microphone(*mut c_void);
-
-impl Drop for Microphone {
-    fn drop(&mut self) {
-        unsafe { (platform().free_microphone)(self.0) };
-    }
 }
 
 #[derive(Default)]
@@ -391,7 +417,7 @@ struct Layout {
     coupled_streams: c_int,
     mapping: [u8; 8],
     bitrate: c_int,
-    frame_size: c_int,
+    frame_size: usize,
 }
 
 fn open_encoder(config: &RawConfig, layout: &Layout) -> Option<Encoder> {
@@ -453,7 +479,7 @@ fn encode(session: &Session, config: &RawConfig, layout: &Layout, frames: &Frame
     // The largest 640 kbit/s AC-3 frame fits
     let mut packet = [0u8; 4096];
     while let Some(frame) = frames.pop() {
-        let Some(length) = encoder.encode(&frame, layout.frame_size, &mut packet) else {
+        let Some(length) = encoder.encode(&frame, layout.frame_size as c_int, &mut packet) else {
             frames.stop();
             return;
         };
@@ -465,12 +491,8 @@ fn encode(session: &Session, config: &RawConfig, layout: &Layout, frames: &Frame
     }
 }
 
-pub fn capture(
-    session: &Session,
-    config: &RawConfig,
-    settings: &RawSettings,
-    wait_shutdown: impl Fn(i64) -> bool,
-) {
+fn capture(session: &Session, config: &RawConfig, wait_shutdown: impl Fn(i64) -> bool) {
+    let settings = get_settings();
     if !settings.stream {
         wait_shutdown(-1);
         return;
@@ -501,7 +523,7 @@ pub fn capture(
         coupled_streams,
         mapping,
         bitrate: table.bitrate,
-        frame_size: config.packet_duration * SAMPLE_RATE / 1000,
+        frame_size: (config.packet_duration * SAMPLE_RATE / 1000) as usize,
     };
 
     let context = acquire_context();
@@ -513,77 +535,24 @@ pub fn capture(
         }
     }
 
-    let open_microphone = |control: &Control| {
-        let microphone = unsafe {
-            (platform().open_microphone)(
-                control.0,
-                layout.mapping.as_ptr(),
-                layout.channels,
-                SAMPLE_RATE as u32,
-                layout.frame_size as u32,
-                config.continuous,
-                config.host_audio,
-            )
-        };
-        Some(Microphone(microphone)).filter(|microphone| !microphone.0.is_null())
+    let request = Request {
+        mapping: &layout.mapping[..layout.channels as usize],
+        frame_size: layout.frame_size,
+        continuous: config.continuous,
+        host_audio: config.host_audio,
     };
-    let microphone = context.0.control.as_ref().and_then(|control| {
-        let configured = String::from_utf8_lossy(unsafe { settings.sink.as_bytes() });
-        let virtual_sink = String::from_utf8_lossy(unsafe { settings.virtual_sink.as_bytes() });
-        let managed = !virtual_sink.is_empty();
-        let preferred = if managed { &virtual_sink } else { &configured };
-        let host = &context.0.sinks[0];
-        let mut sink = if preferred.is_empty() {
-            host.as_str()
-        } else {
-            preferred
-        };
-        if !config.host_audio || managed || sink.is_empty() {
-            let index = match layout.channels {
-                2 => 1,
-                6 => 2,
-                8 => 3,
-                _ => usize::MAX,
-            };
-            if let Some(virtual_sink) = context.0.sinks.get(index) {
-                sink = virtual_sink;
-            }
-        }
-        if !context.0.assigned.swap(true, Ordering::Acquire) {
-            let capture_only = cfg!(windows)
-                && settings.sink_capture_only
-                && !configured.is_empty()
-                && !managed
-                && sink == configured;
-            let status = if capture_only {
-                unsafe { (platform().set_sink)(control.0, sink.into(), true) }
-            } else if sink != host {
-                let restore = if host.is_empty() {
-                    &configured
-                } else {
-                    host.as_str()
-                };
-                let _ = context.0.restore.set(restore.to_owned());
-                unsafe { (platform().set_sink)(control.0, sink.into(), false) }
-            } else {
-                0
-            };
-            if status != 0 {
-                return None;
-            }
-        }
-        open_microphone(control)
-    });
-    let Some(microphone) = microphone else {
+    let control = context.0.control.as_ref();
+    let microphone = control
+        .filter(|control| assign_sink(control, &context.0, config, &settings, channels))
+        .and_then(|control| control.open_microphone(&request));
+    let (Some(control), Some(microphone)) = (control, microphone) else {
         error!("Unable to initialize audio capture. The stream will not have audio.");
         wait_shutdown(-1);
         return;
     };
-    let control = context.0.control.as_ref().unwrap();
 
     unsafe { (platform().raise_thread_priority)(true) };
     let frames = Frames::default();
-    let samples_per_frame = (layout.frame_size * layout.channels) as usize;
     let mut microphone = Some(microphone);
     thread::scope(|scope| {
         if let Err(e) = thread::Builder::new()
@@ -594,18 +563,16 @@ pub fn capture(
             return;
         }
         while !wait_shutdown(0) {
-            let Some(current) = &microphone else {
+            let Some(current) = &mut microphone else {
                 break;
             };
-            let mut samples = ptr::null();
-            match unsafe { (platform().sample)(current.0, &mut samples) } {
-                0 => frames
-                    .push(unsafe { slice::from_raw_parts(samples, samples_per_frame) }.to_vec()),
-                1 => {
+            match current.sample() {
+                Sample::Frame(frame) => frames.push(frame),
+                Sample::Reinit => {
                     info!("Reinitializing audio capture");
                     drop(microphone.take());
                     loop {
-                        microphone = open_microphone(control);
+                        microphone = control.open_microphone(&request);
                         if microphone.is_some() {
                             break;
                         }
@@ -615,12 +582,125 @@ pub fn capture(
                         }
                     }
                 }
-                2 => {}
-                _ => break,
+                Sample::Timeout => {}
+                Sample::Stop => break,
             }
         }
         frames.stop();
     });
     wait_shutdown(-1);
     drop(microphone);
+}
+
+/// Selects the sink to capture for the context's first session. False if that failed.
+fn assign_sink(
+    control: &Control,
+    context: &Context,
+    config: &RawConfig,
+    settings: &Settings,
+    channels: c_int,
+) -> bool {
+    let configured = settings.sink.as_str();
+    let managed = !settings.virtual_sink.is_empty();
+    let preferred = if managed {
+        &settings.virtual_sink
+    } else {
+        configured
+    };
+    let host = context.sinks[0].as_str();
+    let mut sink = if preferred.is_empty() {
+        host
+    } else {
+        preferred
+    };
+    if !config.host_audio || managed || sink.is_empty() {
+        let index = match channels {
+            2 => 1,
+            6 => 2,
+            8 => 3,
+            _ => usize::MAX,
+        };
+        if let Some(virtual_sink) = context.sinks.get(index) {
+            sink = virtual_sink;
+        }
+    }
+    if context.assigned.swap(true, Ordering::Acquire) {
+        return true;
+    }
+    if cfg!(windows)
+        && settings.sink_capture_only
+        && !configured.is_empty()
+        && !managed
+        && sink == configured
+    {
+        return control.set_sink(sink, true);
+    }
+    if sink == host {
+        return true;
+    }
+    let restore = if host.is_empty() { configured } else { host };
+    let _ = context.restore.set(restore.to_owned());
+    control.set_sink(sink, false)
+}
+
+/// Captures, encodes and sends the session's audio until `wait_shutdown`, which waits up to
+/// `timeout_ms` (-1 for ever) for the session to shut down, returns true
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_audio_capture(
+    session: *const Session,
+    config: *const RawConfig,
+    context: *mut c_void,
+    wait_shutdown: unsafe extern "C" fn(context: *mut c_void, timeout_ms: i64) -> bool,
+) {
+    capture(
+        unsafe { &*session },
+        unsafe { &*config },
+        |timeout_ms| unsafe { wait_shutdown(context, timeout_ms) },
+    );
+}
+
+/// Encodes with the Dolby codec the client accepted, or Opus without one. Returns the codec's
+/// name for the RTSP response.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn rust_audio_configure_codec(
+    config: *mut RawConfig,
+    accepted: RawStr,
+    high_quality: bool,
+) -> *const c_char {
+    let config = unsafe { &mut *config };
+    let (codec, name) = match unsafe { accepted.as_bytes() } {
+        b"AC3" => (1, c"AC3"),
+        b"EAC3" => (2, c"EAC3"),
+        _ => (0, c"Opus"),
+    };
+    config.codec = codec;
+    config.dolby_bitrate_kbps = 0;
+    if codec != 0 {
+        config.packet_duration = 32;
+        config.high_quality = true;
+        config.custom_streams = 0;
+        config.dolby_bitrate_kbps = match (config.channels, codec, high_quality) {
+            (2, _, true) => 192,
+            (2, _, false) => 128,
+            (_, 1, true) => 640,
+            (_, 1, false) => 384,
+            (_, _, true) => 384,
+            (_, _, false) => 192,
+        };
+    }
+    name.as_ptr()
+}
+
+/// Moves the default off the virtual speakers an interrupted session left it on
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_audio_recover() {
+    imp::recover();
+}
+
+/// Stops restoring the default devices in the background
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_audio_stop_restore() {
+    imp::stop();
 }

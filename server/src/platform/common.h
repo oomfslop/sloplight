@@ -374,43 +374,6 @@ namespace platf {
     return true;
   }
 
-  namespace speaker {
-    enum speaker_e {
-      FRONT_LEFT,  ///< Front left
-      FRONT_RIGHT,  ///< Front right
-      FRONT_CENTER,  ///< Front center
-      LOW_FREQUENCY,  ///< Low frequency
-      BACK_LEFT,  ///< Back left
-      BACK_RIGHT,  ///< Back right
-      SIDE_LEFT,  ///< Side left
-      SIDE_RIGHT,  ///< Side right
-      MAX_SPEAKERS,  ///< Maximum number of speakers
-    };
-
-    constexpr std::uint8_t map_stereo[] {
-      FRONT_LEFT,
-      FRONT_RIGHT
-    };
-    constexpr std::uint8_t map_surround51[] {
-      FRONT_LEFT,
-      FRONT_RIGHT,
-      FRONT_CENTER,
-      LOW_FREQUENCY,
-      BACK_LEFT,
-      BACK_RIGHT,
-    };
-    constexpr std::uint8_t map_surround71[] {
-      FRONT_LEFT,
-      FRONT_RIGHT,
-      FRONT_CENTER,
-      LOW_FREQUENCY,
-      BACK_LEFT,
-      BACK_RIGHT,
-      SIDE_LEFT,
-      SIDE_RIGHT,
-    };
-  }  // namespace speaker
-
   enum class mem_type_e {
     system,  ///< System memory
     vaapi,  ///< VAAPI
@@ -951,7 +914,9 @@ namespace platf {
   std::string from_sockaddr(const sockaddr *const);
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const);
 
+#ifdef __APPLE__
   std::unique_ptr<audio_control_t> audio_control();
+#endif
 
   /**
    * @brief Get the display_t instance for the given hwdevice_type.

@@ -1419,13 +1419,7 @@ namespace stream {
 
     BOOST_LOG(debug) << "Start capturing Audio"sv;
     auto shutdown = session->mail->event<bool>(mail::shutdown);
-    const rust_audio_settings_t settings {
-      .stream = config::audio.stream,
-      .sink = {config::audio.sink.data(), config::audio.sink.size()},
-      .virtual_sink = {config::audio.virtual_sink.data(), config::audio.virtual_sink.size()},
-      .sink_capture_only = config::audio.sink_capture_only,
-    };
-    rust_audio_capture(session->rust.get(), &session->config.audio, &settings, &shutdown, [](void *context, std::int64_t timeout_ms) {
+    rust_audio_capture(session->rust.get(), &session->config.audio, &shutdown, [](void *context, std::int64_t timeout_ms) {
       auto &shutdown = *static_cast<safe::mail_raw_t::event_t<bool> *>(context);
       if (timeout_ms == 0) {
         return shutdown->peek();

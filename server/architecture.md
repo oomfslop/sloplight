@@ -12,7 +12,7 @@ Sunshine is a single host-side daemon (one process) that:
 
 - Enumerates/launches the configured “apps” to stream (`src/process.cpp`).
 - Captures video frames from the host display (`src/video.cpp` + `src/platform/**`).
-- Captures audio samples (`src/audio.cpp` + `src/platform/**`).
+- Captures audio samples (`crates/server/src/audio.rs` + `crates/server/src/audio/`).
 - Injects input events (mouse/keyboard/gamepad/touch) into the host (`src/input.cpp` + `moonlight-common-c` packet formats).
 - Exposes multiple “front doors”:
   - The legacy Moonlight/GameStream-compatible stack (`src/nvhttp.cpp`, `src/stream.cpp`, `src/rtsp.cpp`).
@@ -31,7 +31,7 @@ At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP 
 - `src/nvhttp.cpp`: NVIDIA GameStream-compatible HTTP control plane.
 - `src/stream.cpp`, `src/rtsp.cpp`: session management and media/control plane for the “classic” streaming stack.
 - `src/video.cpp`: display capture, colorspace, encode (NVENC/FFmpeg/…); produces encoded packets.
-- `src/audio.cpp`: audio capture and Opus/Dolby encode; produces encoded packets.
+- `src/audio.cpp`: FFmpeg Dolby encode for the audio pipeline in `crates/server/src/audio.rs`.
 - `src/input.cpp`: input injection and gamepad handling; consumes Moonlight-format input packets.
 
 ### Platform backends (capture + input + helpers)

@@ -68,7 +68,7 @@ display_power_client = (root.resolve().parent / "crates/server/src/display_power
 rtsp = (root / "src/rtsp.cpp").read_text()
 stream = (root / "src/stream.cpp").read_text()
 kmsgrab = (root / "src/platform/linux/kmsgrab.cpp").read_text()
-audio = (root / "src/platform/linux/audio.cpp").read_text()
+audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
 nvhttp = (root / "src/nvhttp.cpp").read_text()
 linux_misc = (root / "src/platform/linux/misc.cpp").read_text()
 main_source = (root / "src/main.cpp").read_text()
@@ -514,7 +514,7 @@ require(private_display, 'if query { "display-query" } else { "display-apply" }'
 forbid(private_display, 'format!("status', "passive display readiness")
 for verb in ("audio-set-default", "audio-list-sinks", "audio-get-default", "audio-create-null", "audio-remove-null", "audio-capture"):
     require(audio, verb, "audio semantic routing")
-forbid(audio, 'arguments.insert(arguments.begin(), "pactl")', "audio semantic routing")
+forbid(audio, '"pactl"', "audio semantic routing")
 # Pairing itself is the client authorization decision. Every enabled paired
 # certificate is valid before login, while unknown, disabled, malformed, or
 # ambiguous records fail closed. No duplicated root/session UUID policy is
