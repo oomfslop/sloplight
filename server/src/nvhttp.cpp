@@ -28,7 +28,6 @@
 
 // local includes
 #include "rust.h"
-#include "display_device.h"
 #include "globals.h"
 #include "rust_stats.h"
 #include "logging.h"
@@ -39,7 +38,7 @@
 #include "rust_games.h"
 #ifdef _WIN32
   #include "platform/windows/misc.h"
-  #include "platform/windows/virtual_display.h"
+  #include "rust_win_platform.h"
 #elif defined(__linux__)
   #include "rust_linux_capture.h"
 #endif
@@ -93,20 +92,14 @@ namespace nvhttp {
     }
 
     rust_video_modes_t advertised_encoder_capabilities_for_http() {
-      std::optional<std::uint64_t> idle_virtual_adapter_hint;
-      std::optional<LUID> idle_virtual_required_adapter;
+      std::uint64_t idle_virtual_adapter_hint = 0;
       if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled &&
           !rust_stream_has_activity()) {
-        const auto intended_adapter = platf::resolve_preferred_render_adapter();
-        if (intended_adapter) {
-          idle_virtual_required_adapter = *intended_adapter.luid;
-          idle_virtual_adapter_hint =
-            rust_video_set_adapter_hint({intended_adapter.luid->HighPart, intended_adapter.luid->LowPart});
-        }
+        idle_virtual_adapter_hint = rust_video_set_preferred_adapter_hint();
       }
       auto idle_virtual_adapter_hint_guard = util::fail_guard([&] {
         if (idle_virtual_adapter_hint) {
-          rust_video_clear_adapter_hint(*idle_virtual_adapter_hint);
+          rust_video_clear_adapter_hint(idle_virtual_adapter_hint);
         }
       });
 
@@ -149,17 +142,6 @@ namespace nvhttp {
         return publish(std::move(caps), false, "active-or-stopping-session");
       }
 
-      auto ensure_result = VDISPLAY::ensure_display(idle_virtual_required_adapter);
-      auto cleanup_probe_display = util::fail_guard([&ensure_result]() {
-        VDISPLAY::cleanup_ensure_display(ensure_result);
-      });
-      if (idle_virtual_required_adapter && !ensure_result.owns_temporary_probe_request()) {
-        BOOST_LOG(warning)
-          << "HTTP capability discovery could not acquire a temporary-display lease; continuing with exact-adapter synthetic validation.";
-      } else if (ensure_result.owns_temporary_probe_request() && !ensure_result.ready_for_capture()) {
-        BOOST_LOG(info)
-          << "HTTP capability discovery is probing synthetic surfaces before the temporary display is published.";
-      }
       get_caps(true);
       return publish(std::move(caps), probe_complete, "idle-probe");
     }
@@ -183,57 +165,7 @@ namespace nvhttp {
         }
 #endif
       },
-#ifdef _WIN32
-      .windows = {
-        .is_virtual_display_ready = [] {
-          return VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) == VDISPLAY::DRIVER_STATUS::OK;
-        },
-        .get_output_state = [](rust_str_t output) {
-          return static_cast<std::uint8_t>(display_device::get_output_state(std::string {to_view(output)}));
-        },
-        .ensure_driver = [] {
-          if (VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire) != VDISPLAY::DRIVER_STATUS::OK) {
-            VDISPLAY::initVDisplayDriver();
-          }
-          return static_cast<int>(VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire));
-        },
-        .does_render_adapter_match = [](const std::uint8_t *guid, rust_str_t context) {
-          GUID display_guid;
-          std::memcpy(&display_guid, guid, sizeof(display_guid));
-          return VDISPLAY::configuredRenderAdapterMatchesVirtualDisplay(display_guid, to_view(context));
-        },
-        .should_auto_enable_virtual_display = VDISPLAY::should_auto_enable_virtual_display,
-        .set_client_scale_percent = VDISPLAY::set_client_scale_percent,
-        .request_capture_reinit = [] {
-          rust_video_switch_display(-1);
-        },
-      },
-#endif
     };
-
-#ifdef _WIN32
-    const rust_desk_platform_t desk_platform {
-      .sudovda_ready = VDISPLAY::sudovdaReady,
-      .supports_any_resolution = VDISPLAY::supportsRequestedResolutionCatalog,
-      .ensure_driver_ready = VDISPLAY::ensure_driver_is_ready,
-      .create_display = [](bool sudovda, const char *id, const char *label, std::uint32_t width, std::uint32_t height, std::uint32_t fps, const GUID *guid, bool any_resolution, void *context, void (*take)(void *, const char *, const char *)) {
-        std::optional<VDISPLAY::VirtualDisplayCreationResult> created;
-        if (sudovda) {
-          created = VDISPLAY::createSudovdaDisplay(id, label, width, height, fps, *guid);
-        } else {
-          VDISPLAY::setWatchdogFeedingEnabled(true);
-          created = VDISPLAY::createVirtualDisplay(id, label, nullptr, width, height, fps, *guid, 0, false, 1, std::nullopt, true, true, any_resolution);
-        }
-        if (!created) return;
-        const auto name = platf::to_utf8(created->display_name.value_or(L""));
-        const auto path = platf::to_utf8(created->monitor_device_path.value_or(L""));
-        take(context, created->display_name ? name.c_str() : nullptr, created->monitor_device_path ? path.c_str() : nullptr);
-      },
-      .remove_display = [](bool sudovda, const GUID *guid) {
-        return sudovda ? VDISPLAY::removeSudovdaDisplay(*guid) : VDISPLAY::removeVirtualDisplay(*guid);
-      },
-    };
-#endif
 
     const rust_nvhttp_platform_t rust_platform {
       .sleep_supported = power_action::native_sleep_supported,
@@ -313,10 +245,6 @@ namespace nvhttp {
       }
       retry_delay = std::min<std::chrono::seconds>(retry_delay * 2, 5min);
     }
-
-#ifdef _WIN32
-    rust_desk_init(&desk_platform);
-#endif
 
     auto *servers = rust_nvhttp_start(&rust_platform);
     if (!servers) {

@@ -35,9 +35,10 @@ use super::window::{
     Monitor, Window, get_height, get_primary_monitor, get_width, get_workspace_offset, intersects,
     to_bounds,
 };
-use super::{hold, host, pins, platform, tweaks};
+use super::{hold, host, pins, tweaks};
 use crate::lossless::enum_windows;
 use crate::vdisplay::set_scale_percent;
+use crate::{dhhost, sunshine_vd, virtual_display};
 
 /// How the client wants its desk
 #[derive(Clone, Default)]
@@ -353,8 +354,8 @@ pub fn open(
     let mut dpi = dpi.clamp(96, 384);
     // SudoVDA (or a Sunshine driver with requested resolutions) makes displays
     // of exactly the size asked for; otherwise the driver's catalog decides.
-    let sudovda = unsafe { (platform().sudovda_ready)() };
-    let custom = sudovda || unsafe { (platform().supports_any_resolution)() };
+    let sudovda = virtual_display::open_sudovda_for_desks();
+    let custom = sudovda || dhhost::uses_sunshine_driver() && sunshine_vd::supports_catalog();
     if options.direct && sudovda {
         // Windows offers no scale that leaves the desktop smaller than about
         // 1100x600 points (a phone's 1440 px tall screen: 225% at most). A
@@ -491,7 +492,7 @@ fn create_displays(
 ) -> Option<Option<Mode>> {
     desk.display.ensure(
         &format!("sloplight-desk-{client}"),
-        c"the desk",
+        "the desk",
         mode,
         custom,
         sudovda,
@@ -523,7 +524,7 @@ fn create_displays(
     let want = atlas_mode;
     let created = desk.atlas_display.ensure(
         &format!("sloplight-atlas-{client}"),
-        c"the atlas",
+        "the atlas",
         &mut atlas_mode,
         custom,
         sudovda,

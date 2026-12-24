@@ -7,11 +7,9 @@ use std::thread;
 use std::time::Duration;
 
 use log::info;
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Globalization::{LOCALE_ALLOW_NEUTRAL_NAMES, LocaleNameToLCID};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, HKEY_USERS, RRF_RT_REG_SZ, RegGetValueW,
-};
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, HKEY_USERS};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowThreadProcessId, PostMessageW, WM_INPUTLANGCHANGEREQUEST,
@@ -19,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::HSTRING;
 
 use crate::steam::user_scope::get_token_user;
-use crate::win::{borrow, get_user_token};
+use crate::win::{borrow, get_user_token, read_registry};
 
 struct Wanted {
     /// The value of its HKL
@@ -31,27 +29,6 @@ static WANTED: Mutex<Wanted> = Mutex::new(Wanted {
     layout: None,
     watching: false,
 });
-
-fn read_registry(root: HKEY, key: &str, value: &str) -> Option<String> {
-    let mut text = [0u16; 16];
-    let mut size = size_of_val(&text) as u32;
-    let status = unsafe {
-        RegGetValueW(
-            root,
-            &HSTRING::from(key),
-            &HSTRING::from(value),
-            RRF_RT_REG_SZ,
-            None,
-            Some(text.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    (status == ERROR_SUCCESS).then(|| {
-        String::from_utf16_lossy(&text)
-            .trim_end_matches('\0')
-            .to_owned()
-    })
-}
 
 /// The signed-in user's layouts in their order
 fn list_layouts() -> Vec<u32> {

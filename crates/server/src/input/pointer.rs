@@ -27,11 +27,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, Error, PCSTR, s, w};
 
-use super::injector::{host, with_injector};
+use super::injector::with_injector;
 use super::{
     Contact, ROTATION_UNKNOWN, TOUCH_CANCEL, TOUCH_CANCEL_ALL, TOUCH_DOWN, TOUCH_HOVER, TOUCH_MOVE,
     TOUCH_UP, Trackpad, TrackpadContact, Viewport, schedule,
 };
+use crate::win_capture::sync_thread_desktop;
 
 const BUTTON_ONLY: u8 = 5;
 const HOVER_LEAVE: u8 = 6;
@@ -106,7 +107,7 @@ impl Device {
             unsafe { (self.api.inject)(self.handle, contacts.as_ptr(), contacts.len() as u32) }
                 .as_bool()
         };
-        if inject() || (unsafe { (host().sync_thread_desktop)() } && inject()) {
+        if inject() || (sync_thread_desktop() && inject()) {
             Ok(())
         } else {
             Err(get_last_error())

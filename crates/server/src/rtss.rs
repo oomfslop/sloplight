@@ -52,7 +52,7 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, GetExitCodeProcess, GetProcessId, OpenProcess, PROCESS_QUERY_INFORMATION,
+    GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION,
     PROCESS_SYNCHRONIZE, TerminateProcess, WaitForInputIdle, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -61,8 +61,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, HSTRING, PCSTR, PCWSTR, s};
 
 use crate::config::get_setting;
-use crate::http::RawStr;
 use crate::win::{borrow, find_process_ids, get_env_path, get_user_token, own};
+use crate::{launcher, spawn};
 
 type LoadProfile = unsafe extern "C" fn(name: *const c_char);
 type GetProperty =
@@ -70,9 +70,6 @@ type GetProperty =
 type UpdateProfiles = unsafe extern "C" fn();
 type GetFlags = unsafe extern "C" fn() -> u32;
 type SetFlags = unsafe extern "C" fn(and_mask: u32, xor_mask: u32) -> u32;
-/// Launches the command as the console user, hidden and outside our job; null on failure
-pub type Launch = unsafe extern "C" fn(cmd: RawStr, working_dir: RawStr) -> *mut c_void;
-
 const FLAG_LIMITER_DISABLED: u32 = 4;
 const LIMIT_KEY: &str = "Limit";
 const DENOMINATOR_KEY: &str = "LimitDenominator";
@@ -84,7 +81,6 @@ pub const SAFE_TO_FALLBACK: u8 = 0;
 pub const APPLIED: u8 = 1;
 pub const RETAINED_EXCLUSIVE: u8 = 2;
 
-static LAUNCH: OnceLock<Launch> = OnceLock::new();
 /// RTSSHooks calls that are still running, including ones abandoned after the deadline
 static ACTIVE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static STATE: Mutex<State> = Mutex::new(State {
@@ -186,10 +182,6 @@ impl Status {
     pub fn is_configured(&self) -> bool {
         self.path_exists && self.hooks_found && self.trust_valid
     }
-}
-
-pub fn init(launch: Launch) {
-    let _ = LAUNCH.set(launch);
 }
 
 fn lock_state() -> std::sync::MutexGuard<'static, State> {
@@ -1410,18 +1402,19 @@ impl State {
         // The verified file handle stays open until the process has opened the image, so
         // the file can't be replaced after its verification.
         let cmd = format!("\"{}\"", executable.path.display());
-        let working_dir = root.to_string_lossy();
-        let launched = LAUNCH.get().map_or(std::ptr::null_mut(), |launch| unsafe {
-            launch(cmd.as_str().into(), working_dir.as_ref().into())
-        });
+        let launched = spawn::spawn_hidden(&cmd, &root.to_string_lossy());
         drop(executable);
-        if launched.is_null() {
-            self.reset_process();
-            return false;
+        match launched {
+            Ok(child) => self.process = Some((child.process, child.pid)),
+            Err(e) => {
+                warn!(
+                    "Failed to launch RTSS via impersonation: {}",
+                    launcher::describe_error(&e)
+                );
+                self.reset_process();
+                return false;
+            }
         }
-        let process = own(HANDLE(launched));
-        let pid = unsafe { GetProcessId(borrow(&process)) };
-        self.process = Some((process, pid));
         self.ready_pid = None;
         info!("Launched RTSS for frame limiter support");
         self.wait_until_ready();

@@ -20,10 +20,6 @@ add_definitions(-DUSE_BOOST_REGEX)
 
 include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party")
 
-set(SUNSHINE_WINDOWS_VDISPLAY_SOURCES
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display_identity.cpp")
-
 # sunshine icon
 if(NOT DEFINED SUNSHINE_ICON_PATH)
     set(SUNSHINE_ICON_PATH "${CMAKE_SOURCE_DIR}/sunshine.ico")
@@ -114,10 +110,6 @@ list(APPEND PLATFORM_LIBRARIES windowsapp)
 set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
-        "${CMAKE_SOURCE_DIR}/src/platform/windows/virtual_display.h"
-        ${SUNSHINE_WINDOWS_VDISPLAY_SOURCES}
-        "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda-ioctl.h"
-        "${CMAKE_SOURCE_DIR}/third-party/sudovda/sudovda.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/utf_utils.h")
 

@@ -465,15 +465,15 @@ mod platform {
         GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
         LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
         PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
-        STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
-        WaitForSingleObject,
+        STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+        UpdateProcThreadAttribute, WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::{
         ASSOCF_NOTRUNCATE, ASSOCSTR_COMMAND, AssocQueryStringW, PathFindExtensionW,
         PathFindOnPathW, PathIsURLW, URL_PART_SCHEME, UrlGetPartW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, SendNotifyMessageW, WM_CLOSE,
+        EnumWindows, GetWindowThreadProcessId, SW_HIDE, SendNotifyMessageW, WM_CLOSE,
     };
     use windows::core::{BOOL, HRESULT, PCWSTR, PWSTR, w};
 
@@ -482,8 +482,8 @@ mod platform {
     const STILL_ACTIVE: u32 = 259;
 
     pub struct Child {
-        process: OwnedHandle,
-        pid: u32,
+        pub process: OwnedHandle,
+        pub pid: u32,
     }
 
     impl Child {
@@ -967,6 +967,44 @@ mod platform {
         output: Option<&File>,
         group: Option<&mut Group>,
     ) -> io::Result<Child> {
+        spawn_with(
+            cmd,
+            working_dir,
+            env,
+            elevated,
+            console,
+            output,
+            group,
+            false,
+        )
+    }
+
+    /// Runs the program as the elevated console user with its window hidden
+    pub fn spawn_hidden(cmd: &str, working_dir: &str) -> io::Result<Child> {
+        let environment = crate::launcher::get_environment();
+        spawn_with(
+            cmd,
+            working_dir,
+            &environment,
+            true,
+            false,
+            None,
+            None,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_with(
+        cmd: &str,
+        working_dir: &str,
+        env: &[(String, String)],
+        elevated: bool,
+        console: bool,
+        output: Option<&File>,
+        group: Option<&mut Group>,
+        hidden: bool,
+    ) -> io::Result<Child> {
         let mut size = 0;
         let _ = unsafe { InitializeProcThreadAttributeList(None, 2, None, &mut size) };
         let mut list_buffer = vec![0u8; size];
@@ -984,6 +1022,10 @@ mod platform {
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
         startup.lpAttributeList = list;
+        if hidden {
+            startup.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
+            startup.StartupInfo.wShowWindow = SW_HIDE.0 as u16;
+        }
         if let Some(file) = output {
             let handle = HANDLE(file.as_raw_handle());
             startup.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;

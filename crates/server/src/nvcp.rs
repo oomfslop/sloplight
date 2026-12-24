@@ -570,11 +570,6 @@ pub extern "C" fn rust_nvcp_restore_left_overrides() {
     restore_left_overrides(&lock_state());
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn rust_nvcp_is_available() -> bool {
-    is_available()
-}
-
 pub fn is_available() -> bool {
     let state = lock_state();
     restore_left_overrides(&state);

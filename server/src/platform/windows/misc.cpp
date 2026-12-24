@@ -59,8 +59,7 @@
 #include "misc.h"
 #include "src/platform/common_services.h"
 #include "src/boost_process_shim.h"
-#include "src/display_device.h"
-#include "src/display_helper_integration.h"
+#include "src/rust.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"
 #include "src/logging.h"
@@ -244,22 +243,6 @@ namespace platf {
     }
 
     return std::string {data};
-  }
-
-  std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const ip_addr) {
-    char data[INET6_ADDRSTRLEN] = {};
-
-    auto family = ip_addr->sa_family;
-    std::uint16_t port = 0;
-    if (family == AF_INET6) {
-      inet_ntop(AF_INET6, &((sockaddr_in6 *) ip_addr)->sin6_addr, data, INET6_ADDRSTRLEN);
-      port = ((sockaddr_in6 *) ip_addr)->sin6_port;
-    } else if (family == AF_INET) {
-      inet_ntop(AF_INET, &((sockaddr_in *) ip_addr)->sin_addr, data, INET_ADDRSTRLEN);
-      port = ((sockaddr_in *) ip_addr)->sin_port;
-    }
-
-    return {port, std::string {data}};
   }
 
   adapteraddrs_t get_adapteraddrs() {
@@ -521,14 +504,6 @@ namespace platf {
     return true;
   }
 
-  void print_status(const std::string_view &prefix, HRESULT status) {
-    char err_string[1024];
-
-    DWORD bytes = FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, status, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), err_string, sizeof(err_string), nullptr);
-
-    BOOST_LOG(error) << prefix << ": "sv << std::string_view {err_string, bytes};
-  }
-
   bool IsUserAdmin(HANDLE user_token) {
     WINBOOL ret;
     SID_IDENTIFIER_AUTHORITY NtAuthority = SECURITY_NT_AUTHORITY;
@@ -691,30 +666,6 @@ namespace platf {
     // Free the memory allocated for the SID structure
     LocalFree(SystemSid);
     return ret;
-  }
-
-  bool has_active_console_session() {
-    const DWORD session_id = WTSGetActiveConsoleSessionId();
-    return session_id != 0xFFFFFFFF;
-  }
-
-  bool is_lock_screen_active() {
-    HDESK hDesk = OpenInputDesktop(0, FALSE, DESKTOP_READOBJECTS);
-    if (!hDesk) {
-      return false;
-    }
-
-    bool locked = false;
-    wchar_t name[256] {};
-    DWORD needed = 0;
-    if (GetUserObjectInformationW(hDesk, UOI_NAME, name, sizeof(name), &needed)) {
-      // Winlogon desktop indicates lock/login screen; intentionally do not treat
-      // other secure desktops (e.g. UAC prompts) as locked.
-      locked = (_wcsicmp(name, L"Winlogon") == 0);
-    }
-
-    CloseDesktop(hDesk);
-    return locked;
   }
 
   // Note: This does NOT append a null terminator
@@ -1526,7 +1477,7 @@ namespace platf {
     acquire_streaming_scheduling();
 
     // Start display helper watchdog to self-heal helper crashes during active stream
-    display_helper_integration::start_watchdog();
+    rust_display_start_watchdog();
 
     // Modify NVIDIA control panel settings again, in case they have been changed externally since sunshine launch
     rust_nvprefs_apply(config::video.nv_opengl_vulkan_on_dxgi, config::video.nv_sunshine_high_power_mode);
@@ -1607,7 +1558,7 @@ namespace platf {
     // autonomously reverting the virtual display configuration.
     const bool is_paused = rust_process_get_app_id() > 0;
     if (!is_paused) {
-      display_helper_integration::stop_watchdog();
+      rust_display_stop_watchdog(false);
     } else {
       BOOST_LOG(debug) << "Display helper: keeping watchdog alive while session is paused (awaiting /resume).";
     }
@@ -1668,50 +1619,6 @@ namespace platf {
     lifetime::exit_sunshine(0, true);
   }
 
-  int set_env(const std::string &name, const std::string &value) {
-    return services::process_environment().set(name, value);
-  }
-
-  int unset_env(const std::string &name) {
-    return services::process_environment().unset(name);
-  }
-
-  int64_t qpc_counter() {
-    LARGE_INTEGER performance_counter;
-    if (QueryPerformanceCounter(&performance_counter)) {
-      return performance_counter.QuadPart;
-    }
-    return 0;
-  }
-
-  std::chrono::nanoseconds qpc_time_difference(int64_t performance_counter1, int64_t performance_counter2) {
-    auto get_frequency = []() {
-      LARGE_INTEGER frequency;
-      frequency.QuadPart = 0;
-      QueryPerformanceFrequency(&frequency);
-      return frequency.QuadPart;
-    };
-    static const int64_t frequency = get_frequency();
-    if (frequency > 0) {
-      const int64_t ticks = performance_counter1 - performance_counter2;
-      const bool negative = ticks < 0;
-      const uint64_t abs_ticks =
-        negative ? static_cast<uint64_t>(-(ticks + 1)) + 1 : static_cast<uint64_t>(ticks);
-      const auto seconds = abs_ticks / static_cast<uint64_t>(frequency);
-      const auto remainder = abs_ticks % static_cast<uint64_t>(frequency);
-      auto nanos = seconds * static_cast<uint64_t>(std::nano::den) +
-                   (remainder * static_cast<uint64_t>(std::nano::den)) / static_cast<uint64_t>(frequency);
-      constexpr uint64_t max_nanos = static_cast<uint64_t>((std::numeric_limits<int64_t>::max)());
-      if (nanos > max_nanos) {
-        nanos = max_nanos;
-      }
-      const auto signed_nanos =
-        static_cast<int64_t>(negative ? -static_cast<int64_t>(nanos) : static_cast<int64_t>(nanos));
-      return std::chrono::nanoseconds {signed_nanos};
-    }
-    return {};
-  }
-
   std::string get_host_name() {
     services::function_host_name_provider_t provider {[]() -> std::optional<std::string> {
       WCHAR hostname[256];
@@ -1724,406 +1631,10 @@ namespace platf {
     return services::host_name_or(provider);
   }
 
-  namespace {
-    adapter_resolution_t get_resolution(auto &&resolve) {
-      adapter_resolution_t result;
-      result.status = static_cast<adapter_resolution_status_e>(resolve(&result, [](void *context, const rust_win_adapter_info_t *adapter) {
-        auto &result = *static_cast<adapter_resolution_t *>(context);
-        result.luid = LUID {.LowPart = adapter->id.low, .HighPart = adapter->id.high};
-        result.description = {adapter->description.data, adapter->description.length};
-        result.pnp_id = {adapter->pnp_id.data, adapter->pnp_id.length};
-        result.vendor_id = adapter->vendor_id;
-        result.dedicated_video_memory = adapter->dedicated_video_memory;
-        result.shared_system_memory = adapter->shared_system_memory;
-      }));
-      return result;
-    }
-  }  // namespace
-
-  std::vector<gpu_info_t> enumerate_gpus() {
-    std::vector<gpu_info_t> result;
-    rust_win_capture_list_adapters(&result, [](void *context, const rust_win_adapter_info_t *adapter) {
-      static_cast<std::vector<gpu_info_t> *>(context)->push_back({
-        .description = {adapter->description.data, adapter->description.length},
-        .pnp_id = {adapter->pnp_id.data, adapter->pnp_id.length},
-        .vendor_id = adapter->vendor_id,
-        .device_id = adapter->device_id,
-        .dedicated_video_memory = adapter->dedicated_video_memory,
-      });
-    });
-    return result;
-  }
-
-  bool has_nvidia_gpu() {
-    constexpr std::uint32_t NVIDIA_VENDOR_ID = 0x10DE;
-    for (const auto &gpu : enumerate_gpus()) {
-      if (gpu.vendor_id == NVIDIA_VENDOR_ID) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  adapter_resolution_t resolve_adapter() {
-    return get_resolution([](void *context, rust_win_write_adapter_t write) {
-      return rust_win_capture_resolve_adapter(false, context, write);
-    });
-  }
-
-  adapter_resolution_t resolve_output_adapter(const std::string_view output_name) {
-    return get_resolution([&](void *context, rust_win_write_adapter_t write) {
-      return rust_win_capture_resolve_output_adapter({output_name.data(), output_name.size()}, context, write);
-    });
-  }
-
-  adapter_resolution_t resolve_preferred_render_adapter() {
-    return get_resolution([](void *context, rust_win_write_adapter_t write) {
-      return rust_win_capture_resolve_adapter(true, context, write);
-    });
-  }
-
   std::vector<std::string> display_names(mem_type_e) {
     std::vector<std::string> names;
     rust_win_capture_list_outputs(&names, rust_write_strings);
     return names;
-  }
-
-  std::string_view adapter_resolution_status_name(const adapter_resolution_status_e status) {
-    switch (status) {
-      case adapter_resolution_status_e::automatic:
-        return "automatic";
-      case adapter_resolution_status_e::resolved:
-        return "resolved";
-      case adapter_resolution_status_e::not_found:
-        return "not-found";
-      case adapter_resolution_status_e::unknown:
-        return "unknown";
-      case adapter_resolution_status_e::ambiguous:
-        return "ambiguous";
-    }
-    return "unknown";
-  }
-
-  bool adapter_luid_equal(const LUID &lhs, const LUID &rhs) {
-    return lhs.LowPart == rhs.LowPart && lhs.HighPart == rhs.HighPart;
-  }
-
-  adapter_output_match_e adapter_drives_any_output(
-    const LUID &adapter_luid,
-    const std::vector<std::string> &output_names
-  ) {
-    std::vector<DISPLAYCONFIG_PATH_INFO> paths;
-    std::vector<DISPLAYCONFIG_MODE_INFO> modes;
-    LONG query_result = ERROR_INSUFFICIENT_BUFFER;
-    constexpr int max_query_attempts = 3;
-    for (int attempt = 0; attempt < max_query_attempts && query_result == ERROR_INSUFFICIENT_BUFFER; ++attempt) {
-      UINT32 path_count = 0;
-      UINT32 mode_count = 0;
-      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
-        return adapter_output_match_e::unknown;
-      }
-
-      path_count = std::max<UINT32>(path_count, 1);
-      mode_count = std::max<UINT32>(mode_count, 1);
-      paths.resize(path_count);
-      modes.resize(mode_count);
-      query_result = QueryDisplayConfig(
-        QDC_ONLY_ACTIVE_PATHS,
-        &path_count,
-        paths.data(),
-        &mode_count,
-        modes.data(),
-        nullptr
-      );
-      if (query_result == ERROR_SUCCESS) {
-        paths.resize(path_count);
-      }
-    }
-    if (query_result != ERROR_SUCCESS) {
-      return adapter_output_match_e::unknown;
-    }
-
-    bool relevant_name_query_failed = false;
-    for (const auto &path : paths) {
-      // targetInfo is the physical output owner. sourceInfo is used only to
-      // recover the GDI display name exposed by display enumeration.
-      if (!adapter_luid_equal(path.targetInfo.adapterId, adapter_luid)) {
-        continue;
-      }
-      if (output_names.empty()) {
-        return adapter_output_match_e::match;
-      }
-
-      DISPLAYCONFIG_SOURCE_DEVICE_NAME source_name {};
-      source_name.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
-      source_name.header.size = sizeof(source_name);
-      source_name.header.adapterId = path.sourceInfo.adapterId;
-      source_name.header.id = path.sourceInfo.id;
-      if (DisplayConfigGetDeviceInfo(&source_name.header) != ERROR_SUCCESS ||
-          source_name.viewGdiDeviceName[0] == L'\0' ||
-          std::find(
-            std::begin(source_name.viewGdiDeviceName),
-            std::end(source_name.viewGdiDeviceName),
-            L'\0'
-          ) == std::end(source_name.viewGdiDeviceName)) {
-        relevant_name_query_failed = true;
-        continue;
-      }
-
-      const auto device_name_end = std::find(
-        std::begin(source_name.viewGdiDeviceName),
-        std::end(source_name.viewGdiDeviceName),
-        L'\0'
-      );
-      const auto device_name = to_utf8(std::wstring(
-        std::begin(source_name.viewGdiDeviceName),
-        device_name_end
-      ));
-      if (device_name.empty()) {
-        relevant_name_query_failed = true;
-        continue;
-      }
-      if (std::ranges::any_of(output_names, [&](const auto &candidate) {
-            return boost::iequals(candidate, device_name);
-          })) {
-        return adapter_output_match_e::match;
-      }
-    }
-
-    return relevant_name_query_failed ?
-             adapter_output_match_e::unknown :
-             adapter_output_match_e::no_match;
-  }
-
-  bool configured_capture_adapter_has_output(const std::vector<std::string> &display_names) {
-    if (display_names.empty()) {
-      return false;
-    }
-    if (config::video.adapter_name.empty()) {
-      return true;
-    }
-
-    // These predicates are polled from several places. Log only when their
-    // adapter-scoping result changes.
-    static std::atomic<int> last_logged_state {-1};
-    const auto log_once = [&](const int state, auto &&emit) {
-      if (last_logged_state.exchange(state) != state) {
-        emit();
-      }
-    };
-
-    const auto adapter = resolve_adapter();
-    if (!adapter) {
-      log_once(2, [&]() {
-        BOOST_LOG(warning)
-          << "Configured capture adapter identity could not be resolved (status="
-          << adapter_resolution_status_name(adapter.status)
-          << "); treating active physical displays as present rather than creating a virtual display on an arbitrary GPU.";
-      });
-      return true;
-    }
-
-    const auto output_match = adapter_drives_any_output(*adapter.luid, display_names);
-    if (output_match == adapter_output_match_e::unknown) {
-      log_once(3, [&]() {
-        BOOST_LOG(warning)
-          << "Could not determine whether configured capture adapter '"
-          << adapter.description
-          << "' drives an active physical display; preserving the physical-display result.";
-      });
-      return true;
-    }
-    if (output_match == adapter_output_match_e::no_match) {
-      log_once(0, [&]() {
-        BOOST_LOG(info)
-          << "Active physical display(s) belong to a different GPU than configured capture adapter '"
-          << adapter.description
-          << "'. Treating this host as displayless so virtual-display creation can submit the configured render-adapter request.";
-      });
-      return false;
-    }
-
-    log_once(1, [&]() {
-      BOOST_LOG(debug) << "Configured capture adapter '" << adapter.description << "' drives an active physical display.";
-    });
-    return true;
-  }
-
-  windows_version_info_t query_windows_version() {
-    windows_version_info_t info {};
-
-    HKEY key = nullptr;
-    const auto close_key = util::fail_guard([&]() {
-      if (key) {
-        RegCloseKey(key);
-        key = nullptr;
-      }
-    });
-
-    if (RegOpenKeyExW(
-          HKEY_LOCAL_MACHINE,
-          L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
-          0,
-          KEY_READ | KEY_WOW64_64KEY,
-          &key
-        ) == ERROR_SUCCESS) {
-      auto read_string = [&](const wchar_t *value_name) -> std::string {
-        if (!key) {
-          return {};
-        }
-        DWORD type = 0;
-        DWORD size = 0;
-        LONG status = RegGetValueW(key, nullptr, value_name, RRF_RT_REG_SZ, &type, nullptr, &size);
-        if (status != ERROR_SUCCESS || size == 0) {
-          return {};
-        }
-        std::vector<wchar_t> buffer(size / sizeof(wchar_t));
-        status = RegGetValueW(key, nullptr, value_name, RRF_RT_REG_SZ, &type, buffer.data(), &size);
-        if (status != ERROR_SUCCESS || buffer.empty()) {
-          return {};
-        }
-        return to_utf8(buffer.data());
-      };
-
-      info.display_version = read_string(L"DisplayVersion");
-      info.release_id = read_string(L"ReleaseId");
-      info.product_name = read_string(L"ProductName");
-      info.current_build = read_string(L"CurrentBuild");
-      if (info.current_build.empty()) {
-        info.current_build = read_string(L"CurrentBuildNumber");
-      }
-
-      auto build_number_str = read_string(L"CurrentBuildNumber");
-      if (!build_number_str.empty()) {
-        try {
-          info.build_number = static_cast<std::uint32_t>(std::stoul(build_number_str));
-        } catch (...) {
-          info.build_number.reset();
-        }
-      }
-    }
-
-    RTL_OSVERSIONINFOW version_info {};
-    version_info.dwOSVersionInfoSize = sizeof(version_info);
-    if (NT_SUCCESS(RtlGetVersion(&version_info))) {
-      info.major_version = version_info.dwMajorVersion;
-      info.minor_version = version_info.dwMinorVersion;
-      if (!info.build_number) {
-        info.build_number = version_info.dwBuildNumber;
-      }
-      if (info.current_build.empty() && info.build_number) {
-        info.current_build = std::to_string(*info.build_number);
-      }
-    }
-
-    return info;
-  }
-
-  bool is_windows_11_or_later() {
-    // Windows 11 shipped as build 22000; treat an unreadable build number as Windows 11
-    // so feature defaults aren't downgraded on a fluke.
-    static const bool result = []() {
-      const auto version = query_windows_version();
-      return !version.build_number.has_value() || *version.build_number >= 22000;
-    }();
-    return result;
-  }
-
-  class win32_high_precision_timer: public high_precision_timer {
-  public:
-    win32_high_precision_timer() {
-      // Use CREATE_WAITABLE_TIMER_HIGH_RESOLUTION if supported (Windows 10 1809+)
-      timer = CreateWaitableTimerEx(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-      if (!timer) {
-        timer = CreateWaitableTimerEx(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-        if (!timer) {
-          BOOST_LOG(error) << "Unable to create high_precision_timer, CreateWaitableTimerEx() failed: " << GetLastError();
-        }
-      }
-    }
-
-    ~win32_high_precision_timer() {
-      if (timer) {
-        CloseHandle(timer);
-      }
-    }
-
-    void sleep_for(const std::chrono::nanoseconds &duration) override {
-      if (!timer) {
-        BOOST_LOG(error) << "Attempting high_precision_timer::sleep_for() with uninitialized timer";
-        return;
-      }
-      if (duration < 0s) {
-        BOOST_LOG(error) << "Attempting high_precision_timer::sleep_for() with negative duration";
-        return;
-      }
-      if (duration > 5s) {
-        BOOST_LOG(error) << "Attempting high_precision_timer::sleep_for() with unexpectedly large duration (>5s)";
-        return;
-      }
-      if (duration == 0s) {
-        return;
-      }
-
-      LARGE_INTEGER due_time;
-      due_time.QuadPart = -std::max<std::int64_t>(1, (duration.count() + 99) / 100);
-      if (!SetWaitableTimer(timer, &due_time, 0, nullptr, nullptr, false)) {
-        if (!failure_logged) {
-          failure_logged = true;
-          BOOST_LOG(error) << "Unable to arm high_precision_timer: " << GetLastError();
-        }
-        return;
-      }
-      // A failed timer must not hang a sender or capture thread indefinitely.
-      // Scheduling can overshoot a requested interval; this timeout bounds the
-      // wait operation rather than promising a strict wall-clock wake-up time.
-      const auto timeout_ms = std::chrono::ceil<std::chrono::milliseconds>(duration).count() + 1;
-      if (WaitForSingleObject(timer, static_cast<DWORD>(timeout_ms)) == WAIT_FAILED) {
-        if (!failure_logged) {
-          failure_logged = true;
-          BOOST_LOG(error) << "Unable to wait for high_precision_timer: " << GetLastError();
-        }
-      }
-    }
-
-    operator bool() override {
-      return timer != nullptr;
-    }
-
-  private:
-    HANDLE timer = nullptr;
-    bool failure_logged = false;
-  };
-
-  std::unique_ptr<high_precision_timer> create_high_precision_timer() {
-    return std::make_unique<win32_high_precision_timer>();
-  }
-
-  bool getFileVersionInfo(const std::filesystem::path &file_path, std::string &version_str) {
-    DWORD handle = 0;
-    DWORD size = GetFileVersionInfoSizeW(file_path.wstring().c_str(), &handle);
-    if (size == 0) {
-      return false;
-    }
-
-    std::vector<BYTE> buffer(size);
-    if (!GetFileVersionInfoW(file_path.wstring().c_str(), handle, size, buffer.data())) {
-      return false;
-    }
-
-    VS_FIXEDFILEINFO *file_info = nullptr;
-    if (UINT file_info_size = 0; !VerQueryValueW(buffer.data(), L"\\", (LPVOID *) &file_info, &file_info_size)) {
-      return false;
-    }
-
-    DWORD major = HIWORD(file_info->dwFileVersionMS);
-    DWORD minor = LOWORD(file_info->dwFileVersionMS);
-    DWORD build = HIWORD(file_info->dwFileVersionLS);
-    DWORD revision = LOWORD(file_info->dwFileVersionLS);
-
-    version_str = std::format("{}.{}.{}.{}", major, minor, build, revision);
-
-    return true;
   }
 
   namespace {
@@ -2754,49 +2265,7 @@ namespace platf {
     return std::fwrite(encoded.data(), 1, encoded.size(), stdout) == encoded.size() && std::fflush(stdout) == 0 ? 0 : 1;
   }
 
-  static adapter_resolution_t resolve_stream_adapter(bool uses_virtual_display) {
-    // A configured identity is authoritative, including resolution failure.
-    // Never let an unrelated adapter rescue a stale or ambiguous selection.
-    if (!config::video.adapter_name.empty() || !config::video.adapter_pnp_id.empty()) {
-      return resolve_adapter();
-    }
-
-    const auto output_name = display_device::map_output_name(config::get_active_output_name());
-    if (!output_name.empty()) {
-      const auto adapter = resolve_output_adapter(output_name);
-      if (adapter || !uses_virtual_display) {
-        return adapter;
-      }
-    }
-
-    // Stream-start limiting can precede capture initialization and virtual
-    // output publication. Use the same render preference as the VDD, rather
-    // than a sticky adapter from the previous capture session.
-    if (uses_virtual_display) {
-      return resolve_preferred_render_adapter();
-    }
-    std::string output;
-    rust_win_capture_find_output(&output, rust_write_string);
-    return output.empty() ? adapter_resolution_t {} : resolve_output_adapter(output);
-  }
-
   std::unique_ptr<deinit_t> init() {
-    static constexpr rust_frame_limiter_platform_t frame_limiter {
-      .has_nvidia_gpu = has_nvidia_gpu,
-      .resolve_adapter = [](bool uses_virtual_display, void *context, void (*write)(void *, const rust_stream_adapter_t *)) {
-        const auto adapter = resolve_stream_adapter(uses_virtual_display);
-        const auto status = adapter_resolution_status_name(adapter.status);
-        const rust_stream_adapter_t result {
-          .resolved = static_cast<bool>(adapter),
-          .vendor_id = adapter.vendor_id,
-          .description = {adapter.description.data(), adapter.description.size()},
-          .status = {status.data(), status.size()},
-        };
-        write(context, &result);
-      },
-    };
-    rust_frame_limiter_init(&frame_limiter);
-
     class platform_t: public deinit_t {
     public:
       platform_t() {

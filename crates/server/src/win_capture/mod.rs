@@ -75,14 +75,15 @@ use wgc::Wgc;
 
 /// Puts this thread on the desktop that gets the input until the next call, as only its picture
 /// can be captured
-fn sync_thread_desktop() {
+pub fn sync_thread_desktop() -> bool {
     thread_local! {
         static DESKTOP: RefCell<Option<EnteredDesktop>> = const { RefCell::new(None) };
     }
     DESKTOP.with_borrow_mut(|desktop| {
         *desktop = None;
         *desktop = enter_input_desktop();
-    });
+        desktop.is_some()
+    })
 }
 
 /// When the performance counter had the value

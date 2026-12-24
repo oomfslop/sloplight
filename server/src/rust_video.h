@@ -159,13 +159,8 @@ extern "C" {
     bool (*probe_pyrowave)(const rust_video_adapter_t *adapter, void *context, rust_write_bytes_t write);
 #endif
 
-    void (*map_output_name)(rust_str_t name, void *context, rust_write_bytes_t write);
-    bool (*is_output_active)(rust_str_t name);
     void (*set_thread_priority)(bool critical);  ///< else high
     void (*enable_mouse_keys)();
-#ifdef _WIN32
-    bool (*has_active_physical_display)();
-#endif
   };
 
   // Once, before the first encoder probe
@@ -211,8 +206,11 @@ extern "C" {
   bool rust_video_get_advertised_modes(bool probe, rust_video_modes_t *modes, void *context, rust_write_bytes_t write_adapter);
 #ifdef _WIN32
   // Expects the encoders on the GPU of a virtual display Windows doesn't list yet. Returns a lease.
-  std::uint64_t rust_video_set_adapter_hint(rust_video_adapter_t adapter);
+  // 0 for none.
+  std::uint64_t rust_video_set_preferred_adapter_hint();
   void rust_video_clear_adapter_hint(std::uint64_t lease);
+  // Returns whether the encoders are known
+  bool rust_video_probe_at_startup(bool (*is_streaming)());
 #endif
 
   // Below 0 opens the current one again

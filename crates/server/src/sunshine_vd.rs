@@ -4,12 +4,11 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{c_char, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::OwnedHandle;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{mem, ptr};
@@ -65,7 +64,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
 use crate::vdbackend::{
-    self, Callback, Created, Driver, RecoveryCallbacks, Registry, find_monitor_path, format_guid,
+    self, Created, Driver, RecoveryCallbacks, Registry, find_monitor_path, format_guid,
     matches_name, retry_as_user,
 };
 use crate::vdcontrol::{
@@ -79,7 +78,9 @@ use crate::vdisplay::{
 };
 use crate::vdriver::{self, DevInfo, Stop, get_last_error};
 use crate::video::{self, recovery, recovery::Observation};
+use crate::virtual_display::{self, DriverStatus, set_status};
 use crate::win::{borrow, get_user_token, impersonate, own};
+use crate::{displays, launch, settings};
 
 const WATCHDOG_GRACE: Duration = Duration::from_secs(30);
 const LEASE_TIMEOUT_MS: u32 = 30_000;
@@ -107,60 +108,6 @@ const RECOVERY_MAX_BACKOFF_CYCLES: u32 = 5;
 const REACTIVATION_INTERVAL: Duration = Duration::from_millis(750);
 const REACTIVATION_ATTEMPTS: u32 = 3;
 
-const STATUS_OK: i32 = 0;
-const STATUS_UNKNOWN: i32 = 1;
-const STATUS_FAILED: i32 = -1;
-const STATUS_VERSION_INCOMPATIBLE: i32 = -2;
-const SELECTION_UNKNOWN: i32 = 0;
-const SELECTION_VIBESHINE: i32 = 1;
-
-/// The configuration the C++ side reads for each request
-#[repr(C)]
-pub struct Config {
-    permanent_count_configured: bool,
-    /// Clamped to the driver's maximum
-    permanent_count: u32,
-    /// As configured: 0 keeps Windows' cached DPI
-    scale_percent: i32,
-    /// Clamped to 400-2000
-    hdr_peak_nits: u32,
-}
-
-/// What the C++ side provides
-#[repr(C)]
-pub struct Host {
-    set_driver_status: extern "C" fn(status: i32, selection: i32),
-    /// VDISPLAY::applyConfiguredRenderAdapterPreference
-    apply_render_adapter: extern "C" fn(context: *const c_char) -> bool,
-    get_config: extern "C" fn() -> Config,
-    get_scale_percent: extern "C" fn(width: u32, height: u32) -> u32,
-    /// The refresh rates Windows lists for the device; false when it isn't enumerated
-    get_refresh_rates: unsafe extern "C" fn(
-        device_id: *const c_char,
-        context: *mut c_void,
-        write: unsafe extern "C" fn(context: *mut c_void, numerator: u32, denominator: u32),
-    ) -> bool,
-}
-
-/// With the encoder-probe display's GUID
-static HOST: OnceLock<(Host, GUID)> = OnceLock::new();
-
-pub fn init(host: Host, probe_guid: GUID) {
-    let _ = HOST.set((host, probe_guid));
-}
-
-fn host() -> &'static Host {
-    &HOST.get().expect("sunshine_vd::init wasn't called").0
-}
-
-fn apply_render_adapter(context: &str) -> bool {
-    (host().apply_render_adapter)(vdbackend::to_c_string(context).as_ptr())
-}
-
-fn set_driver_status(status: i32, selection: i32) {
-    (host().set_driver_status)(status, selection);
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     TransportOnly,
@@ -177,13 +124,11 @@ struct Lease {
     owner: Option<OwnerCapability>,
 }
 
-type FailCallback = Arc<dyn Fn() + Send + Sync>;
-
 #[derive(Default)]
 struct Watchdog {
     thread: Option<JoinHandle<()>>,
     transport: Option<Arc<Transport>>,
-    failed: Option<FailCallback>,
+    failed: Option<fn()>,
 }
 
 struct Wake {
@@ -455,9 +400,13 @@ fn set_permanent_display_count(transport: &Transport, count: u32, accept_matchin
 }
 
 fn apply_configured_permanent_count(transport: &Transport, warning: &str) {
-    let config = (host().get_config)();
-    if config.permanent_count_configured
-        && !set_permanent_display_count(transport, config.permanent_count, true)
+    let dd = settings::get().video.dd;
+    if dd.virtual_display_permanent_count_configured
+        && !set_permanent_display_count(
+            transport,
+            dd.virtual_display_permanent_count.clamp(0, 4) as u32,
+            true,
+        )
     {
         warn!("{warning}");
     }
@@ -564,17 +513,17 @@ fn ensure_watchdog_for_lease(stop: &Stop, recovery: Recovery) -> bool {
     if is_watchdog_running() {
         return true;
     }
-    let failed = WATCHDOG.lock().unwrap().failed.clone();
+    let failed = WATCHDOG.lock().unwrap().failed;
     let failed = failed.unwrap_or_else(|| {
         warn!(
             "Sunshine virtual display lease-feed thread is not running and no failure callback is registered; using driver transport reset fallback."
         );
-        Arc::new(|| {
+        || {
             error!(
                 "Sunshine virtual display lease-feed failed without a registered process callback; closing driver transport."
             );
             close();
-        })
+        }
     });
     if !start_watchdog_with(failed, stop, recovery) {
         warn!(
@@ -585,7 +534,7 @@ fn ensure_watchdog_for_lease(stop: &Stop, recovery: Recovery) -> bool {
     true
 }
 
-fn dispatch_watchdog_failure(failed: FailCallback) {
+fn dispatch_watchdog_failure(failed: fn()) {
     // A callback already closing the driver may be joining the watchdog
     if WATCHDOG_FAILURE_PENDING.swap(true, Ordering::AcqRel) {
         return;
@@ -604,7 +553,7 @@ fn dispatch_watchdog_failure(failed: FailCallback) {
     }
 }
 
-fn run_watchdog(transport: Arc<Transport>, failed: FailCallback) {
+fn run_watchdog(transport: Arc<Transport>, failed: fn()) {
     let interval = Duration::from_millis(u64::from(LEASE_TIMEOUT_MS / 3));
     let mut failures = 0;
     let mut observed = WAKE.lock().unwrap().generation;
@@ -654,7 +603,7 @@ fn run_watchdog(transport: Arc<Transport>, failed: FailCallback) {
     }
 }
 
-fn start_watchdog_with(failed: FailCallback, stop: &Stop, recovery: Recovery) -> bool {
+fn start_watchdog_with(failed: fn(), stop: &Stop, recovery: Recovery) -> bool {
     let Some(_scope) = enter_mutation() else {
         return false;
     };
@@ -707,12 +656,8 @@ fn start_watchdog_with(failed: FailCallback, stop: &Stop, recovery: Recovery) ->
     true
 }
 
-pub fn start_watchdog(failed: Callback) -> bool {
-    start_watchdog_with(
-        Arc::new(move || failed.call()),
-        &Stop::default(),
-        Recovery::RecoverDriver,
-    )
+pub fn start_watchdog(failed: fn()) -> bool {
+    start_watchdog_with(failed, &Stop::default(), Recovery::RecoverDriver)
 }
 
 pub fn set_feeding(enable: bool) {
@@ -771,11 +716,6 @@ pub fn close() {
     clear_transport();
 }
 
-/// The transport, kept open while borrowed
-pub fn retain_transport() -> Option<Arc<Transport>> {
-    get_transport()
-}
-
 fn ensure_transport_responsive(operation: &str, stop: &Stop, recovery: Recovery) -> bool {
     let _lifecycle = LIFECYCLE.lock();
     if stop.is_stopped() {
@@ -792,9 +732,10 @@ fn ensure_transport_responsive(operation: &str, stop: &Stop, recovery: Recovery)
         close();
     }
     let status = open_with_status(stop, recovery);
-    if status != STATUS_OK {
+    if status != DriverStatus::Ok {
         warn!(
-            "{operation}: failed to open Sunshine virtual display driver transport (status={status})."
+            "{operation}: failed to open Sunshine virtual display driver transport (status={}).",
+            status as i32
         );
         return false;
     }
@@ -806,13 +747,13 @@ fn ensure_transport_responsive(operation: &str, stop: &Stop, recovery: Recovery)
     true
 }
 
-fn open_impl(stop: &Stop, recovery: Recovery) -> i32 {
+fn open_impl(stop: &Stop, recovery: Recovery) -> DriverStatus {
     let lifecycle = LIFECYCLE.lock();
     let mut retry_interval = 20;
     let mut attempted_recovery = false;
     let transport = loop {
         if stop.is_stopped() {
-            return STATUS_FAILED;
+            return DriverStatus::Failed;
         }
         match vdcontrol::open_first() {
             Ok((transport, _)) => break replace_transport(transport),
@@ -828,11 +769,11 @@ fn open_impl(stop: &Stop, recovery: Recovery) -> i32 {
                     println!(
                         "[SunshineVirtualDisplay] Open control device failed (status=transport_failed, error={error})!"
                     );
-                    return STATUS_FAILED;
+                    return DriverStatus::Failed;
                 }
                 retry_interval *= 2;
                 if stop.wait(Duration::from_millis(retry_interval)) {
-                    return STATUS_FAILED;
+                    return DriverStatus::Failed;
                 }
             }
         }
@@ -847,15 +788,15 @@ fn open_impl(stop: &Stop, recovery: Recovery) -> i32 {
         );
         close();
         return if version.status == Status::ProtocolIncompatible {
-            STATUS_VERSION_INCOMPATIBLE
+            DriverStatus::VersionIncompatible
         } else {
-            STATUS_FAILED
+            DriverStatus::Failed
         };
     }
     if !query_driver(&transport) {
         println!("[SunshineVirtualDisplay] Control query failed!");
         close();
-        return STATUS_FAILED;
+        return DriverStatus::Failed;
     }
     apply_configured_permanent_count(
         &transport,
@@ -864,23 +805,23 @@ fn open_impl(stop: &Stop, recovery: Recovery) -> i32 {
     if !lifecycle.get() && !get_leases().is_empty() {
         ensure_watchdog_for_lease(stop, recovery);
     }
-    STATUS_OK
+    DriverStatus::Ok
 }
 
-fn open_with_status(stop: &Stop, recovery: Recovery) -> i32 {
+fn open_with_status(stop: &Stop, recovery: Recovery) -> DriverStatus {
     let Some(_scope) = enter_mutation() else {
-        return STATUS_FAILED;
+        return DriverStatus::Failed;
     };
-    set_driver_status(STATUS_UNKNOWN, SELECTION_UNKNOWN);
+    set_status(DriverStatus::Unknown, None);
     let status = open_impl(stop, recovery);
-    set_driver_status(status, SELECTION_VIBESHINE);
+    set_status(status, Some(Driver::Sunshine));
     status
 }
 
 /// Opens the transport only: the process' driver initialization has just probed the adapter
-pub fn open() -> i32 {
+pub fn open() -> DriverStatus {
     let Some(_scope) = enter_mutation() else {
-        return STATUS_FAILED;
+        return DriverStatus::Failed;
     };
     open_with_status(&Stop::default(), Recovery::TransportOnly)
 }
@@ -2955,15 +2896,14 @@ fn does_existing_support_refresh(
     if let Some(device) =
         enumerate_sunshine().find(|device| matches_display_identity(device, display_id))
     {
-        let mut rates: Vec<(u32, u32)> = Vec::new();
-        unsafe extern "C" fn write(context: *mut c_void, numerator: u32, denominator: u32) {
-            unsafe { &mut *context.cast::<Vec<(u32, u32)>>() }.push((numerator, denominator));
-        }
-        let id = vdbackend::to_c_string(&device.device_id);
-        let found =
-            unsafe { (host().get_refresh_rates)(id.as_ptr(), (&raw mut rates).cast(), write) };
-        if found && !rates.is_empty() {
-            return rates.iter().any(|&(numerator, denominator)| {
+        let rates = displays::enumerate_devices(true)
+            .into_iter()
+            .find(|listed| listed.device_id.eq_ignore_ascii_case(&device.device_id))
+            .map(|listed| listed.supported_refresh_rates)
+            .unwrap_or_default();
+        if !rates.is_empty() {
+            return rates.iter().any(|rate| {
+                let (numerator, denominator) = (rate.numerator, rate.denominator);
                 if denominator == 0 {
                     return false;
                 }
@@ -3403,7 +3343,10 @@ impl Request {
         // Removing conflicts may have reopened the transport, which starts on the driver's
         // default adapter request
         let transport = get_transport()?;
-        if !apply_render_adapter("virtual display creation (post-teardown)") {
+        if !virtual_display::apply_render_adapter(
+            Driver::Sunshine,
+            "virtual display creation (post-teardown)",
+        ) {
             return None;
         }
         let Some(creation_request) =
@@ -3570,9 +3513,9 @@ impl Request {
             attempt.allow_recovery = false;
             return None;
         };
-        let config = (host().get_config)();
-        let scale = (host().get_scale_percent)(width, height);
-        let dpi = (config.scale_percent == 0)
+        let video = settings::get().video;
+        let scale = virtual_display::get_scale_percent(width, height);
+        let dpi = (video.dd.virtual_display_scale_percent == 0)
             .then(|| read_dpi_snapshot(get_dpi_prefix(display_id)))
             .flatten();
         // The driver's normal physical size: encoding DPI in it can make Windows treat the
@@ -3593,7 +3536,7 @@ impl Request {
             request.flags |= vdcontrol::CREATE_FLAG_REQUESTED_RESOLUTION_ONLY;
         }
         request.timeout_ms = LEASE_TIMEOUT_MS;
-        request.hdr_max_nits = config.hdr_peak_nits;
+        request.hdr_max_nits = video.rtx_hdr.peak_brightness.clamp(400, 2000) as u32;
         request.display_name = create_display_name(self.client_name.as_deref());
         debug!(
             "Calling Sunshine temporary display create (driver transport present, display_id={display_id}, HDR peak={} nits, scale={scale}%, physical=0x0 mm).",
@@ -3847,7 +3790,7 @@ impl Request {
     }
 
     fn apply_scale(&self, created: &mut Created, stop: &Stop) {
-        let percent = (host().get_scale_percent)(self.width, self.height);
+        let percent = virtual_display::get_scale_percent(self.width, self.height);
         if percent == 0 {
             return;
         }
@@ -3934,7 +3877,7 @@ impl Request {
             warn!("{failure}");
             return false;
         }
-        if open_with_status(stop, Recovery::TransportOnly) != STATUS_OK {
+        if open_with_status(stop, Recovery::TransportOnly) != DriverStatus::Ok {
             warn!("Failed to re-open Sunshine virtual display driver after recovery.");
             return false;
         }
@@ -3984,7 +3927,8 @@ impl Request {
                 return None;
             }
             // A transport opened or recovered here starts on the driver's default request
-            if !apply_render_adapter("virtual display creation") {
+            if !virtual_display::apply_render_adapter(Driver::Sunshine, "virtual display creation")
+            {
                 return None;
             }
             // Restarting the adapter for one display would tear down the peers' displays
@@ -4115,7 +4059,7 @@ fn release_probe_display(guid: GUID, client_uid: Option<&str>, stop: &Stop) -> b
         format_guid(&guid)
     );
     if !remove_with(
-        HOST.get().expect("sunshine_vd::init wasn't called").1,
+        launch::to_guid(launch::get_stable_guid("sunshine-ensure")),
         true,
         stop,
     ) {
@@ -4197,7 +4141,7 @@ fn remove_with(guid: GUID, cancel_monitor: bool, stop: &Stop) -> bool {
     let initially_invalid = !is_responsive(get_transport().as_deref());
     let mut opened = false;
     let reopen = |opened: &mut bool| -> Option<Arc<Transport>> {
-        if open_with_status(&reopen_stop, recovery) != STATUS_OK {
+        if open_with_status(&reopen_stop, recovery) != DriverStatus::Ok {
             return None;
         }
         *opened = true;
@@ -4921,7 +4865,7 @@ impl Monitor {
         let Some(_operation) = self.lock_operation(stop) else {
             return false;
         };
-        set_driver_status(STATUS_UNKNOWN, SELECTION_UNKNOWN);
+        set_status(DriverStatus::Unknown, None);
         if !ensure_ready_with(false, stop) {
             warn!(
                 "Virtual display recovery: driver not ready for {}",
@@ -4940,12 +4884,12 @@ impl Monitor {
             );
             return false;
         }
-        set_driver_status(STATUS_OK, SELECTION_VIBESHINE);
+        set_status(DriverStatus::Ok, Some(Driver::Sunshine));
         if self.should_abort(stop) {
             return false;
         }
         // The watchdog's own transport is refreshed even when the shared one stays healthy
-        let failed = WATCHDOG.lock().unwrap().failed.clone();
+        let failed = WATCHDOG.lock().unwrap().failed;
         if let Some(failed) = failed
             && !start_watchdog_with(failed, stop, Recovery::TransportOnly)
         {

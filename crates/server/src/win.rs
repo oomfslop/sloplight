@@ -4,6 +4,7 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 
 use log::{debug, error, info, warn};
+use serde_json::{Map, Value};
 use windows::Win32::Foundation::GENERIC_ALL;
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, ERROR_INVALID_ACL, ERROR_INVALID_NAME, ERROR_NO_MORE_FILES,
@@ -36,10 +37,17 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Wdk::System::SystemServices::RtlGetVersion;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows::Win32::System::RemoteDesktop::{WTSGetActiveConsoleSessionId, WTSQueryUserToken};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS,
+    GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 pub fn own(handle: HANDLE) -> OwnedHandle {
     unsafe { OwnedHandle::from_raw_handle(handle.0) }
@@ -675,12 +683,99 @@ pub fn restrict_to_administrators(path: &Path, directory: bool) {
     }
 }
 
-pub fn get_build_number() -> Option<u32> {
+pub fn read_registry(root: HKEY, key: &str, value: &str) -> Option<String> {
+    let mut text = [0u16; 256];
+    let mut size = size_of_val(&text) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            &HSTRING::from(key),
+            &HSTRING::from(value),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
+    (status == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&text[..length]))
+}
+
+fn query_version() -> Option<OSVERSIONINFOW> {
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32,
         ..Default::default()
     };
     unsafe { RtlGetVersion(&mut version) }
         .is_ok()
-        .then_some(version.dwBuildNumber)
+        .then_some(version)
+}
+
+pub fn get_build_number() -> Option<u32> {
+    query_version().map(|version| version.dwBuildNumber)
+}
+
+fn read_version_text(value: &str) -> Option<String> {
+    let key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    read_registry(HKEY_LOCAL_MACHINE, key, value).filter(|text| !text.is_empty())
+}
+
+/// For the web UI, without what isn't known
+pub fn describe_version() -> Map<String, Value> {
+    let mut description = Map::new();
+    for (name, value) in [
+        ("windows_display_version", "DisplayVersion"),
+        ("windows_release_id", "ReleaseId"),
+        ("windows_product_name", "ProductName"),
+    ] {
+        if let Some(text) = read_version_text(value) {
+            description.insert(name.into(), text.into());
+        }
+    }
+    if let Some(version) = query_version() {
+        let build = version.dwBuildNumber;
+        description.insert("windows_current_build".into(), build.to_string().into());
+        description.insert("windows_build_number".into(), build.into());
+        description.insert("windows_major_version".into(), version.dwMajorVersion.into());
+        description.insert("windows_minor_version".into(), version.dwMinorVersion.into());
+    }
+    description
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn rust_win_log_version() {
+    let build = get_build_number();
+    info!(
+        "Windows version: product={}, display_version={}, build={}",
+        read_version_text("ProductName").unwrap_or_default(),
+        read_version_text("DisplayVersion").unwrap_or_default(),
+        build.map_or_else(String::new, |build| build.to_string())
+    );
+    if build.is_some_and(|build| build < 22000) {
+        warn!("Windows 10 detected; HDR will not work on the Sunshine Virtual Display.");
+    }
+}
+
+/// The desktop that gets the input: Default, Winlogon or a UAC prompt's
+pub fn get_input_desktop_name() -> Option<String> {
+    let access = DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0);
+    let desktop = unsafe { OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, access) }.ok()?;
+    let mut name = [0u16; 256];
+    let read = unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(name.as_mut_ptr().cast()),
+            size_of_val(&name) as u32,
+            None,
+        )
+    };
+    let _ = unsafe { CloseDesktop(desktop) };
+    let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    read.is_ok().then(|| String::from_utf16_lossy(&name[..length]))
+}
+
+/// The lock or login screen, not a UAC prompt
+pub fn is_lock_screen_active() -> bool {
+    get_input_desktop_name().is_some_and(|name| name.eq_ignore_ascii_case("Winlogon"))
 }

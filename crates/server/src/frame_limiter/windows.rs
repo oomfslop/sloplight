@@ -1,87 +1,40 @@
 //! Limits a stream's frame rate with RTSS or the NVIDIA driver
 
-use std::ffi::c_void;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use log::{debug, info, warn};
 use serde_json::{Value, json};
 
 use super::{Request, Stream, normalize_framegen_provider, rounded_fps_from_millihz};
 use crate::apps::App;
-use crate::http::RawStr;
 use crate::launch::{LaunchSession, is_virtual_display_selection};
 use crate::settings::{self, Settings, StreamSettings, Text};
-use crate::{nvcp, rtss};
+use crate::win_capture::adapter::{self, Adapter, Unresolved};
+use crate::win_capture::find_capture_output;
+use crate::{displays, nvcp, rtss};
 
-#[repr(C)]
-struct RawAdapter {
-    is_resolved: bool,
-    vendor_id: u32,
-    description: RawStr,
-    status: RawStr,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Platform {
-    has_nvidia_gpu: extern "C" fn() -> bool,
-    /// The adapter that renders the stream's display
-    resolve_adapter: unsafe extern "C" fn(
-        uses_virtual_display: bool,
-        context: *mut c_void,
-        write: unsafe extern "C" fn(context: *mut c_void, adapter: *const RawAdapter),
-    ),
-}
-
-static PLATFORM: OnceLock<Platform> = OnceLock::new();
-
-fn platform() -> &'static Platform {
-    PLATFORM
-        .get()
-        .expect("rust_frame_limiter_init wasn't called")
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_frame_limiter_init(platform: *const Platform) {
-    let _ = PLATFORM.set(unsafe { *platform });
-}
-
-struct Adapter {
-    is_nvidia: bool,
-    vendor_id: u32,
-    description: String,
-    status: String,
-}
-
-fn resolve_adapter(uses_virtual_display: bool) -> Adapter {
-    unsafe extern "C" fn write(context: *mut c_void, adapter: *const RawAdapter) {
-        const NVIDIA: u32 = 0x10DE;
-        let adapter = unsafe { &*adapter };
-        let to_string =
-            |text: &RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).into_owned();
-        unsafe {
-            *context.cast::<Adapter>() = Adapter {
-                is_nvidia: adapter.is_resolved && adapter.vendor_id == NVIDIA,
-                vendor_id: adapter.vendor_id,
-                description: to_string(&adapter.description),
-                status: to_string(&adapter.status),
-            };
+/// The adapter that renders the stream's display
+fn resolve_adapter(uses_virtual_display: bool) -> Result<Adapter, Unresolved> {
+    // A configured one is authoritative, also when it can't be found: another adapter must not
+    // stand in for a stale or ambiguous selection
+    match adapter::resolve_configured() {
+        Err(Unresolved::Automatic) => {}
+        resolved => return resolved,
+    }
+    let output = displays::map_output_name(&settings::get_active_output().to_str());
+    if !output.is_empty() {
+        let resolved = adapter::resolve_output(&output);
+        if resolved.is_ok() || !uses_virtual_display {
+            return resolved;
         }
     }
-    let mut adapter = get_unknown_adapter();
-    unsafe {
-        (platform().resolve_adapter)(uses_virtual_display, (&raw mut adapter).cast(), write);
+    // The limiter can start before capture and before the virtual output is there. Its adapter is
+    // the one preferred for the virtual display, not that of the previous capture.
+    if uses_virtual_display {
+        return adapter::resolve_preferred();
     }
-    adapter
-}
-
-fn get_unknown_adapter() -> Adapter {
-    Adapter {
-        is_nvidia: false,
-        vendor_id: 0,
-        description: String::new(),
-        status: "unknown".into(),
-    }
+    let (output, _) = find_capture_output(None).ok_or(Unresolved::Unknown)?;
+    adapter::resolve_output(&output)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -292,7 +245,7 @@ fn start(state: &mut State, policy: &Policy) {
     state.is_streaming = true;
     let mut settings = settings::get();
     let limiter = &settings.frame_limiter;
-    let has_nvidia_gpu = (platform().has_nvidia_gpu)();
+    let has_nvidia_gpu = adapter::has_nvidia_gpu();
     let nvcp_ready = nvcp::is_available();
     let uses_smooth_motion = policy.uses_smooth_motion() && has_nvidia_gpu;
     let disables_vsync = limiter.disable_vsync && has_nvidia_gpu && nvcp_ready;
@@ -305,7 +258,7 @@ fn start(state: &mut State, policy: &Policy) {
     let configured = Provider::parse(limiter.provider);
     let is_limited = policy.is_limited(&settings);
 
-    let mut adapter = get_unknown_adapter();
+    let mut adapter = Err(Unresolved::Unknown);
     if policy.needs_limit() {
         let mut stream = StreamSettings {
             enable_frame_limiter: true,
@@ -321,8 +274,9 @@ fn start(state: &mut State, policy: &Policy) {
         }
         if configured.may_use_rtss() && !keeps_sync {
             adapter = resolve_adapter(policy.uses_virtual_display);
-            stream.rtss_frame_limit_type =
-                Some(Text::new(policy.get_sync_limiter(adapter.is_nvidia)));
+            stream.rtss_frame_limit_type = Some(Text::new(
+                policy.get_sync_limiter(adapter.as_ref().is_ok_and(Adapter::is_nvidia)),
+            ));
         }
         if policy.has_physical_framegen && settings.video.capture.to_bytes().is_empty() {
             stream.capture = Some(Text::new(b"ddx"));
@@ -347,9 +301,15 @@ fn start(state: &mut State, policy: &Policy) {
         policy.uses_virtual_display,
         policy.has_physical_framegen,
         policy.limits_virtual_display,
-        adapter.description,
-        adapter.status,
-        adapter.vendor_id,
+        adapter
+            .as_ref()
+            .map_or("", |adapter| adapter.description.as_str()),
+        adapter
+            .as_ref()
+            .map_or_else(|reason| reason.get_name(), |_| "resolved"),
+        adapter
+            .as_ref()
+            .map_or(0, |adapter| adapter.details.VendorId),
     );
 
     if is_limited
@@ -439,7 +399,7 @@ pub fn get_status() -> Value {
         "enabled": limiter.enable,
         "configured_provider": Provider::parse(limiter.provider).get_name(),
         "active_provider": state.provider.get_name(),
-        "nvidia_available": (platform().has_nvidia_gpu)(),
+        "nvidia_available": adapter::has_nvidia_gpu(),
         "nvcp_ready": nvcp::is_available(),
         "disable_vsync": limiter.disable_vsync,
     })

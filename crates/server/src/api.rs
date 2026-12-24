@@ -20,6 +20,8 @@ use crate::webui::{
     send_json_bytes,
 };
 use crate::{apps, artwork, clients};
+#[cfg(windows)]
+use crate::{vdbackend::Driver, virtual_display, win, win_capture::adapter};
 
 pub fn call(query: Query, input: &[u8]) -> Result<Vec<u8>, String> {
     let mut output = Vec::new();
@@ -454,6 +456,43 @@ pub fn get_metadata(info: &RawRequest, _: &str) -> Option<Reply> {
         .enumerate()
     {
         output[key] = crate::webui::get_build_string(index).into();
+    }
+    #[cfg(windows)]
+    {
+        let (status, driver) = virtual_display::get_status();
+        output["virtual_display_driver"] = json!({
+            "configured": virtual_display::get_driver().get_name(),
+            "status": status.get_name(),
+            "status_code": status as i32,
+            "active": driver.map(Driver::get_name),
+        });
+        let gpus = adapter::enumerate().0;
+        if !gpus.is_empty() {
+            let has_vendor = |ids: &[u32]| {
+                gpus.iter()
+                    .any(|gpu| ids.contains(&gpu.details.VendorId))
+                    .into()
+            };
+            output["has_nvidia_gpu"] = has_vendor(&[0x10de]);
+            output["has_amd_gpu"] = has_vendor(&[0x1002, 0x1022]);
+            output["has_intel_gpu"] = has_vendor(&[0x8086]);
+            output["gpus"] = gpus
+                .iter()
+                .map(|gpu| {
+                    json!({
+                        "description": gpu.description,
+                        "pnp_id": gpu.pnp_id,
+                        "vendor_id": gpu.details.VendorId,
+                        "device_id": gpu.details.DeviceId,
+                        "dedicated_video_memory": gpu.details.DedicatedVideoMemory as u64,
+                    })
+                })
+                .collect();
+        }
+        output
+            .as_object_mut()
+            .unwrap()
+            .append(&mut win::describe_version());
     }
     #[cfg(target_os = "linux")]
     {

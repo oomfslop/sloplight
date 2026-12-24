@@ -16,6 +16,8 @@ use super::request::{Demand, Source};
 #[cfg(windows)]
 use crate::dhhost;
 use crate::settings;
+#[cfg(windows)]
+use crate::{virtual_display, win};
 
 /// The number of display switches asked for and the last one: an index, or negative to open the
 /// display again
@@ -305,7 +307,7 @@ impl Retry {
 
 #[cfg(windows)]
 fn prefers_virtual_display() -> bool {
-    if dhhost::is_lock_screen_active() && cpp::has_active_physical_display() {
+    if win::is_lock_screen_active() && virtual_display::has_active_physical_display() {
         return false;
     }
     if let Some(output) = settings::get_output_override() {
@@ -323,7 +325,8 @@ fn prefers_virtual_display() -> bool {
     dhhost::is_virtual_display_output(&output)
         || video.virtual_display_mode != 0
         || video.dd.activate_virtual_display
-        || displays.iter().any(|display| display.is_active) && !cpp::has_active_physical_display()
+        || displays.iter().any(|display| display.is_active)
+            && !virtual_display::has_active_physical_display()
 }
 
 #[cfg(windows)]

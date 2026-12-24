@@ -7,33 +7,7 @@
 
 #include "rust.h"
 
-struct _GUID;
-
 extern "C" {
-  struct rust_desk_platform_t {
-    bool (*sudovda_ready)();
-    bool (*supports_any_resolution)();  ///< the Sunshine driver makes displays of any size
-    bool (*ensure_driver_ready)();
-    // Calls take when it created one, with null for the names it doesn't know
-    void (*create_display)(bool sudovda, const char *id, const char *label, std::uint32_t width, std::uint32_t height, std::uint32_t fps, const _GUID *guid, bool any_resolution, void *context, void (*take)(void *context, const char *display_name, const char *monitor_path));
-    bool (*remove_display)(bool sudovda, const _GUID *guid);
-  };
-
-  // Before the servers start
-  void rust_desk_init(const rust_desk_platform_t *platform);
-
-  struct rust_desk_options_t {
-    bool quiet_idle;  ///< while nothing changes, a frame a second
-    bool direct;  ///< the session streams the desk itself, not an atlas of its windows
-  };
-
-  // The options the client's desk was opened with, false without a desk
-  bool rust_desk_get_options(rust_str_t client, rust_desk_options_t *options);
-  // Where absolute pointer input for the client's desk session goes, relative to the virtual
-  // desktop's origin; false without a desk
-  bool rust_desk_get_input_origin(rust_str_t client, int *x, int *y);
-  // The client's desk is open with no windows on it: its stream sends nothing while nothing changes
-  bool rust_desk_is_standing_by(rust_str_t client);
   // Brings windows a previous run left on a desk display that is gone back onto the primary one
   void rust_desk_rescue_windows();
   // On shutdown, once no request can open a desk

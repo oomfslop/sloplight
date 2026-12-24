@@ -25,8 +25,6 @@ pub struct Host {
     view_geometry:
         unsafe extern "C" fn(context: *mut c_void, generation: *mut u64) -> *const Geometry,
     free_context: unsafe extern "C" fn(context: *mut c_void),
-    #[cfg(windows)]
-    pub sync_thread_desktop: unsafe extern "C" fn() -> bool,
     pub feedback: feedback::Host,
 }
 

@@ -1,7 +1,7 @@
 //! The virtual display drivers' device nodes (re-enable, restart, SudoVDA's reinstall) and
 //! SudoVDA's control device (IOCTLs, watchdog feeding, render-adapter requests)
 
-use std::ffi::{CStr, c_void};
+use std::ffi::CStr;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +49,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{GUID, PCWSTR, PWSTR, w};
 
 use crate::vdisplay::{enter_mutation, query_paths};
+use crate::virtual_display::DriverStatus;
 use crate::win::{borrow, own};
 
 const RESTART_ATTEMPTS: u32 = 3;
@@ -80,20 +81,6 @@ impl Stop {
     /// Whether it stopped before the duration passed
     pub fn wait(&self, duration: Duration) -> bool {
         wait_unless(duration, || self.is_stopped())
-    }
-}
-
-/// A Stop lent to C++ for one call; no cancelled callback when it never stops
-#[repr(C)]
-pub struct Cancel {
-    context: *const c_void,
-    cancelled: Option<unsafe extern "C" fn(context: *const c_void) -> bool>,
-}
-
-impl Cancel {
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled
-            .is_some_and(|cancelled| unsafe { cancelled(self.context) })
     }
 }
 
@@ -1019,26 +1006,26 @@ pub fn ensure_sudovda_ready(wait_cooldown: bool, stop: &Stop, allow_reinstall: b
 }
 
 /// 0, else -1 (failed) or -2 (incompatible protocol)
-pub fn open_sudovda(stop: &Stop, allow_reinstall: bool, allow_recovery: bool) -> i32 {
+pub fn open_sudovda(stop: &Stop, allow_reinstall: bool, allow_recovery: bool) -> DriverStatus {
     let device = &mut *DEVICE.lock().unwrap();
     if stop.is_stopped() {
-        return -1;
+        return DriverStatus::Failed;
     }
     // Keeps a healthy handle: recovery reopens after making the driver ready
     if device.handle.is_some() {
         if is_responsive(device.handle.as_ref()) {
-            return 0;
+            return DriverStatus::Ok;
         }
         close_sudovda_device_scoped(device);
         if stop.is_stopped() {
-            return -1;
+            return DriverStatus::Failed;
         }
     }
     let mut retry_interval = 20;
     let mut attempted_recovery = false;
     loop {
         if stop.is_stopped() {
-            return -1;
+            return DriverStatus::Failed;
         }
         device.handle = open_device();
         if device.handle.is_some() {
@@ -1055,25 +1042,25 @@ pub fn open_sudovda(stop: &Stop, allow_reinstall: bool, allow_recovery: bool) ->
                 }
             }
             println!("[SUDOVDA] Open device failed!");
-            return -1;
+            return DriverStatus::Failed;
         }
         retry_interval *= 2;
         if stop.wait(Duration::from_millis(retry_interval)) {
-            return -1;
+            return DriverStatus::Failed;
         }
     }
     if stop.is_stopped() {
         close_sudovda_device_scoped(device);
-        return -1;
+        return DriverStatus::Failed;
     }
     if !is_compatible(device.handle.as_ref()) {
         println!("[SUDOVDA] SUDOVDA protocol not compatible with driver!");
         close_sudovda_device_scoped(device);
-        return -2;
+        return DriverStatus::VersionIncompatible;
     }
     device.generation += 1;
     device.render_adapter = None;
-    0
+    DriverStatus::Ok
 }
 
 pub fn is_sudovda_open() -> bool {
@@ -1089,14 +1076,6 @@ pub fn is_sudovda_installed() -> bool {
     is_responsive(DEVICE.lock().unwrap().handle.as_ref())
         || probe_sudovda()
         || SUDOVDA.find_instance_id().is_some()
-}
-
-/// A duplicate of the device handle, none when closed; Err when it can't be duplicated
-pub fn duplicate_sudovda_handle() -> Result<Option<OwnedHandle>, ()> {
-    match &DEVICE.lock().unwrap().handle {
-        None => Ok(None),
-        Some(handle) => handle.try_clone().map(Some).map_err(|_| ()),
-    }
 }
 
 pub fn set_sudovda_render_adapter(luid: LUID, name: &str, dedicated: u64, shared: u64) -> bool {

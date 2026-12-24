@@ -26,7 +26,6 @@ namespace shutdown_phase {
     lutris_autosync_stop,
     steam_autosync_stop,
     display_helper_watchdog_stop,
-    retained_display_cleanup,
     virtual_display_device_close,
     task_pool_stop,
     task_pool_join,
@@ -82,8 +81,6 @@ namespace shutdown_phase {
         return "steam-autosync-stop";
       case phase_e::display_helper_watchdog_stop:
         return "display-helper-watchdog-stop";
-      case phase_e::retained_display_cleanup:
-        return "retained-display-cleanup";
       case phase_e::virtual_display_device_close:
         return "virtual-display-device-close";
       case phase_e::task_pool_stop:

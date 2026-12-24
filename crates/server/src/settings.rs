@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use crate::WriteBytes;
 use crate::config::{self, Vars};
 #[cfg(windows)]
-use crate::hotkeys;
+use crate::{dhhost, hotkeys, launch, virtual_display, win};
 use crate::rtsp::launches;
 use crate::{history, host_stats, state};
 
@@ -526,15 +526,12 @@ pub fn get() -> Settings {
 /// The C++ side of applying the config
 #[repr(C)]
 pub struct Platform {
-    /// {appdata, assets, host_name, gamepads, default_gamepad, min_log_level, windows_11}
+    /// {appdata, assets, host_name, gamepads, default_gamepad, min_log_level}
     get_context: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> *const c_char,
     /// Once the settings are installed: the web UI origin ACL, Linux's RTX HDR
     apply: extern "C" fn() -> *const c_char,
     #[cfg(windows)]
     set_ffmpeg_log_level: extern "C" fn(min_log_level: c_int),
-    /// A virtual output while the lock screen is up and a physical display can be captured instead
-    #[cfg(windows)]
-    should_defer_output: unsafe extern "C" fn(output: *const c_char) -> bool,
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -617,7 +614,6 @@ fn apply(vars: Vars) -> Result<(), String> {
     let appdata = context["appdata"].as_str().unwrap_or_default().to_owned();
     let assets = context["assets"].as_str().unwrap_or_default().to_owned();
     #[cfg(windows)]
-    let windows_11 = context["windows_11"] == true;
     copy_apps(&assets, &format!("{appdata}/apps.json"))?;
 
     let current = get();
@@ -642,7 +638,7 @@ fn apply(vars: Vars) -> Result<(), String> {
     if resolved["virtual_display_mode_configured"] == false {
         // The virtual display needs Windows 11's capture, and Linux a provisioned connector
         #[cfg(windows)]
-        let supported = windows_11;
+        let supported = win::get_build_number().is_none_or(|build| build >= 22000);
         #[cfg(target_os = "linux")]
         let supported = crate::linux_display::is_kernel_pool_available();
         #[cfg(any(windows, target_os = "linux"))]
@@ -1186,6 +1182,16 @@ pub fn is_override_enabled(key: &str) -> bool {
     })
 }
 
+/// A virtual output while the lock screen is up and a physical display can be captured instead
+#[cfg(windows)]
+fn should_defer_output(output: &str) -> bool {
+    let accepts_sudovda_alias = !dhhost::uses_sunshine_driver();
+    (launch::is_virtual_display_selection(output, accepts_sudovda_alias)
+        || dhhost::is_virtual_display_output(output))
+        && win::is_lock_screen_active()
+        && virtual_display::has_active_physical_display()
+}
+
 /// None clears it, along with a deferred one; returns its lease
 pub fn set_output_override(output: Option<&str>) -> u64 {
     let mut state = OUTPUT.write().unwrap();
@@ -1194,7 +1200,7 @@ pub fn set_output_override(output: Option<&str>) -> u64 {
     let output = output.map(|output| Text::new(output.as_bytes()));
     #[cfg(windows)]
     if let Some(output) = output
-        && unsafe { (platform().should_defer_output)(output.as_ptr()) }
+        && should_defer_output(&output.to_str())
     {
         if state.deferred != Some(output) {
             info!("Lock screen active; deferring virtual output override until unlock.");
@@ -1260,7 +1266,7 @@ pub mod output_worker {
     use log::{error, info, warn};
 
     use super::OUTPUT;
-    use crate::dhhost;
+    use crate::{dhhost, win};
 
     struct Worker {
         stopped: bool,
@@ -1322,7 +1328,7 @@ pub mod output_worker {
                 }
                 continue;
             }
-            if dhhost::is_lock_screen_active() {
+            if win::is_lock_screen_active() {
                 if wait(Duration::from_millis(250)) {
                     return;
                 }
@@ -1333,7 +1339,7 @@ pub mod output_worker {
                 if !state
                     .deferred
                     .is_some_and(|output| !output.to_str().is_empty())
-                    || dhhost::is_lock_screen_active()
+                    || win::is_lock_screen_active()
                 {
                     continue;
                 }
@@ -1428,11 +1434,6 @@ unsafe extern "C" fn rust_config_intern(text: *const u8, length: usize) -> *cons
 #[unsafe(no_mangle)]
 extern "C" fn rust_config_get_active_output() -> *const c_char {
     get_active_output().as_ptr()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_config_get_output_override() -> *const c_char {
-    get_output_override().map_or(ptr::null(), Text::as_ptr)
 }
 
 #[cfg(windows)]

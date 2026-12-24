@@ -65,9 +65,6 @@ namespace input {
       .toggle_cursor = rust_video_toggle_cursor,
       .view_geometry = view_geometry,
       .free_context = free_context,
-#ifdef _WIN32
-      .sync_thread_desktop = platf::syncThreadDesktop,
-#endif
       .open_feedback = [](void *context) -> void * {
         return new platf::feedback_queue_t {static_cast<context_t *>(context)->feedback_queue};
       },

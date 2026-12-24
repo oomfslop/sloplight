@@ -3,12 +3,10 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::ffi::c_char;
 use std::mem;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::OwnedHandle;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,14 +31,15 @@ use windows::core::{GUID, PCWSTR, w};
 
 use crate::sunshine_vd;
 use crate::vdbackend::{
-    self, Callback, Created, Driver, RecoveryCallbacks, Registry, find_monitor_path, format_guid,
-    is_usable, matches_name, to_c_string,
+    self, Created, Driver, RecoveryCallbacks, Registry, find_monitor_path, format_guid, is_usable,
+    matches_name, to_c_string,
 };
 use crate::vdisplay::{
     self, Device, enter_mutation, get_file_name, get_source_name, get_target_name,
     normalize_display_name, query_paths, to_utf8, wait_mutation,
 };
 use crate::vdriver::{self, AddedDisplay, Stop};
+use crate::virtual_display::{self, DriverStatus, set_status};
 use crate::win::{get_user_token, impersonate, is_running_as_system};
 
 const STABILITY_RECHECK_DELAY: Duration = Duration::from_millis(125);
@@ -57,31 +56,6 @@ const RECOVERY_POST_SUCCESS_GRACE: Duration = Duration::from_secs(3);
 const RECOVERY_MAX_ATTEMPTS_BACKOFF: Duration = Duration::from_secs(5);
 const RECOVERY_MAX_BACKOFF: Duration = Duration::from_secs(60);
 const RECOVERY_MAX_BACKOFF_CYCLES: u32 = 5;
-
-const STATUS_OK: i32 = 0;
-const STATUS_UNKNOWN: i32 = 1;
-const SELECTION_UNKNOWN: i32 = 0;
-const SELECTION_SUDOVDA: i32 = 2;
-
-/// What the C++ side provides: the process-wide driver status, the configured render adapter
-/// and scale, and the state file
-#[repr(C)]
-pub struct Host {
-    set_driver_status: extern "C" fn(status: i32, selection: i32),
-    get_driver_status: extern "C" fn() -> i32,
-    apply_render_adapter: extern "C" fn(context: *const c_char) -> bool,
-    get_scale_percent: extern "C" fn(width: u32, height: u32) -> u32,
-}
-
-static HOST: OnceLock<Host> = OnceLock::new();
-
-pub fn init(host: Host) {
-    let _ = HOST.set(host);
-}
-
-fn host() -> &'static Host {
-    HOST.get().expect("sudovda::init wasn't called")
-}
 
 static RECOVERY_MONITORS: Registry = Registry::new();
 static WATCHDOG_FAILURE_CALLBACKS: Registry = Registry::new();
@@ -105,24 +79,24 @@ static OPERATION: ReentrantMutex<RefCell<Owned>> = ReentrantMutex::new(RefCell::
 }));
 static TRACKED: Mutex<Vec<GUID>> = Mutex::new(Vec::new());
 static LAST_TEARDOWN: Mutex<Option<Instant>> = Mutex::new(None);
-static WATCHDOG_FAILED: Mutex<Option<Arc<Callback>>> = Mutex::new(None);
+static WATCHDOG_FAILED: Mutex<Option<fn()>> = Mutex::new(None);
 static WATCHDOG_FAILURE_PENDING: AtomicBool = AtomicBool::new(false);
 static PHYSICAL_PROFILES: Mutex<Vec<(String, Option<String>)>> = Mutex::new(Vec::new());
 
-fn open_with_status(stop: &Stop, allow_reinstall: bool, allow_recovery: bool) -> i32 {
+fn open_with_status(stop: &Stop, allow_reinstall: bool, allow_recovery: bool) -> DriverStatus {
     let Some(_scope) = enter_mutation() else {
-        return -1;
+        return DriverStatus::Failed;
     };
-    (host().set_driver_status)(STATUS_UNKNOWN, SELECTION_UNKNOWN);
+    set_status(DriverStatus::Unknown, None);
     let status = {
         let _operation = OPERATION.lock();
         vdriver::open_sudovda(stop, allow_reinstall, allow_recovery)
     };
-    (host().set_driver_status)(status, SELECTION_SUDOVDA);
+    set_status(status, Some(Driver::Sudovda));
     status
 }
 
-pub fn open() -> i32 {
+pub fn open() -> DriverStatus {
     open_with_status(&Stop::default(), true, true)
 }
 
@@ -154,18 +128,13 @@ pub fn set_render_adapter(luid: LUID, name: &str, dedicated: u64, shared: u64) -
     vdriver::set_sudovda_render_adapter(luid, name, dedicated, shared)
 }
 
-pub fn duplicate_handle() -> Result<Option<OwnedHandle>, ()> {
-    let _operation = OPERATION.lock();
-    vdriver::duplicate_sudovda_handle()
-}
-
 pub fn is_installed() -> bool {
     let _operation = OPERATION.lock();
     vdriver::is_sudovda_installed()
 }
 
 fn dispatch_watchdog_failure() {
-    let Some(failed) = WATCHDOG_FAILED.lock().unwrap().clone() else {
+    let Some(failed) = *WATCHDOG_FAILED.lock().unwrap() else {
         return;
     };
     // A callback already closing the driver may be joining the watchdog
@@ -176,7 +145,7 @@ fn dispatch_watchdog_failure() {
         if !stop.is_stopped()
             && let Some(_scope) = wait_mutation(&stop)
         {
-            failed.call();
+            failed();
         }
         WATCHDOG_FAILURE_PENDING.store(false, Ordering::Release);
     });
@@ -186,7 +155,7 @@ fn dispatch_watchdog_failure() {
     }
 }
 
-fn start_watchdog_with(failed: Arc<Callback>, stop: &Stop) -> bool {
+fn start_watchdog_with(failed: fn(), stop: &Stop) -> bool {
     let Some(_scope) = enter_mutation() else {
         return false;
     };
@@ -203,8 +172,8 @@ fn start_watchdog_with(failed: Arc<Callback>, stop: &Stop) -> bool {
     vdriver::start_sudovda_watchdog(dispatch_watchdog_failure, stop.clone())
 }
 
-pub fn start_watchdog(failed: Callback) -> bool {
-    start_watchdog_with(Arc::new(failed), &Stop::default())
+pub fn start_watchdog(failed: fn()) -> bool {
+    start_watchdog_with(failed, &Stop::default())
 }
 
 fn get_render_adapter() -> Option<(u64, LUID)> {
@@ -1265,7 +1234,7 @@ impl Request {
         }
         // Conflict removal may have reopened a stale handle; the render-adapter preference
         // belongs to the handle, so it's applied right before the create request
-        if !(host().apply_render_adapter)(c"virtual display creation".as_ptr()) {
+        if !virtual_display::apply_render_adapter(Driver::Sudovda, "virtual display creation") {
             return None;
         }
         let Some(request) = get_render_adapter() else {
@@ -1339,7 +1308,7 @@ impl Request {
     }
 
     fn apply_scale(&self, created: &mut Created, stop: &Stop) {
-        let percent = (host().get_scale_percent)(self.width, self.height);
+        let percent = virtual_display::get_scale_percent(self.width, self.height);
         if percent == 0 {
             return;
         }
@@ -1396,7 +1365,7 @@ impl Request {
             warn!("{failure}");
             return false;
         }
-        if open_with_status(stop, allow_reinstall, true) != STATUS_OK {
+        if open_with_status(stop, allow_reinstall, true) != DriverStatus::Ok {
             warn!("Failed to re-open SudoVDA driver after recovery.");
             return false;
         }
@@ -1429,7 +1398,7 @@ impl Request {
                 return None;
             }
             if !vdriver::is_sudovda_open()
-                && open_with_status(stop, allow_reinstall, true) != STATUS_OK
+                && open_with_status(stop, allow_reinstall, true) != DriverStatus::Ok
             {
                 warn!("Unable to open SudoVDA driver handle for virtual display creation.");
                 return None;
@@ -1579,7 +1548,8 @@ fn remove_with(guid: GUID, cancel_monitor: bool, stop: &Stop, allow_recovery: bo
     let allow_reinstall = allow_recovery && !stop.is_possible();
     let mut opened = false;
     let reopen = |opened: &mut bool| {
-        let ok = open_with_status(&reopen_stop, allow_reinstall, allow_recovery) == STATUS_OK;
+        let ok =
+            open_with_status(&reopen_stop, allow_reinstall, allow_recovery) == DriverStatus::Ok;
         *opened |= ok;
         ok
     };
@@ -1886,7 +1856,7 @@ impl Recovery {
         let Some(_operation) = self.lock_operation(stop) else {
             return false;
         };
-        (host().set_driver_status)(STATUS_UNKNOWN, SELECTION_UNKNOWN);
+        set_status(DriverStatus::Unknown, None);
         if !ensure_ready_with(false, stop, false) {
             warn!(
                 "Virtual display recovery: driver not ready for {}",
@@ -1897,11 +1867,11 @@ impl Recovery {
         if self.should_abort(stop) {
             return false;
         }
-        open_with_status(stop, false, true);
-        let status = (host().get_driver_status)();
-        if status != STATUS_OK {
+        let status = open_with_status(stop, false, true);
+        if status != DriverStatus::Ok {
             warn!(
-                "Virtual display recovery: failed to reopen driver (status={status}) for {}",
+                "Virtual display recovery: failed to reopen driver (status={}) for {}",
+                status as i32,
                 self.describe()
             );
             return false;
@@ -1910,7 +1880,7 @@ impl Recovery {
             return false;
         }
         // The old watchdog still feeds a duplicate of the stale handle
-        let failed = WATCHDOG_FAILED.lock().unwrap().clone();
+        let failed = *WATCHDOG_FAILED.lock().unwrap();
         if let Some(failed) = failed
             && !start_watchdog_with(failed, stop)
         {

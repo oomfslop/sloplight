@@ -2,12 +2,14 @@
 //! libdisplaydevice's WinDisplayDevice
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::slice;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::sleep;
 use std::time::Duration;
 
 use display::api::{
     collect_source_data, get_active_path, get_device_id, get_edid, is_hdr_supported,
-    query_advanced_color, query_display_config, skip_recovery,
+    query_display_config, skip_recovery,
 };
 use display::device::*;
 use display::protocol::GATE;
@@ -15,10 +17,14 @@ use display::settings::{ApplyResult, SettingsManager, get_primary_device};
 use display::types::*;
 use log::{debug, info, warn};
 use serde::Deserialize;
-use windows::Win32::Devices::Display::DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE;
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, QDC_ONLY_ACTIVE_PATHS,
+};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, LUID};
 
 use crate::vdbackend::{Driver, classify_output};
-use crate::{sudovda, sunshine_vd, vdisplay, win};
+use crate::win_capture::adapter;
+use crate::{settings, sudovda, sunshine_vd, vdisplay, win};
 
 /// libdisplaydevice's ImpersonatingDisplayDevice call: changes need the display mutation scope,
 /// and calls made as SYSTEM run as the console user
@@ -63,17 +69,167 @@ pub fn is_managed_output(id: &str) -> Option<bool> {
     sunshine.and(sudovda)
 }
 
-/// The libdisplaydevice JSON of the devices; none if the display config query failed
-pub fn enumerate(full: bool, skip: bool) -> Option<String> {
-    let _skip = skip.then(skip_recovery);
+/// Without recovery; none if the display config query failed
+fn query_devices(full: bool) -> Option<Vec<EnumeratedDevice>> {
+    let _skip = skip_recovery();
     display::api::observe_query(|| enum_available_devices(full))
-        .map(|devices| serde_json::to_string(&devices).unwrap_or_default())
 }
 
 /// Without recovery, like the helper integration's enumeration; empty if the query failed
 pub fn enumerate_devices(full: bool) -> Vec<EnumeratedDevice> {
-    let _skip = skip_recovery();
-    display::api::observe_query(|| enum_available_devices(full)).unwrap_or_default()
+    query_devices(full).unwrap_or_default()
+}
+
+fn is_named(device: &EnumeratedDevice, name: &str) -> bool {
+    [
+        &device.device_id,
+        &device.display_name,
+        &device.friendly_name,
+    ]
+    .iter()
+    .any(|id| !id.is_empty() && id.eq_ignore_ascii_case(name))
+}
+
+/// The output's GDI name, which capture takes; the given name if the output isn't active
+pub fn map_output_name(name: &str) -> String {
+    let is_gdi_name = name
+        .get(..11)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\.\DISPLAY"));
+    if name.is_empty() || is_gdi_name {
+        return name.into();
+    }
+    display::api::observe_query(|| enum_available_devices(false))
+        .unwrap_or_default()
+        .into_iter()
+        .find(|device| is_named(device, name))
+        .map(|device| device.display_name)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| name.into())
+}
+
+pub fn is_output_active(name: &str) -> bool {
+    name.is_empty()
+        || display::api::observe_query(|| enum_available_devices(false))
+            .unwrap_or_default()
+            .iter()
+            .find(|device| is_named(device, name))
+            .is_some_and(|device| !device.display_name.is_empty())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum OutputState {
+    /// Windows failed to tell, which doesn't mean the output is missing
+    Unknown,
+    Missing,
+    Inactive,
+    /// Active on another GPU than the configured one
+    AdapterMismatch,
+    Active,
+}
+
+/// The state of an output of any driver, of the primary one without a name
+pub fn get_output_state(name: &str) -> OutputState {
+    let Some(devices) = query_devices(false) else {
+        return OutputState::Unknown;
+    };
+    let device = devices.into_iter().find(|device| {
+        if name.is_empty() {
+            !device.display_name.is_empty() && device.info.as_ref().is_some_and(|info| info.primary)
+        } else {
+            is_named(device, name)
+        }
+    });
+    match device {
+        None => OutputState::Missing,
+        Some(device) if device.display_name.is_empty() => OutputState::Inactive,
+        Some(device) if is_on_configured_adapter(slice::from_ref(&device.display_name)) => {
+            OutputState::Active
+        }
+        Some(_) => OutputState::AdapterMismatch,
+    }
+}
+
+/// Whether the GPU drives one of the outputs; none if Windows failed to tell
+fn does_adapter_drive(adapter: LUID, outputs: &[String]) -> Option<bool> {
+    let mut query = Err(ERROR_INSUFFICIENT_BUFFER);
+    for _ in 0..3 {
+        query = vdisplay::query_paths(QDC_ONLY_ACTIVE_PATHS);
+        if !matches!(query, Err(ERROR_INSUFFICIENT_BUFFER)) {
+            break;
+        }
+    }
+    let (paths, _) = query.ok()?;
+    let mut is_known = true;
+    // The target is on the GPU with the physical output. The source only has the GDI name.
+    for path in paths
+        .iter()
+        .filter(|path| path.targetInfo.adapterId == adapter)
+    {
+        let name = vdisplay::get_source_name(path).filter(|name| !name.is_empty());
+        match name {
+            Some(name) => {
+                if outputs
+                    .iter()
+                    .any(|output| output.eq_ignore_ascii_case(&name))
+                {
+                    return Some(true);
+                }
+            }
+            None => is_known = false,
+        }
+    }
+    is_known.then_some(false)
+}
+
+/// Whether one of the outputs is on the configured capture adapter. Assumed when that can't be
+/// told: capture itself refuses another GPU.
+pub fn is_on_configured_adapter(outputs: &[String]) -> bool {
+    if outputs.is_empty() {
+        return false;
+    }
+    if settings::get().video.adapter_name.to_str().is_empty() {
+        return true;
+    }
+    // Polled from several places
+    static LAST_LOGGED: AtomicU8 = AtomicU8::new(0);
+    let is_new = |state| LAST_LOGGED.swap(state, Ordering::Relaxed) != state;
+    let adapter = match adapter::resolve_configured() {
+        Ok(adapter) => adapter,
+        Err(reason) => {
+            if is_new(1) {
+                warn!(
+                    "Configured capture adapter identity could not be resolved (status={}); treating active physical displays as present rather than creating a virtual display on an arbitrary GPU.",
+                    reason.get_name()
+                );
+            }
+            return true;
+        }
+    };
+    let name = &adapter.description;
+    match does_adapter_drive(adapter.details.AdapterLuid, outputs) {
+        None => {
+            if is_new(2) {
+                warn!(
+                    "Could not determine whether configured capture adapter '{name}' drives an active physical display; preserving the physical-display result."
+                );
+            }
+            true
+        }
+        Some(false) => {
+            if is_new(3) {
+                info!(
+                    "Active physical display(s) belong to a different GPU than configured capture adapter '{name}'. Treating this host as displayless so virtual-display creation can submit the configured render-adapter request."
+                );
+            }
+            false
+        }
+        Some(true) => {
+            if is_new(4) {
+                debug!("Configured capture adapter '{name}' drives an active physical display.");
+            }
+            true
+        }
+    }
 }
 
 pub fn get_topology() -> Vec<Vec<String>> {
@@ -273,21 +429,6 @@ pub fn read_edid(id: &str) -> Vec<u8> {
         .and_then(|&index| paths.get(index))
         .map(get_edid)
         .unwrap_or_default()
-}
-
-/// Whether the device's active path positively lacks advanced color; an enumeration's missing
-/// HDR state can also mean a failed query
-pub fn is_sdr_only(id: &str) -> bool {
-    let _skip = skip_recovery();
-    let Some((paths, _)) = query_display_config(true) else {
-        return false;
-    };
-    let sources = collect_source_data(&paths);
-    sources
-        .get(id)
-        .and_then(|data| data.source_to_path.get(&data.active_source?))
-        .and_then(|&index| paths.get(index))
-        .is_some_and(|path| query_advanced_color(path).is_ok_and(|value| value & 1 == 0))
 }
 
 fn is_hdr_unsupported(id: &str) -> Option<bool> {

@@ -63,6 +63,14 @@ impl Adapter {
             details,
         }
     }
+
+    pub fn is_nvidia(&self) -> bool {
+        self.details.VendorId == 0x10DE
+    }
+}
+
+pub fn has_nvidia_gpu() -> bool {
+    enumerate().0.iter().any(Adapter::is_nvidia)
 }
 
 fn query_pnp_id(adapter: LUID) -> Option<String> {

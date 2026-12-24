@@ -29,7 +29,6 @@ TEST(ShutdownPhase, EveryPublishedPhaseHasAStableDiagnosticName) {
     std::pair {phase_e::lutris_autosync_stop, "lutris-autosync-stop"},
     std::pair {phase_e::steam_autosync_stop, "steam-autosync-stop"},
     std::pair {phase_e::display_helper_watchdog_stop, "display-helper-watchdog-stop"},
-    std::pair {phase_e::retained_display_cleanup, "retained-display-cleanup"},
     std::pair {phase_e::virtual_display_device_close, "virtual-display-device-close"},
     std::pair {phase_e::task_pool_stop, "task-pool-stop"},
     std::pair {phase_e::task_pool_join, "task-pool-join"},

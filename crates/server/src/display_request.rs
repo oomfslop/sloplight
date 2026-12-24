@@ -275,7 +275,6 @@ pub use request::*;
 #[cfg(windows)]
 mod request {
     use std::collections::BTreeMap;
-    use std::ffi::{CString, c_char, c_void};
 
     use display::types::{
         DevicePreparation, FloatingPoint, HdrState, Point, Rational, Resolution,
@@ -289,29 +288,16 @@ mod request {
         Configuration, ENSURE_ONLY_DISPLAY, Mode, Parsed, VERIFY_ONLY, get_option,
         parse_configuration, parse_resolution_option, remap,
     };
+    use crate::launch::resolve_stable_device_id;
     use crate::vdbackend::{self, Driver};
-    use crate::{WriteBytes, config, dhhost, displays, topology};
+    use crate::win_capture::adapter;
+    use crate::{config, dhhost, displays, nvcp, settings, topology};
 
     const ENSURE_ACTIVE: u8 = 2;
     const EXCLUSIVE: u8 = 0;
     const EXTENDED_PRIMARY_ISOLATED: u8 = 4;
     const SHARED: u8 = 2;
     const ISOLATED_OFFSET: i32 = 64000;
-
-    /// The C++ the request builder needs
-    #[repr(C)]
-    pub struct Host {
-        /// VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId without the generic fallback
-        resolve_stable_device_id: unsafe extern "C" fn(
-            stable_id: *const c_char,
-            preferred_output: *const c_char,
-            client_name: *const c_char,
-            context: *mut c_void,
-            write: WriteBytes,
-        ) -> bool,
-        /// V-Sync is disabled without NVIDIA Control Panel frame limiting
-        is_best_effort_refresh: extern "C" fn() -> bool,
-    }
 
     /// Whether a manual refresh rate or a remapping rule sets the display's refresh rate
     fn is_refresh_overridden(mode: &Mode) -> bool {
@@ -327,26 +313,6 @@ mod request {
         parse_resolution_option(&dd, mode, &mut out)
             && remap(&dd, mode, &mut out, &mut remapped)
             && remapped
-    }
-
-    static HOST: std::sync::OnceLock<Host> = std::sync::OnceLock::new();
-
-    pub fn init(host: Host) {
-        let _ = HOST.set(host);
-    }
-
-    fn host() -> &'static Host {
-        HOST.get().expect("display_request::init wasn't called")
-    }
-
-    unsafe extern "C" fn push_string(context: *mut c_void, data: *const u8, length: usize) {
-        let strings = unsafe { &mut *context.cast::<Vec<String>>() };
-        let bytes = unsafe { std::slice::from_raw_parts(data, length) };
-        strings.push(String::from_utf8_lossy(bytes).into_owned());
-    }
-
-    fn to_cstring(value: &str) -> CString {
-        CString::new(value.replace('\0', "")).unwrap_or_default()
     }
 
     /// A launch session as nvhttp marshals it, with the host state the request reads
@@ -431,30 +397,6 @@ mod request {
             )
         }
 
-        fn resolve_stable_device_id(
-            &self,
-            stable_id: &str,
-            preferred: &str,
-            client_name: &str,
-        ) -> Option<String> {
-            let mut ids = Vec::<String>::new();
-            let (stable_id, preferred, client_name) = (
-                to_cstring(stable_id),
-                to_cstring(preferred),
-                to_cstring(client_name),
-            );
-            unsafe {
-                (host().resolve_stable_device_id)(
-                    stable_id.as_ptr(),
-                    preferred.as_ptr(),
-                    client_name.as_ptr(),
-                    (&raw mut ids).cast(),
-                    push_string,
-                )
-            }
-            .then(|| ids.concat())
-        }
-
         fn resolve_virtual_device_id(&self) -> Option<String> {
             let stable_id = if self.virtual_display_mode != SHARED && !self.client_uuid.is_empty() {
                 &self.client_uuid
@@ -463,16 +405,14 @@ mod request {
             };
             let name = &self.client_name;
             (!self.virtual_display_device_id.is_empty())
-                .then(|| {
-                    self.resolve_stable_device_id(stable_id, &self.virtual_display_device_id, name)
-                })
+                .then(|| resolve_stable_device_id(stable_id, &self.virtual_display_device_id, name))
                 .flatten()
                 .or_else(|| {
                     (!name.is_empty())
-                        .then(|| self.resolve_stable_device_id(stable_id, "", name))
+                        .then(|| resolve_stable_device_id(stable_id, "", name))
                         .flatten()
                 })
-                .or_else(|| self.resolve_stable_device_id(stable_id, &self.output_name, name))
+                .or_else(|| resolve_stable_device_id(stable_id, &self.output_name, name))
                 .or_else(|| {
                     name.is_empty()
                         .then(|| {
@@ -716,7 +656,8 @@ mod request {
             session.virtual_display && session.virtual_display_hdr_enabled == Some(false);
         let framegen_fix = session.framegen_fix;
         let dummy_mode = dummy_plug && !framegen_fix && !session.desktop_session;
-        let best_effort_refresh = (host().is_best_effort_refresh)();
+        let best_effort_refresh = settings::get().frame_limiter.disable_vsync
+            && (!adapter::has_nvidia_gpu() || !nvcp::is_available());
         let force_refresh = framegen_fix || (best_effort_refresh && !dummy_plug);
         let (width, height) = (session.get_width(), session.get_height());
         let resolution_disabled = dd["resolution_option"].as_u64() == Some(0);
@@ -870,8 +811,7 @@ mod request {
                 }
             } else if !physical
                 && let Some(uuid) = managed.iter().find(|uuid| {
-                    session
-                        .resolve_stable_device_id(uuid, "", "")
+                    resolve_stable_device_id(uuid, "", "")
                         .is_some_and(|peer| same_device(&peer, id))
                 })
             {

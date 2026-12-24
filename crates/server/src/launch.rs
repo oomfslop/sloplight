@@ -13,8 +13,6 @@ use crate::admission;
 use crate::apps::App;
 use crate::config::Vars;
 use crate::frame_limiter::{rounded_fps_from_millihz, saturating_refresh_millihz};
-#[cfg(windows)]
-use crate::http::RawStr;
 use crate::http::{HttpRequest, RawRequest};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
@@ -37,23 +35,6 @@ const ENCRYPTION_MODE_MANDATORY: i32 = 2;
 pub struct Platform {
     /// platf::display_names(), one write each
     get_capture_outputs: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    #[cfg(windows)]
-    windows: WindowsPlatform,
-}
-
-#[repr(C)]
-#[cfg(windows)]
-struct WindowsPlatform {
-    is_virtual_display_ready: extern "C" fn() -> bool,
-    /// display_device::output_state_e
-    get_output_state: unsafe extern "C" fn(output: RawStr) -> u8,
-    /// Opens the virtual display driver unless it's ready; VDISPLAY::DRIVER_STATUS
-    ensure_driver: extern "C" fn() -> i32,
-    /// VDISPLAY::configuredRenderAdapterMatchesVirtualDisplay
-    does_render_adapter_match: unsafe extern "C" fn(guid: *const [u8; 16], context: RawStr) -> bool,
-    should_auto_enable_virtual_display: extern "C" fn() -> bool,
-    set_client_scale_percent: extern "C" fn(percent: i32),
-    request_capture_reinit: extern "C" fn(),
 }
 
 static PLATFORM: OnceLock<Platform> = OnceLock::new();
@@ -86,7 +67,7 @@ pub fn supports_resolution_catalog() -> bool {
 
 #[cfg(windows)]
 pub fn request_capture_reinit() {
-    (platform().windows.request_capture_reinit)();
+    video::switch_display(-1);
 }
 
 pub fn init(platform: Platform) {
@@ -174,7 +155,7 @@ pub fn get_capture_outputs() -> Vec<String> {
 
 #[cfg(windows)]
 pub fn is_virtual_display_ready() -> bool {
-    (platform().windows.is_virtual_display_ready)()
+    crate::virtual_display::is_ready()
 }
 
 pub fn has_stream_activity() -> bool {
@@ -2962,8 +2943,8 @@ mod linux {
 
 #[cfg(windows)]
 pub use win::{
-    create_monitor_display, get_stable_guid, remove_virtual_display,
-    resolve_stable_device_id,
+    create_monitor_display, get_stable_guid, remove_virtual_display, resolve_stable_device_id,
+    to_guid,
 };
 
 #[cfg(windows)]
@@ -2976,14 +2957,11 @@ pub mod win {
 
     use super::*;
     use crate::vdbackend::{self, Created, Driver};
+    use crate::displays::{self, OutputState};
+    use crate::virtual_display::{self, DriverStatus};
     use crate::{dhclient, dhhost, display_request, sudovda, sunshine_vd, vdisplay};
 
     const PER_CLIENT: u8 = 1;
-    const STATUS_OK: i32 = 0;
-
-    fn windows() -> &'static WindowsPlatform {
-        &platform().windows
-    }
 
     /// The display work of one stream start shares the APPLY verification budget, so capture can
     /// begin before the client's first-video timeout
@@ -3089,7 +3067,7 @@ pub mod win {
     }
 
     pub fn does_render_adapter_match(guid: [u8; 16], context: &str) -> bool {
-        unsafe { (windows().does_render_adapter_match)(&guid, context.into()) }
+        virtual_display::does_render_adapter_match(to_guid(guid), context)
     }
 
     pub fn supports_catalog() -> bool {
@@ -3498,7 +3476,7 @@ pub mod win {
                     }
                 }
                 if !cancelled() {
-                    (windows().request_capture_reinit)();
+                    request_capture_reinit();
                 }
                 if cancelled() {
                     return None;
@@ -3844,16 +3822,14 @@ pub mod win {
         let requested_output = get_active_output();
         let mut preserve_requested_output = false;
         if !request_virtual_display {
-            const MISSING: u8 = 1;
-            const INACTIVE: u8 = 2;
-            let state = unsafe { (windows().get_output_state)(requested_output.as_str().into()) };
-            preserve_requested_output = matches!(state, 0 | 4);
-            if !requested_output.is_empty() && state == MISSING {
+            let state = displays::get_output_state(&requested_output);
+            preserve_requested_output = matches!(state, OutputState::Unknown | OutputState::Active);
+            if !requested_output.is_empty() && state == OutputState::Missing {
                 warn!(
                     "Display helper: requested output is unavailable; initializing virtual display instead."
                 );
                 request_virtual_display |= !has_app_output_override;
-            } else if state == INACTIVE {
+            } else if state == OutputState::Inactive {
                 // If the helper cannot run to activate it (no signed-in user session), fall back to
                 // a virtual display so capture can still start.
                 if !crate::win::is_running_as_system()
@@ -3886,7 +3862,7 @@ pub mod win {
         // that target (or from the helper that is about to activate it).
         if !request_virtual_display
             && !preserve_requested_output
-            && (windows().should_auto_enable_virtual_display)()
+            && virtual_display::should_auto_enable()
         {
             info!("No physical monitors detected. Automatically enabling virtual display.");
             request_virtual_display = true;
@@ -3991,10 +3967,11 @@ pub mod win {
         config: &Config,
     ) {
         rollback.adapter_hint = video::set_preferred_adapter_hint();
-        let status = (windows().ensure_driver)();
-        if status != STATUS_OK {
+        let status = virtual_display::ensure_open();
+        if status != DriverStatus::Ok {
             warn!(
-                "SudaVDA driver unavailable (status={status}). Continuing with best-effort virtual display creation."
+                "SudaVDA driver unavailable (status={}). Continuing with best-effort virtual display creation.",
+                status as i32
             );
         }
         let session_uuid = if shared {
@@ -4056,7 +4033,7 @@ pub mod win {
             scale_percent = vdisplay::get_primary_scale_percent().unwrap_or(0) as i32;
             info!("Virtual display scale: matching the primary display at {scale_percent}%.");
         }
-        (windows().set_client_scale_percent)(scale_percent);
+        virtual_display::set_client_scale_percent(scale_percent);
         let preserve_peers =
             preserve_owned_peers || !topology::get_protected_monitor_ids().is_empty();
         let Some(created) = create_virtual_display(&params, !shared, preserve_peers, config) else {

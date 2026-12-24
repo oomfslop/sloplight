@@ -1,18 +1,18 @@
 //! The capture and encode backends still in C++
 
-use std::ffi::c_void;
 #[cfg(not(windows))]
-use std::ptr;
-use std::slice;
+use std::ffi::c_void;
 #[cfg(windows)]
 use std::sync::Arc;
 use std::sync::OnceLock;
+#[cfg(not(windows))]
+use std::{ptr, slice};
 
 use super::backend::AdapterId;
 #[cfg(windows)]
 use super::backend::{Display, Memory, StreamConfig};
+#[cfg(not(windows))]
 use crate::WriteBytes;
-use crate::http::RawStr;
 #[cfg(windows)]
 use crate::win_capture;
 
@@ -31,12 +31,8 @@ pub struct Backends {
     #[cfg(not(windows))]
     probe_pyrowave: unsafe extern "C" fn(*const AdapterId, *mut c_void, WriteBytes) -> bool,
 
-    map_output_name: unsafe extern "C" fn(RawStr, *mut c_void, WriteBytes),
-    is_output_active: unsafe extern "C" fn(RawStr) -> bool,
     set_thread_priority: unsafe extern "C" fn(is_critical: bool),
     enable_mouse_keys: unsafe extern "C" fn(),
-    #[cfg(windows)]
-    has_active_physical_display: unsafe extern "C" fn() -> bool,
 }
 
 static BACKENDS: OnceLock<Backends> = OnceLock::new();
@@ -69,6 +65,7 @@ pub fn open_synthetic_display(
     win_capture::open_synthetic_display(memory, config, adapter)
 }
 
+#[cfg(not(windows))]
 unsafe extern "C" fn extend_bytes(context: *mut c_void, data: *const u8, length: usize) {
     if length != 0 {
         unsafe { &mut *context.cast::<Vec<u8>>() }
@@ -76,15 +73,18 @@ unsafe extern "C" fn extend_bytes(context: *mut c_void, data: *const u8, length:
     }
 }
 
+#[cfg(windows)]
+pub use crate::displays::{is_output_active, map_output_name};
+
 /// The capture's name of an output configured by its device ID
+#[cfg(not(windows))]
 pub fn map_output_name(name: &str) -> String {
-    let mut mapped = Vec::new();
-    unsafe { (backends().map_output_name)(name.into(), (&raw mut mapped).cast(), extend_bytes) };
-    String::from_utf8_lossy(&mapped).into_owned()
+    name.into()
 }
 
-pub fn is_output_active(name: &str) -> bool {
-    unsafe { (backends().is_output_active)(name.into()) }
+#[cfg(not(windows))]
+pub fn is_output_active(_: &str) -> bool {
+    true
 }
 
 #[cfg(all(windows, feature = "pyrowave"))]
@@ -122,9 +122,4 @@ pub fn set_thread_priority(is_critical: bool) {
 /// Makes the system draw a cursor also when no mouse is attached, as after a KVM switch
 pub fn enable_mouse_keys() {
     unsafe { (backends().enable_mouse_keys)() };
-}
-
-#[cfg(windows)]
-pub fn has_active_physical_display() -> bool {
-    unsafe { (backends().has_active_physical_display)() }
 }

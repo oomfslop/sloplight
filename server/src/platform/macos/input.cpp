@@ -3,7 +3,6 @@
  * @brief The platform input interface in front of the Rust input.
  */
 #include "src/rust.h"
-#include "src/display_device.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/rust_macos.h"

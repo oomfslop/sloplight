@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use super::feedback::Queue;
 use super::gamepad::{self, Arrival, MotionKind, buttons, capabilities};
-use super::injector::{host, with_injector};
+use super::injector::with_injector;
 use super::keys::{SCAN_CODES, get_consumer_usage, get_key_usage, get_scan_usage};
 use super::pointer::{self, PointerDevices};
 use super::vhf::Vhf;
@@ -35,6 +35,7 @@ use super::{
 };
 use crate::desk::POINTER_SHIFT;
 use crate::settings;
+use crate::win_capture::sync_thread_desktop;
 
 /// The client's key could not be normalized to the US English layout
 const KEY_FLAG_NON_NORMALIZED: u8 = 0x01;
@@ -74,7 +75,7 @@ pub struct Injector {
 fn send_input(input: INPUT) {
     let send = || unsafe { SendInput(&[input], size_of::<INPUT>() as i32) } == 1;
     // Injection fails for more reasons than a new desktop, UIPI for one
-    if !send() && !(unsafe { (host().sync_thread_desktop)() } && send()) {
+    if !send() && !(sync_thread_desktop() && send()) {
         error!("Couldn't send input");
     }
 }

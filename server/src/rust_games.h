@@ -46,7 +46,6 @@ extern "C" {
   void rust_nvprefs_shutdown();
 
   void rust_nvcp_restore_left_overrides();
-  bool rust_nvcp_is_available();
 
   // Refines send timestamps for frames captured from the GDI device until stopped
   void *rust_present_timing_start(const wchar_t *device_name);
@@ -55,13 +54,6 @@ extern "C" {
   // Calls apply from its own thread, until stopped, when the display starts or stops showing a game
   void *rust_activity_start(const char *display_name, const RECT *display, std::uint32_t desktop_fps, std::uint32_t game_fps, void *context, bool (*apply)(void *context, std::uint32_t fps));
   void rust_activity_stop(void *monitor);
-
-  struct rust_stream_adapter_t {
-    bool resolved;
-    std::uint32_t vendor_id;
-    rust_str_t description;
-    rust_str_t status;
-  };
 
   // Window handles, 8 bytes each
   void rust_focus_find_game_windows(rust_str_t directory, void *context, rust_write_bytes_t write);
@@ -73,17 +65,6 @@ extern "C" {
   void rust_hotkeys_stop_end_stream();
 #endif
 
-#ifdef _WIN32
-  struct rust_frame_limiter_platform_t {
-    bool (*has_nvidia_gpu)();
-    // The adapter that renders the stream's display
-    void (*resolve_adapter)(bool uses_virtual_display, void *context, void (*write)(void *context, const rust_stream_adapter_t *adapter));
-  };
-
-  void rust_frame_limiter_init(const rust_frame_limiter_platform_t *platform);
-#endif
-
 #if defined(_WIN32) || defined(__linux__)
-
 #endif
 }

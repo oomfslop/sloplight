@@ -20,6 +20,8 @@ use super::request::{Request, Source};
 use super::session::{self, Error, Session, SessionInput};
 use super::{cbs, cpp};
 use crate::WriteBytes;
+#[cfg(windows)]
+use crate::dhclient;
 use crate::settings::{self, OptionalInt};
 #[cfg(windows)]
 use crate::win_capture::{
@@ -1257,8 +1259,7 @@ unsafe extern "C" fn rust_video_get_advertised_modes(
 
 /// Expects the encoders on this GPU until the lease is cleared or another set
 #[cfg(windows)]
-#[unsafe(no_mangle)]
-extern "C" fn rust_video_set_adapter_hint(adapter: AdapterId) -> u64 {
+fn set_adapter_hint(adapter: AdapterId) -> u64 {
     let mut cache = CACHE.lock();
     cache.last_lease += 1;
     let lease = cache.last_lease;
@@ -1281,7 +1282,7 @@ pub fn set_preferred_adapter_hint() -> Option<u64> {
             );
         })
         .ok()
-        .map(|adapter| rust_video_set_adapter_hint(adapter.id))
+        .map(|adapter| set_adapter_hint(adapter.id))
 }
 
 /// The virtual display is there, so its GPU can be checked
@@ -1306,4 +1307,67 @@ pub fn clear_adapter_hint(lease: u64) {
 #[unsafe(no_mangle)]
 extern "C" fn rust_video_clear_adapter_hint(lease: u64) {
     clear_adapter_hint(lease);
+}
+
+/// 0 for none
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_video_set_preferred_adapter_hint() -> u64 {
+    set_preferred_adapter_hint().unwrap_or(0)
+}
+
+/// Returns whether the encoders are known
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_video_probe_at_startup(is_streaming: extern "C" fn() -> bool) -> bool {
+    const ATTEMPTS: u32 = 2;
+    const DISABLED: i32 = 0;
+    let hint = (settings::get().video.virtual_display_mode != DISABLED)
+        .then(set_preferred_adapter_hint)
+        .flatten();
+    let probe = || {
+        let mut attempts = 0;
+        loop {
+            if attempts > 0 && attempts < ATTEMPTS {
+                thread::sleep(Duration::from_millis(250));
+            }
+            if has_successful_probe() {
+                debug!(
+                    "Startup encoder probe skipped; a successful adapter-scoped cache already exists."
+                );
+                return true;
+            }
+            if is_streaming() {
+                debug!(
+                    "Startup encoder probe stopped; a streaming session owns the runtime lifecycle."
+                );
+                return false;
+            }
+            if dhclient::is_shutdown_requested() {
+                return false;
+            }
+            if attempts == ATTEMPTS {
+                error!(
+                    "Startup encoder probing reached its terminal retry limit without a successful cache."
+                );
+                return false;
+            }
+            if attempts > 0 {
+                warn!(
+                    "Startup encoder probe failed; retrying without waiting for desktop publication (attempt {}/{ATTEMPTS}).",
+                    attempts + 1
+                );
+            }
+            attempts += 1;
+            if probe_encoders() {
+                info!("Startup encoder probe produced a successful adapter-scoped cache.");
+                return true;
+            }
+        }
+    };
+    let has_encoders = probe();
+    if let Some(lease) = hint {
+        clear_adapter_hint(lease);
+    }
+    has_encoders
 }

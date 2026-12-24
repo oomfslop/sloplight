@@ -23,7 +23,6 @@
 
 #ifdef _WIN32
   #include "platform/windows/misc.h"
-  #include "platform/windows/virtual_display.h"
 
   #include <windows.h>
 #elif defined(__linux__)
@@ -59,86 +58,6 @@ namespace confighttp {
         {"managed_event_driven", managed_active},
         {"virtual_display_configured", config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled},
       };
-#elif defined(_WIN32)
-      const auto driver_snapshot = VDISPLAY::vDisplayDriverStatusSnapshot();
-      const auto driver_status = driver_snapshot.status;
-      const auto driver_status_name = [](const VDISPLAY::DRIVER_STATUS status) {
-        switch (status) {
-          case VDISPLAY::DRIVER_STATUS::OK:
-            return "ready";
-          case VDISPLAY::DRIVER_STATUS::FAILED:
-            return "failed";
-          case VDISPLAY::DRIVER_STATUS::VERSION_INCOMPATIBLE:
-            return "version_incompatible";
-          case VDISPLAY::DRIVER_STATUS::WATCHDOG_FAILED:
-            return "watchdog_failed";
-          case VDISPLAY::DRIVER_STATUS::UNKNOWN:
-          default:
-            return "unknown";
-        }
-      };
-      nlohmann::json driver_metadata = {
-        {"configured", config::video.dd.use_sunshine_virtual_display_driver ? "vibeshine" : "sudovda"},
-        {"status", driver_status_name(driver_status)},
-        {"status_code", static_cast<int>(driver_status)},
-        {"active", nullptr},
-      };
-      if (driver_snapshot.selection == VDISPLAY::DRIVER_SELECTION::VIBESHINE) {
-        driver_metadata["active"] = "vibeshine";
-      } else if (driver_snapshot.selection == VDISPLAY::DRIVER_SELECTION::SUDOVDA) {
-        driver_metadata["active"] = "sudovda";
-      }
-      output["virtual_display_driver"] = std::move(driver_metadata);
-      try {
-        const auto gpus = platf::enumerate_gpus();
-        if (!gpus.empty()) {
-          nlohmann::json gpu_array = nlohmann::json::array();
-          bool has_nvidia = false;
-          bool has_amd = false;
-          bool has_intel = false;
-          for (const auto &gpu : gpus) {
-            gpu_array.push_back({
-              {"description", gpu.description},
-              {"pnp_id", gpu.pnp_id},
-              {"vendor_id", gpu.vendor_id},
-              {"device_id", gpu.device_id},
-              {"dedicated_video_memory", gpu.dedicated_video_memory},
-            });
-            has_nvidia |= gpu.vendor_id == 0x10DE;
-            has_amd |= gpu.vendor_id == 0x1002 || gpu.vendor_id == 0x1022;
-            has_intel |= gpu.vendor_id == 0x8086;
-          }
-          output["gpus"] = std::move(gpu_array);
-          output["has_nvidia_gpu"] = has_nvidia;
-          output["has_amd_gpu"] = has_amd;
-          output["has_intel_gpu"] = has_intel;
-        }
-
-        const auto version = platf::query_windows_version();
-        if (!version.display_version.empty()) {
-          output["windows_display_version"] = version.display_version;
-        }
-        if (!version.release_id.empty()) {
-          output["windows_release_id"] = version.release_id;
-        }
-        if (!version.product_name.empty()) {
-          output["windows_product_name"] = version.product_name;
-        }
-        if (!version.current_build.empty()) {
-          output["windows_current_build"] = version.current_build;
-        }
-        if (version.build_number.has_value()) {
-          output["windows_build_number"] = version.build_number.value();
-        }
-        if (version.major_version.has_value()) {
-          output["windows_major_version"] = version.major_version.value();
-        }
-        if (version.minor_version.has_value()) {
-          output["windows_minor_version"] = version.minor_version.value();
-        }
-      } catch (...) {
-        // Non-fatal; keep metadata response minimal if enumeration fails.
-      }
 #endif
       return output;
     }

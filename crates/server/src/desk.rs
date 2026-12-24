@@ -40,7 +40,6 @@ use crate::launcher;
 use crate::nvhttp::{get_identity, log_request, send_json, send_status};
 
 #[cfg(windows)]
-pub use ffi::platform;
 #[cfg(windows)]
 pub use hold::{get_background_cells, hold_frame};
 #[cfg(windows)]

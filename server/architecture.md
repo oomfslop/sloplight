@@ -37,7 +37,6 @@ At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP 
 ### Platform backends (capture + input + helpers)
 
 - `src/platform/**`: OS-specific code (Windows, Linux, macOS) for capture, audio, virtual display, display helper, etc.
-  - Windows-specific display management: `src/platform/windows/display_helper_integration.*`, `src/platform/windows/virtual_display.*`.
 
 ### Web UI (Vue + TS)
 
@@ -160,7 +159,7 @@ an independent headless compositor or implement Remote Monitor topology there.
 
 ### Session display-preparation precedence
 
-`src/session_display_policy.h` resolves preparation when RTSP builds
+`crates/server` resolves preparation when RTSP builds
 launch metadata. Client generic `dd_configuration_option` overrides both dedicated
 and generic application preparation. Dedicated application preparation takes
 precedence over its same-application generic representation; unset fields inherit

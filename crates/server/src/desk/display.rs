@@ -1,6 +1,5 @@
 //! The private virtual displays of a desk, and the work area kept to what the client sees
 
-use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, SystemTime};
@@ -28,10 +27,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{GUID, HSTRING, w};
 
-use super::platform;
 use super::window::{Monitor, Window, get_height, get_width, to_bounds};
 use crate::launch::get_stable_guid;
-use crate::vdisplay;
+use crate::vdbackend::Driver;
+use crate::{dhhost, sudovda, sunshine_vd, vdisplay, virtual_display};
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mode {
@@ -172,15 +171,12 @@ pub struct VirtualDisplay {
     pub monitor_path: Vec<u16>,
 }
 
-unsafe extern "C" fn take_created(
-    context: *mut c_void,
-    display_name: *const c_char,
-    monitor_path: *const c_char,
-) {
-    let created = unsafe { &mut *context.cast::<Option<[Option<String>; 2]>>() };
-    *created = Some([display_name, monitor_path].map(|text| {
-        (!text.is_null()).then(|| unsafe { CStr::from_ptr(text) }.to_string_lossy().into())
-    }));
+fn remove(sudovda: bool, guid: GUID) -> bool {
+    if sudovda {
+        sudovda::remove(guid)
+    } else {
+        virtual_display::remove(guid)
+    }
 }
 
 impl VirtualDisplay {
@@ -191,7 +187,7 @@ impl VirtualDisplay {
         vdisplay::set_protected(self.guid, &[], false);
         self.device.clear();
         self.monitor_path.clear();
-        unsafe { (platform().remove_display)(self.sudovda, &self.guid) }
+        remove(self.sudovda, self.guid)
     }
 
     /// Makes sure this display exists at the mode (the driver's nearest when it only has a
@@ -201,7 +197,7 @@ impl VirtualDisplay {
     pub fn ensure(
         &mut self,
         id: &str,
-        label: &CStr,
+        name: &str,
         mode: &mut Mode,
         custom: bool,
         sudovda: bool,
@@ -220,7 +216,6 @@ impl VirtualDisplay {
         let has_size =
             |rect: &RECT, mode: Mode| get_width(rect) == mode.w && get_height(rect) == mode.h;
         let is_at = |rect: &RECT, at: POINT| rect.left == at.x && rect.top == at.y;
-        let name = label.to_string_lossy();
 
         if let Some(rect) = find_rect(&self.device) {
             if self.sudovda == sudovda && (!custom || has_size(&rect, *mode)) {
@@ -252,7 +247,7 @@ impl VirtualDisplay {
             );
             self.remove();
         }
-        if !sudovda && !unsafe { (platform().ensure_driver_ready)() } {
+        if !sudovda && !virtual_display::ensure_ready() {
             warn!("Desk: no virtual display driver");
             return None;
         }
@@ -264,33 +259,60 @@ impl VirtualDisplay {
             .elapsed()
             .map_or(0, |elapsed| elapsed.as_secs());
         let guid: GUID = unsafe { std::mem::transmute(get_stable_guid(&format!("{id}-{stamp}"))) };
-        let id = CString::new(id).ok()?;
-        let mut created: Option<[Option<String>; 2]> = None;
-        unsafe {
-            (platform().create_display)(
-                sudovda,
-                id.as_ptr(),
-                label.as_ptr(),
-                mode.w as u32,
-                mode.h as u32,
-                mode.fps as u32,
-                &guid,
-                custom,
-                (&raw mut created).cast(),
-                take_created,
-            )
+        let (width, height, fps) = (mode.w as u32, mode.h as u32, mode.fps as u32);
+        let created = if !sudovda && virtual_display::get_driver() == Driver::Sunshine {
+            dhhost::set_feeding(true);
+            sunshine_vd::Request {
+                client_uid: Some(id.into()),
+                client_name: Some(name.into()),
+                hdr_profile: None,
+                width,
+                height,
+                fps,
+                refresh_millihz: fps,
+                descriptor_millihz: fps,
+                guid,
+                hdr_requested: None,
+                replace_existing: true,
+                preserve_peers: true,
+                requested_resolution_only: custom,
+            }
+            .create()
+        } else {
+            let request = sudovda::Request {
+                client_uid: Some(id.into()),
+                client_name: Some(name.into()),
+                hdr_profile: None,
+                width,
+                height,
+                fps,
+                refresh_millihz: fps,
+                guid,
+                replace_existing: true,
+                preserve_peers: true,
+            };
+            if sudovda {
+                virtual_display::keep_status(|| request.create())
+            } else {
+                dhhost::set_feeding(true);
+                request.create()
+            }
         };
         self.sudovda = sudovda;
         self.guid = guid;
-        let Some([device, monitor_path]) = created else {
+        let Some(created) = created else {
             warn!(
                 "Desk: the virtual display driver could not create {name} at {}x{}@{}",
                 mode.w, mode.h, mode.fps
             );
             return None;
         };
-        self.device = device.unwrap_or_default();
-        self.monitor_path = monitor_path.unwrap_or_default().encode_utf16().collect();
+        self.device = created.display_name.unwrap_or_default();
+        self.monitor_path = created
+            .monitor_path
+            .unwrap_or_default()
+            .encode_utf16()
+            .collect();
         let device: Vec<u16> = self.device.encode_utf16().collect();
         vdisplay::set_protected(guid, &device, true);
 
@@ -327,7 +349,7 @@ impl VirtualDisplay {
                 mode.w, mode.h, mode.fps
             );
             vdisplay::set_protected(guid, &[], false);
-            unsafe { (platform().remove_display)(sudovda, &guid) };
+            remove(sudovda, guid);
             self.device.clear();
             self.monitor_path.clear();
             return None;

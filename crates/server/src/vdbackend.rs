@@ -2,12 +2,12 @@
 //! recovery callbacks and lookups of their displays
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::CString;
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use std::{mem, ptr};
 
 use log::debug;
 use windows::Win32::Devices::Display::{
@@ -40,6 +40,13 @@ impl Driver {
             Self::Sunshine
         } else {
             Self::Sudovda
+        }
+    }
+
+    pub fn get_name(self) -> &'static str {
+        match self {
+            Self::Sunshine => "vibeshine",
+            Self::Sudovda => "sudovda",
         }
     }
 
@@ -88,45 +95,6 @@ pub fn is_sunshine_identity(
         })
 }
 
-/// A C++ std::function, released when dropped
-#[repr(C)]
-pub struct Callback {
-    context: *mut c_void,
-    call: unsafe extern "C" fn(context: *mut c_void),
-    release: unsafe extern "C" fn(context: *mut c_void),
-}
-
-// The C++ side only stores callbacks that may run on any thread
-unsafe impl Send for Callback {}
-unsafe impl Sync for Callback {}
-
-impl Callback {
-    pub fn call(&self) {
-        unsafe { (self.call)(self.context) };
-    }
-}
-
-impl Drop for Callback {
-    fn drop(&mut self) {
-        unsafe { (self.release)(self.context) };
-    }
-}
-
-/// A created display as C++ sees it; null strings are absent
-#[repr(C)]
-pub struct RawDisplay {
-    display_name: *const c_char,
-    device_id: *const c_char,
-    client_name: *const c_char,
-    monitor_path: *const c_char,
-    reused_existing: bool,
-    confirmed_active: bool,
-    /// -1 when direct HDR handling didn't confirm the state
-    hdr_enabled: i8,
-    /// How long ago it was observed active; -1 when it wasn't
-    ready_age_ns: i64,
-}
-
 #[derive(Clone, Default)]
 pub struct Created {
     pub display_name: Option<String>,
@@ -141,31 +109,6 @@ pub struct Created {
 
 pub fn to_c_string(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
-}
-
-impl Created {
-    pub fn with_raw<R>(&self, f: impl FnOnce(&RawDisplay) -> R) -> R {
-        let strings = [
-            &self.display_name,
-            &self.device_id,
-            &self.client_name,
-            &self.monitor_path,
-        ]
-        .map(|s| s.as_deref().map(to_c_string));
-        let get = |index: usize| strings[index].as_ref().map_or(ptr::null(), |s| s.as_ptr());
-        f(&RawDisplay {
-            display_name: get(0),
-            device_id: get(1),
-            client_name: get(2),
-            monitor_path: get(3),
-            reused_existing: self.reused_existing,
-            confirmed_active: self.confirmed_active,
-            hdr_enabled: self.hdr_enabled.map_or(-1, i8::from),
-            ready_age_ns: self
-                .ready_since
-                .map_or(-1, |since| since.elapsed().as_nanos() as i64),
-        })
-    }
 }
 
 /// Raw bytes in memory order, like uuid_t::string
@@ -599,15 +542,6 @@ fn find_preferring_active(devices: impl Iterator<Item = Device>) -> Option<Strin
     any
 }
 
-pub fn resolve_device_id_for_client(driver: Driver, client_name: &str) -> Option<String> {
-    if client_name.is_empty() {
-        return None;
-    }
-    find_preferring_active(driver.enumerate().filter(|device| {
-        !device.friendly_name.is_empty() && device.friendly_name.eq_ignore_ascii_case(client_name)
-    }))
-}
-
 pub fn resolve_any_device_id(driver: Driver) -> Option<String> {
     find_preferring_active(driver.enumerate())
 }
@@ -737,10 +671,7 @@ pub fn classify_output(driver: Driver, output: &str) -> Option<bool> {
 
 pub struct DisplayInfo {
     pub device_name: String,
-    pub friendly_name: String,
     pub is_active: bool,
-    pub width: i32,
-    pub height: i32,
 }
 
 pub fn enumerate_displays(driver: Driver) -> Vec<DisplayInfo> {
@@ -754,19 +685,10 @@ pub fn enumerate_displays(driver: Driver) -> Vec<DisplayInfo> {
             } else {
                 device.device_id.clone()
             };
-            let (width, height) = device
-                .resolution
-                .filter(|&(w, h)| w > 0 && h > 0)
-                .map_or((0, 0), |(w, h)| (w as i32, h as i32));
             DisplayInfo {
-                friendly_name: Some(device.friendly_name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| device_name.clone()),
                 device_name,
                 // A blank GDI name is no capture target even with mode information
                 is_active: !device.display_name.is_empty(),
-                width,
-                height,
             }
         })
         .collect()

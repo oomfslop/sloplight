@@ -16,10 +16,6 @@ use windows::Win32::Security::{
     PSID, SECURITY_MAX_SID_SIZE, WinWorldSid,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_ENUMERATE, DESKTOP_READOBJECTS,
-    GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
-};
 use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, THREAD_SYNCHRONIZE};
 use windows::Win32::UI::Shell::{
     ExtractIconExW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_LARGE_ICON,
@@ -40,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, PWSTR, w};
 
 use super::{Icon, NAME, Toast, Update, open_page, open_ui, quit, restart, wait_for_stop};
+use crate::win;
 
 const CALLBACK_MESSAGE: u32 = WM_USER + 1;
 const RETRY_TIMER: usize = 1;
@@ -356,31 +353,6 @@ fn allow_waiting() -> windows::core::Result<()> {
     }
 }
 
-fn is_default_desktop() -> bool {
-    let Ok(desktop) = (unsafe {
-        OpenInputDesktop(
-            DESKTOP_CONTROL_FLAGS(0),
-            false,
-            DESKTOP_ACCESS_FLAGS(DESKTOP_READOBJECTS.0 | DESKTOP_ENUMERATE.0),
-        )
-    }) else {
-        return false;
-    };
-    let mut name = [0u16; 256];
-    let read = unsafe {
-        GetUserObjectInformationW(
-            HANDLE(desktop.0),
-            UOI_NAME,
-            Some(name.as_mut_ptr().cast()),
-            size_of_val(&name) as u32,
-            None,
-        )
-    };
-    let _ = unsafe { CloseDesktop(desktop) };
-    let length = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    read.is_ok() && String::from_utf16_lossy(&name[..length]).eq_ignore_ascii_case("Default")
-}
-
 /// False when it has to stop
 fn wait_for_desktop(updates: &Receiver<Update>) -> bool {
     while unsafe { GetShellWindow() }.is_invalid() {
@@ -389,7 +361,8 @@ fn wait_for_desktop(updates: &Receiver<Update>) -> bool {
         }
     }
     for _ in 0..60 {
-        if is_default_desktop() {
+        if win::get_input_desktop_name().is_some_and(|name| name.eq_ignore_ascii_case("Default"))
+        {
             debug!("Interactive desktop ready for tray initialization");
             return true;
         }

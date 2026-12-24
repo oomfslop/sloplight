@@ -44,7 +44,8 @@ use display::protocol::{GATE, GateScope};
 
 use crate::vdriver::{DevInfo, Stop, get_instance_id, to_string};
 
-const SCALE_PERCENTAGES: [u32; 12] = [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+pub const SCALE_PERCENTAGES: [u32; 12] =
+    [100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
 
 /// The display mutation scope, closed while the display helper is borrowed
 pub fn enter_mutation() -> Option<GateScope> {

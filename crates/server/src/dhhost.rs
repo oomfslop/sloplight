@@ -6,7 +6,7 @@ use std::ffi::c_void;
 use std::os::windows::io::OwnedHandle;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread::{self, JoinHandle, ThreadId, sleep};
 use std::time::{Duration, Instant};
 
@@ -44,26 +44,7 @@ use crate::rtsp::launches;
 use crate::session::runtime::RUNNING;
 use crate::vdbackend::{self, Driver};
 use crate::win::{self, borrow, own};
-use crate::{config, displays, process, state, sudovda, sunshine_vd, vdisplay};
-
-#[repr(C)]
-pub struct Host {
-    is_lock_screen_active: extern "C" fn() -> bool,
-}
-
-static HOST: OnceLock<Host> = OnceLock::new();
-
-pub fn init(host: Host) {
-    let _ = HOST.set(host);
-}
-
-fn host() -> &'static Host {
-    HOST.get().expect("dhhost::init wasn't called")
-}
-
-pub fn is_lock_screen_active() -> bool {
-    (host().is_lock_screen_active)()
-}
+use crate::{config, displays, process, state, sudovda, sunshine_vd, vdisplay, virtual_display};
 
 const APPLY_BUDGET: Duration = Duration::from_secs(15);
 /// Clients abandon an RTSP session after ~10 s without video
@@ -1529,7 +1510,7 @@ fn apply_internal(
         if !ok && startup_cancelled() {
             return false;
         }
-        if !ok && allow_deferral && request.session.is_some() && is_lock_screen_active() {
+        if !ok && allow_deferral && request.session.is_some() && win::is_lock_screen_active() {
             info!(
                 "Display helper: APPLY failed during lock screen; queuing deferred apply for retry after unlock."
             );
@@ -2800,10 +2781,7 @@ pub fn terminate_all(reason: &str) -> CleanupResult {
     process::clear_deferred_display_revert();
     let mut result = run_cleanup(reason, true, None, true, true);
     // Closing the driver transport stops its ping worker; a later session may open it again
-    if let Some(_scope) = vdisplay::enter_mutation() {
-        sunshine_vd::close();
-        sudovda::close();
-    }
+    virtual_display::close();
     stop_watchdog(true);
     if result.virtual_displays_removed {
         let mut database_restored = result.database_restore_applied;

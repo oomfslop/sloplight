@@ -42,14 +42,10 @@
   #include <shellapi.h>
   #include <shobjidl.h>
 
-  #include "src/display_helper_integration.h"
   #include "src/rust_games.h"
+  #include "src/rust_win_platform.h"
   #include "src/platform/windows/misc.h"
-  #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
-  #include "src/platform/windows/virtual_display.h"
-
-  #include <boost/algorithm/string/predicate.hpp>
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
@@ -390,9 +386,6 @@ int main(int argc, char *argv[]) {
 #endif
           {"gamepads", gamepads},
           {"min_log_level", rust_is_prerelease(PROJECT_VERSION) ? 1 : 2},
-#ifdef _WIN32
-          {"windows_11", platf::is_windows_11_or_later()},
-#endif
         }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
         write(context, reinterpret_cast<const std::uint8_t *>(json.data()), json.size());
       });
@@ -406,19 +399,6 @@ int main(int argc, char *argv[]) {
     },
 #ifdef _WIN32
     .set_ffmpeg_log_level = logging::setup_av_logging,
-    .should_defer_output = [](const char *output) {
-      bool defer = false;
-      if (const auto failure = catch_exception([&] {
-            const std::string name = output;
-            defer = !name.empty() &&
-                    (VDISPLAY::is_virtual_display_selection(name) || VDISPLAY::is_virtual_display_output(name)) &&
-                    platf::is_lock_screen_active() &&
-                    VDISPLAY::has_active_physical_display();
-          })) {
-        BOOST_LOG(error) << "Couldn't check the lock screen for a virtual output: " << failure;
-      }
-      return defer;
-    },
 #endif
   };
   std::string config_error;
@@ -516,13 +496,7 @@ int main(int argc, char *argv[]) {
   // the version should be printed to the log before anything else
   BOOST_LOG(info) << PROJECT_NAME << " version: " << PROJECT_VERSION << " commit: " << PROJECT_VERSION_COMMIT;
 #ifdef _WIN32
-  const auto windows_version = platf::query_windows_version();
-  BOOST_LOG(info) << "Windows version: product=" << windows_version.product_name
-                  << ", display_version=" << windows_version.display_version
-                  << ", build=" << windows_version.current_build;
-  if (windows_version.build_number.has_value() && *windows_version.build_number < 22000) {
-    BOOST_LOG(warning) << "Windows 10 detected; HDR will not work on the Sunshine Virtual Display.";
-  }
+  rust_win_log_version();
 #endif
   if (rust_is_prerelease(PROJECT_VERSION)) {
     BOOST_LOG(info) << "Prerelease build detected; default min_log_level is debug unless overridden.";
@@ -552,96 +526,6 @@ int main(int argc, char *argv[]) {
     } catch (...) {
       return false;
     }
-  });
-  rust_display_host_init({
-    .is_lock_screen_active = platf::is_lock_screen_active,
-  });
-  rust_display_request_init({
-    .resolve_stable_device_id = [](const char *stable_id, const char *preferred_output, const char *client_name, void *context, rust_write_bytes_t write) {
-      const auto id = VDISPLAY::resolveActiveVirtualDisplayDeviceIdForStableId(stable_id, preferred_output, client_name, false);
-      if (id) write(context, reinterpret_cast<const std::uint8_t *>(id->data()), id->size());
-      return id.has_value();
-    },
-    .is_best_effort_refresh = [] {
-      return config::frame_limiter.disable_vsync && (!platf::has_nvidia_gpu() || !rust_nvcp_is_available());
-    },
-  });
-  rust_sudovda_init({
-    .set_driver_status = [](int status, int selection) {
-      VDISPLAY::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
-    },
-    .get_driver_status = [] {
-      return static_cast<int>(VDISPLAY::vDisplayDriverStatus.load(std::memory_order_acquire));
-    },
-    .apply_render_adapter = [](const char *context) {
-      return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
-    },
-    .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
-      return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
-    },
-  });
-  const auto probe_guid = VDISPLAY::sharedVirtualDisplayGuid();
-  rust_sunshine_init({
-    .set_driver_status = [](int status, int selection) {
-      VDISPLAY::setVDisplayDriverStatus(static_cast<VDISPLAY::DRIVER_STATUS>(status), static_cast<VDISPLAY::DRIVER_SELECTION>(selection));
-    },
-    .apply_render_adapter = [](const char *context) {
-      return VDISPLAY::applyConfiguredRenderAdapterPreference(context);
-    },
-    .get_config = [] {
-      return rust_sunshine_config_t {
-        .permanent_count_configured = config::video.dd.virtual_display_permanent_count_configured,
-        .permanent_count = static_cast<std::uint32_t>(std::clamp(config::video.dd.virtual_display_permanent_count, 0, config::SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT)),
-        .scale_percent = config::video.dd.virtual_display_scale_percent,
-        .hdr_peak_nits = static_cast<std::uint32_t>(std::clamp(config::video.rtx_hdr.peak_brightness, 400, 2000)),
-      };
-    },
-    .get_scale_percent = [](std::uint32_t width, std::uint32_t height) {
-      return VDISPLAY::effective_virtual_display_scale_percent(config::video.dd.virtual_display_scale_percent, width, height);
-    },
-    .get_refresh_rates = [](const char *device_id, void *context, void (*write)(void *, std::uint32_t, std::uint32_t)) {
-      const auto devices = display_helper_integration::enumerate_devices(display_device::DeviceEnumerationDetail::Full);
-      if (!devices) return false;
-      for (const auto &device : *devices) {
-        if (!boost::iequals(device.m_device_id, device_id)) continue;
-        for (const auto &rate : device.m_supported_refresh_rates) write(context, rate.m_numerator, rate.m_denominator);
-        return true;
-      }
-      return false;
-    },
-  }, &probe_guid);
-  rust_rtss_init([](rust_str_t cmd, rust_str_t working_dir) -> void * {
-    std::error_code ec;
-    STARTUPINFOEXW startup_info = platf::create_startup_info(nullptr, ec);
-    if (ec) {
-      BOOST_LOG(warning) << "Failed to allocate startup info for RTSS launch"sv;
-      return nullptr;
-    }
-    startup_info.StartupInfo.dwFlags |= STARTF_USESHOWWINDOW;
-    startup_info.StartupInfo.wShowWindow = SW_HIDE;
-    PROCESS_INFORMATION process_info {};
-    const bool launched = platf::launch_process_with_impersonation(
-      true,
-      {cmd.data, cmd.length},
-      utf_utils::from_utf8({working_dir.data, working_dir.length}),
-      EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW,
-      startup_info,
-      process_info,
-      ec
-    );
-    if (startup_info.lpAttributeList) {
-      platf::free_proc_thread_attr_list(startup_info.lpAttributeList);
-    }
-    if (!launched) {
-      if (ec) {
-        BOOST_LOG(warning) << "Failed to launch RTSS via impersonation: "sv << ec.message();
-      } else {
-        BOOST_LOG(warning) << "Failed to launch RTSS via impersonation"sv;
-      }
-      return nullptr;
-    }
-    CloseHandle(process_info.hThread);
-    return process_info.hProcess;
   });
   rust_rtss_audit_pending_recovery();
 #endif
@@ -1017,125 +901,8 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
-  const auto has_startup_stream_activity = [] {
+  constexpr auto is_streaming = [] {
     return rust_stream_has_activity();
-  };
-#endif
-
-#ifdef _WIN32
-  bool startup_probe_succeeded = false;
-#endif
-  auto startup_probe = [&shutdown_event
-#ifdef _WIN32
-                        , &startup_probe_succeeded
-                        , &has_startup_stream_activity
-#endif
-  ]() {
-#ifdef _WIN32
-    constexpr unsigned int max_startup_probe_attempts = 2;
-    unsigned int attempts = 0;
-    std::optional<LUID> required_adapter_luid;
-    std::optional<std::uint64_t> adapter_hint_lease;
-    if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled) {
-      const auto preferred_adapter = platf::resolve_preferred_render_adapter();
-      if (preferred_adapter) {
-        required_adapter_luid = *preferred_adapter.luid;
-        adapter_hint_lease = rust_video_set_adapter_hint({preferred_adapter.luid->HighPart, preferred_adapter.luid->LowPart});
-      }
-    }
-    auto clear_adapter_hint = util::fail_guard([&adapter_hint_lease]() {
-      if (adapter_hint_lease) {
-        rust_video_clear_adapter_hint(*adapter_hint_lease);
-      }
-    });
-
-    while (true) {
-      const video::startup_encoder_probe_policy::state state {
-        .cache_successful = rust_video_has_successful_probe(),
-        .stream_active = has_startup_stream_activity(),
-        .shutting_down = shutdown_event->peek(),
-        .attempts = attempts,
-        .max_attempts = max_startup_probe_attempts,
-      };
-      if (state.cache_successful) {
-        startup_probe_succeeded = true;
-        BOOST_LOG(debug) << "Startup encoder probe skipped; a successful adapter-scoped cache already exists.";
-        return;
-      }
-      if (!video::startup_encoder_probe_policy::should_probe(state)) {
-        if (state.stream_active) {
-          BOOST_LOG(debug) << "Startup encoder probe stopped; a streaming session owns the runtime lifecycle.";
-        } else if (video::startup_encoder_probe_policy::terminal_failure(state)) {
-          BOOST_LOG(error) << "Startup encoder probing reached its terminal retry limit without a successful cache.";
-        }
-        return;
-      }
-
-      VDISPLAY::ensure_display_result encoder_probe_display_result {};
-      if (config::video.virtual_display_mode != config::video_t::virtual_display_mode_e::disabled) {
-        encoder_probe_display_result = VDISPLAY::ensure_display(required_adapter_luid);
-      }
-      auto cleanup_encoder_probe_display = util::fail_guard([&encoder_probe_display_result]() {
-        VDISPLAY::cleanup_ensure_display(encoder_probe_display_result);
-      });
-      if (required_adapter_luid && !encoder_probe_display_result.owns_temporary_probe_request()) {
-        BOOST_LOG(warning)
-          << "Startup could not acquire the temporary virtual-display lease; continuing with exact-adapter synthetic encoder validation.";
-      } else if (encoder_probe_display_result.owns_temporary_probe_request() &&
-                 !encoder_probe_display_result.ready_for_capture()) {
-        BOOST_LOG(info)
-          << "Startup temporary display is not published to capture yet; synthetic encoder validation does not wait for it.";
-      }
-
-      ++attempts;
-      if (rust_video_probe_encoders()) {
-        startup_probe_succeeded = true;
-        BOOST_LOG(info) << "Startup encoder probe produced a successful adapter-scoped cache.";
-        return;
-      }
-
-      const video::startup_encoder_probe_policy::state failed_state {
-        .cache_successful = rust_video_has_successful_probe(),
-        .stream_active = has_startup_stream_activity(),
-        .shutting_down = shutdown_event->peek(),
-        .attempts = attempts,
-        .max_attempts = max_startup_probe_attempts,
-      };
-      if (video::startup_encoder_probe_policy::should_probe(failed_state)) {
-        BOOST_LOG(warning) << "Startup encoder probe failed; retrying without waiting for desktop publication (attempt "
-                           << (attempts + 1) << '/' << max_startup_probe_attempts << ").";
-        std::this_thread::sleep_for(250ms);
-      }
-    }
-#else
-    if (rust_video_has_successful_probe()) {
-      return;
-    }
-    if (!rust_video_probe_encoders()) {
-      BOOST_LOG(error) << "Failed to probe encoders during startup.";
-    }
-#endif
-  };
-
-#ifdef _WIN32
-  auto startup_display_recovery = [&shutdown_event, &has_startup_stream_activity]() {
-    if (shutdown_event->peek() || has_startup_stream_activity() || VDISPLAY::has_retained_ensure_display()) {
-      return;
-    }
-    const auto virtual_displays = VDISPLAY::enumerateVirtualDisplays();
-    const bool has_active_virtual_display = std::any_of(
-      virtual_displays.begin(),
-      virtual_displays.end(),
-      [](const VDISPLAY::VirtualDisplayInfo &info) {
-        return info.is_active;
-      }
-    );
-    if (!has_active_virtual_display || shutdown_event->peek() || has_startup_stream_activity() ||
-        VDISPLAY::has_retained_ensure_display()) {
-      return;
-    }
-    BOOST_LOG(warning) << "Startup detected active virtual display(s) with no active stream session; running cleanup.";
-    (void) rust_display_cleanup("startup_recovery", config::video.dd.config_revert_on_disconnect, nullptr, false);
   };
 #endif
 
@@ -1205,7 +972,13 @@ int main(int argc, char *argv[]) {
   // Produce the capability cache before discovery can advertise the service
   // or GameStream discovery/launch can observe it. The config UI remains
   // available while the bounded synthetic probe runs.
-  startup_probe();
+#ifdef _WIN32
+  const bool startup_probe_succeeded = rust_video_probe_at_startup(is_streaming);
+#else
+  if (!rust_video_has_successful_probe() && !rust_video_probe_encoders()) {
+    BOOST_LOG(error) << "Failed to probe encoders during startup.";
+  }
+#endif
   if (shutdown_event->peek()) {
     configThread.join();
     return lifetime::desired_exit_code;
@@ -1240,7 +1013,7 @@ int main(int argc, char *argv[]) {
   // Stale-display cleanup is separate from encoder validation and therefore
   // runs only after the network listeners are available.
   if (startup_probe_succeeded) {
-    startup_display_recovery();
+    rust_virtual_display_clean_up_at_startup(is_streaming);
   } else {
     BOOST_LOG(warning) << "Startup stale-display cleanup skipped because encoder validation did not produce a successful cache.";
   }
@@ -1287,11 +1060,11 @@ int main(int argc, char *argv[]) {
   rust_display_stop_restore_observer();
   orphan_recovery_monitor_guard.disable();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_recovery_shutdown);
-  VDISPLAY::request_virtual_display_recovery_shutdown();
+  rust_virtual_display_stop_recovery();
   shutdown_phase_state.set(shutdown_phase::phase_e::deferred_virtual_output_worker_join);
   rust_config_join_output_worker();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_recovery_monitor_join);
-  VDISPLAY::join_virtual_display_recovery_monitors();
+  rust_virtual_display_join_recovery();
 #endif
 
   shutdown_phase_state.set(shutdown_phase::phase_e::http_thread_join);
@@ -1315,14 +1088,12 @@ int main(int argc, char *argv[]) {
   // If it survives past main(), CRT teardown can fast-fail while the helper
   // watchdog thread is still unwinding.
   shutdown_phase_state.set(shutdown_phase::phase_e::display_helper_watchdog_stop);
-  display_helper_integration::stop_watchdog(true);
+  rust_display_stop_watchdog(true);
 
   // The virtual display watchdog thread also lives in static storage.
   // Ensure it is joined before CRT on-exit handlers destroy the thread object.
-  shutdown_phase_state.set(shutdown_phase::phase_e::retained_display_cleanup);
-  VDISPLAY::cleanup_retained_ensure_display();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_device_close);
-  VDISPLAY::closeVDisplayDevice();
+  rust_virtual_display_close();
 #endif
 
   shutdown_phase_state.set(shutdown_phase::phase_e::task_pool_stop);

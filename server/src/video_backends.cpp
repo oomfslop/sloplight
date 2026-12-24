@@ -2,7 +2,6 @@
  * @file src/video_backends.cpp
  * @brief Hands the capture and encode backends still in C++ to crates/server.
  */
-#include "display_device.h"
 #include "platform/common.h"
 #include "pyrowave_host.h"
 #include "rust_video.h"
@@ -10,9 +9,6 @@
 
 #include <typeinfo>
 
-#ifdef _WIN32
-  #include "platform/windows/virtual_display.h"
-#endif
 
 using namespace std::literals;
 
@@ -372,20 +368,10 @@ namespace video {
 #endif
       },
 #endif
-      .map_output_name = [](rust_str_t name, void *context, rust_write_bytes_t write) {
-        const auto mapped = display_device::map_output_name({name.data, name.length});
-        write(context, reinterpret_cast<const std::uint8_t *>(mapped.data()), mapped.size());
-      },
-      .is_output_active = [](rust_str_t name) {
-        return display_device::output_is_active({name.data, name.length});
-      },
       .set_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
       },
       .enable_mouse_keys = platf::enable_mouse_keys,
-#ifdef _WIN32
-      .has_active_physical_display = VDISPLAY::has_active_physical_display,
-#endif
     };
     rust_video_set_backends(&backends);
   }
