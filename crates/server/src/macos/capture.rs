@@ -69,7 +69,7 @@ impl Frame {
         Some((unsafe { slice::from_raw_parts(data, length) }, row_pitch))
     }
 
-    fn get_format(&self) -> Format {
+    pub fn get_format(&self) -> Format {
         Format {
             pixel_format: CVPixelBufferGetPixelFormatType(&self.0),
             width: CVPixelBufferGetWidth(&self.0) as c_int,
@@ -118,10 +118,10 @@ define_class!(
 );
 
 #[derive(Clone, Copy, PartialEq)]
-struct Format {
-    pixel_format: u32,
-    width: c_int,
-    height: c_int,
+pub struct Format {
+    pub pixel_format: u32,
+    pub width: c_int,
+    pub height: c_int,
 }
 
 impl Format {
@@ -215,6 +215,10 @@ impl Capture {
         format.height = height;
     }
 
+    pub fn get_requested_format(&self) -> Format {
+        *self.format.lock()
+    }
+
     /// Ends what runs now or later
     pub fn request_stop(&self) {
         self.is_stopped.store(true, Ordering::Release);
@@ -235,7 +239,7 @@ impl Capture {
                 )),
             );
             let output = unsafe { AVCaptureVideoDataOutput::new() };
-            let format = *self.format.lock();
+            let format = self.get_requested_format();
             {
                 let session = self.session.lock();
                 unsafe {
@@ -276,7 +280,7 @@ impl Capture {
     ) -> CaptureEnd {
         let mut last_frame_at = Instant::now();
         while !self.is_stopped.load(Ordering::Acquire) {
-            let requested = *self.format.lock();
+            let requested = self.get_requested_format();
             if requested != format {
                 let session = self.session.lock();
                 // Starting gives a frame also when the picture doesn't change

@@ -148,6 +148,7 @@ impl Display for MacDisplay {
         self.capture.set_pixel_format(format);
         Some(AvcodecInput::Gpu(Box::new(VideoToolboxConverter {
             capture: self.capture.clone(),
+            pixel_format: format,
             frame: None,
         })))
     }
@@ -156,6 +157,7 @@ impl Display for MacDisplay {
 /// Passes the captured pixel buffers on without a copy
 struct VideoToolboxConverter {
     capture: Arc<Capture>,
+    pixel_format: u32,
     frame: Option<ffmpeg::Frame>,
 }
 
@@ -169,10 +171,23 @@ impl Converter for VideoToolboxConverter {
     fn convert(&mut self, image: &dyn Image) -> Option<Converted> {
         let image: &dyn Any = image;
         let pixels = image.downcast_ref::<MacImage>()?.0.as_ref()?;
+        let frame = self.frame.as_mut()?;
+        let format = capture::Format {
+            pixel_format: self.pixel_format,
+            width: frame.width,
+            height: frame.height,
+        };
+        // From before the capture changed to the format, which it follows with another. Another
+        // session of the capture can have asked for its own meanwhile, which VideoToolbox converts.
+        if pixels.get_format() != format && self.capture.get_requested_format() == format {
+            return Some(Converted {
+                is_repeat: true,
+                ..Converted::default()
+            });
+        }
         let pixels = CFRetained::into_raw(pixels.get_pixel_buffer().clone())
             .as_ptr()
             .cast::<u8>();
-        let frame = self.frame.as_mut()?;
         // FFmpeg references this buffer instead of copying the picture, which stays alive for it
         unsafe {
             sys::av_buffer_unref(&mut frame.buf[0]);
