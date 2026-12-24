@@ -147,16 +147,6 @@ namespace audio {
     };
 
     const rust_audio_platform_t platform {
-      .get_settings = [] {
-        const auto &audio = config::audio;
-        return rust_audio_settings_t {
-          .stream = audio.stream,
-          .sink = {audio.sink.data(), audio.sink.size()},
-          .virtual_sink = {audio.virtual_sink.data(), audio.virtual_sink.size()},
-          .sink_capture_only = audio.sink_capture_only,
-          .install_steam_drivers = audio.install_steam_drivers,
-        };
-      },
       .raise_thread_priority = [](bool critical) {
         platf::adjust_thread_priority(critical ? platf::thread_priority_e::critical : platf::thread_priority_e::high);
       },

@@ -82,17 +82,7 @@ pub const STREAM_CONFIGS: [StreamConfig; 6] = [
 pub const MAPPING: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 
 #[repr(C)]
-struct RawSettings {
-    stream: bool,
-    sink: RawStr,
-    virtual_sink: RawStr,
-    sink_capture_only: bool,
-    install_steam_drivers: bool,
-}
-
-#[repr(C)]
 struct Platform {
-    get_settings: unsafe extern "C" fn() -> RawSettings,
     raise_thread_priority: unsafe extern "C" fn(critical: bool),
     open_dolby: unsafe extern "C" fn(eac3: bool, bitrate: i64, channels: c_int) -> *mut c_void,
     encode_dolby: unsafe extern "C" fn(
@@ -126,15 +116,13 @@ struct Settings {
 }
 
 fn get_settings() -> Settings {
-    let raw = unsafe { (platform().get_settings)() };
-    let to_text =
-        |text: RawStr| String::from_utf8_lossy(unsafe { text.as_bytes() }).replace('\0', "");
+    let audio = crate::settings::get().audio;
     Settings {
-        stream: raw.stream,
-        sink: to_text(raw.sink),
-        virtual_sink: to_text(raw.virtual_sink),
-        sink_capture_only: raw.sink_capture_only,
-        install_steam_drivers: raw.install_steam_drivers,
+        stream: audio.stream,
+        sink: audio.sink.to_str(),
+        virtual_sink: audio.virtual_sink.to_str(),
+        sink_capture_only: audio.sink_capture_only,
+        install_steam_drivers: audio.install_steam_drivers,
     }
 }
 

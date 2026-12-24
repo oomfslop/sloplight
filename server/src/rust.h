@@ -1349,10 +1349,6 @@ struct rust_config_int_t {
     return value;
   }
 
-  int value_or(int fallback) const {
-    return has_value ? value : fallback;
-  }
-
   operator std::optional<int>() const {
     return has_value ? std::optional<int> {value} : std::nullopt;
   }

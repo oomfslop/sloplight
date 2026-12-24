@@ -79,6 +79,13 @@ pub struct OptionalInt {
     value: i32,
 }
 
+impl OptionalInt {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn unwrap_or(self, default: i32) -> i32 {
+        if self.has_value { self.value } else { default }
+    }
+}
+
 impl<'de> Deserialize<'de> for OptionalInt {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Option::<i32>::deserialize(deserializer)?;

@@ -32,26 +32,6 @@ extern "C" {
     bool vrr_low_latency;
   };
 
-  // The amd_* settings, -1 if unset
-  struct rust_amf_settings_t {
-    int usage;
-    int quality_preset;
-    int rate_control;
-    int preanalysis;
-    int vbaq;
-    int coder;
-    int enforce_hrd;
-    int qvbr_quality_level;
-    int ltr_frames;
-    int input_queue_size;
-    int smart_access_video;
-    int low_latency_mode;
-    int high_motion_quality_boost;
-    int av1_screen_content;
-    int av1_latency_mode;
-    int av1_tiles;
-  };
-
   struct rust_amf_encode_result_t {
     bool accepted;
     bool fatal;
@@ -61,7 +41,7 @@ extern "C" {
   using rust_amf_write_frame_t = void (*)(void *context, const std::uint8_t *data, std::size_t length, std::uint64_t index, bool idr, bool after_rfi);
 
   // Null on failure, whose stage failure then has. One thread at a time uses an encoder.
-  rust_amf_encoder_t *rust_amf_create(ID3D11Device *device, const rust_amf_stream_t *stream, const rust_amf_settings_t *settings, amf::lifecycle::initialization_failure_e *failure);
+  rust_amf_encoder_t *rust_amf_create(ID3D11Device *device, const rust_amf_stream_t *stream, amf::lifecycle::initialization_failure_e *failure);
   void rust_amf_destroy(rust_amf_encoder_t *encoder);
   rust_amf_encode_result_t rust_amf_encode(rust_amf_encoder_t *encoder, std::uint64_t frame, bool force_idr, void *context, rust_amf_write_frame_t write);
   rust_amf_encode_result_t rust_amf_drain_output(rust_amf_encoder_t *encoder, std::uint32_t timeout_ms, void *context, rust_amf_write_frame_t write);

@@ -20,17 +20,8 @@ extern "C" {
     int dolby_bitrate_kbps;
   };
 
-  struct rust_audio_settings_t {
-    bool stream;
-    rust_str_t sink;
-    rust_str_t virtual_sink;
-    bool sink_capture_only;
-    bool install_steam_drivers;
-  };
-
   // Called on the audio threads
   struct rust_audio_platform_t {
-    rust_audio_settings_t (*get_settings)();
     void (*raise_thread_priority)(bool critical);
     void *(*open_dolby)(bool eac3, std::int64_t bitrate, int channels);
     // Returns the packet length, or -1

@@ -8,6 +8,7 @@ use windows::core::{PCWSTR, w};
 
 use super::Failure;
 use super::sdk::{self, Component, Interface, Property, Rate};
+use crate::settings::OptionalInt;
 
 const MAX_LTR_SLOTS: usize = 4;
 pub const MAX_INPUT_QUEUE_SIZE: usize = 32;
@@ -21,8 +22,7 @@ const PA_LOOKAHEAD_DEPTH: PCWSTR = w!("PALookAheadBufferDepth");
 const AV1_LATENCY_MODE: PCWSTR = w!("Av1EncodingLatencyMode");
 const AV1_TILES: PCWSTR = w!("Av1NumTilesPerFrame");
 
-/// The amd_* settings, -1 if unset
-#[repr(C)]
+/// The amd_* settings for the stream's codec, -1 if unset
 pub struct Settings {
     usage: c_int,
     quality_preset: c_int,
@@ -40,6 +40,42 @@ pub struct Settings {
     av1_screen_content: c_int,
     av1_latency_mode: c_int,
     av1_tiles: c_int,
+}
+
+impl Settings {
+    pub fn get(video_format: c_int) -> Self {
+        let amd = crate::settings::get().video.amd;
+        let select = |h264: OptionalInt, hevc: OptionalInt, av1: OptionalInt| {
+            match video_format {
+                0 => h264,
+                1 => hevc,
+                _ => av1,
+            }
+            .unwrap_or(-1)
+        };
+        Settings {
+            usage: select(amd.amd_usage_h264, amd.amd_usage_hevc, amd.amd_usage_av1),
+            quality_preset: select(
+                amd.amd_quality_h264,
+                amd.amd_quality_hevc,
+                amd.amd_quality_av1,
+            ),
+            rate_control: select(amd.amd_rc_h264, amd.amd_rc_hevc, amd.amd_rc_av1),
+            preanalysis: amd.amd_preanalysis.unwrap_or(-1),
+            vbaq: amd.amd_vbaq.unwrap_or(-1),
+            coder: amd.amd_coder,
+            enforce_hrd: amd.amd_enforce_hrd.unwrap_or(-1),
+            qvbr_quality_level: amd.amd_qvbr_quality_level.unwrap_or(-1),
+            ltr_frames: amd.amd_ltr_frames,
+            input_queue_size: amd.amd_input_queue_size,
+            smart_access_video: amd.amd_smart_access_video.unwrap_or(-1),
+            low_latency_mode: amd.amd_lowlatency_mode.unwrap_or(-1),
+            high_motion_quality_boost: amd.amd_high_motion_quality_boost.unwrap_or(-1),
+            av1_screen_content: amd.amd_av1_screen_content.unwrap_or(-1),
+            av1_latency_mode: amd.amd_av1_latency_mode.unwrap_or(-1),
+            av1_tiles: amd.amd_av1_tiles,
+        }
+    }
 }
 
 #[repr(C)]

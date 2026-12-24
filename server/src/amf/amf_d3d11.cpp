@@ -5,7 +5,6 @@
 
 #include "amf_d3d11.h"
 
-#include "src/rust.h"
 #include "src/rust_amf.h"
 
 namespace amf {
@@ -29,28 +28,6 @@ namespace amf {
   }
 
   bool amf_d3d11::create_encoder(const video::config_t &client_config, const video::sunshine_colorspace_t &colorspace, platf::pix_fmt_e buffer_format) {
-    const auto &amd = config::video.amd;
-    const auto select = [&](const std::optional<int> &h264, const std::optional<int> &hevc, const std::optional<int> &av1) {
-      return (client_config.videoFormat == 0 ? h264 : client_config.videoFormat == 1 ? hevc : av1).value_or(-1);
-    };
-    const rust_amf_settings_t settings {
-      .usage = select(amd.amd_usage_h264, amd.amd_usage_hevc, amd.amd_usage_av1),
-      .quality_preset = select(amd.amd_quality_h264, amd.amd_quality_hevc, amd.amd_quality_av1),
-      .rate_control = select(amd.amd_rc_h264, amd.amd_rc_hevc, amd.amd_rc_av1),
-      .preanalysis = amd.amd_preanalysis.value_or(-1),
-      .vbaq = amd.amd_vbaq.value_or(-1),
-      .coder = amd.amd_coder,
-      .enforce_hrd = amd.amd_enforce_hrd.value_or(-1),
-      .qvbr_quality_level = amd.amd_qvbr_quality_level.value_or(-1),
-      .ltr_frames = amd.amd_ltr_frames,
-      .input_queue_size = amd.amd_input_queue_size,
-      .smart_access_video = amd.amd_smart_access_video.value_or(-1),
-      .low_latency_mode = amd.amd_lowlatency_mode.value_or(-1),
-      .high_motion_quality_boost = amd.amd_high_motion_quality_boost.value_or(-1),
-      .av1_screen_content = amd.amd_av1_screen_content.value_or(-1),
-      .av1_latency_mode = amd.amd_av1_latency_mode.value_or(-1),
-      .av1_tiles = amd.amd_av1_tiles,
-    };
     const auto framerate = client_config.framerateX100 > 0 ?
                              video::framerateX100_to_rational(client_config.framerateX100) :
                              AVRational {client_config.framerate > 0 ? client_config.framerate : 60, 1};
@@ -72,7 +49,7 @@ namespace amf {
       .intra_refresh = client_config.enableIntraRefresh == 1,
       .vrr_low_latency = client_config.vrr_low_latency,
     };
-    encoder.reset(rust_amf_create(device, &stream, &settings, &initialization_failure));
+    encoder.reset(rust_amf_create(device, &stream, &initialization_failure));
     return encoder != nullptr;
   }
 

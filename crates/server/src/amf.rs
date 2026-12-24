@@ -1467,10 +1467,10 @@ impl Output {
 unsafe extern "C" fn rust_amf_create(
     device: *mut c_void,
     stream: *const Stream,
-    settings: *const Settings,
     failure: *mut Failure,
 ) -> *mut Encoder {
-    let (stream, settings) = unsafe { (*stream, &*settings) };
+    let stream = unsafe { *stream };
+    let settings = &Settings::get(stream.video_format);
     let planned = ACTIVE_ENCODERS.load(Ordering::Acquire) + 1;
     info!(
         "AMF: creating native encoder session {}x{}@{} codec={} bitrate={}kbps (active={planned})",
