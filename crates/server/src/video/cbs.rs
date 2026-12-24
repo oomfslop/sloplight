@@ -70,6 +70,18 @@ impl Drop for Fragment {
     }
 }
 
+/// Not through the stack: the VPS of HEVC has 8 MB
+///
+/// # Safety
+/// The type is plain data, or the copy isn't used after the original is freed.
+unsafe fn copy<T>(value: &T) -> Box<T> {
+    let mut copy = Box::new_uninit();
+    unsafe {
+        ptr::copy_nonoverlapping(value, copy.as_mut_ptr(), 1);
+        copy.assume_init()
+    }
+}
+
 pub fn replace_h264_headers(
     encoder: &sys::AVCodecContext,
     packet: &ffmpeg::Packet,
@@ -81,8 +93,8 @@ pub fn replace_h264_headers(
             .priv_data
             .cast::<sys::CodedBitstreamH264Context>();
         let old = (*h264).active_sps.as_ref()?;
-        let mut old = Box::new(ptr::read(old));
-        let mut sps = Box::new(ptr::read(&*old));
+        let mut old = copy(old);
+        let mut sps = copy(&*old);
         if encoder.refs > 0 {
             sps.max_num_ref_frames = encoder.refs as u8;
         }
@@ -122,10 +134,10 @@ pub fn replace_hevc_headers(
         let hevc = (*context.0)
             .priv_data
             .cast::<sys::CodedBitstreamH265Context>();
-        let mut old_vps = Box::new(ptr::read((*hevc).active_vps.as_ref()?));
-        let mut old_sps = Box::new(ptr::read((*hevc).active_sps.as_ref()?));
-        let mut vps = Box::new(ptr::read(&*old_vps));
-        let mut sps = Box::new(ptr::read(&*old_sps));
+        let mut old_vps = copy((*hevc).active_vps.as_ref()?);
+        let mut old_sps = copy((*hevc).active_sps.as_ref()?);
+        let mut vps = copy(&*old_vps);
+        let mut sps = copy(&*old_sps);
         vps.profile_tier_level.general_profile_compatibility_flag[4] = 1;
         sps.profile_tier_level.general_profile_compatibility_flag[4] = 1;
 
