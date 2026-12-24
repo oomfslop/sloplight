@@ -24,7 +24,7 @@
 #endif
 
 // local includes
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/utility.h"
 

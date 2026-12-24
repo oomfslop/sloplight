@@ -6,7 +6,6 @@
 #include <limits>
 #include <mutex>
 #include <src/hardware_metrics.h>
-#include <src/hardware_metrics_config.h>
 #include <src/hardware_metrics_gpu.h>
 #include <src/hardware_metrics_session.h>
 #include <thread>

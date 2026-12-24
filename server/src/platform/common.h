@@ -31,7 +31,7 @@
 #include "src/controller_speaker_pcm.h"
 #include "src/input_geometry_snapshot.h"
 #include "src/boost_process_shim.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/amf/amf_initialization_policy.h"
 #include "src/host_stats_types.h"
 #include "src/logging.h"

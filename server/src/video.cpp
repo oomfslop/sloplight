@@ -37,7 +37,7 @@ extern "C" {
 // local includes
 #include "cbs.h"
 #include "capture_recovery.h"
-#include "config.h"
+#include "rust.h"
 #include "display_device.h"
 #include "amf/amf_encoder.h"
 #include "amf/amf_lifecycle.h"
@@ -169,8 +169,8 @@ namespace video {
         return false;
       }
 
-      if (auto runtime_output_name = config::runtime_output_name_override()) {
-        return !runtime_output_name->empty() && VDISPLAY::is_virtual_display_output(*runtime_output_name);
+      if (const char *runtime_output_name = rust_config_get_output_override()) {
+        return *runtime_output_name && VDISPLAY::is_virtual_display_output(runtime_output_name);
       }
 
       if (!VDISPLAY::isVirtualDisplayDriverInstalled()) {
@@ -2965,8 +2965,8 @@ namespace video {
       return;
     }
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
-    const auto runtime_output_override = config::runtime_output_name_override();
-    const bool has_runtime_output_override = runtime_output_override.has_value();
+    const char *runtime_output_override = rust_config_get_output_override();
+    const bool has_runtime_output_override = runtime_output_override;
     const auto output_name = display_device::map_output_name(config::get_active_output_name());
     std::string current_display_name;
     auto names_match = [](const std::string &lhs, const std::string &rhs) {
@@ -3027,7 +3027,7 @@ namespace video {
         }
       }
 
-      BOOST_LOG(warning) << "Runtime display override [" << *runtime_output_override
+      BOOST_LOG(warning) << "Runtime display override [" << runtime_output_override
                          << "] mapped to [" << output_name
                          << "] but was not found in the capture display list";
     }
@@ -4268,7 +4268,7 @@ namespace video {
             [&](int *v) {
               av_dict_set_int(&options, option.name.c_str(), *v, 0);
             },
-            [&](std::optional<int> *v) {
+            [&](rust_config_int_t *v) {
               if (*v) {
                 av_dict_set_int(&options, option.name.c_str(), **v, 0);
               }
@@ -4284,7 +4284,7 @@ namespace video {
             [&](const std::string &v) {
               av_dict_set(&options, option.name.c_str(), v.c_str(), 0);
             },
-            [&](std::string *v) {
+            [&](rust_config_str_t *v) {
               if (!v->empty()) {
                 av_dict_set(&options, option.name.c_str(), v->c_str(), 0);
               }
@@ -7283,8 +7283,8 @@ namespace video {
       }
     }
 
-    encoder.h264[encoder_t::VUI_PARAMETERS] = encoder.h264[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
-    encoder.hevc[encoder_t::VUI_PARAMETERS] = encoder.hevc[encoder_t::VUI_PARAMETERS] && !config::sunshine.flags[config::flag::FORCE_VIDEO_HEADER_REPLACE];
+    encoder.h264[encoder_t::VUI_PARAMETERS] = encoder.h264[encoder_t::VUI_PARAMETERS] && !(config::sunshine.flags >> config::flag::FORCE_VIDEO_HEADER_REPLACE & 1);
+    encoder.hevc[encoder_t::VUI_PARAMETERS] = encoder.hevc[encoder_t::VUI_PARAMETERS] && !(config::sunshine.flags >> config::flag::FORCE_VIDEO_HEADER_REPLACE & 1);
 
     if (!encoder.h264[encoder_t::VUI_PARAMETERS]) {
       BOOST_LOG(warning) << encoder.name << ": h264 missing sps->vui parameters"sv;

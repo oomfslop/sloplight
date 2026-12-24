@@ -41,7 +41,7 @@ extern "C" {
 // local includes
 #include "graphics.h"
 #include "misc.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"

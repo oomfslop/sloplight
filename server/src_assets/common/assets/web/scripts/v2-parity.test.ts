@@ -27,10 +27,8 @@ import {
 
 test('AMD speed default agrees across backend and settings UI', () => {
   assert.match(readFileSync(new URL('../configs/settingsSchema.ts', import.meta.url), 'utf8'), /amd_quality:\s*'speed'/);
-  const backend = readFileSync(new URL('../../../../../src/config.cpp', import.meta.url), 'utf8');
-  for (const codec of ['h264', 'hevc', 'av1']) {
-    assert.ok(backend.includes(`amd::quality_${codec}_e::speed,  // quality (${codec})`));
-  }
+  const backend = readFileSync(new URL('../../../../../../crates/server/src/config.rs', import.meta.url), 'utf8');
+  assert.match(backend, /position\(v, &\["balanced", "quality", "speed"\]\)\)\s*\.unwrap_or\(2\)/);
 });
 
 test('final restore removal defaults to retention and is Windows-only', () => {

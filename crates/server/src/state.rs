@@ -303,8 +303,8 @@ fn quarantine(path: &str) {
     }
 }
 
-pub fn write_file(path: &str, contents: &[u8]) -> io::Result<()> {
-    let target = Path::new(path);
+pub fn write_file(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
+    let target = path.as_ref();
     let parent = target
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

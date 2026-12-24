@@ -42,7 +42,6 @@ extern "C" {
 }
 
 // local includes
-#include "config.h"
 #include "deferred_stream_start_policy.h"
 #include "display_helper_integration.h"
 #include "globals.h"
@@ -1371,7 +1370,7 @@ namespace stream {
   static std::optional<udp::endpoint> wait_ping(session_t *session, bool video) {
     std::string address;
     std::uint16_t port;
-    const auto timeout = std::chrono::duration_cast<std::chrono::milliseconds>(config::stream.ping_timeout);
+    const auto timeout = std::chrono::milliseconds(config::stream.ping_timeout);
     if (!rust_stream_wait_ping(session->rust.get(), video, timeout.count(), &address, rust_write_string, &port)) {
       return std::nullopt;
     }
@@ -1592,7 +1591,7 @@ namespace stream {
         return false;
       }
 
-      config::set_runtime_output_name_override(std::nullopt);
+      rust_config_set_output_override(nullptr);
 #ifdef _WIN32
       display_helper_integration::clear_pending_apply();
       clear_deferred_stream_start_actions();
@@ -1678,8 +1677,8 @@ namespace stream {
       } else if (keep_virtual_display_due_to_pause) {
         BOOST_LOG(debug) << "Linux private display: keeping the private output active for resume.";
       } else {
-        if (config::video.dd.config_revert_delay.count() > 0) {
-          rust_linux_display_schedule_revert(config::video.dd.config_revert_delay.count(), "stream-end delay");
+        if (config::video.dd.config_revert_delay > 0) {
+          rust_linux_display_schedule_revert(config::video.dd.config_revert_delay, "stream-end delay");
         } else {
           (void) rust_linux_display_revert();
         }
@@ -1699,12 +1698,12 @@ namespace stream {
       // ever launching a process. Restore the global settings once the last
       // shared owner has gone away, while preserving overrides for a paused app.
       if (rust_process_get_app_id() <= 0) {
-        config::clear_runtime_config_overrides();
-        config::apply_config_now();
+        rust_config_clear_overrides();
+        rust_config_apply_now();
       }
 
       if (context.apply_deferred_config) {
-        config::maybe_apply_deferred();
+        rust_config_apply_deferred();
       }
       shared_runtime_cleanup_armed = false;
       shared_runtime_paused_restore_dispatched = false;
@@ -1935,7 +1934,7 @@ namespace stream {
         // Apply deferred config updates only after the session end is queued.
         // This prevents a deferred session_history_enabled=false reload from
         // disabling the writer before it records stream_ended/end_time_unix.
-        config::maybe_apply_deferred();
+        rust_config_apply_deferred();
       }
     }
 
@@ -1981,8 +1980,8 @@ namespace stream {
         .encryption_flags = session.config.encryptionFlagsEnabled,
         .ml_feature_flags = session.config.mlFeatureFlags,
         .audio_packet_duration = static_cast<std::uint32_t>(session.config.audio.packet_duration),
-        .ping_timeout_ms = static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(config::stream.ping_timeout).count()),
-        .peer_timeout_ms = static_cast<std::uint32_t>(config::get_control_peer_timeout().count()),
+        .ping_timeout_ms = static_cast<std::uint32_t>(config::stream.ping_timeout),
+        .peer_timeout_ms = rust_config_get_control_peer_timeout(),
         .video = {
           .packet_size = session.config.packetsize,
           .min_required_fec_packets = session.config.minRequiredFecPackets,

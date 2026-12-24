@@ -1,7 +1,6 @@
 #include "rtx_hdr_runtime.h"
 
 #include "display_helper_process.h"
-#include "src/config.h"
 #include "src/rust.h"
 
 #include <algorithm>
@@ -19,7 +18,7 @@ namespace platf::rtx_hdr {
   void notify_live_settings_changed() {
     auto next = std::make_shared<frame_settings_t>();
     const auto &values = config::video.rtx_hdr;
-    next->enabled = values.enabled && config::runtime_config_override_enabled("rtx_hdr");
+    next->enabled = values.enabled && rust_config_is_override_enabled("rtx_hdr");
     next->sdr_brightness = std::clamp(values.sdr_brightness, 0, 100);
     next->values = {std::clamp(values.contrast + 100, 0, 200), std::clamp(values.saturation + 100, 0, 200), std::clamp(values.middle_gray, 10, 100), std::clamp(values.peak_brightness, 400, 2000)};
     const auto previous = current.load();

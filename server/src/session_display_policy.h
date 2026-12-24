@@ -4,7 +4,7 @@
  */
 #pragma once
 
-#include "config.h"
+#include "rust.h"
 #include "platform/windows/virtual_display_policy.h"
 
 namespace proc::display_policy {
@@ -14,7 +14,7 @@ namespace proc::display_policy {
    * @brief Read the generic representation of a session preparation override.
    * @param overrides Application or authenticated client runtime overrides.
    * @return The explicit preparation, or no value when it is inherited.
-   * @note Invalid values follow config.cpp's disabled fallback.
+   * @note Invalid values fall back to disabled, like the config's.
    */
   inline std::optional<preparation_e> preparation_override(const std::unordered_map<std::string, std::string> &overrides) {
     const auto it = overrides.find("dd_configuration_option");

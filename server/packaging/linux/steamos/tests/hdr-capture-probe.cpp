@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Links the product objects; run against hdr-pattern in an isolated Gamescope.
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
   const bool sdr_source = argc > 1 && std::string_view(argv[1]) == "--sdr-source";
   auto log = logging::init(2, "/tmp/vibeshine-hdr-capture-probe.log");
   mail::man = std::make_shared<safe::mail_raw_t>();
-  config::video.capture.clear();
+  config::video.capture = "";
   const bool use_vulkan = std::getenv("VIBESHINE_HDR_ENCODER") && std::string_view(std::getenv("VIBESHINE_HDR_ENCODER")) == "vulkan";
   config::video.encoder = use_vulkan ? "vulkan" : "vaapi";
   const auto memory_type = use_vulkan ? platf::mem_type_e::vulkan : platf::mem_type_e::vaapi;

@@ -19,7 +19,7 @@
 #include "inputtino_touch.h"
 #include "inputtino_touch_mapping.h"
 #include "inputtino_touch_wait.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"

@@ -68,6 +68,10 @@ fn host() -> &'static Host {
     HOST.get().expect("dhhost::init wasn't called")
 }
 
+pub fn is_lock_screen_active() -> bool {
+    (host().is_lock_screen_active)()
+}
+
 const APPLY_BUDGET: Duration = Duration::from_secs(15);
 /// Clients abandon an RTSP session after ~10 s without video
 pub const STREAM_START_APPLY_BUDGET: Duration = Duration::from_secs(8);
@@ -1511,7 +1515,7 @@ fn apply_internal(
         if !ok && startup_cancelled() {
             return false;
         }
-        if !ok && allow_deferral && request.session.is_some() && (host().is_lock_screen_active)() {
+        if !ok && allow_deferral && request.session.is_some() && is_lock_screen_active() {
             info!(
                 "Display helper: APPLY failed during lock screen; queuing deferred apply for retry after unlock."
             );

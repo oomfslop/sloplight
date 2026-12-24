@@ -33,7 +33,7 @@ extern "C" {
   #include "rtx_hdr_runtime.h"
 #endif
 #include "src/amf/amf_d3d11.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/nvenc/nvenc_config.h"
 #include "src/nvenc/nvenc_d3d11_native.h"
@@ -67,7 +67,7 @@ namespace platf::dxgi {
      *  picture, and background windows at lower quality). Regular streams can ask
      *  for the quality ceiling alone at launch. */
     nvenc::nvenc_config desk_encoder_config(const ::video::config_t &client_config) {
-      auto nv = config::video.nv;
+      nvenc::nvenc_config nv = config::video.nv;
       // A quality ceiling stops still areas from being refined further than the
       // eye can tell (bits a slow link lacks). Without it NVENC keeps spending
       // most of the bitrate on a picture that barely changes; with it, a mostly

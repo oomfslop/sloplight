@@ -39,7 +39,7 @@ typedef enum _D3DKMT_GPU_PREFERENCE_QUERY_STATE : DWORD {
 #include "display_output_monitor.h"
 #include "game_activity.h"
 #include "misc.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/display_device.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
@@ -1665,7 +1665,7 @@ namespace platf {
       };
     }
 
-    const auto &capture_mode = config::video.capture;
+    const std::string capture_mode = config::video.capture;
     const bool user_requested_ddx = capture_mode == "ddx";
     const bool default_to_wgc = dxgi::should_use_wgc_default();
     const bool wgc_requested = capture_mode.starts_with("wgc");

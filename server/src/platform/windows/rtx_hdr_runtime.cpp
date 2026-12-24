@@ -7,7 +7,7 @@
 #include "foreground_app.h"
 #include "game_activity.h"
 
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 
 #include <algorithm>
@@ -59,16 +59,16 @@ namespace platf::rtx_hdr {
     }
 
     runtime_values_t desktop_runtime_values() {
-      return policy::desktop_values(config_runtime_values(), config::runtime_config_override_enabled("rtx_hdr"));
+      return policy::desktop_values(config_runtime_values(), rust_config_is_override_enabled("rtx_hdr"));
     }
 
     policy::overrides_t runtime_overrides() {
       return {
-        config::runtime_config_override_enabled("rtx_hdr"),
-        config::has_runtime_config_override("rtx_hdr_contrast"),
-        config::has_runtime_config_override("rtx_hdr_saturation"),
-        config::has_runtime_config_override("rtx_hdr_middle_gray"),
-        config::has_runtime_config_override("rtx_hdr_peak_brightness"),
+        rust_config_is_override_enabled("rtx_hdr"),
+        rust_config_has_override("rtx_hdr_contrast"),
+        rust_config_has_override("rtx_hdr_saturation"),
+        rust_config_has_override("rtx_hdr_middle_gray"),
+        rust_config_has_override("rtx_hdr_peak_brightness"),
       };
     }
 

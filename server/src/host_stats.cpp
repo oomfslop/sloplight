@@ -4,7 +4,7 @@
  */
 #include "host_stats.h"
 
-#include "config.h"
+#include "rust.h"
 #include "host_stats_service.h"
 #include "logging.h"
 

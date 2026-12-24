@@ -1,7 +1,7 @@
 #include "virtual_display.h"
 #include "virtual_display_refresh_policy.h"
 
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/display_device.h"
 #include "src/logging.h"
 #include "src/display_helper_integration.h"

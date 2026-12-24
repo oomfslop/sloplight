@@ -66,7 +66,6 @@
 #include "src/platform/common_services.h"
 #include "nvprefs/nvprefs_interface.h"
 #include "src/boost_process_shim.h"
-#include "src/config.h"
 #include "src/display_helper_integration.h"
 #include "src/entry_handler.h"
 #include "src/globals.h"

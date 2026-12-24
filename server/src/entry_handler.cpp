@@ -10,7 +10,6 @@
 #include <thread>
 
 // local includes
-#include "config.h"
 #include "confighttp.h"
 #include "entry_credentials.h"
 #include "entry_handler.h"

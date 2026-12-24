@@ -5,7 +5,7 @@
 #include "display.h"
 #include "display_restore_capture.h"
 
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/display_device.h"
 #include "src/nvhttp.h"
 #include "src/rtsp.h"

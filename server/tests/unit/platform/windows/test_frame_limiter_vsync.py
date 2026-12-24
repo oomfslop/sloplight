@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix="frame-limiter-vsync-test-") as director
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    put('src/config.h',r'''
+    put('src/rust.h',r'''
 #pragma once
 #include <cstdint>
 #include <string>
@@ -30,9 +30,9 @@ namespace config {
  inline std::string output;
  inline bool sync_override=false, provider_override=false;
  inline std::string get_active_output_name() { return output; }
- inline bool has_runtime_config_override(const char *key) {
-  return std::string(key)=="rtss_frame_limit_type" ? sync_override : provider_override;
- }
+}
+inline bool rust_config_has_override(const char *key) {
+ return std::string(key)=="rtss_frame_limit_type" ? config::sync_override : config::provider_override;
 }
 ''')
     put('src/logging.h',r'''
@@ -108,7 +108,7 @@ namespace platf {
 #include <cstdlib>
 #include <iostream>
 #include <vector>
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/platform/windows/frame_limiter.h"
 #include "src/platform/windows/frame_limiter_nvcp.h"
 #include "src/platform/windows/misc.h"

@@ -4,7 +4,6 @@
  */
 #pragma once
 
-#include "src/config.h"
 #include "src/rtsp.h"
 
 #include "src/display_types.h"

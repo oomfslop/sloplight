@@ -5,8 +5,6 @@
 #include <charconv>
 
 namespace managed_app_focus {
-  policy settings;
-
   policy parse_policy(std::unordered_map<std::string, std::string> &vars) {
     policy result;
     const auto take = [&vars](const std::string &key) -> std::string {

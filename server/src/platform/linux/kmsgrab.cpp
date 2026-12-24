@@ -33,7 +33,7 @@
 #include "kmsgrab_selection.h"
 #include "scoped_capability.h"
 #include "session_backend.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/drm_timing_trace.h"
 #include "src/logging.h"
 #include "src/platform/common.h"

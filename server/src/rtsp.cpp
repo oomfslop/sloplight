@@ -28,7 +28,6 @@ extern "C" {
 
 // local includes
 #include "audio.h"
-#include "config.h"
 #include "host_stream_control.h"
 #include "globals.h"
 #include "input.h"
@@ -125,7 +124,7 @@ namespace rtsp_stream {
     // desktop or any non-matching app, so we can turn RTX HDR off without changing
     // WGC capture format or reinitializing the encoder.
     // PyroWave runs TrueHDR on its own conversion device on both platforms.
-    config.rtx_hdr_active = config::runtime_config_override_enabled("rtx_hdr") &&
+    config.rtx_hdr_active = rust_config_is_override_enabled("rtx_hdr") &&
                             config::video.rtx_hdr.enabled &&
 #if !defined(SUNSHINE_ENABLE_NV_TRUEHDR)
                             config.videoFormat != pyrowave::protocol::BITSTREAM_FORMAT &&
@@ -254,7 +253,7 @@ namespace rtsp_stream {
       if (!launch_session || launch_session->id == 0) return false;
       // Function arguments may move the session before the map key is read.
       const auto launch_session_id = launch_session->id;
-      const auto expires_at = std::chrono::steady_clock::now() + config::stream.ping_timeout;
+      const auto expires_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(config::stream.ping_timeout);
       bool accepted = false;
       std::vector<std::shared_ptr<launch_session_t>> expired;
       {
@@ -1277,8 +1276,9 @@ namespace rtsp_stream {
           launch_session->audio_context_guard.reset();
           launch_session->display_power_guard.reset();
         });
-        config::maybe_apply_deferred();
-        auto _hot_apply_gate = config::acquire_apply_read_gate();
+        rust_config_apply_deferred();
+        rust_config_lock_read_gate();
+        auto _hot_apply_gate = util::fail_guard(rust_config_unlock_read_gate);
 
         config.gen1_framegen_fix = launch_session->gen1_framegen_fix;
         config.gen2_framegen_fix = launch_session->gen2_framegen_fix;

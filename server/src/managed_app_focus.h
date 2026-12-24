@@ -20,7 +20,6 @@ namespace managed_app_focus {
   };
 
   policy parse_policy(std::unordered_map<std::string, std::string> &vars);
-  extern policy settings;
 
   // Discovery and focus have separate bounds. Wait for eligible window identities
   // for at most max(180s, timeout); a newly observed identity arms the configured

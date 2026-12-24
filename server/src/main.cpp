@@ -42,12 +42,18 @@
 #include "rust.h"
 #include "rust_desk.h"
 #include "rust_audio.h"
+#include "stream.h"
+
+#include <nlohmann/json.hpp>
 #ifdef _WIN32
+  #include <shellapi.h>
   #include <shobjidl.h>
 
   #include "src/display_helper_integration.h"
   #include "src/platform/windows/frame_limiter_nvcp.h"
+  #include "src/platform/windows/hotkey_manager.h"
   #include "src/platform/windows/misc.h"
+  #include "src/platform/windows/rtx_hdr_runtime.h"
   #include "src/platform/windows/startup_encoder_probe_policy.h"
   #include "src/platform/windows/utf_utils.h"
   #include "src/platform/windows/virtual_display.h"
@@ -57,6 +63,7 @@
 #elif defined(__linux__)
   #include "src/platform/linux/capability_sanitizer.h"
   #include "src/platform/linux/maintenance_cli.h"
+  #include "src/platform/linux/rtx_hdr_runtime.h"
   #include "src/rust.h"
 
   #include <pthread.h>
@@ -361,10 +368,166 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(*loggers[severity]) << std::string_view {message, length};
   });
 
-  // parse config file
-  if (config::parse(argc, argv)) {
+  // Exceptions must not unwind through Rust
+  static const auto catch_exception = [](auto &&f) -> const char * {
+    static thread_local std::string error;
+    try {
+      f();
+      return nullptr;
+    } catch (const std::exception &e) {
+      error = e.what();
+    } catch (...) {
+      error = "unknown exception";
+    }
+    return error.c_str();
+  };
+  static const rust_config_platform_t config_platform {
+    .get_context = [](void *context, rust_write_bytes_t write) {
+      return catch_exception([&] {
+        nlohmann::json gamepads = nlohmann::json::array();
+        for (const auto &gamepad : platf::supported_gamepads(nullptr)) {
+          gamepads.push_back(gamepad.name);
+        }
+        const auto json = nlohmann::json {
+          {"appdata", platf::appdata().string()},
+          {"assets", SUNSHINE_ASSETS_DIR},
+          {"host_name", platf::get_host_name()},
+#ifdef SUNSHINE_BUILD_STEAMOS
+          {"default_gamepad", "xone"},
+#else
+          {"default_gamepad", gamepads.front()},
+#endif
+          {"gamepads", gamepads},
+          {"min_log_level", version_compare::is_prerelease_channel(PROJECT_VERSION) ? 1 : 2},
+#ifdef _WIN32
+          {"windows_11", platf::is_windows_11_or_later()},
+#endif
+        }.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        write(context, reinterpret_cast<const std::uint8_t *>(json.data()), json.size());
+      });
+    },
+    .apply = [] {
+      return catch_exception([] {
+        http::refresh_origin_acl();
+#ifdef _WIN32
+        platf::hotkey::update_end_stream_hotkey(config::video.dd.end_stream_hotkey, config::video.dd.end_stream_hotkey_modifiers);
+        platf::hotkey::update_restore_hotkey(config::video.dd.snapshot_restore_hotkey, config::video.dd.snapshot_restore_hotkey_modifiers);
+#elif defined(__linux__)
+        platf::rtx_hdr::notify_live_settings_changed();
+#endif
+      });
+    },
+    .reload = [](bool stats_changed, bool log_level_changed) {
+      return catch_exception([&] {
+        if (stats_changed) {
+          host_stats::configuration_changed();
+        }
+        session_history::reload_settings();
+        if (log_level_changed) {
+          logging::reconfigure_min_log_level(config::sunshine.min_log_level);
+        }
+      });
+    },
+    .has_stream_sessions = [] {
+      // Runs under the configuration write gate: no side effects and no lifecycle gate, which
+      // stream startup takes before the configuration read gate
+      bool active = true;
+      if (const auto failure = catch_exception([&] {
+            active = rtsp_stream::has_pending_launch_or_startup() ||
+                     rtsp_stream::session_count_no_cleanup() > 0 ||
+                     stream::session::running_sessions.load(std::memory_order_acquire) != 0 ||
+                     stream::session::teardown_sessions.load(std::memory_order_acquire) != 0;
+          })) {
+        BOOST_LOG(error) << "Couldn't check for stream sessions: " << failure;
+      }
+      return active;
+    },
+#ifdef _WIN32
+    .notify_rtx_hdr = [] {
+      return catch_exception(platf::rtx_hdr::notify_live_settings_changed);
+    },
+    .should_defer_output = [](const char *output) {
+      bool defer = false;
+      if (const auto failure = catch_exception([&] {
+            const std::string name = output;
+            defer = !name.empty() &&
+                    (VDISPLAY::is_virtual_display_selection(name) || VDISPLAY::is_virtual_display_output(name)) &&
+                    platf::is_lock_screen_active() &&
+                    VDISPLAY::has_active_physical_display();
+          })) {
+        BOOST_LOG(error) << "Couldn't check the lock screen for a virtual output: " << failure;
+      }
+      return defer;
+    },
+#endif
+  };
+  std::string config_error;
+  const int launch = rust_config_init(sizeof(config::settings_t), &config_platform, argc, argv, &config_error, rust_write_string);
+  if (launch < 0) {
+    BOOST_LOG(fatal) << "Mismatched settings: "sv << config_error;
+    return 1;
+  }
+  if (launch == 1) {
+    logging::print_help(*argv);
     return 0;
   }
+  if (!config_error.empty()) {
+    BOOST_LOG(fatal) << "Failed to apply config: "sv << config_error;
+#ifdef _WIN32
+    // UCRT64 raises an access denied exception if launching from the shortcut
+    // as non-admin and the config folder is not yet present; we can defer
+    // so that service instance will do the work instead.
+    if (!(launch & 2)) {
+      BOOST_LOG(fatal) << "To relaunch Sunshine successfully, use the shortcut in the Start Menu. Do not run Sunshine.exe manually."sv;
+      std::this_thread::sleep_for(10s);
+      return 0;
+    }
+#else
+    return 0;
+#endif
+  }
+#ifdef _WIN32
+  // We have to wait until the config is loaded to handle these launches,
+  // because we need to have the correct base port loaded in our config.
+  // Exception: UCRT64 shortcut_launch instances may have no config loaded due to
+  // insufficient permissions to create folder; port defaults will be acceptable.
+  if (launch & 4) {
+    // This is a relaunch as admin to start the service
+    service_ctrl::start_service();
+    return 0;
+  }
+  if (launch & 2) {
+    if (!service_ctrl::is_service_running()) {
+      // If the service isn't running, relaunch ourselves as admin to start it
+      WCHAR executable[MAX_PATH];
+      GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
+
+      SHELLEXECUTEINFOW shell_exec_info {};
+      shell_exec_info.cbSize = sizeof(shell_exec_info);
+      shell_exec_info.fMask = SEE_MASK_NOASYNC | SEE_MASK_NO_CONSOLE | SEE_MASK_NOCLOSEPROCESS;
+      shell_exec_info.lpVerb = L"runas";
+      shell_exec_info.lpFile = executable;
+      shell_exec_info.lpParameters = L"--shortcut-admin";
+      shell_exec_info.nShow = SW_NORMAL;
+      if (!ShellExecuteExW(&shell_exec_info)) {
+        auto winerr = GetLastError();
+        BOOST_LOG(error) << "Failed executing shell command: " << winerr << std::endl;
+        return 0;
+      }
+
+      // Wait for the elevated process to finish starting the service
+      WaitForSingleObject(shell_exec_info.hProcess, INFINITE);
+      CloseHandle(shell_exec_info.hProcess);
+
+      // Wait for the UI to be ready for connections
+      service_ctrl::wait_for_ui_ready();
+    }
+
+    // Launch the web UI
+    launch_ui();
+    return 0;
+  }
+#endif
 
   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
   rust_set_log_level(config::sunshine.min_log_level);
@@ -1065,7 +1228,7 @@ int main(int argc, char *argv[]) {
   // Initialize session history in its own directory so database hardening never
   // touches the shared config root that also contains credentials/pairing state.
   {
-    std::filesystem::path state_path {config::nvhttp.file_state};
+    std::filesystem::path state_path {config::nvhttp.file_state.c_str()};
     const auto config_dir = state_path.parent_path();
     const auto history_dir = config_dir / "session_history";
     const auto history_db = history_dir / "session_history.db";
@@ -1204,14 +1367,14 @@ int main(int argc, char *argv[]) {
   // can publish more overrides. Both use configuration, the display helper,
   // and mail, all of which remain live until these joins complete.
   shutdown_phase_state.set(shutdown_phase::phase_e::deferred_virtual_output_shutdown);
-  config::request_deferred_virtual_output_reapply_shutdown();
+  rust_config_stop_output_worker();
   shutdown_phase_state.set(shutdown_phase::phase_e::orphan_recovery_monitor_shutdown);
   rust_display_stop_restore_observer();
   orphan_recovery_monitor_guard.disable();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_recovery_shutdown);
   VDISPLAY::request_virtual_display_recovery_shutdown();
   shutdown_phase_state.set(shutdown_phase::phase_e::deferred_virtual_output_worker_join);
-  config::join_deferred_virtual_output_reapply_worker();
+  rust_config_join_output_worker();
   shutdown_phase_state.set(shutdown_phase::phase_e::virtual_display_recovery_monitor_join);
   VDISPLAY::join_virtual_display_recovery_monitors();
 #endif

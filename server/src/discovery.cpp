@@ -4,7 +4,7 @@
  */
 #include "discovery.h"
 
-#include "config.h"
+#include "rust.h"
 #include "confighttp.h"
 #include "network.h"
 #include "nvhttp.h"
@@ -21,7 +21,7 @@ namespace discovery {
   }
 
   rust_service_t map_ports() {
-    if (!config::sunshine.flags[config::flag::UPNP]) {
+    if (!(config::sunshine.flags >> config::flag::UPNP & 1)) {
       return nullptr;
     }
 

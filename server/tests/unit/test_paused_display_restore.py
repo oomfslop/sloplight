@@ -70,13 +70,13 @@ namespace fake {
   unsigned rtsp_sessions = 0;
 }
 namespace config {
-  struct DD { bool remove_virtual_display_after_restore = false; bool config_revert_on_disconnect = true; int paused_virtual_display_timeout_secs = 0; std::chrono::milliseconds config_revert_delay {}; };
+  struct DD { bool remove_virtual_display_after_restore = false; bool config_revert_on_disconnect = true; int paused_virtual_display_timeout_secs = 0; std::int64_t config_revert_delay {}; };
   struct Video { DD dd; } video;
-  void set_runtime_output_name_override(std::optional<std::string>) {}
-  void clear_runtime_config_overrides() {}
-  void apply_config_now() { ++fake::config_applies; }
-  void maybe_apply_deferred() {}
 }
+void rust_config_set_output_override(const char *) {}
+void rust_config_clear_overrides() {}
+void rust_config_apply_now() { ++fake::config_applies; }
+void rust_config_apply_deferred() {}
 namespace proc {
   struct Proc { int app_id = 1; } proc;
 }

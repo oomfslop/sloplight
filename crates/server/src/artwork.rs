@@ -270,14 +270,12 @@ fn get_remote_portrait(app_id: u32, local: &Path, appdata: &Path) -> Option<Path
         _ => false,
     };
     match fetched {
-        Fetched::Bytes(bytes)
-            if valid && state::write_file(&cache.to_string_lossy(), &bytes).is_ok() =>
-        {
+        Fetched::Bytes(bytes) if valid && state::write_file(&cache, &bytes).is_ok() => {
             let _ = fs::remove_file(&failure);
             Some(cache)
         }
         _ => {
-            let _ = state::write_file(&failure.to_string_lossy(), b"1");
+            let _ = state::write_file(&failure, b"1");
             None
         }
     }
@@ -304,11 +302,11 @@ pub fn sync_to(source: &Path, output: &Path, trusted: bool) -> Option<PathBuf> {
     let converted = (!bytes.is_empty())
         .then(|| convert_to_png(source, &bytes))
         .flatten();
-    if converted.is_none_or(|png| state::write_file(&output.to_string_lossy(), &png).is_err()) {
+    if converted.is_none_or(|png| state::write_file(output, &png).is_err()) {
         let _ = fs::remove_file(&sidecar);
         return None;
     }
-    let _ = state::write_file(&sidecar.to_string_lossy(), &fingerprint);
+    let _ = state::write_file(&sidecar, &fingerprint);
     Some(output.into())
 }
 
@@ -404,7 +402,7 @@ pub fn get_session_cover(provider: &str, id: u64, revision: &str, output: &Path)
             is_valid_png_bytes(&bytes)
                 && get_png_dimensions(&bytes).is_some_and(|(w, h)| w <= 4096 && h <= 4096)
                 && fs::create_dir_all(output.parent().unwrap_or(Path::new(""))).is_ok()
-                && state::write_file(&output.to_string_lossy(), &bytes).is_ok()
+                && state::write_file(&output, &bytes).is_ok()
         });
         if imported {
             let _ = state::write_file(&marker, revision.as_bytes());

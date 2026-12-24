@@ -244,7 +244,7 @@ namespace video {
       struct optional_int_function_t {
         std::function<std::optional<int>()> evaluate;
       };
-      std::variant<int, int *, std::optional<int> *, std::function<int()>, optional_int_function_t, std::string, std::string *, std::function<const std::string(const config_t &)>> value;
+      std::variant<int, int *, rust_config_int_t *, std::function<int()>, optional_int_function_t, std::string, rust_config_str_t *, std::function<const std::string(const config_t &)>> value;
 
       option_t(std::string &&name, decltype(value) &&value):
           name {std::move(name)},

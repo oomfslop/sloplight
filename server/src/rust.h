@@ -10,8 +10,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <ostream>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "nvenc/nvenc_config.h"
 
 extern "C" {
   struct rust_port_mapping_t {
@@ -168,21 +173,6 @@ extern "C" {
     // confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz, vrr_fixed_refresh_millihz, rtx_hdr,
     // windows_build?}
     void (*get_config)(void *context, rust_write_bytes_t write);
-    // Merges a JSON array of override objects in order
-    void (*merge_overrides)(rust_str_t layers, void *context, rust_write_bytes_t write);
-    bool (*are_overrides_compatible)(rust_str_t overrides);
-    void (*get_runtime_overrides)(void *context, rust_write_bytes_t write);
-    void (*set_runtime_overrides)(rust_str_t overrides);
-    // config::apply_config_now; capture runs before a display mutation, context null without it
-    void (*apply_config)(void *context, void (*capture)(void *context));
-    void (*mark_deferred_reload)();
-    void *(*enter_apply_gate)();
-    void (*leave_apply_gate)(void *gate);
-    void (*record_active_adapter_config)();
-    void (*set_output_override)(const char *output);  ///< null clears it
-    bool (*get_output_override)(void *context, rust_write_bytes_t write);
-    void (*get_active_output)(void *context, rust_write_bytes_t write);
-    void (*get_guide_button)(rust_str_t app_overrides, rust_str_t client_overrides, int *key, int *controller);
     bool (*has_stream_activity)(bool expire_pending);
     bool (*disconnect_game_sessions)();
     void (*release_terminated_game_displays)();
@@ -222,8 +212,6 @@ extern "C" {
       bool (*does_render_adapter_match)(const std::uint8_t *guid, rust_str_t context);
       bool (*should_auto_enable_virtual_display)();
       void (*set_client_scale_percent)(int percent);
-      std::uint64_t (*set_output_override_lease)(const char *output);
-      void (*clear_output_override_lease)(std::uint64_t lease);
       void (*request_capture_reinit)();
     } windows;
 #endif
@@ -482,9 +470,6 @@ extern "C" {
 
   void rust_webui_init(const rust_webui_platform_t *platform);
 
-  // Apply the Steam or Lutris settings of the last config resolve and sync the catalog once
-  void rust_steam_apply();
-  void rust_lutris_apply();
   // Start or stop polling the catalog for changes
   void rust_steam_start();
   void rust_steam_stop();
@@ -514,17 +499,56 @@ extern "C" {
   // Passes a session for a paired client relaying to the web UI, false without credentials
   bool rust_webui_get_relay_token(const char *client_uuid, const char *client_name, void *context, rust_write_bytes_t write);
 
-  // Passes the settings of sunshine.conf text as a JSON object
-  void rust_config_parse(const std::uint8_t *text, std::size_t length, void *context, rust_write_bytes_t write);
-  // Takes {vars, nvhttp, appdata, host_name, gamepads, default_gamepad, min_log_level} and passes
-  // the effective settings, shaped like the config:: structs.
-  const char *rust_config_resolve(const char *input, void *context, rust_write_bytes_t write);
-  // Logs the settings of the last rust_config_resolve again
+  // The hooks returning a string return the message of an exception they caught, else null
+  struct rust_config_platform_t {
+    // Writes {appdata, assets, host_name, gamepads, default_gamepad, min_log_level, windows_11}
+    const char *(*get_context)(void *context, rust_write_bytes_t write);
+    // Once the settings are installed: the web UI origin ACL, Windows' hotkeys, Linux's RTX HDR
+    const char *(*apply)();
+    // After a hot apply: the host stats sampler if it changed, session history, the log level if it changed
+    const char *(*reload)(bool stats_changed, bool log_level_changed);
+    // A pending launch, an RTSP session, or a stream session running or tearing down
+    bool (*has_stream_sessions)();
+#ifdef _WIN32
+    const char *(*notify_rtx_hdr)();
+    // A virtual output while the lock screen is up and a physical display can be captured instead
+    bool (*should_defer_output)(const char *output);
+#endif
+  };
+
+  // Parses the command line and applies the config, writing the error if it couldn't. Returns -1 if
+  // settings_size isn't the size of Rust's settings, 1 to print the help and exit, else 2 with
+  // --shortcut and 4 with --shortcut-admin
+  int rust_config_init(std::size_t settings_size, const rust_config_platform_t *platform, int argc, char **argv, void *error, rust_write_bytes_t write);
+  // Logs the settings of the last apply again
   void rust_config_log_settings();
   // body is a JSON object; a patch merges into the file instead of replacing it
   const char *rust_config_save(const char *path, const char *body, bool patch);
-  int rust_config_parse_int(const char *value);
-  bool rust_config_parse_bool(const char *value);
+  void rust_config_apply_now();
+  // Applies a reload deferred while sessions streamed once none do
+  void rust_config_apply_deferred();
+  void rust_config_mark_deferred_reload();
+  // Session start and resume hold it while they read the settings; an apply waits for it
+  void rust_config_lock_read_gate();
+  void rust_config_unlock_read_gate();
+  // The app and client overrides of the settings
+  void rust_config_clear_overrides();
+  bool rust_config_has_override(const char *key);
+  bool rust_config_is_override_enabled(const char *key);
+  // Milliseconds, 0 for ENet's default
+  std::uint32_t rust_config_get_control_peer_timeout();
+  // Never freed
+  const char *rust_config_intern(const char *text, std::size_t length);
+  // The output override, else the configured output
+  const char *rust_config_get_active_output();
+  const char *rust_config_get_output_override();  ///< null without one
+  void rust_config_set_output_override(const char *output);  ///< null clears it
+#ifdef _WIN32
+  // The lock-screen virtual output worker; main stops it, then joins it before the configuration,
+  // display helper and mail teardown
+  void rust_config_stop_output_worker();
+  void rust_config_join_output_worker();
+#endif
 
   struct rust_stream_t;
   struct rust_stream_session_t;
@@ -674,17 +698,13 @@ extern "C" {
     void (*lock_lifecycle)();
     bool (*try_lock_lifecycle)();
     void (*unlock_lifecycle)();
-    // The lifecycle, configuration read and apps file gates, null when one is busy or a
-    // configuration applies on this thread
-    void *(*enter_refresh)();
+    void *(*enter_refresh)();  ///< the lifecycle and apps file gates, null when one is busy
     void (*leave_refresh)(void *gates);
     bool (*has_capture_owner)();
     bool (*has_shared_owner)();
     void *(*reserve_cleanup)();
     void (*release_cleanup)(void *reservation);
     void (*show_stopped)(rust_str_t name);
-    // Clears the runtime config overrides, then applies the config now or once idle
-    void (*restore_config)(bool apply_now);
     // The app no longer owns the Linux frame limiter's Proton hook
     void (*stop_frame_limiter)();
     void (*remove_limiter_state)(rust_str_t steam_id);
@@ -1269,3 +1289,483 @@ struct rust_input_deleter_t {
     rust_input_free(input);
   }
 };
+
+// A string of the settings, interned by Rust and never freed
+struct rust_config_str_t {
+  const char *value;  ///< null before the config is applied
+
+  const char *c_str() const {
+    return value ? value : "";
+  }
+
+  const char *data() const {
+    return c_str();
+  }
+
+  std::size_t size() const {
+    return std::string_view(c_str()).size();
+  }
+
+  bool empty() const {
+    return !*c_str();
+  }
+
+  operator std::string_view() const {
+    return c_str();
+  }
+
+  operator std::string() const {
+    return c_str();
+  }
+
+  rust_config_str_t &operator=(std::string_view text) {
+    value = rust_config_intern(text.data(), text.size());
+    return *this;
+  }
+
+  friend bool operator==(rust_config_str_t text, std::string_view other) {
+    return std::string_view(text.c_str()) == other;
+  }
+
+  friend std::ostream &operator<<(std::ostream &stream, rust_config_str_t text) {
+    return stream << text.c_str();
+  }
+};
+
+template<class Json>
+void to_json(Json &json, const rust_config_str_t &text) {
+  json = text.c_str();
+}
+
+struct rust_config_int_t {
+  bool has_value;
+  int value;
+
+  explicit operator bool() const {
+    return has_value;
+  }
+
+  int operator*() const {
+    return value;
+  }
+
+  int value_or(int fallback) const {
+    return has_value ? value : fallback;
+  }
+
+  operator std::optional<int>() const {
+    return has_value ? std::optional<int> {value} : std::nullopt;
+  }
+};
+
+// The settings Rust applied, a field for each one of its mirror in settings.rs, in order
+namespace config {
+  constexpr int SUNSHINE_VIRTUAL_DISPLAY_MAX_PERMANENT_COUNT = 4;
+  constexpr int ENCRYPTION_MODE_MANDATORY = 2;  // Always use video encryption and refuse clients that can't encrypt
+
+  struct video_t {
+    enum class virtual_display_mode_e {
+      disabled,  ///< Use physical display (output_name)
+      per_client,  ///< Create unique virtual display per client
+      shared  ///< Use single shared virtual display for all clients
+    };
+
+    enum class virtual_display_layout_e {
+      exclusive,  ///< Deactivate all other displays (only the virtual display stays visible)
+      extended,  ///< Keep other displays active and extend the desktop with the virtual display
+      extended_primary,  ///< Extend the desktop and force the virtual display to be primary
+      extended_isolated,  ///< Extend the desktop and move the virtual display far away from other monitors
+      extended_primary_isolated  ///< Extend the desktop, force the virtual display to be primary, and isolate it
+    };
+
+    int qp;  // higher == more compression and less quality
+    int hevc_mode;
+    int av1_mode;
+    bool pyrowave;  ///< Advertise PyroWave (bitStreamFormat 3) when the capture GPU can encode it.
+    int min_threads;  // Minimum number of threads/slices for CPU encoding
+
+    struct {
+      rust_config_str_t sw_preset;
+      rust_config_str_t sw_tune;
+      rust_config_int_t svtav1_preset;
+    } sw;
+
+    struct {
+      int quality_preset;
+      nvenc::nvenc_two_pass two_pass;
+      int vbv_percentage_increase;
+      bool adaptive_quantization;
+      bool h264_cavlc;
+      nvenc::split_encode_mode split_encode_mode;
+
+      operator nvenc::nvenc_config() const {
+        return {
+          .quality_preset = quality_preset,
+          .two_pass = two_pass,
+          .vbv_percentage_increase = vbv_percentage_increase,
+          .adaptive_quantization = adaptive_quantization,
+          .h264_cavlc = h264_cavlc,
+          .split_encode_mode = split_encode_mode,
+        };
+      }
+    } nv;
+
+    bool nv_realtime_hags;
+    bool nv_opengl_vulkan_on_dxgi;
+    bool nv_sunshine_high_power_mode;
+
+    struct {
+      int preset;
+      int multipass;
+      int h264_coder;
+      int aq;
+      int vbv_percentage_increase;
+      int split_encode_mode;
+    } nv_legacy;
+
+    struct {
+      rust_config_int_t qsv_preset;
+      rust_config_int_t qsv_cavlc;
+      bool qsv_slow_hevc;
+    } qsv;
+
+    struct {
+      rust_config_int_t amd_usage_h264;
+      rust_config_int_t amd_usage_hevc;
+      rust_config_int_t amd_usage_av1;
+      rust_config_int_t amd_rc_h264;
+      rust_config_int_t amd_rc_hevc;
+      rust_config_int_t amd_rc_av1;
+      rust_config_int_t amd_qvbr_quality_level;
+      rust_config_int_t amd_enforce_hrd;
+      rust_config_int_t amd_quality_h264;  // nullopt = follow usage-preset default
+      rust_config_int_t amd_quality_hevc;  // nullopt = follow usage-preset default
+      rust_config_int_t amd_quality_av1;  // nullopt = follow usage-preset default
+      rust_config_int_t amd_preanalysis;
+      rust_config_int_t amd_vbaq;  // nullopt = follow usage-preset default
+      int amd_coder;
+      // Native AMF encoder (amdvce_experimental) tuning knobs.
+      int amd_ltr_frames;  // Long-term reference frames for RFI (0 = off)
+      int amd_input_queue_size;  // AMF input queue depth (0 = driver default)
+      // Curated tri-state native-AMF feature knobs. nullopt (auto) leaves the
+      // AMF driver default untouched; 1 forces the property on and 0 forces it
+      // off, both explicit values are applied and read back like any other.
+      rust_config_int_t amd_smart_access_video;  // Multi-VCN encode (Smart Access Video): 1=on, 0=off
+      rust_config_int_t amd_lowlatency_mode;  // AMF LOWLATENCY_MODE (H.264/HEVC): 1=on, 0=off
+      rust_config_int_t amd_high_motion_quality_boost;  // High-motion quality boost: 1=on, 0=off
+      rust_config_int_t amd_av1_screen_content;  // AV1 screen-content tools: 1=on, 0=off
+      rust_config_int_t amd_av1_latency_mode;  // AV1 encoding-latency mode (0-3)
+      int amd_av1_tiles;  // Native AV1 tile override (0=auto; experimental 1/2/4)
+    } amd;
+
+    struct {
+      int vt_allow_sw;
+      int vt_require_sw;
+      int vt_realtime;
+    } vt;
+
+    struct {
+      bool strict_rc_buffer;
+    } vaapi;
+
+    struct {
+      int tune;  // 0=default, 1=hq, 2=ll, 3=ull, 4=lossless
+      int rc_mode;  // 0=driver, 1=cqp, 2=cbr, 4=vbr
+    } vk;
+
+    // NVIDIA TrueHDR (RTX HDR) SDR->HDR synthesis. Conversion is opt-in per app via
+    // runtime overrides.
+    // Tuning dials mirror the NVIDIA App RTX HDR overlay. Per-app overrides live in apps.json.
+    struct {
+      bool enabled;  ///< Enables conversion when an app/client runtime override opts the stream in.
+      int sdr_brightness;  ///< 0..100 brightness boost for desktop/non-matching RTX HDR fallback frames
+      int contrast;  ///< -100..100 (overlay "Contrast", default 0 = neutral)
+      int saturation;  ///< -100..100 (overlay "Saturation", default 0 = neutral)
+      int middle_gray;  ///< 10..100 (overlay "Middle Gray", default 50)
+      int peak_brightness;  ///< 400..2000 nits (overlay "Peak Brightness", default 1000)
+    } rtx_hdr;
+
+    rust_config_str_t capture;
+    rust_config_str_t encoder;
+    rust_config_str_t adapter_name;
+    rust_config_str_t adapter_pnp_id;
+    rust_config_str_t output_name;
+
+    virtual_display_mode_e virtual_display_mode;
+    virtual_display_layout_e virtual_display_layout;
+
+    int virtual_display_max_clients;  ///< Shared normal-game/Remote Monitor client identity limit (1..8).
+
+    bool remote_monitor_mute_audio;  ///< Do not capture or transmit audio for Remote Monitor sessions.
+    bool remote_monitor_disconnect_on_stream_end;  ///< Release a Remote Monitor when its RTSP stream ends.
+    bool remote_monitor_disconnect_on_client_disconnect;  ///< Release a Remote Monitor when its paired client transport disconnects.
+    bool remote_monitor_terminate_on_first_request;  ///< Let extra clients terminate the active game with one Terminate request.
+    bool remote_monitor_confirm_app_replacement;  ///< Require confirmation before an ungated launch replaces the active game.
+
+    struct dd_t {
+      enum class config_option_e {
+        disabled,  ///< Disable the configuration for the device.
+        verify_only,
+        ensure_active,
+        ensure_primary,
+        ensure_only_display
+      };
+
+      enum class refresh_rate_option_e {
+        disabled,  ///< Do not change refresh rate.
+        automatic,  ///< Change refresh rate and use the one received from Moonlight.
+        manual,  ///< Change refresh rate and use the manually provided one.
+        prefer_highest  ///< Prefer the highest available refresh rate for the selected resolution.
+      };
+
+      enum class hdr_option_e {
+        disabled,  ///< Do not change HDR settings.
+        automatic  ///< Change HDR settings and use the state requested by Moonlight.
+      };
+
+      enum class hdr_request_override_e {
+        automatic,  ///< Use HDR state requested by the client.
+        force_on,  ///< Force HDR enabled for the session.
+        force_off  ///< Force HDR disabled for the session.
+      };
+
+      config_option_e configuration_option;
+      refresh_rate_option_e refresh_rate_option;
+      hdr_option_e hdr_option;
+      hdr_request_override_e hdr_request_override;
+      std::int64_t config_revert_delay;  ///< Milliseconds to wait until settings are reverted (after stream ends/app exists).
+      bool remove_virtual_display_after_restore;  ///< Remove captured virtual displays after confirmed final restore (Windows only).
+      bool config_revert_on_disconnect;  ///< Specify whether to revert display configuration on client disconnect.
+      int paused_virtual_display_timeout_secs;  ///< Optional delay before virtual display cleanup while stream is paused (0 keeps alive).
+      int snapshot_restore_hotkey;  ///< Virtual-key code for restore hotkey (0 disables).
+      std::uint32_t snapshot_restore_hotkey_modifiers;  ///< Modifier flags for the restore hotkey.
+      int end_stream_hotkey;  ///< Optional host end-all-streams virtual key (0 disables).
+      std::uint32_t end_stream_hotkey_modifiers;  ///< Modifier flags; at least one required.
+      bool use_sunshine_virtual_display_driver;  ///< Use the Vibeshine Display Driver instead of rollback drivers such as SudoVDA.
+      bool activate_virtual_display;  ///< Auto-activate Sunshine virtual display when selected as the target output.
+      int virtual_display_scale_percent;  ///< Virtual-display scale percent (-1 is automatic; 0 preserves the compositor's choice).
+      int virtual_display_permanent_count;  ///< Number of always-present Sunshine virtual displays to request when explicitly configured.
+      bool virtual_display_permanent_count_configured;  ///< False preserves installs that predate this setting.
+
+      struct {
+        bool dummy_plug_hdr10;  ///< Force 30 Hz and HDR for physical dummy plugs (requires VSYNC override).
+      } wa;
+
+      bool vulkan_hdr_layer;  ///< Register the Vulkan HDR implicit layer that exposes HDR surface formats on virtual displays. Disable to recover from Vulkan access violations in third-party apps.
+      bool wayland_hdr_compatibility;  ///< Opt in to native KDE/Wayland HDR launch environment compatibility for resolved HDR streams.
+    } dd;
+
+    int max_bitrate;  // Maximum bitrate, sets ceiling in kbps for bitrate requested from client
+    double minimum_fps_target;  ///< Lowest framerate that will be used when streaming. Range 0-1000, 0 = half of client's requested framerate.
+    bool capture_immediate;  ///< Forward each new frame as soon as the capture backend delivers it instead of sampling on the client frame-rate grid (lower latency, less regular cadence). Frames arriving faster than the client interval are coalesced.
+    bool wgc_pacing_smoothing;  ///< Smooth WGC delivered frame cadence under low-latency (Reflex) source caps by snapping the pacing-group re-anchor back onto the prior grid instead of the jittery arrival phase. Disable for byte-for-byte legacy pacing.
+    bool wgc_direct_encoder_input;  ///< GPU encoders read the WGC helper's shared frame directly instead of a host-side snapshot copy made on the capture device.
+  };
+
+  struct audio_t {
+    rust_config_str_t sink;
+    rust_config_str_t virtual_sink;
+    bool stream;
+    bool install_steam_drivers;
+    bool sink_capture_only;  ///< Capture the selected Windows audio sink without changing default outputs.
+    rust_config_str_t format;  ///< Encoded stream format: Opus, AC-3, or E-AC-3.
+    bool high_quality_audio;  ///< Higher bitrate for negotiated Dolby streams; ignored for Opus.
+  };
+
+  struct stream_t {
+    std::int64_t ping_timeout;  ///< milliseconds
+    int fec_percentage;
+    int video_max_batch_size_kb;
+    bool pacing_batch_demand_limit;  ///< Experimental demand-based ordinary-video pacing quantum and batch sizing (default off).
+    bool host_adaptive_pacing;  ///< Experimental loss-responsive packet spacing for ordinary video, never changing encoder bitrate or FPS (default off).
+    int pyrowave_critical_fec_percentage;  ///< Parity on the PyroWave shards holding the coarsest wavelet level (at least 2 shards); 0 = none.
+
+    // Video encryption settings for LAN and WAN streams
+    int lan_encryption_mode;
+    int wan_encryption_mode;
+  };
+
+  struct nvhttp_t {
+    // Could be any of the following values:
+    // pc|lan|wan
+    rust_config_str_t origin_web_ui_allowed;
+
+    rust_config_str_t pkey;
+    rust_config_str_t cert;
+
+    rust_config_str_t sunshine_name;
+
+    rust_config_str_t file_state;
+    rust_config_str_t vibeshine_file_state;
+
+    rust_config_str_t external_ip;
+  };
+
+  struct input_t {
+    rust_config_str_t gamepad;
+    bool ds4_back_as_touchpad_click;
+    bool motion_as_ds4;
+    bool touchpad_as_ds4;
+    // When forcing DS5 emulation via Inputtino, randomize the virtual controller MAC
+    // to avoid client-side config mixing when controllers are swapped.
+    bool ds5_inputtino_randomize_mac;
+    // Apply native Sony audio endpoint compatibility to streamed Proton launches.
+    bool proton_dualsense_compatibility;
+    // Strength lift for streamed native actuator waveforms; 1.0 is unchanged.
+    double dualsense_haptics_gain;
+
+    rust_config_str_t keyboard_mouse_backend;
+
+    bool always_send_scancodes;
+
+    bool native_pen_touch;
+  };
+
+  struct frame_limiter_t {
+    enum class virtual_display_capture_mode_e {
+      enabled,
+      disabled,
+      legacy,
+      vrr,  ///< Fixed 1000 Hz virtual display.
+    };
+
+    bool enable;
+
+    // Provider selector. Linux defaults to Proton with a MangoHUD overlay;
+    // Windows defaults to RTSS or NVIDIA Control Panel.
+    // Supported values: "auto", "mangohud", "proton", "mangohud-proton",
+    // "nvidia-control-panel", "rtss", "none".
+    rust_config_str_t provider;
+
+    // Optional FPS limit override in millihertz. 0 uses the stream's requested FPS.
+    std::uint32_t fps_limit_millihz;
+
+    // Linux MangoHUD overlay presentation. "custom" preserves the user's
+    // configuration; 1-4 select MangoHUD's standard built-in presets.
+    rust_config_str_t mangohud_preset;
+    bool mangohud_always_show_graph;
+    // MangoHUD's own limiter timing. Early favors smooth pacing; late favors latency.
+    rust_config_str_t mangohud_limiter_method;
+
+    // When enabled, Sunshine forces the NVIDIA driver VSYNC setting to Off during streams when available.
+    // When NVIDIA overrides are unavailable, the display helper falls back to the highest refresh rate instead.
+    // Restores the previous VSYNC state when streaming stops.
+    bool disable_vsync;
+
+    // Virtual-display capture policy. Enabled keeps the virtual display at a fixed 4x
+    // refresh and lets WGC admit 2x desktop / 4x game frames without changing the mode.
+    // VRR holds the virtual display at a fixed 1000 Hz regardless of stream FPS, with the
+    // same WGC admission: DWM composes and WGC timestamps frames on the display's refresh
+    // grid, so 1000 Hz keeps every frame within 1 ms of when the game presented it for
+    // clients that pace playback from RTP timestamps.
+    // Legacy uses a fixed 2x refresh; disabled leaves the automatic policy off.
+    virtual_display_capture_mode_e virtual_display_capture_mode;
+
+    [[nodiscard]] bool virtual_display_limiter_enabled() const {
+      return virtual_display_capture_mode != virtual_display_capture_mode_e::disabled;
+    }
+
+    [[nodiscard]] bool game_aware_virtual_display_refresh_enabled() const {
+      return virtual_display_capture_mode == virtual_display_capture_mode_e::enabled ||
+             virtual_display_capture_mode == virtual_display_capture_mode_e::vrr;
+    }
+
+    [[nodiscard]] int fixed_virtual_display_refresh_multiplier() const {
+      if (virtual_display_capture_mode == virtual_display_capture_mode_e::legacy) {
+        return 2;
+      }
+      return virtual_display_capture_mode == virtual_display_capture_mode_e::enabled ? 4 : 1;
+    }
+
+    // Exact virtual-display refresh that replaces the multiplier; 0 when unused. VRR mode
+    // always uses it; Automatic uses it when the client requested VRR presentation
+    // (clientVrrRequested), because such clients pace playback from the RTP timestamps.
+    [[nodiscard]] std::uint32_t fixed_virtual_display_refresh_millihz(const bool client_vrr_requested = false) const {
+      const bool vrr = virtual_display_capture_mode == virtual_display_capture_mode_e::vrr ||
+                       (client_vrr_requested && virtual_display_capture_mode == virtual_display_capture_mode_e::enabled);
+      return vrr ? 1'000'000u : 0u;
+    }
+  };
+
+  // Windows-only: RTSS integration settings
+  struct rtss_t {
+    // SyncLimiter mode. One of: "async", "front edge sync", "back edge sync", "nvidia reflex".
+    // If empty or unrecognized, SyncLimiter is not modified.
+    rust_config_str_t frame_limit_type;
+
+    // When enabled, the configured SyncLimiter mode may replace the automatic NVIDIA Reflex
+    // policy for virtual-display streams. Game-provided frame generation still selects Reflex
+    // unless the app/client supplies an explicit RTSS mode override.
+    bool allow_virtual_display_override;
+  };
+
+  namespace flag {
+    enum flag_e : std::size_t {
+      PIN_STDIN = 0,  ///< Read PIN from stdin instead of http
+      FRESH_STATE,  ///< Do not load or save state
+      FORCE_VIDEO_HEADER_REPLACE,  ///< force replacing headers inside video data
+      UPNP,  ///< Try Universal Plug 'n Play
+      CONST_PIN,  ///< Use "universal" pin
+    };
+  }  // namespace flag
+
+  struct sunshine_t {
+    int min_log_level;
+    std::uint32_t flags;  ///< 1 << flag::flag_e
+    rust_config_str_t config_file;
+
+    struct {
+      rust_config_str_t name;
+      int argc;
+      char **argv;
+    } cmd;
+
+    std::uint16_t port;
+    rust_config_str_t address_family;
+    rust_config_str_t bind_address;
+
+    rust_config_str_t log_file;
+    bool system_tray;
+    bool session_history_enabled;  ///< Persist stream/session history to SQLite
+    int session_history_ttl_days;  ///< Delete ended sessions older than this many days (0 disables age pruning)
+    int session_history_db_size_limit_mb;  ///< Approximate live DB quota in MiB (0 disables size pruning)
+    bool realtime_stats_enabled;  ///< Sample live host stats (CPU/GPU/RAM/VRAM) for the web UI
+    int realtime_stats_poll_interval_ms;  ///< Host stats sampler interval in milliseconds
+  };
+
+  struct app_focus_t {
+    int attempts;
+    int timeout_secs;
+    bool exit_on_first;
+  };
+
+  struct settings_t {
+    video_t video;
+    audio_t audio;
+    stream_t stream;
+    nvhttp_t nvhttp;
+    input_t input;
+    frame_limiter_t frame_limiter;
+    rtss_t rtss;
+    sunshine_t sunshine;
+    app_focus_t app_focus;
+  };
+}  // namespace config
+
+extern "C" config::settings_t rust_settings;
+
+namespace config {
+  inline video_t &video = rust_settings.video;
+  inline audio_t &audio = rust_settings.audio;
+  inline stream_t &stream = rust_settings.stream;
+  inline nvhttp_t &nvhttp = rust_settings.nvhttp;
+  inline input_t &input = rust_settings.input;
+  inline frame_limiter_t &frame_limiter = rust_settings.frame_limiter;
+  inline rtss_t &rtss = rust_settings.rtss;
+  inline sunshine_t &sunshine = rust_settings.sunshine;
+  inline app_focus_t &app_focus = rust_settings.app_focus;
+
+  inline rust_config_str_t get_active_output_name() {
+    return {rust_config_get_active_output()};
+  }
+}  // namespace config

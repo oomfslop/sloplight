@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Mutex;
 
@@ -527,7 +527,7 @@ fn parse_leading_int(value: &str) -> Option<i32> {
     value[..sign + digits].parse().ok()
 }
 
-fn canonicalize_encoder(encoder: &str) -> &str {
+pub fn canonicalize_encoder(encoder: &str) -> &str {
     match encoder {
         "nvenc_experimental" => "nvenc",
         "amdvce_legacy" => "amdvce_ffmpeg",
@@ -1341,7 +1341,16 @@ pub fn log_settings() {
 
 /// Writes the web UI's settings: strings verbatim, other JSON as JSON. `null` and `""` drop a
 /// key. A patch merges into the file instead of replacing it.
-pub fn save(path: &str, body: &str, patch: bool) -> Result<(), &'static CStr> {
+/// Unix paths are any bytes, Windows ones UTF-8
+pub fn to_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    let path = <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes);
+    #[cfg(windows)]
+    let path = &*String::from_utf8_lossy(bytes);
+    PathBuf::from(path)
+}
+
+pub fn save(path: &Path, body: &str, patch: bool) -> Result<(), &'static CStr> {
     let mut body: BTreeMap<String, Box<RawValue>> =
         serde_json::from_str(body).map_err(|_| c"the configuration must be a JSON object")?;
     let mut vars = if patch {
@@ -1382,7 +1391,7 @@ pub fn save(path: &str, body: &str, patch: bool) -> Result<(), &'static CStr> {
         .map(|(name, value)| format!("{name} = {value}\n"))
         .collect();
     state::write_file(path, contents.as_bytes()).map_err(|e| {
-        error!("config: couldn't write {path}: {e}");
+        error!("config: couldn't write {}: {e}", path.display());
         c"couldn't write the configuration file"
     })
 }

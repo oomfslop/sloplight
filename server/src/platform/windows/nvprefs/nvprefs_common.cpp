@@ -6,7 +6,7 @@
 #include "nvprefs_common.h"
 
 // local includes
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 
 namespace nvprefs {

@@ -62,6 +62,7 @@ mod remote_session;
 mod rtsp;
 #[cfg(windows)]
 mod rtss;
+mod settings;
 mod spawn;
 mod state;
 mod steam;
@@ -172,20 +173,6 @@ unsafe extern "C" fn rust_stop_service(service: *mut Service) {
 
 fn to_str<'a>(s: *const c_char) -> std::borrow::Cow<'a, str> {
     unsafe { CStr::from_ptr(s) }.to_string_lossy()
-}
-
-fn report(
-    result: Result<Vec<u8>, &'static CStr>,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *const c_char {
-    match result {
-        Ok(bytes) => {
-            unsafe { write(context, bytes.as_ptr(), bytes.len()) };
-            ptr::null()
-        }
-        Err(error) => error.as_ptr(),
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -475,38 +462,6 @@ unsafe extern "C" fn rust_clients_list(context: *mut c_void, write: WriteBytes) 
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_parse(
-    text: *const u8,
-    length: usize,
-    context: *mut c_void,
-    write: WriteBytes,
-) {
-    let text = if length == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(text, length) }
-    };
-    write_json(
-        &config::parse(&String::from_utf8_lossy(text)),
-        context,
-        write,
-    );
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_resolve(
-    input: *const c_char,
-    context: *mut c_void,
-    write: WriteBytes,
-) -> *const c_char {
-    let result = serde_json::from_slice(unsafe { CStr::from_ptr(input) }.to_bytes())
-        .map_err(|_| c"malformed configuration input")
-        .and_then(config::resolve)
-        .map(|snapshot| serde_json::to_vec(&snapshot).unwrap());
-    report(result, context, write)
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn rust_config_log_settings() {
     config::log_settings();
 }
@@ -517,20 +472,14 @@ unsafe extern "C" fn rust_config_save(
     body: *const c_char,
     patch: bool,
 ) -> *const c_char {
-    match config::save(&to_str(path), &to_str(body), patch) {
+    match config::save(
+        &config::to_path(unsafe { CStr::from_ptr(path) }.to_bytes()),
+        &to_str(body),
+        patch,
+    ) {
         Ok(()) => ptr::null(),
         Err(error) => error.as_ptr(),
     }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_parse_int(value: *const c_char) -> c_int {
-    config::parse_int(&to_str(value))
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_config_parse_bool(value: *const c_char) -> bool {
-    config::parse_bool(&to_str(value))
 }
 
 #[unsafe(no_mangle)]
@@ -781,12 +730,6 @@ fn get_cstr<'a>(text: *const c_char) -> std::borrow::Cow<'a, str> {
     unsafe { CStr::from_ptr(text) }.to_string_lossy()
 }
 
-/// Applies the Steam settings of the last config resolve and syncs once
-#[unsafe(no_mangle)]
-extern "C" fn rust_steam_apply() {
-    steam::apply();
-}
-
 #[unsafe(no_mangle)]
 extern "C" fn rust_steam_start() {
     steam::start_auto_sync();
@@ -795,11 +738,6 @@ extern "C" fn rust_steam_start() {
 #[unsafe(no_mangle)]
 extern "C" fn rust_steam_stop() {
     steam::AUTO_SYNC.stop();
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_lutris_apply() {
-    lutris::apply();
 }
 
 #[unsafe(no_mangle)]

@@ -10,7 +10,7 @@
 #include <libevdev/libevdev.h>
 
 // local includes
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/platform/linux/input/inputtino_ds4.h"

@@ -10,7 +10,7 @@
 
 // local includes
 #include "session_history.h"
-#include "config.h"
+#include "rust.h"
 #include "host_stats.h"
 #include "logging.h"
 #include "rtsp.h"

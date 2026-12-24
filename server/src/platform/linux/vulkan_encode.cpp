@@ -31,7 +31,7 @@ extern "C" {
 #ifdef __linux__
   #include "dmabuf_linear_upload.h"
 #endif
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/utility.h"
 #include "src/video_colorspace.h"

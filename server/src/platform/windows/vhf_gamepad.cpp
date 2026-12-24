@@ -27,7 +27,7 @@
 #include <libvirtualgamepad/client.h>
 
 // local includes
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/steam_controller_protocol.h"
 #include "src/utility.h"

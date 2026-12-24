@@ -7,7 +7,7 @@
 #include <sstream>
 
 // local includes
-#include "config.h"
+#include "rust.h"
 #include "logging.h"
 #include "network.h"
 #include "utility.h"

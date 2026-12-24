@@ -24,7 +24,7 @@
 // local includes
 #include "keylayout.h"
 #include "misc.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/globals.h"
 #include "src/logging.h"
 #include "src/platform/common.h"

@@ -11,7 +11,7 @@
 #include "gamescope_hdr_policy.h"
 #include "gamescope_session.h"
 #include "pipewire.cpp"
-#include "src/config.h"
+#include "src/rust.h"
 #include "wayland_roundtrip.h"
 
 #include <algorithm>

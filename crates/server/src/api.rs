@@ -354,8 +354,9 @@ pub fn get_config(info: &RawRequest, _: &str) -> Option<Reply> {
     if let Err(reply) = authenticate(info) {
         return Some(reply);
     }
-    let path = unsafe { platform().config_file.as_bytes() };
-    let text = read_text(Path::new(&*String::from_utf8_lossy(path)));
+    let text = read_text(&config::to_path(unsafe {
+        platform().config_file.as_bytes()
+    }));
     let mut output = Map::new();
     output.insert("status".into(), true.into());
     for (name, value) in config::parse(&String::from_utf8_lossy(&text)) {
@@ -385,7 +386,7 @@ fn save_settings(input: &Value, patch: bool) -> Result<Option<Reply>, String> {
         .as_object()
         .map(|object| object.keys().cloned().collect())
         .unwrap_or_default();
-    let path = String::from_utf8_lossy(unsafe { platform().config_file.as_bytes() });
+    let path = config::to_path(unsafe { platform().config_file.as_bytes() });
     config::save(&path, &String::from_utf8(dump(input)).unwrap(), patch)
         .map_err(|e| e.to_string_lossy().into_owned())?;
     if let (Some(set_layer), Some(value)) = (

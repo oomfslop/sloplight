@@ -57,7 +57,6 @@
 #include "render_device.h"
 #include "src/platform/common_services.h"
 #include "src/boost_process_shim.h"
-#include "src/config.h"
 #include "src/entry_handler.h"
 #include "src/logging.h"
 #include "src/platform/common.h"

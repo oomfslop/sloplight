@@ -12,10 +12,11 @@ use serde_json::{Map, Value, json};
 
 use crate::WriteBytes;
 use crate::apps::{self, App, Env};
+use crate::config::{self, Vars};
 use crate::http::RawStr;
 use crate::launch::{self, LaunchSession};
 use crate::spawn::{self, Child, Group};
-use crate::{audio, config, nvhttp, state};
+use crate::{audio, nvhttp, settings, state};
 #[cfg(windows)]
 use crate::{dhhost, lossless, rtss, win};
 
@@ -54,8 +55,7 @@ pub struct Platform {
     lock_lifecycle: extern "C" fn(),
     try_lock_lifecycle: extern "C" fn() -> bool,
     unlock_lifecycle: extern "C" fn(),
-    /// The lifecycle, configuration read and apps file gates, null when one is busy or a
-    /// configuration applies on this thread
+    /// The lifecycle and apps file gates, null when one is busy
     enter_refresh: extern "C" fn() -> *mut c_void,
     leave_refresh: unsafe extern "C" fn(gates: *mut c_void),
     has_capture_owner: extern "C" fn() -> bool,
@@ -63,8 +63,6 @@ pub struct Platform {
     reserve_cleanup: extern "C" fn() -> *mut c_void,
     release_cleanup: unsafe extern "C" fn(reservation: *mut c_void),
     show_stopped: unsafe extern "C" fn(name: RawStr),
-    /// Clears the runtime config overrides, then applies the config now or once idle
-    restore_config: extern "C" fn(apply_now: bool),
     /// The app no longer owns the Linux frame limiter's Proton hook
     stop_frame_limiter: extern "C" fn(),
     remove_limiter_state: unsafe extern "C" fn(steam_id: RawStr),
@@ -135,7 +133,6 @@ pub fn enter_activity() -> Option<Guard> {
     Guard::enter(platform().enter_activity, platform().leave_activity)
 }
 
-#[cfg(windows)]
 pub fn reserve_cleanup() -> Guard {
     Guard((platform().reserve_cleanup)(), platform().release_cleanup)
 }
@@ -1429,7 +1426,12 @@ pub fn terminate(
     (platform.set_application_active)(false);
     if had_active_app {
         // A failed launch can get here with its caller's config read gate held: applying would deadlock
-        (platform.restore_config)(!other_streaming_session_active && !config_gate_held);
+        settings::set_overrides(&Vars::new());
+        if !other_streaming_session_active && !config_gate_held {
+            settings::apply_now(None);
+        } else {
+            settings::mark_deferred_reload();
+        }
     }
 }
 
@@ -1550,7 +1552,14 @@ fn load_apps() {
 /// Reloads the apps file, now or once the stream lifecycle allows it
 pub fn refresh() {
     let platform = platform();
-    if let Some(_gates) = Guard::enter(platform.enter_refresh, platform.leave_refresh) {
+    // An apply on this thread can hold the lifecycle gate, so the configuration gate goes first
+    let gates = settings::try_enter_read_gate().and_then(|gate| {
+        Some((
+            gate,
+            Guard::enter(platform.enter_refresh, platform.leave_refresh)?,
+        ))
+    });
+    if let Some(_gates) = gates {
         load_apps();
         return;
     }

@@ -14,7 +14,6 @@ extern "C" {
 
 // local includes
 #include "audio.h"
-#include "config.h"
 #include "platform/common.h"
 #include "rust_audio.h"
 

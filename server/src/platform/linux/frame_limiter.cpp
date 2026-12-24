@@ -5,7 +5,6 @@
 #include "misc.h"
 #include "smooth_motion_policy.h"
 #include "wayland_hdr_compatibility.h"
-#include "src/config.h"
 #include "src/logging.h"
 #include "src/rtsp.h"
 #include "src/rust.h"
@@ -201,10 +200,10 @@ namespace platf {
                                     (environment.wayland_hdr_compatibility ? "1|" : "0|") +
                                     (config::input.proton_dualsense_compatibility ? "1|" : "0|") +
                                     (policy.enabled ? "1|" + std::to_string(policy.limit_millihz) : "0") + "|" +
-                                    config::frame_limiter.provider + "|" +
-                                    config::frame_limiter.mangohud_preset + "|" +
+                                    std::string(config::frame_limiter.provider) + "|" +
+                                    std::string(config::frame_limiter.mangohud_preset) + "|" +
                                     (config::frame_limiter.mangohud_always_show_graph ? "1" : "0") + "|" +
-                                    config::frame_limiter.mangohud_limiter_method;
+                                    std::string(config::frame_limiter.mangohud_limiter_method);
       if (lease && lease->alive() && signature == active_signature) {
         return;
       }
@@ -412,7 +411,7 @@ namespace platf {
                                                                   (effective_frame_limiter && proton_limiter ? "proton" :
                                                                                                                (mangohud_limiter_enabled ? "mangohud" : "disabled"));
             const bool overlay = provider == "mangohud" || provider == "mangohud-proton";
-            const auto &preset = config::frame_limiter.mangohud_preset;
+            const std::string preset = config::frame_limiter.mangohud_preset;
             const nlohmann::json policy {
               {"provider", provider},
               {"limit_millihz", effective_frame_limiter ? mangohud_policy.limit_millihz : 0},

@@ -12,7 +12,7 @@
 #include "ds5_haptics.h"
 #include "inputtino_gamepad.h"
 #include "inputtino_seat.h"
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/platform/common.h"
 #include "src/utility.h"

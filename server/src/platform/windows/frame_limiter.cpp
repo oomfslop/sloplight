@@ -7,7 +7,6 @@
 
   #include "frame_limiter.h"
 
-  #include "src/config.h"
   #include "src/display_device.h"
   #include "src/logging.h"
   #include "src/platform/windows/display.h"
@@ -241,8 +240,8 @@ namespace platf {
     const bool nvcp_ready = frame_limiter_nvcp::is_available();
     const bool want_smooth_motion = policy.smooth_motion && nvidia_gpu_present;
 
-    const bool provider_overridden = config::has_runtime_config_override("frame_limiter_provider");
-    const bool runtime_rtss_sync_overridden = config::has_runtime_config_override("rtss_frame_limit_type");
+    const bool provider_overridden = rust_config_has_override("frame_limiter_provider");
+    const bool runtime_rtss_sync_overridden = rust_config_has_override("rtss_frame_limit_type");
     const bool virtual_display_reflex_required = framegen::virtual_display_reflex_required(
       policy,
       config::rtss.allow_virtual_display_override,
@@ -288,7 +287,7 @@ namespace platf {
     }
     g_stream_policy_overrides_active = policy_overrides_enabled;
 
-    if (policy.requires_virtual_display && policy.effective_wgc_capture && !config::video.capture.starts_with("wgc")) {
+    if (policy.requires_virtual_display && policy.effective_wgc_capture && !std::string_view(config::video.capture).starts_with("wgc")) {
       g_prev_capture_mode = config::video.capture;
       g_prev_capture_mode_set = true;
       config::video.capture = "wgc";
@@ -474,7 +473,7 @@ namespace platf {
 
     const bool rtss_available = rust_rtss_is_configured();
     bool want_rtss = false;
-    const bool provider_overridden = config::has_runtime_config_override("frame_limiter_provider");
+    const bool provider_overridden = rust_config_has_override("frame_limiter_provider");
 
     if (capture_fix_enabled || auto_framegen_policy_enabled || physical_framegen_policy_enabled) {
       if (provider_overridden) {

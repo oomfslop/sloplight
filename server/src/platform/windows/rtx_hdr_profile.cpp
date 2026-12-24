@@ -7,7 +7,7 @@
 #include "nvapi_driver_settings.h"
 #include "utf_utils.h"
 
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/logging.h"
 #include "src/utility.h"
 
@@ -237,11 +237,11 @@ namespace platf::rtx_hdr {
     }
 
     bool has_override(const char *key) {
-      return config::has_runtime_config_override(key);
+      return rust_config_has_override(key);
     }
 
     bool has_runtime_enable_override() {
-      return config::runtime_config_override_enabled("rtx_hdr");
+      return rust_config_is_override_enabled("rtx_hdr");
     }
 
     runtime_values_t merge_runtime_values(const resolved_profile_t &resolved, const runtime_values_t &config_fallback) {

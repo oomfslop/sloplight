@@ -33,6 +33,7 @@ igd-next = { version = "0.18", features = ["ipv6"] }
 libc = "0.2.191"
 log = { version = "0.4.34", features = ["std"] }
 opusic-sys = { version = "0.7", default-features = false }
+parking_lot = "0.12"
 percent-encoding = "2.3.2"
 rand = "0.8"
 regex = "1"
@@ -54,7 +55,6 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 
 [target.'cfg(windows)'.dependencies]
 display = { path = "../display" }
-parking_lot = "0.12"
 quick-xml = "0.41"
 windows = { version = "0.62", features = [
     "Wdk_System_SystemServices",

@@ -36,7 +36,7 @@
 // local includes
 #include "app_display_policy.h"
 #include "audio.h"
-#include "config.h"
+#include "rust.h"
 #include "confighttp.h"
 #include "host_stream_control.h"
 #ifdef _WIN32
@@ -841,10 +841,6 @@ namespace nvhttp {
       return {text.data, text.length};
     }
 
-    std::unordered_map<std::string, std::string> to_overrides(rust_str_t json) {
-      return nlohmann::json::parse(to_view(json)).get<std::unordered_map<std::string, std::string>>();
-    }
-
     std::shared_ptr<void> to_hold(rust_launch_hold_t *hold) {
       return hold ? std::shared_ptr<void>(hold, [](void *hold) {
         rust_launch_hold_free(static_cast<rust_launch_hold_t *>(hold));
@@ -966,51 +962,6 @@ namespace nvhttp {
         if (windows_build) json["windows_build"] = *windows_build;
 #endif
         confighttp::pass_string(context, write, json.dump());
-      },
-      .merge_overrides = [](rust_str_t layers, void *context, rust_write_bytes_t write) {
-        std::unordered_map<std::string, std::string> merged;
-        for (const auto &layer : nlohmann::json::parse(to_view(layers))) {
-          config::merge_config_overrides(merged, layer.get<std::unordered_map<std::string, std::string>>());
-        }
-        confighttp::pass_string(context, write, nlohmann::json(merged).dump());
-      },
-      .are_overrides_compatible = [](rust_str_t overrides) {
-        return config::adapter_config_overrides_compatible_with_active(to_overrides(overrides));
-      },
-      .get_runtime_overrides = [](void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, nlohmann::json(config::runtime_config_overrides_snapshot()).dump());
-      },
-      .set_runtime_overrides = [](rust_str_t overrides) {
-        config::set_runtime_config_overrides(to_overrides(overrides));
-      },
-      .apply_config = [](void *context, void (*capture)(void *context)) {
-        config::apply_config_now(context ? config::display_transition::before_mutation_f {[context, capture] {
-          capture(context);
-        }} : config::display_transition::before_mutation_f {});
-      },
-      .mark_deferred_reload = config::mark_deferred_reload,
-      .enter_apply_gate = []() -> void * {
-        return new auto(config::acquire_apply_read_gate());
-      },
-      .leave_apply_gate = [](void *gate) {
-        delete static_cast<std::shared_lock<std::shared_mutex> *>(gate);
-      },
-      .record_active_adapter_config = config::record_active_adapter_config,
-      .set_output_override = [](const char *output) {
-        config::set_runtime_output_name_override(output ? std::optional<std::string> {output} : std::nullopt);
-      },
-      .get_output_override = [](void *context, rust_write_bytes_t write) {
-        const auto output = config::runtime_output_name_override();
-        if (output) confighttp::pass_string(context, write, *output);
-        return output.has_value();
-      },
-      .get_active_output = [](void *context, rust_write_bytes_t write) {
-        confighttp::pass_string(context, write, config::get_active_output_name());
-      },
-      .get_guide_button = [](rust_str_t app_overrides, rust_str_t client_overrides, int *key, int *controller) {
-        const auto button = config::guide_button_config_for_session(to_overrides(app_overrides), to_overrides(client_overrides));
-        *key = button.key;
-        *controller = button.controller;
       },
       .has_stream_activity = [](bool expire_pending) {
         return has_stream_session_activity(expire_pending);
@@ -1137,12 +1088,6 @@ namespace nvhttp {
         },
         .should_auto_enable_virtual_display = VDISPLAY::should_auto_enable_virtual_display,
         .set_client_scale_percent = VDISPLAY::set_client_scale_percent,
-        .set_output_override_lease = [](const char *output) {
-          return config::set_runtime_output_name_override_with_lease(output);
-        },
-        .clear_output_override_lease = [](std::uint64_t lease) {
-          (void) config::clear_runtime_output_name_override_if_lease(lease);
-        },
         .request_capture_reinit = [] {
           if (mail::man) mail::man->event<int>(mail::switch_display)->raise(-1);
         },
@@ -1262,8 +1207,8 @@ namespace nvhttp {
 #ifdef _WIN32
         state["FrameLimiterSupported"] = 1;
         state["FrameLimiterEnabled"] = automatic_virtual_limiter || (config::frame_limiter.enable &&
-          !boost::iequals(config::frame_limiter.provider, "none") &&
-          !boost::iequals(config::frame_limiter.provider, "disabled")) ? 1 : 0;
+          !boost::iequals(std::string_view(config::frame_limiter.provider), "none") &&
+          !boost::iequals(std::string_view(config::frame_limiter.provider), "disabled")) ? 1 : 0;
         state["VirtualDisplayFrameLimiterEnabled"] = config::frame_limiter.virtual_display_limiter_enabled() ? 1 : 0;
         state["FrameLimiterFpsLimitMilliHz"] = config::frame_limiter.fps_limit_millihz;
         // Artemis discovers virtual-display support from /serverinfo before launch.
@@ -1325,7 +1270,6 @@ namespace nvhttp {
     };
     struct refresh_gates_t {
       std::unique_lock<std::mutex> lifecycle;
-      std::shared_lock<std::shared_mutex> configuration;
       std::unique_lock<std::recursive_mutex> apps_file;
     };
     static const rust_process_platform_t platform {
@@ -1370,7 +1314,7 @@ namespace nvhttp {
 #endif
       },
       .start_focus = [](rust_str_t kind, rust_str_t id, const rust_str_t *dirs, std::size_t count) {
-        focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, managed_app_focus::settings);
+        focus = managed_app_focus::start({to_string(kind), to_string(id), to_paths(dirs, count)}, {config::app_focus.attempts, config::app_focus.timeout_secs, config::app_focus.exit_on_first});
       },
       .stop_focus = [] {
         focus.reset();
@@ -1407,17 +1351,13 @@ namespace nvhttp {
       .unlock_lifecycle = [] {
         stream_lifecycle_mutex().unlock();
       },
-      // A configuration callback can already own the lifecycle mutex or the configuration write
-      // gate on this thread, and deleteApp can own the apps file while it waits for the write gate
+      // deleteApp can own the apps file while it waits for the configuration write gate
       .enter_refresh = []() -> void * {
-        if (config::is_applying_on_this_thread()) return nullptr;
         std::unique_lock lifecycle {stream_lifecycle_mutex(), std::try_to_lock};
         if (!lifecycle) return nullptr;
-        std::shared_lock configuration {config::apply_gate_mutex(), std::try_to_lock};
-        if (!configuration) return nullptr;
         std::unique_lock apps_file {confighttp::apps_file_mutex(), std::try_to_lock};
         if (!apps_file) return nullptr;
-        return new refresh_gates_t {std::move(lifecycle), std::move(configuration), std::move(apps_file)};
+        return new refresh_gates_t {std::move(lifecycle), std::move(apps_file)};
       },
       .leave_refresh = [](void *gates) {
         delete static_cast<refresh_gates_t *>(gates);
@@ -1438,14 +1378,6 @@ namespace nvhttp {
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
         system_tray::update_tray_stopped(to_string(name));
 #endif
-      },
-      .restore_config = [](bool apply_now) {
-        config::clear_runtime_config_overrides();
-        if (apply_now) {
-          config::apply_config_now();
-        } else {
-          config::mark_deferred_reload();
-        }
       },
       .stop_frame_limiter = [] {
 #ifdef __linux__
@@ -1503,8 +1435,8 @@ namespace nvhttp {
           .virtual_display_fixed_refresh_millihz = config::frame_limiter.fixed_virtual_display_refresh_millihz(),
         }));
         const bool provider_auto = config::frame_limiter.provider.empty() ||
-                                   boost::iequals(config::frame_limiter.provider, "auto");
-        const bool provider_rtss = boost::iequals(config::frame_limiter.provider, "rtss");
+                                   boost::iequals(std::string_view(config::frame_limiter.provider), "auto");
+        const bool provider_rtss = boost::iequals(std::string_view(config::frame_limiter.provider), "rtss");
         return rust_rtss_is_configured() && (provider_auto || provider_rtss || frame_generation_enabled || gen1_framegen_fix || gen2_framegen_fix);
 #else
         return false;
@@ -1536,7 +1468,7 @@ namespace nvhttp {
 #endif
     auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
-    if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
+    if (!(config::sunshine.flags >> config::flag::FRESH_STATE & 1)) {
       // Do not expose a newly generated uniqueid when durable pairing state is
       // unavailable, but do not exit either: that put the host in a service
       // restart loop and took the Web UI down with it. Keep the rest of the

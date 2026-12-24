@@ -17,7 +17,6 @@
 #include <nlohmann/json.hpp>
 
 // local includes
-#include "config.h"
 #include "confighttp.h"
 #include "display_helper_integration.h"
 #include "file_handler.h"
@@ -730,10 +729,10 @@ namespace confighttp {
       },
       .apply_config = [](bool hot) {
         if (hot || rtsp_stream::session_count() == 0) {
-          config::apply_config_now();
+          rust_config_apply_now();
           return true;
         }
-        config::mark_deferred_reload();
+        rust_config_mark_deferred_reload();
         return false;
       },
 #ifdef _WIN32

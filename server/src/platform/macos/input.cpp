@@ -2,7 +2,7 @@
  * @file src/platform/macos/input.cpp
  * @brief The platform input interface in front of the Rust input.
  */
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/display_device.h"
 #include "src/logging.h"
 #include "src/platform/common.h"

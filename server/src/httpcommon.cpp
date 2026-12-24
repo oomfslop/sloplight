@@ -21,7 +21,6 @@
 #include <curl/curl.h>
 
 // local includes
-#include "config.h"
 #include "crypto.h"
 #include "file_handler.h"
 #include "httpcommon.h"
@@ -218,7 +217,7 @@ namespace http {
 
   int init() {
     ensure_curl_global_init();
-    bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
+    bool clean_slate = (config::sunshine.flags >> config::flag::FRESH_STATE & 1);
     origin_web_ui_allowed = net::from_enum_string(config::nvhttp.origin_web_ui_allowed);
 
     if (clean_slate) {
@@ -228,8 +227,8 @@ namespace http {
       config::nvhttp.pkey = (dir / ("pkey-"s + unique_id)).string();
     }
 
-    const bool had_credential_material = fs::exists(config::nvhttp.pkey) || fs::exists(config::nvhttp.cert);
-    if ((!fs::exists(config::nvhttp.pkey) || !fs::exists(config::nvhttp.cert))) {
+    const bool had_credential_material = fs::exists(config::nvhttp.pkey.c_str()) || fs::exists(config::nvhttp.cert.c_str());
+    if ((!fs::exists(config::nvhttp.pkey.c_str()) || !fs::exists(config::nvhttp.cert.c_str()))) {
       if (create_creds(config::nvhttp.pkey, config::nvhttp.cert)) {
         return -1;
       }

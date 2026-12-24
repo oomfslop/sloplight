@@ -5,7 +5,7 @@
 
 #include "amf_d3d11.h"
 
-#include "src/config.h"
+#include "src/rust.h"
 #include "src/rust_amf.h"
 
 namespace amf {

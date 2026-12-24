@@ -14,7 +14,7 @@
 #include <wrl/client.h>
 
 // local includes
-#include "src/config.h"
+#include "src/rust.h"
 #include "ipc/ipc_session.h"
 #include "ipc/misc_utils.h"
 #include "src/logging.h"

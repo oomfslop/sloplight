@@ -2,7 +2,7 @@
 //! admit to RTSP
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
@@ -12,9 +12,11 @@ use serde_json::{Map, Value, json};
 
 use crate::apps::App;
 use crate::apps_api::write_bytes;
+use crate::config::Vars;
 use crate::http::{HttpRequest, RawRequest, RawStr};
 use crate::process::{self, ActiveGame};
 use crate::remote_session::{self, Control, Role};
+use crate::settings::{self, Text};
 use crate::{WriteBytes, audio, clients, nvhttp, topology};
 
 const DISABLED: u8 = 0;
@@ -53,26 +55,6 @@ pub struct Platform {
     /// terminate_on_first_request, confirm_app_replacement, refresh_multiplier, fixed_refresh_millihz,
     /// vrr_fixed_refresh_millihz, rtx_hdr, windows_build}
     get_config: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    /// Merges JSON objects of raw config values in order, like config::merge_config_overrides
-    merge_overrides: unsafe extern "C" fn(layers: RawStr, context: *mut c_void, write: WriteBytes),
-    are_overrides_compatible: unsafe extern "C" fn(overrides: RawStr) -> bool,
-    get_runtime_overrides: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    set_runtime_overrides: unsafe extern "C" fn(overrides: RawStr),
-    /// config::apply_config_now; capture runs before a display mutation
-    apply_config: unsafe extern "C" fn(
-        context: *mut c_void,
-        capture: unsafe extern "C" fn(context: *mut c_void),
-    ),
-    mark_deferred_reload: extern "C" fn(),
-    enter_apply_gate: extern "C" fn() -> *mut c_void,
-    leave_apply_gate: unsafe extern "C" fn(gate: *mut c_void),
-    record_active_adapter_config: extern "C" fn(),
-    /// null clears it
-    set_output_override: unsafe extern "C" fn(output: *const c_char),
-    get_output_override: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes) -> bool,
-    get_active_output: unsafe extern "C" fn(context: *mut c_void, write: WriteBytes),
-    get_guide_button:
-        unsafe extern "C" fn(app: RawStr, client: RawStr, key: *mut i32, controller: *mut i32),
     has_stream_activity: extern "C" fn(expire_pending: bool) -> bool,
     disconnect_game_sessions: extern "C" fn() -> bool,
     release_terminated_game_displays: extern "C" fn(),
@@ -138,8 +120,6 @@ struct WindowsPlatform {
     does_render_adapter_match: unsafe extern "C" fn(guid: *const [u8; 16], context: RawStr) -> bool,
     should_auto_enable_virtual_display: extern "C" fn() -> bool,
     set_client_scale_percent: extern "C" fn(percent: i32),
-    set_output_override_lease: unsafe extern "C" fn(output: *const c_char) -> u64,
-    clear_output_override_lease: extern "C" fn(lease: u64),
     request_capture_reinit: extern "C" fn(),
 }
 
@@ -157,6 +137,11 @@ pub fn get_shared_guid() -> String {
 #[cfg(windows)]
 pub fn supports_resolution_catalog() -> bool {
     (platform().windows.supports_resolution_catalog)()
+}
+
+#[cfg(windows)]
+pub fn request_capture_reinit() {
+    (platform().windows.request_capture_reinit)();
 }
 
 pub fn init(platform: Platform) {
@@ -183,23 +168,9 @@ fn read_list(read: impl FnOnce(*mut c_void, WriteBytes)) -> Vec<String> {
     list
 }
 
-fn to_cstring(text: &str) -> CString {
-    CString::new(text.replace('\0', "")).unwrap_or_default()
-}
-
-/// A C++ guard held until dropped
-struct Guard(*mut c_void, unsafe extern "C" fn(*mut c_void));
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe { (self.1)(self.0) };
-        }
-    }
-}
-
-fn enter_apply_gate() -> Guard {
-    Guard((platform().enter_apply_gate)(), platform().leave_apply_gate)
+#[cfg(target_os = "linux")]
+fn to_cstring(text: &str) -> std::ffi::CString {
+    std::ffi::CString::new(text.replace('\0', "")).unwrap_or_default()
 }
 
 #[derive(Deserialize, Default)]
@@ -270,49 +241,46 @@ pub fn prepare_app(s: &LaunchSession, request: &Value) -> Value {
     .unwrap_or_default()
 }
 
+/// Raw config values; the app catalog's are strings already
+fn to_vars(overrides: &Map<String, Value>) -> Vars {
+    overrides
+        .iter()
+        .map(|(key, value)| {
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            (key.clone(), value)
+        })
+        .collect()
+}
+
 pub fn merge_overrides(layers: &[&Map<String, Value>]) -> Map<String, Value> {
-    let layers = serde_json::to_string(layers).unwrap_or_default();
-    read_string(|context, write| {
-        unsafe { (platform().merge_overrides)(layers.as_str().into(), context, write) };
-        true
-    })
-    .and_then(|merged| serde_json::from_str(&merged).ok())
-    .unwrap_or_default()
+    let mut merged = Vars::new();
+    for layer in layers {
+        settings::merge_overrides(&mut merged, &to_vars(layer));
+    }
+    to_map(&merged)
 }
 
 fn are_overrides_compatible(overrides: &Map<String, Value>) -> bool {
-    let overrides = Value::from(overrides.clone()).to_string();
-    unsafe { (platform().are_overrides_compatible)(overrides.as_str().into()) }
+    settings::are_overrides_compatible(&to_vars(overrides))
 }
 
 pub fn get_runtime_overrides() -> Map<String, Value> {
-    read_string(|context, write| {
-        unsafe { (platform().get_runtime_overrides)(context, write) };
-        true
-    })
-    .and_then(|overrides| serde_json::from_str(&overrides).ok())
-    .unwrap_or_default()
+    to_map(&settings::get_overrides())
 }
 
 pub fn set_runtime_overrides(overrides: &Map<String, Value>) {
-    let overrides = Value::from(overrides.clone()).to_string();
-    unsafe { (platform().set_runtime_overrides)(overrides.as_str().into()) };
+    settings::set_overrides(&to_vars(overrides));
 }
 
 fn set_output_override(output: Option<&str>) {
-    let output = output.map(to_cstring);
-    unsafe {
-        (platform().set_output_override)(output.as_ref().map_or(std::ptr::null(), |o| o.as_ptr()))
-    };
+    settings::set_output_override(output);
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn get_active_output() -> String {
-    read_string(|context, write| {
-        unsafe { (platform().get_active_output)(context, write) };
-        true
-    })
-    .unwrap_or_default()
+    settings::get_active_output().to_str()
 }
 
 fn disconnect_role(client: &str, role: Role, generation: u64) -> bool {
@@ -366,13 +334,8 @@ impl AudioHold {
 }
 
 pub fn apply_config(hold: Option<&mut AudioHold>) {
-    unsafe extern "C" fn capture(context: *mut c_void) {
-        if !context.is_null() {
-            unsafe { &mut *context.cast::<AudioHold>() }.capture();
-        }
-    }
-    let context = hold.map_or(std::ptr::null_mut(), |hold| std::ptr::from_mut(hold).cast());
-    unsafe { (platform().apply_config)(context, capture) };
+    let mut capture = hold.map(|hold| move || hold.capture());
+    settings::apply_now(capture.as_mut().map(|capture| capture as &mut dyn FnMut()));
 }
 
 /// What a pending launch keeps alive until its capture takes it over
@@ -831,7 +794,7 @@ fn parse_virtual_display_layout(value: &str) -> Option<u8> {
     .map(|layout| layout as u8)
 }
 
-/// Invalid values follow config.cpp's disabled fallback
+/// Invalid values fall back to disabled, like the config's
 fn get_preparation_override(overrides: &Map<String, Value>) -> Option<u8> {
     let value = overrides.get("dd_configuration_option")?;
     Some(
@@ -1195,28 +1158,16 @@ fn make_launch_session(
     });
     // This transport owns its input settings even when another client owns
     // the shared capture/runtime config. Resume requests inherit the running app.
-    let app_overrides = Value::from(
-        color_app
+    s.guide_button = settings::get_guide_button(
+        &color_app
             .as_ref()
-            .map(|app| app.config_overrides.clone())
+            .map(|app| to_vars(&app.config_overrides))
             .unwrap_or_default(),
-    )
-    .to_string();
-    let client_overrides = Value::from(
-        client
+        &client
             .as_ref()
-            .map(|client| to_map(&client.config_overrides))
+            .map(|client| client.config_overrides.clone())
             .unwrap_or_default(),
-    )
-    .to_string();
-    unsafe {
-        (platform().get_guide_button)(
-            app_overrides.as_str().into(),
-            client_overrides.as_str().into(),
-            &mut s.guide_button.0,
-            &mut s.guide_button.1,
-        )
-    };
+    );
     s.prefer_sdr_10bit = color_app
         .as_ref()
         .filter(|_| use_app_color_preference)
@@ -1853,9 +1804,9 @@ fn launch_control(
         apply_config(None);
     }
     let admitted = {
-        let _apply_gate = enter_apply_gate();
+        let _apply_gate = settings::enter_read_gate();
         if no_active_sessions {
-            (platform().record_active_adapter_config)();
+            settings::record_active_adapter();
         }
         admit_control(request, identity, control, &profile, trace_id, reply)
     };
@@ -1864,7 +1815,7 @@ fn launch_control(
         if !has_stream_activity() {
             apply_config(None);
         } else {
-            (platform().mark_deferred_reload)();
+            settings::mark_deferred_reload();
         }
     }
     true
@@ -2049,7 +2000,7 @@ impl Rollback {
             if !has_stream_activity() {
                 apply_config(Some(audio));
             } else {
-                (platform().mark_deferred_reload)();
+                settings::mark_deferred_reload();
             }
         }
     }
@@ -2382,9 +2333,9 @@ fn launch_app(
 
     {
         // Prevent interleaving with hot-apply while we prep/start a session
-        let _apply_gate = enter_apply_gate();
+        let _apply_gate = settings::enter_read_gate();
         if no_active_sessions {
-            (platform().record_active_adapter_config)();
+            settings::record_active_adapter();
         }
         #[cfg(windows)]
         let mut startup = win::Startup::new();
@@ -2605,10 +2556,9 @@ fn resume(
     let mut retained_device_id = None;
     let mut retained_output_ready = false;
     if no_active_sessions
-        && let Some(retained) = read_string(|context, write| unsafe {
-            (platform().get_output_override)(context, write)
-        })
-        .filter(|output| !output.is_empty())
+        && let Some(retained) = settings::get_output_override()
+            .map(Text::to_str)
+            .filter(|output| !output.is_empty())
     {
         let capture_outputs =
             read_list(|context, write| unsafe { (platform().get_capture_outputs)(context, write) });
@@ -2698,9 +2648,9 @@ fn resume(
     }
     {
         // Prevent interleaving with hot-apply while we prep/resume a session
-        let _apply_gate = enter_apply_gate();
+        let _apply_gate = settings::enter_read_gate();
         if no_active_sessions {
-            (platform().record_active_adapter_config)();
+            settings::record_active_adapter();
         }
         #[cfg(windows)]
         let mut startup = win::Startup::new();
@@ -3685,8 +3635,7 @@ mod win {
                 if cancelled() {
                     return None;
                 }
-                let device_id = to_cstring(device_id);
-                lease = Some(unsafe { (windows().set_output_override_lease)(device_id.as_ptr()) });
+                lease = Some(settings::set_output_override(Some(device_id)));
             }
             if cancelled() {
                 return None;
@@ -3751,11 +3700,12 @@ mod win {
         })();
         match (published, lease) {
             (Some(()), lease) => lease.map(|lease| {
-                Box::new(move || (windows().clear_output_override_lease)(lease))
-                    as Box<dyn FnOnce() + Send>
+                Box::new(move || {
+                    settings::clear_output_override(lease);
+                }) as Box<dyn FnOnce() + Send>
             }),
             (None, Some(lease)) => {
-                (windows().clear_output_override_lease)(lease);
+                settings::clear_output_override(lease);
                 None
             }
             (None, None) => None,

@@ -17,12 +17,12 @@
 #include <thread>
 
 // local includes
-#include "config.h"
 #include "ipc_session.h"
 #include "misc_utils.h"
 #include "src/logging.h"
 #include "src/platform/windows/display.h"
 #include "src/platform/windows/misc.h"
+#include "src/rust.h"
 #include "src/platform/windows/wgc_capture_policy.h"
 #include "src/utility.h"
 

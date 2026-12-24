@@ -501,6 +501,7 @@ pub fn start_auto_sync() {
     AUTO_SYNC.start("Lutris", sync_automatically);
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn apply() {
     AUTO_SYNC.configure();
     let settings = get_settings();

@@ -5,8 +5,9 @@
 #pragma once
 
 // standard includes
-#include "config.h"
+#include "rust.h"
 #include "framegen_policy.h"
+#include "input_session_config.h"
 #include "hdr_stream_policy.h"
 #include "remote_session.h"
 
@@ -167,7 +168,7 @@ namespace rtsp_stream {
    * @brief Whether the current app/client runtime policy enables RTX HDR.
    */
   inline bool rtx_hdr_enabled(const config::video_t &video_config) {
-    return config::runtime_config_override_enabled("rtx_hdr") &&
+    return rust_config_is_override_enabled("rtx_hdr") &&
            video_config.rtx_hdr.enabled;
   }
 
