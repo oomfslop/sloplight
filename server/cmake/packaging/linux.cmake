@@ -134,20 +134,6 @@ else()
                     "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
             target_link_libraries(vibeshine_display_observer PRIVATE ${WAYLAND_LIBRARIES})
         endif()
-        add_executable(vibeshine_app_supervisor
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-supervisor.c")
-        set_target_properties(vibeshine_app_supervisor PROPERTIES OUTPUT_NAME "vibeshine-app-supervisor")
-        target_include_directories(vibeshine_app_supervisor PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibeshine_app_supervisor PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibeshine_profile_import
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-profile-import.c")
-        set_target_properties(vibeshine_profile_import PROPERTIES OUTPUT_NAME "vibeshine-profile-import")
-        target_include_directories(vibeshine_profile_import PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-        target_link_libraries(vibeshine_profile_import PRIVATE "${LIBCAP_LIBRARIES}")
-        add_executable(vibeshine_kwin_session_environment
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-kwin-session-environment.c")
-        set_target_properties(vibeshine_kwin_session_environment PROPERTIES
-                OUTPUT_NAME "vibeshine-kwin-session-environment")
         add_executable(vibeshine_provider_scan
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
         set_target_properties(vibeshine_provider_scan PROPERTIES OUTPUT_NAME "vibeshine-provider-scan")
@@ -214,11 +200,13 @@ else()
                         DESTINATION "/usr/lib/systemd/user/${_kwin_unit}.service.d")
             endforeach()
         endif()
-        install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-exec"
+        install(PROGRAMS
+                "${_vibeshine_helper_directory}/vibeshine-app-supervisor"
+                "${_vibeshine_helper_directory}/vibeshine-kwin-session-environment"
+                "${_vibeshine_helper_directory}/vibeshine-profile-import"
+                "${_vibeshine_helper_directory}/vibeshine-session-exec"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        install(TARGETS vibeshine_app_supervisor
-                vibeshine_profile_import vibeshine_kwin_session_environment
-                vibeshine_provider_scan vibeshine_steam_launch vibeshine_display_power vibeshine_app_focus vibeshine_touch_map
+        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_display_power vibeshine_app_focus vibeshine_touch_map
                 RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
         if(TARGET vibeshine_display_observer)
             install(TARGETS vibeshine_display_observer
@@ -376,7 +364,6 @@ set(CPACK_DEB_COMPONENT_INSTALL OFF)
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "\
             ${CPACK_DEB_PLATFORM_PACKAGE_DEPENDS} \
             debianutils, \
-            libcap2, \
             libcap2-bin, \
             libdrm2, \
             libgbm1, \

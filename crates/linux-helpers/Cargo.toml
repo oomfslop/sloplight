@@ -7,6 +7,21 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [[bin]]
+name = "vibeshine-app-supervisor"
+path = "src/bin/app_supervisor.rs"
+test = false
+
+[[bin]]
+name = "vibeshine-kwin-session-environment"
+path = "src/bin/kwin_session_environment.rs"
+test = false
+
+[[bin]]
+name = "vibeshine-profile-import"
+path = "src/bin/profile_import.rs"
+test = false
+
+[[bin]]
 name = "vibeshine-session-broker"
 path = "src/bin/session_broker.rs"
 test = false

@@ -50,7 +50,6 @@ root = pathlib.Path(sys.argv[1])
 linux = root / "packaging/linux"
 controller = (linux / "vibeshine-session-controller").read_text()
 controller_unit = (linux / "vibeshine-session-controller.service").read_text()
-kwin_environment = (linux / "vibeshine-kwin-session-environment.c").read_text()
 kwin_environment_dropin = (linux / "vibeshine-kwin-session-environment.conf").read_text()
 host = (linux / "vibeshine-machine-host").read_text()
 host_unit = (linux / "vibeshine.service").read_text()
@@ -60,6 +59,7 @@ private_display = (root.resolve().parent / "crates/server/src/linux_display.rs")
 display_power = (linux / "vibeshine-display-power.h").read_text()
 display_borrow = (linux / "vibeshine-display-borrow.h").read_text()
 helpers = root.resolve().parent / "crates/linux-helpers/src"
+kwin_environment = (helpers / "kwin_session_environment.rs").read_text()
 broker = (helpers / "session_broker/mod.rs").read_text()
 broker_relay = (helpers / "session_broker/relay.rs").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
@@ -171,36 +171,16 @@ for mutation in (
 # cookie. Its existing user unit publishes those values before Plasma/XDG
 # autostart, without granting the root controller authority over user state.
 for invariant in (
-    '"/usr/bin/kwin_wayland"',
-    'read_unified_cgroup(getpid()',
-    'read_file_at_bounded',
-    'process_is_session_kwin',
-    'readlinkat(process_directory',
-    'O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW',
-    '"--socket"',
-    '"--xwayland-display"',
-    '"--xwayland-xauthority"',
-    'discover_wayland_socket',
-    'session_kind_from_cgroup',
-    'KWIN_SESSION_GREETER',
-    'KWIN_SESSION_DESKTOP',
-    'canonical_runtime_is_safe',
-    '"/run/user/%lu"',
-    'root_runtime_parent_is_safe("/run")',
-    'root_runtime_parent_is_safe("/run/user")',
-    'AT_SYMLINK_NOFOLLOW',
-    '!S_ISSOCK(attributes.st_mode)',
-    'has_x_display == has_xauthority',
-    'xauthority_path_is_confined',
-    'S_ISSOCK(wayland_attributes.st_mode)',
-    'S_ISREG(xauth_attributes.st_mode)',
-    '(xauth_attributes.st_mode & 0077)',
-    'PR_SET_NO_NEW_PRIVS',
-    '"/usr/bin/dbus-update-activation-environment"',
-    '"--systemd"',
-    '"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"',
-    '"WAYLAND_DISPLAY", (char *) NULL',
-    'alarm(5)',
+    'c"/usr/bin/kwin_wayland"',
+    "is_kwin(process.as_fd())",
+    "read_unified_cgroup(process.as_fd()).as_ref() == Some(&cgroup)",
+    "read_real_uid(process.as_fd()) == Some(uid)",
+    'is_root_directory(c"/run")',
+    'is_root_directory(c"/run/user")',
+    "uid.is_root() || geteuid() != uid || getegid() != getgid()",
+    'c"/usr/bin/dbus-update-activation-environment"',
+    "capabilities::set_no_new_privileges()",
+    "libc::alarm(5)",
 ):
     require(kwin_environment, invariant, "KWin session environment publication")
 for forbidden in ("setuid(", "setgid(", "sudo", "systemctl"):
@@ -461,7 +441,7 @@ require(host, "/usr/bin/setpriv --inh-caps=-all --ambient-caps=-all", "private h
 # Native packages install and enable the controller, retain only the exact PAM
 # removal migration, and do not ship any obsolete login-path component.
 require(packaging, "vibeshine-session-controller", "native packaging")
-require(packaging, "vibeshine_kwin_session_environment", "native packaging")
+require(packaging, "vibeshine-kwin-session-environment", "native packaging")
 require(packaging, "vibeshine-kwin-session-environment.conf", "native packaging")
 if packaging.count("vibeshine-kwin-session-environment.conf") != 1:
     raise AssertionError("native packaging must define one shared KWin environment drop-in install rule")

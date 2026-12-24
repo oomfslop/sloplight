@@ -67,7 +67,6 @@ class Sunshine < Formula
     depends_on "gtk+3"
     depends_on "harfbuzz"
     depends_on "libayatana-indicator"
-    depends_on "libcap"
     depends_on "libdbusmenu"
     depends_on "libdrm"
     depends_on "libice"

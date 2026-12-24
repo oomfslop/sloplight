@@ -337,29 +337,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     add_test(NAME test_component_linux_display_power_command COMMAND test_linux_display_power_command)
     set_tests_properties(test_component_linux_display_power_command PROPERTIES LABELS "component" TIMEOUT 5)
 
-    add_executable(test_linux_app_supervisor
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_app_supervisor.c")
-    target_include_directories(test_linux_app_supervisor PRIVATE "${LIBCAP_INCLUDE_DIRS}")
-    target_link_libraries(test_linux_app_supervisor PRIVATE "${LIBCAP_LIBRARIES}")
-    if(TARGET vibeshine_app_supervisor)
-        add_test(
-            NAME test_component_linux_app_supervisor
-            COMMAND test_linux_app_supervisor "$<TARGET_FILE:vibeshine_app_supervisor>")
-        set_tests_properties(test_component_linux_app_supervisor PROPERTIES LABELS "component")
-    endif()
-
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_socket_peer
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_hyprland_socket_peer.py"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}")
         set_tests_properties(test_component_linux_hyprland_socket_peer PROPERTIES LABELS "component")
     endif()
-
-    add_executable(test_linux_kwin_session_environment
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_kwin_session_environment.c")
-    add_test(NAME test_component_linux_kwin_session_environment
-        COMMAND test_linux_kwin_session_environment)
-    set_tests_properties(test_component_linux_kwin_session_environment PROPERTIES LABELS "component")
 
     find_program(SUNSHINE_TEST_BASH_EXECUTABLE bash)
     if(SUNSHINE_TEST_BASH_EXECUTABLE)

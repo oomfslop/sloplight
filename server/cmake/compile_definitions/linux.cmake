@@ -13,11 +13,6 @@ if(LIBDRM_FOUND)
     list(APPEND PLATFORM_LIBRARIES ${LIBDRM_LIBRARIES})
 endif()
 
-# For the packaged helpers
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    find_package(LIBCAP REQUIRED)
-endif()
-
 # vaapi
 find_package(Libva REQUIRED)
 include_directories(SYSTEM ${LIBVA_INCLUDE_DIR})

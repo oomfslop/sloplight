@@ -33,7 +33,6 @@ BuildRequires: clang-devel
 BuildRequires: cmake >= 3.25.0
 BuildRequires: desktop-file-utils
 BuildRequires: git
-BuildRequires: libcap-devel
 BuildRequires: libdrm-devel
 BuildRequires: cargo
 BuildRequires: libva-devel
@@ -164,7 +163,6 @@ Requires: vulkan-loader
 %if 0%{?suse_version}
 # OpenSUSE runtime requirements
 Requires: python311
-Requires: libcap2
 Requires: libdrm2
 # The binary moved between openSUSE KScreen package generations; use the RPM
 # file capability so zypper selects the provider for the active release.
