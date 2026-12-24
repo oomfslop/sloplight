@@ -559,7 +559,7 @@ pub struct PyrowaveParams {
 }
 
 #[cfg_attr(
-    all(windows, not(feature = "pyrowave")),
+    any(target_os = "macos", all(windows, not(feature = "pyrowave"))),
     allow(dead_code, reason = "nothing encodes it")
 )]
 pub enum PyrowaveFrame {

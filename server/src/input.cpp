@@ -12,7 +12,6 @@
 #include "globals.h"
 #include "input.h"
 #include "rust_video.h"
-#include "video.h"
 #include "rust_input.h"
 
 namespace input {

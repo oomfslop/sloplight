@@ -28,13 +28,11 @@
 #endif
 
 // local includes
-#include "capture.h"
 #include "src/controller_speaker_pcm.h"
 #include "src/rust.h"
 #include "src/logging.h"
 #include "src/thread_safe.h"
 #include "src/utility.h"
-#include "src/video_colorspace.h"
 
 extern "C" {
 #include <moonlight-common-c/src/Limelight.h>
@@ -44,26 +42,8 @@ extern "C" {
 using namespace std::literals;
 
 struct sockaddr;
-struct AVFrame;
-struct AVBufferRef;
-struct AVHWFramesContext;
-struct AVCodecContext;
-struct AVDictionary;
-
-namespace video {
-  struct config_t;
-}  // namespace video
 
 namespace platf {
-  class display_t;
-
-  struct adapter_id_t {
-    std::int32_t high_part = 0;
-    std::uint32_t low_part = 0;
-
-    bool operator==(const adapter_id_t &) const = default;
-  };
-
   // Limited by bits in activeGamepadMask
   constexpr auto MAX_GAMEPADS = 16;
 
@@ -302,47 +282,6 @@ namespace platf {
       [](const auto &pending) { return pending.type == gamepad_feedback_e::steam_settings; }, 16);
   }
 
-  enum class mem_type_e {
-    system,  ///< System memory
-    vaapi,  ///< VAAPI
-    dxgi,  ///< DXGI
-    cuda,  ///< CUDA
-    videotoolbox,  ///< VideoToolbox
-    vulkan,  ///< Vulkan
-    unknown  ///< Unknown
-  };
-
-  enum class pix_fmt_e {
-    yuv420p,  ///< YUV 4:2:0
-    yuv420p10,  ///< YUV 4:2:0 10-bit
-    nv12,  ///< NV12
-    p010,  ///< P010
-    ayuv,  ///< AYUV
-    yuv444p16,  ///< Planar 10-bit (shifted to 16-bit) YUV 4:4:4
-    y410,  ///< Y410
-    unknown  ///< Unknown
-  };
-
-  inline std::string_view from_pix_fmt(pix_fmt_e pix_fmt) {
-    using namespace std::literals;
-#define _CONVERT(x) \
-  case pix_fmt_e::x: \
-    return #x##sv
-    switch (pix_fmt) {
-      _CONVERT(yuv420p);
-      _CONVERT(yuv420p10);
-      _CONVERT(nv12);
-      _CONVERT(p010);
-      _CONVERT(ayuv);
-      _CONVERT(yuv444p16);
-      _CONVERT(y410);
-      _CONVERT(unknown);
-    }
-#undef _CONVERT
-
-    return "unknown"sv;
-  }
-
   // Dimensions for touchscreen input
   struct touch_port_t {
     int offset_x, offset_y;
@@ -481,278 +420,6 @@ namespace platf {
     virtual ~deinit_t() = default;
   };
 
-  struct img_t: std::enable_shared_from_this<img_t> {
-  public:
-    img_t() = default;
-
-    img_t(img_t &&) = delete;
-    img_t(const img_t &) = delete;
-    img_t &operator=(img_t &&) = delete;
-    img_t &operator=(const img_t &) = delete;
-
-    std::uint8_t *data {};
-    std::int32_t width {};
-    std::int32_t height {};
-    std::int32_t pixel_pitch {};
-    std::int32_t row_pitch {};
-
-    std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;
-    std::optional<std::chrono::steady_clock::time_point> capture_pacing_timestamp;
-
-    virtual ~img_t() = default;
-  };
-
-  /**
-   * @brief The capture frame a convert() call actually read.
-   * @details A capture image that aliases a texture the capture source keeps rewriting
-   *          (direct WGC encoder input) can hold newer pixels than its own timestamps by
-   *          the time an encoder reads it, or pixels the encoder has already converted.
-   */
-  struct converted_frame_t {
-    bool repeats_previous = false;  ///< Do not encode these pixels: they were already converted from an earlier image, or the frame they belong to could not be identified.
-    std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Replaces the image's frame timestamp when set.
-    std::optional<std::chrono::steady_clock::time_point> host_processing_timestamp;  ///< Replaces the image's host processing timestamp when set.
-  };
-
-  struct encode_device_t {
-    virtual ~encode_device_t() = default;
-
-    virtual int convert(platf::img_t &img) = 0;
-
-    converted_frame_t converted_frame;  ///< What the last convert() read; each call resets it.
-
-    video::sunshine_colorspace_t colorspace;
-
-    // Authoritative HDR metadata for the stream, resolved once at device creation so the
-    // control-channel HDR mode message and the bitstream mastering-display SEI always agree,
-    // and so no consumer re-queries a display that may transiently read SDR during a reinit.
-    // Only meaningful when colorspace is HDR.
-    bool hdr_metadata_valid = false;
-    SS_HDR_METADATA hdr_metadata {};
-  };
-
-  struct avcodec_encode_device_t: encode_device_t {
-    void *data {};
-    AVFrame *frame {};
-
-    virtual bool initialize_hardware_device() {
-      return true;
-    }
-
-    virtual bool is_codec_supported(std::string_view name, const video::config_t &config) {
-      (void) name;
-      (void) config;
-      return true;
-    }
-
-    int convert(platf::img_t &img) override {
-      return -1;
-    }
-
-    virtual void apply_colorspace() {
-    }
-
-    /**
-     * @brief Set the frame to be encoded.
-     * @note Implementations must take ownership of 'frame'.
-     */
-    virtual int set_frame(AVFrame *frame, AVBufferRef *hw_frames_ctx) {
-      BOOST_LOG(error) << "Illegal call to hwdevice_t::set_frame(). Did you forget to override it?";
-      return -1;
-    };
-
-    /**
-     * @brief Initialize the hwframes context.
-     * @note Implementations may set parameters during initialization of the hwframes context.
-     */
-    virtual void init_hwframes(AVHWFramesContext *frames) {};
-
-    /**
-     * @brief Provides a hook for allow platform-specific code to adjust codec options.
-     * @note Implementations may set or modify codec options prior to codec initialization.
-     */
-    virtual void init_codec_options(AVCodecContext *ctx, AVDictionary **options) {};
-
-    /**
-     * @brief Prepare to derive a context.
-     * @note Implementations may make modifications required before context derivation
-     */
-    virtual int prepare_to_derive_context(int hw_device_type) {
-      return 0;
-    };
-  };
-
-  class display_t {
-  public:
-    /**
-     * @brief Callback for when a new image is ready.
-     * When display has a new image ready or a timeout occurs, this callback will be called with the image.
-     * If a frame was captured, frame_captured will be true. If a timeout occurred, it will be false.
-     * @retval true On success
-     * @retval false On break request
-     */
-    using push_captured_image_cb_t = std::function<bool(std::shared_ptr<img_t> &&img, bool frame_captured)>;
-
-    /**
-     * @brief Get free image from pool.
-     * Calls must be synchronized.
-     * Blocks until there is free image in the pool or capture is interrupted.
-     * @retval true On success, img_out contains free image
-     * @retval false When capture has been interrupted, img_out contains nullptr
-     */
-    using pull_free_image_cb_t = std::function<bool(std::shared_ptr<img_t> &img_out)>;
-
-    display_t() noexcept:
-        offset_x {0},
-        offset_y {0},
-        env_width {0},
-        env_height {0},
-        env_logical_width {0},
-        env_logical_height {0},
-        width {0},
-        height {0},
-        logical_width {0},
-        logical_height {0} {
-    }
-
-    /**
-     * @brief Capture a frame.
-     * @param push_captured_image_cb The callback that is called with captured image,
-     * must be called from the same thread as capture()
-     * @param pull_free_image_cb Capture backends call this callback to get empty image from the pool.
-     * If backend uses multiple threads, calls to this callback must be synchronized.
-     * Calls to this callback and push_captured_image_cb must be synchronized as well.
-     * @param cursor A pointer to the flag that indicates whether the cursor should be captured as well.
-     * @retval capture_e::ok When stopping
-     * @retval capture_e::error On error
-     * @retval capture_e::reinit When need of reinitialization
-     */
-    virtual capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) = 0;
-
-    virtual std::shared_ptr<img_t> alloc_img() = 0;
-
-    virtual int dummy_img(img_t *img) = 0;
-
-    /**
-     * @brief Produce encoder-compatible black frames without opening a capture target.
-     * @details Remote Input needs a protocol video stream on every platform, but the
-     *          capture lifetime and pacing are platform-independent. Subclasses only
-     *          provide their native image allocation and dummy-image initialization.
-     */
-    capture_e capture_synthetic_black(
-      const push_captured_image_cb_t &push_captured_image_cb,
-      const pull_free_image_cb_t &pull_free_image_cb,
-      int frame_rate
-    ) {
-      const auto cadence = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::seconds {1}) /
-                           std::max(1, frame_rate);
-
-      for (;;) {
-        std::shared_ptr<img_t> image;
-        if (!pull_free_image_cb(image) || !image) {
-          return capture_e::ok;
-        }
-        if (dummy_img(image.get()) != 0) {
-          return capture_e::error;
-        }
-
-        const auto captured_at = std::chrono::steady_clock::now();
-        image->frame_timestamp = captured_at;
-        image->host_processing_timestamp = captured_at;
-        if (!push_captured_image_cb(std::move(image), true)) {
-          return capture_e::ok;
-        }
-
-        std::this_thread::sleep_for(std::max(
-          cadence,
-          std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::milliseconds {1})
-        ));
-      }
-    }
-
-    virtual std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) {
-      return nullptr;
-    }
-
-    virtual bool is_hdr() {
-      return false;
-    }
-
-    virtual void prepare_for_reinit() {
-    }
-
-    /**
-     * @brief Commit a source metadata change after all old encoders are gone.
-     * @details Called only after capture has returned reinit and all old
-     * encoder sessions/references have been released. A backend may then advance
-     * its metadata generation and retain its capture resources. False requests
-     * the usual complete display recreation. Never use this for a mode change.
-     */
-    virtual bool commit_pending_capture_metadata() {
-      return false;
-    }
-
-    /**
-     * @brief Ask a sparse capture source for one fresh image.
-     * @details Fixed-rate sources may ignore this because another image is
-     *          already scheduled.
-     */
-    virtual void request_refresh() {
-    }
-
-    /**
-     * @brief Whether capture delivery is driven by source presentation events.
-     * @details Event-driven sources need explicit refresh requests when a new
-     *          consumer joins. Fixed-rate sources retain the normal queue flow.
-     */
-    [[nodiscard]] virtual bool is_event_driven_capture() const {
-      return false;
-    }
-
-    virtual bool get_hdr_metadata(SS_HDR_METADATA &metadata) {
-      std::memset(&metadata, 0, sizeof(metadata));
-      return false;
-    }
-
-    /**
-     * @brief Check that a given codec is supported by the display device.
-     * @param name The FFmpeg codec name (or similar for non-FFmpeg codecs).
-     * @param config The codec configuration.
-     * @return `true` if supported, `false` otherwise.
-     */
-    virtual bool is_codec_supported(std::string_view name, const ::video::config_t &config) {
-      return true;
-    }
-
-    /**
-     * @brief Return the adapter that owns this initialized capture display.
-     * @details Platforms without a stable adapter identity leave this empty;
-     * callers must preserve their established platform-level cache identity.
-     */
-    virtual std::optional<adapter_id_t> capture_adapter_id() const {
-      return std::nullopt;
-    }
-
-    virtual ~display_t() = default;
-
-    // Offsets for when streaming a specific monitor. By default, they are 0.
-    int offset_x, offset_y;
-    int env_width, env_height;
-    int env_logical_width, env_logical_height;
-    // App-window capture: place the capture 1:1 at the top-left of the encoder
-    // frame (padding the rest) instead of scaling it to fit. The client crops.
-    bool pad_output = false;
-
-    int width, height;
-    int logical_width, logical_height;
-    std::string input_output_name;
-
-  protected:
-    // collect capture timing data (at loglevel debug)
-    logging::time_delta_periodic_logger sleep_overshoot_logger = {debug, "Frame capture sleep overshoot"};
-  };
-
   void freeInput(void *);
 
   using input_t = util::safe_ptr<void, freeInput>;
@@ -763,26 +430,6 @@ namespace platf {
 
   std::string from_sockaddr(const sockaddr *const);
   std::pair<std::uint16_t, std::string> from_sockaddr_ex(const sockaddr *const);
-
-  /**
-   * @brief Get the display_t instance for the given hwdevice_type.
-   * If display_name is empty, use the first monitor that's compatible you can find
-   * If you require to use this parameter in a separate thread, make a copy of it.
-   * @param hwdevice_type The type of hardware device memory to use for display capture.
-   * @param display_name The name of the monitor that SHOULD be displayed
-   * @param config Stream configuration
-   * @return The display_t instance based on hwdevice_type.
-   */
-  std::shared_ptr<display_t> display(
-    mem_type_e hwdevice_type,
-    const std::string &display_name,
-    const video::config_t &config,
-    const std::optional<adapter_id_t> &required_adapter = std::nullopt
-  );
-
-  // A list of names accepted as display_name. Omitting the memory type asks
-  // the active platform capture backend for its unfiltered/default view.
-  std::vector<std::string> display_names(mem_type_e hwdevice_type = mem_type_e::unknown);
 
   enum class thread_priority_e : int {
     low,  ///< Low priority

@@ -18,7 +18,6 @@
 #include "rust_video.h"
 #include "rust_web.h"
 #include "utility.h"
-#include "video.h"
 #include "web_ui.h"
 
 #ifdef __linux__

@@ -392,7 +392,7 @@ HDR10. At 60 fps that is about 220 Mbps for 1080p and 290 Mbps for 1440p and 4K 
 Paired server info advertises `PyroWaveWireBudgetVersion=1`,
 `PyroWaveCriticalFecPercentage`, `PyroWaveMinParityShards=2`, and
 `PyroWaveUdpProbeVersion=1` and `PyroWaveUdpHandshakeVersion=1`. The bitrate applied by calibration is a total
-wire allowance. `pyrowavebandwidth.h` (Moonlight) and `pyrowave_bandwidth.h`
+wire allowance. `pyrowavebandwidth.h` (Moonlight) and `pyrowave/budget.rs`
 (Vibeshine) share the conversion between it and the image allowance: reserve
 one maximum feasible critical FEC block, packet rounding, IPv6, encryption,
 Ethernet overhead, and 3572 kbps for up to eight high-quality audio channels,
