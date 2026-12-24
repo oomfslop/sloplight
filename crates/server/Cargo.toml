@@ -10,6 +10,10 @@ publish = false
 name = "sloplight_server"
 crate-type = ["staticlib"]
 
+[features]
+# Needs the C++ PyroWave library when linked
+pyrowave = []
+
 [build-dependencies]
 cc = "1"
 

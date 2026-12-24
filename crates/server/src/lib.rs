@@ -88,6 +88,9 @@ mod process;
 #[cfg(target_os = "linux")]
 mod provider_scan;
 mod providers;
+#[cfg(feature = "pyrowave")]
+#[allow(dead_code, reason = "the encoders are still in C++")]
+mod pyrowave;
 mod remote_session;
 #[cfg(target_os = "linux")]
 mod routed_link;

@@ -21,10 +21,14 @@ else()
 endif()
 
 set(_rust_library "${SUNSHINE_CARGO_OUTPUT_DIR}/libsloplight_server.a")
+set(_rust_features "")
+if(SUNSHINE_ENABLE_PYROWAVE)
+    set(_rust_features --features pyrowave)
+endif()
 add_custom_target(rust_server_build
     COMMAND ${CMAKE_COMMAND} -E env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
             "FFMPEG_DIR=${FFMPEG_PREPARED_BINARIES}"
-            "${CARGO_EXECUTABLE}" build -p server ${SUNSHINE_CARGO_ARGUMENTS}
+            "${CARGO_EXECUTABLE}" build -p server ${_rust_features} ${SUNSHINE_CARGO_ARGUMENTS}
     BYPRODUCTS "${_rust_library}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
     USES_TERMINAL
@@ -35,3 +39,6 @@ set_target_properties(rust_server PROPERTIES
     IMPORTED_LOCATION "${_rust_library}"
     INTERFACE_LINK_LIBRARIES "${_rust_platform_libraries}")
 add_dependencies(rust_server rust_server_build)
+if(SUNSHINE_ENABLE_PYROWAVE)
+    target_link_libraries(rust_server INTERFACE pyrowave::capi)
+endif()
