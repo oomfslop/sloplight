@@ -323,3 +323,25 @@ pub fn run() -> i32 {
     }
     serve(stdin(), service.gid.as_raw())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_service_may_send_requests() {
+        let connect = |kind| {
+            net::socketpair(AddressFamily::UNIX, kind, SocketFlags::CLOEXEC, None)
+                .unwrap()
+                .0
+        };
+        let (uid, gid) = (Uid::current(), Gid::current());
+        let socket = connect(SocketType::SEQPACKET);
+        let is_authorized = |uid, gid| is_peer_authorized(socket.as_fd(), uid, gid);
+        assert!(is_authorized(uid, gid));
+        assert!(!is_authorized(Uid::from_raw(uid.as_raw() + 1), gid));
+        assert!(!is_authorized(uid, Gid::from_raw(gid.as_raw() + 1)));
+        let stream = connect(SocketType::STREAM);
+        assert!(!is_peer_authorized(stream.as_fd(), uid, gid));
+    }
+}

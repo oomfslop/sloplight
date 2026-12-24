@@ -53,14 +53,14 @@ fn parse_generation(value: &str) -> Option<u64> {
     value.parse().ok().filter(|generation| *generation != 0)
 }
 
-fn connect_to_broker() -> io::Result<OwnedFd> {
+fn connect_to_broker(path: &str) -> io::Result<OwnedFd> {
     let socket = net::socket_with(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
         SocketFlags::CLOEXEC,
         None,
     )?;
-    net::connect(&socket, &SocketAddrUnix::new(BROKER_SOCKET)?)?;
+    net::connect(&socket, &SocketAddrUnix::new(path)?)?;
     let peer = getsockopt(&socket, sockopt::PeerCredentials)?;
     if peer.pid() <= 0 || peer.uid() != 0 || peer.gid() != 0 {
         return Err(Errno::PERM.into());
@@ -185,7 +185,7 @@ pub fn run() -> i32 {
     let Some(generation) = generation else {
         return fail("missing or invalid VIBESHINE_SESSION_GENERATION", None);
     };
-    let socket = match connect_to_broker() {
+    let socket = match connect_to_broker(BROKER_SOCKET) {
         Ok(socket) => socket,
         Err(error) => return fail("could not connect to the session broker", Some(error)),
     };
@@ -197,17 +197,59 @@ pub fn run() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use rustix::thread::{CapabilitySet, capabilities, no_new_privs};
+
     use super::*;
+
+    fn create_pair() -> (OwnedFd, OwnedFd) {
+        net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn nothing_privileged_is_kept() {
+        drop_capabilities().unwrap();
+        let kept = capabilities(None).unwrap();
+        assert_eq!(
+            kept.effective | kept.permitted | kept.inheritable,
+            CapabilitySet::empty()
+        );
+        assert!(no_new_privs().unwrap());
+    }
+
+    #[test]
+    fn only_a_broker_of_root_is_trusted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("broker.sock");
+        let broker = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+        net::bind(&broker, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        net::listen(&broker, 1).unwrap();
+        let error = connect_to_broker(path.to_str().unwrap()).err();
+        let is_root = rustix::process::geteuid().is_root();
+        let expected = (!is_root).then_some(libc::EPERM);
+        assert_eq!(error.and_then(|error| error.raw_os_error()), expected);
+    }
+
+    #[test]
+    fn a_request_that_is_too_large_is_not_sent_in_part() {
+        let (socket, broker) = create_pair();
+        let half = CString::new("A".repeat((MAX_MESSAGE - Header::SIZE) / 2)).unwrap();
+        for arguments in [vec![half; 2], vec![c"a".into(); MAX_ARGUMENTS + 1]] {
+            let error = send_request(socket.as_fd(), &arguments, 42).unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(libc::E2BIG));
+            let received = net::recv(&broker, &mut [0; 1], RecvFlags::empty());
+            assert_eq!(received.err(), Some(Errno::AGAIN));
+        }
+    }
 
     /// The exit code after these packets, which end with a closed connection
     fn relay(packets: &[Vec<u8>]) -> i32 {
-        let (socket, broker) = net::socketpair(
-            AddressFamily::UNIX,
-            SocketType::SEQPACKET,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .unwrap();
+        let (socket, broker) = create_pair();
         for packet in packets {
             net::send(&broker, packet, SendFlags::NOSIGNAL).unwrap();
         }

@@ -50,12 +50,18 @@ root = pathlib.Path(sys.argv[1])
 linux = root / "packaging/linux"
 controller = (linux / "vibeshine-session-controller").read_text()
 controller_unit = (linux / "vibeshine-session-controller.service").read_text()
+kwin_environment = (linux / "vibeshine-kwin-session-environment.c").read_text()
 kwin_environment_dropin = (linux / "vibeshine-kwin-session-environment.conf").read_text()
 host = (linux / "vibeshine-machine-host").read_text()
 host_unit = (linux / "vibeshine.service").read_text()
 broker_unit = (linux / "vibeshine-session-exec@.service").read_text()
 broker_socket_unit = (linux / "vibeshine-session-exec.socket").read_text()
 private_display = (root.resolve().parent / "crates/server/src/linux_display.rs").read_text()
+display_power = (linux / "vibeshine-display-power.h").read_text()
+display_borrow = (linux / "vibeshine-display-borrow.h").read_text()
+helpers = root.resolve().parent / "crates/linux-helpers/src"
+broker = (helpers / "session_broker/mod.rs").read_text()
+broker_relay = (helpers / "session_broker/relay.rs").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
 kms_card = (root.resolve().parent / "crates/server/src/linux_capture/kms/card.rs").read_text()
 audio = (root.resolve().parent / "crates/server/src/audio/session.rs").read_text()
@@ -164,6 +170,41 @@ for mutation in (
 # KWin itself is the authority for its generated socket name and randomized X
 # cookie. Its existing user unit publishes those values before Plasma/XDG
 # autostart, without granting the root controller authority over user state.
+for invariant in (
+    '"/usr/bin/kwin_wayland"',
+    'read_unified_cgroup(getpid()',
+    'read_file_at_bounded',
+    'process_is_session_kwin',
+    'readlinkat(process_directory',
+    'O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW',
+    '"--socket"',
+    '"--xwayland-display"',
+    '"--xwayland-xauthority"',
+    'discover_wayland_socket',
+    'session_kind_from_cgroup',
+    'KWIN_SESSION_GREETER',
+    'KWIN_SESSION_DESKTOP',
+    'canonical_runtime_is_safe',
+    '"/run/user/%lu"',
+    'root_runtime_parent_is_safe("/run")',
+    'root_runtime_parent_is_safe("/run/user")',
+    'AT_SYMLINK_NOFOLLOW',
+    '!S_ISSOCK(attributes.st_mode)',
+    'has_x_display == has_xauthority',
+    'xauthority_path_is_confined',
+    'S_ISSOCK(wayland_attributes.st_mode)',
+    'S_ISREG(xauth_attributes.st_mode)',
+    '(xauth_attributes.st_mode & 0077)',
+    'PR_SET_NO_NEW_PRIVS',
+    '"/usr/bin/dbus-update-activation-environment"',
+    '"--systemd"',
+    '"WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"',
+    '"WAYLAND_DISPLAY", (char *) NULL',
+    'alarm(5)',
+):
+    require(kwin_environment, invariant, "KWin session environment publication")
+for forbidden in ("setuid(", "setgid(", "sudo", "systemctl"):
+    forbid(kwin_environment, forbidden, "KWin session environment publication")
 require(
     kwin_environment_dropin,
     "ExecStartPost=-/usr/libexec/vibeshine/vibeshine-kwin-session-environment",
@@ -326,17 +367,43 @@ require(doctor_body, "HELPER_COMPLETION_UNKNOWN.store(true", "uncertain completi
 if not doctor_body.index("HELPER_COMPLETION_UNKNOWN.store(true") < doctor_body.index("TOPOLOGY_MUTATION_GATE.write()"):
     raise AssertionError("standalone helper uncertainty must publish before draining the mutation gate")
 require(private_display, "has_helper_budget(Duration::from_secs(8))", "full connector drain budget")
+require(display_borrow, "DISPLAY_BORROW_FTRUNCATE(fd,1)", "durable write-ahead display mutation marker")
+require(display_borrow, "DISPLAY_BORROW_FDATASYNC(fd)==0", "marker sync before native action")
+require(display_borrow, "flock(fd,LOCK_EX|LOCK_NB)", "single exclusive borrow/mutation admission")
+require(display_borrow, "st.st_size==0", "empty-only clean marker state")
+require(display_power, "if(result && !display_borrow_clear_uncertainty(lock))result=false", "wake marker-clear failure propagates as failure")
 require(controller, "recover-display-fence", "explicit manual marker recovery")
 require(controller, "--acknowledge-display-state-inspected", "operator display-state acknowledgment")
 require(controller, 'system_unit_is_stopped "$controller_service"', "controller cannot restart admission during manual recovery")
 require(controller, "collect_stopped_broker_instances", "recovery waits for every broker instance to stop")
 require(controller, "/usr/bin/flock --exclusive --nonblock", "recovery requires an unowned lock file")
+relay_worker = broker_relay.split("pub fn relay_worker(", 1)[1].split("fn send_borrow_acknowledgement(", 1)[0]
+require(relay_worker, "return COMPLETION_UNKNOWN", "no acknowledgement before reap")
+if relay_worker.index("clear_uncertainty(lock)") > relay_worker.index("EXIT"):
+    raise AssertionError("durable mutation marker must be retired before clean completion is acknowledged")
+terminate_worker = broker_relay.split("fn terminate_worker(", 1)[1].split("\n}", 1)[0]
+if not terminate_worker.index("Signal::TERM") < terminate_worker.index("kill_worker(worker)"):
+    raise AssertionError("a worker that ignores TERM must be killed")
 initialize_body = private_display.split("\nfn initialize_desktop() -> bool {", 1)[1].split("\npub struct Session", 1)[0]
 require(initialize_body, "is_preserving_for_shutdown()", "private-display startup shutdown fence")
 
 # Capture must not steal modesetting ownership from KWin during resume, on
 # either physical primary nodes or the virtual DRM card.
 require(kms_card, "if is_master && drm_ffi::auth::release_master(fd).is_err() {", "all-GPU capture master release")
+drop_to_session = broker.split("fn drop_to_session(", 1)[1].split("\n}", 1)[0]
+drop_order = [drop_to_session.index(step) for step in (
+    "setgroups(", "setgid(", "setuid(", "drop_all()", "set_no_new_privileges()", "install_session_environment(",
+)]
+if drop_order != sorted(drop_order):
+    raise AssertionError("the broker must drop groups, group, user and capabilities in this order")
+run_request = broker.split("fn run_request(", 1)[1].split("\n}", 1)[0]
+if not run_request.index("drop_to_session(identity)") < run_request.index("identity.validate_endpoints()") < run_request.index("execute("):
+    raise AssertionError("a request must execute only after permanent capability/UID drop")
+for forbidden in ("chvt", "ActivateSession", "SwitchTo", "RestartUnit", "SetBrightness"):
+    forbid(display_power, forbidden, "passive display power recovery")
+require(display_power, 'setenv("QT_QPA_PLATFORM", "wayland", 1)', "Wayland DPMS transport")
+display_power_compact = re.sub(r"\s+", "", display_power)
+require(display_power_compact, 'write(STDOUT_FILENO,"R",1)==1', "power readiness handshake")
 require(display_power_client, "token[0] == b'R'", "power readiness consumption")
 require(display_power_client, "Duration::from_secs(8)", "bounded power readiness")
 require(display_power_client, "static SHARED_LEASE: Mutex<Weak<HelperLease>>", "shared power broker admission")
@@ -348,6 +415,7 @@ if prepare.index("display_power::acquire()") > prepare.index("session.clear_virt
     raise AssertionError("power recovery must precede display topology preparation")
 if prepare.index("could not be woken for streaming") > prepare.index("cancel_scheduled_revert()"):
     raise AssertionError("failed power admission must preserve scheduled display cleanup")
+require(display_power, "retained_inhibition_policies = 4u", "retained screen hold never inhibits suspend")
 require(display_power_client, 'start_ready("display-retain")', "retained screen hold is not the capture lease")
 require(private_display, "self.retained_screen_hold = None", "restore releases retained screen hold")
 
@@ -379,7 +447,8 @@ forbid(audio, '"pactl"', "audio semantic routing")
 # certificate is valid before login, while unknown, disabled, malformed, or
 # ambiguous records fail closed. No duplicated root/session UUID policy is
 # allowed to drift from the shared machine pairing database.
-forbid(controller, "allowed_clients", "controller paired-client authorization")
+for text, label in ((controller, "controller"), (broker, "broker")):
+    forbid(text, "allowed_clients", f"{label} paired-client authorization")
 for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "session_allowed_clients", "read_allowed_clients"):
     forbid(host, forbidden, "machine host paired-client authorization")
 for forbidden in ("VIBESHINE_ALLOWED_CLIENT_UUIDS", "greeter_client_allowed", "administrator allowlist"):

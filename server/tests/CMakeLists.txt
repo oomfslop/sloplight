@@ -299,6 +299,10 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 
+    add_test(NAME test_component_linux_helpers
+        COMMAND "${CARGO_EXECUTABLE}" test -p linux-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
+        WORKING_DIRECTORY "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
+    set_tests_properties(test_component_linux_helpers PROPERTIES LABELS "component")
     pkg_check_modules(TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
     add_executable(test_linux_display_borrow_fence
         "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_borrow_fence.c")

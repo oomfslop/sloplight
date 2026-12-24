@@ -250,6 +250,9 @@ impl SessionIdentity {
 
 #[cfg(test)]
 pub mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::UnixListener;
+
     use super::*;
 
     const DESKTOP: &str = "session=c1\ngeneration=42\nrole=desktop\nuser=player\nuid=1000\ngid=1000\nhome=/home/player\nruntime=/run/user/1000\ndisplay=wayland-0\nxdisplay=:0\nxauthority=/run/user/1000/xauth_a\ngroups=1000,44\n";
@@ -300,6 +303,42 @@ pub mod tests {
         }
         let with_xauthority = format!("{DESKTOP}{HYPRLAND}");
         assert_eq!(SessionIdentity::parse(with_xauthority.as_bytes()), None);
+    }
+
+    #[test]
+    fn endpoints_that_others_can_change_are_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let get_path = |name| directory.path().join(name);
+        let sockets = ["wayland-0", "bus"].map(|name| UnixListener::bind(get_path(name)).unwrap());
+        let cookie = get_path("xauth_a");
+        fs::write(&cookie, "x").unwrap();
+        let to_text = |path: &std::path::Path| CString::new(path.as_os_str().as_bytes()).unwrap();
+        let mut identity = SessionIdentity {
+            uid: Uid::current().as_raw(),
+            runtime: to_text(directory.path()),
+            xauthority: to_text(&cookie),
+            ..create_desktop()
+        };
+        for (runtime_mode, cookie_mode, is_valid) in [
+            (0o700, 0o600, true),
+            (0o750, 0o600, false),
+            (0o701, 0o600, false),
+            (0o700, 0o640, false),
+            (0o700, 0o604, false),
+        ] {
+            fs::set_permissions(directory.path(), PermissionsExt::from_mode(runtime_mode)).unwrap();
+            fs::set_permissions(&cookie, PermissionsExt::from_mode(cookie_mode)).unwrap();
+            assert_eq!(identity.validate_endpoints().is_ok(), is_valid);
+        }
+        fs::set_permissions(&cookie, PermissionsExt::from_mode(0o600)).unwrap();
+        assert!(identity.validate_endpoints().is_ok());
+        identity.uid += 1;
+        assert!(identity.validate_endpoints().is_err());
+        identity.uid -= 1;
+        drop(sockets);
+        fs::remove_file(get_path("bus")).unwrap();
+        fs::write(get_path("bus"), "").unwrap();
+        assert!(identity.validate_endpoints().is_err());
     }
 
     #[test]
