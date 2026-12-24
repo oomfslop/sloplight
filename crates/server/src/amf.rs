@@ -39,12 +39,13 @@ static ACTIVE_ENCODERS: AtomicI32 = AtomicI32::new(0);
 
 #[repr(i32)]
 #[derive(Clone, Copy)]
-enum Failure {
+pub enum Failure {
     None = 0,
     EncoderCreate = 1,
     EncoderInit = 2,
     UnsupportedFormat = 3,
     DeviceOrCapture = 4,
+    Conversion = 5,
 }
 
 fn get_removed_reason(device: &ID3D11Device) -> Option<HRESULT> {
@@ -604,7 +605,7 @@ struct References {
     pending: Option<usize>,
 }
 
-struct Encoder {
+pub struct Encoder {
     pump: Option<JoinHandle<()>>,
     // Dropped in this order: the component and the context terminate, which releases their surfaces
     reader: Arc<Reader>,

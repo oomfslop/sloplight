@@ -23,10 +23,10 @@ pkg_check_modules(CURL REQUIRED libcurl)
 # SQLite3 (session history persistence)
 pkg_check_modules(SQLITE3 REQUIRED sqlite3)
 
-include("${CMAKE_MODULE_PATH}/dependencies/rust.cmake")
-
 # ffmpeg pre-compiled binaries
 include("${CMAKE_MODULE_PATH}/dependencies/ffmpeg.cmake")
+
+include("${CMAKE_MODULE_PATH}/dependencies/rust.cmake")
 
 # Opus
 # Homebrew provides opus as a dynamic library only, so disable static linking for Homebrew builds

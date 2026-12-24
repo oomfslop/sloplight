@@ -41,6 +41,7 @@
 #include "rust_desk.h"
 #include "rust_audio.h"
 #include "rust_stats.h"
+#include "rust_video.h"
 #include "stream.h"
 
 #include <nlohmann/json.hpp>
@@ -560,6 +561,8 @@ int main(int argc, char *argv[]) {
   log_publisher_data();
 
   rust_config_log_settings();
+
+  video::register_backends();
 
 #ifdef _WIN32
   rust_state_repair_permissions(config::sunshine.config_file.c_str());

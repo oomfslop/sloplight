@@ -39,6 +39,10 @@ namespace amf {
     ID3D11Texture2D *acquire_input_texture_for_render();
     void cancel_input_texture_for_render();
 
+    rust_amf_encoder_t *get() const {
+      return encoder.get();
+    }
+
   private:
     struct deleter_t {
       void operator()(rust_amf_encoder_t *encoder) const;

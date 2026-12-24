@@ -112,6 +112,7 @@ mod vdcontrol;
 mod vdisplay;
 #[cfg(windows)]
 mod vdriver;
+mod video;
 mod webui;
 #[cfg(windows)]
 mod win;

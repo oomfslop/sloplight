@@ -29,6 +29,7 @@ if(WIN32)
 endif()
 add_custom_target(rust_server_build
     COMMAND ${CMAKE_COMMAND} -E env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+            "FFMPEG_DIR=${FFMPEG_PREPARED_BINARIES}"
             "${CARGO_EXECUTABLE}" build ${_rust_packages} ${SUNSHINE_CARGO_ARGUMENTS}
     BYPRODUCTS "${_rust_library}" "${_rust_log_library}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
