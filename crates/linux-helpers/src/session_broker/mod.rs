@@ -35,7 +35,7 @@ use crate::process::{
 };
 use crate::protocol::{EXIT, MAX_MESSAGE, STDERR};
 use identity::SessionIdentity;
-use relay::{Client, Worker, send_frame};
+use relay::{Client, Worker, send_frame, start_send_deadline};
 use request::{DisplayLock, Launch, Request, plan_request};
 
 const PATH: &[u8] = b"/usr/local/bin:/usr/bin:/bin";
@@ -245,8 +245,10 @@ fn serve(socket: BorrowedFd, service_gid: u32) -> i32 {
         return 126;
     };
     let reject = |reason: &str| {
-        send_frame(socket, STDERR, request.generation, 0, reason.as_bytes());
-        send_frame(socket, EXIT, request.generation, 126, &[]);
+        let (generation, reason) = (request.generation, reason.as_bytes());
+        let is_wanted = start_send_deadline();
+        send_frame(socket, STDERR, generation, 0, reason, &is_wanted);
+        send_frame(socket, EXIT, generation, 126, &[], is_wanted);
         126
     };
     let Some(identity) = SessionIdentity::load(service_gid, request.generation) else {

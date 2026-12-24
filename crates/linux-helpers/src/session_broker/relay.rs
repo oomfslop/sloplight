@@ -40,12 +40,14 @@ pub struct Client<'a> {
     pub service_gid: u32,
 }
 
+/// Whether the client took the frame. One that doesn't read is waited for only while it's wanted.
 pub fn send_frame(
     socket: BorrowedFd,
     kind: u16,
     generation: u64,
     status: i32,
     payload: &[u8],
+    is_wanted: impl Fn() -> bool,
 ) -> bool {
     if payload.len() > OUTPUT_CHUNK {
         return false;
@@ -58,15 +60,35 @@ pub fn send_frame(
         ..Header::default()
     }
     .encode();
-    let sent = rustix::io::retry_on_intr(|| {
-        net::sendmsg(
+    loop {
+        let sent = net::sendmsg(
             socket,
             &[IoSlice::new(&header), IoSlice::new(payload)],
             &mut SendAncillaryBuffer::default(),
-            SendFlags::NOSIGNAL,
-        )
-    });
-    sent == Ok(header.len() + payload.len())
+            SendFlags::NOSIGNAL | SendFlags::DONTWAIT,
+        );
+        match sent {
+            Ok(length) => return length == header.len() + payload.len(),
+            Err(Errno::INTR) => continue,
+            Err(Errno::AGAIN) if is_wanted() => {}
+            Err(_) => return false,
+        }
+        let mut watched = [libc::pollfd {
+            fd: socket.as_raw_fd(),
+            events: libc::POLLOUT | libc::POLLRDHUP,
+            revents: 0,
+        }];
+        let closed = libc::POLLHUP | libc::POLLERR | libc::POLLNVAL | libc::POLLRDHUP;
+        if poll(&mut watched, 200).is_err() || watched[0].revents & closed != 0 {
+            return false;
+        }
+    }
+}
+
+/// How long the client may take to read a frame that nothing else bounds
+pub fn start_send_deadline() -> impl Fn() -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    move || Instant::now() < deadline
 }
 
 fn signal_worker(worker: Pid, is_group: bool, signal: Signal) -> bool {
@@ -105,7 +127,12 @@ fn terminate_worker(worker: Pid) -> Option<ExitStatus> {
 }
 
 /// Whether the client can still receive. None if the output is at its end.
-fn forward_output(client: &Client, output: BorrowedFd, kind: u16) -> Option<bool> {
+fn forward_output(
+    client: &Client,
+    output: BorrowedFd,
+    kind: u16,
+    is_wanted: impl Fn() -> bool,
+) -> Option<bool> {
     let mut buffer = [0; OUTPUT_CHUNK];
     match rustix::io::read(output, &mut buffer) {
         Ok(0) => None,
@@ -115,6 +142,7 @@ fn forward_output(client: &Client, output: BorrowedFd, kind: u16) -> Option<bool
             client.identity.generation,
             0,
             &buffer[..length],
+            || is_wanted() && client.is_session_current(),
         )),
         Err(error) => Some(matches!(error, Errno::AGAIN | Errno::INTR)),
     }
@@ -135,6 +163,7 @@ impl Client<'_> {
     ) -> i32 {
         let started = Instant::now();
         let has_deadline = request.has_bounded_reply();
+        let is_late = || has_deadline && started.elapsed() >= Duration::from_secs(5);
         let mut checked = started;
         let mut outputs = [
             (STDOUT, Some(worker.output)),
@@ -147,7 +176,7 @@ impl Client<'_> {
             && (status.is_none() || outputs.iter().any(|(_, output)| output.is_some()))
         {
             // KScreen requests are cancelled and reaped by the broker before reporting exit.
-            if has_deadline && started.elapsed() >= Duration::from_secs(5) {
+            if is_late() {
                 cancellation = Some("Vibeshine display helper timed out; request cancelled.\n");
                 break;
             }
@@ -185,7 +214,7 @@ impl Client<'_> {
                 let is_ready =
                     watched.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0;
                 if let Some(pipe) = output.as_ref().filter(|_| is_ready) {
-                    match forward_output(self, pipe.as_fd(), *kind) {
+                    match forward_output(self, pipe.as_fd(), *kind, || !is_late()) {
                         Some(true) => {}
                         Some(false) => {
                             is_connected = false;
@@ -240,10 +269,12 @@ impl Client<'_> {
             code = COMPLETION_UNKNOWN;
         }
         let generation = self.identity.generation;
+        let is_wanted = start_send_deadline();
         if let Some(reason) = cancellation {
-            send_frame(self.socket, STDERR, generation, 0, reason.as_bytes());
+            let reason = reason.as_bytes();
+            send_frame(self.socket, STDERR, generation, 0, reason, &is_wanted);
         }
-        send_frame(self.socket, EXIT, generation, code, &[]);
+        send_frame(self.socket, EXIT, generation, code, &[], is_wanted);
         code
     }
 
@@ -262,7 +293,7 @@ impl Client<'_> {
                 self.socket,
                 &[IoSlice::new(&header), IoSlice::new(token)],
                 &mut control,
-                SendFlags::NOSIGNAL,
+                SendFlags::NOSIGNAL | SendFlags::DONTWAIT,
             ) == Ok(header.len() + token.len())
     }
 
@@ -394,7 +425,7 @@ impl Client<'_> {
             }
             let ready = libc::POLLIN | libc::POLLHUP | libc::POLLERR;
             if let Some(pipe) = error_output.as_ref().filter(|_| error_events & ready != 0) {
-                match forward_output(self, pipe.as_fd(), STDERR) {
+                match forward_output(self, pipe.as_fd(), STDERR, start_send_deadline()) {
                     Some(true) => {}
                     Some(false) => break,
                     None => error_output = None,
@@ -454,7 +485,14 @@ impl Client<'_> {
             // The producer confirmed it exited before publishing or ACKing a native resource, so
             // the write-ahead marker can be retired safely.
             clear_uncertainty(mutation_lock);
-            send_frame(self.socket, EXIT, generation, 126, &[]);
+            send_frame(
+                self.socket,
+                EXIT,
+                generation,
+                126,
+                &[],
+                start_send_deadline(),
+            );
             return 126;
         }
         if is_clean {
@@ -466,8 +504,51 @@ impl Client<'_> {
         }
         let code = if is_clean { 0 } else { COMPLETION_UNKNOWN };
         if release.is_some() {
-            send_frame(self.socket, BORROW_RELEASED, generation, code, &token);
+            send_frame(
+                self.socket,
+                BORROW_RELEASED,
+                generation,
+                code,
+                &token,
+                start_send_deadline(),
+            );
         }
         code
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use rustix::net::{AddressFamily, SocketFlags, SocketType};
+
+    use super::*;
+
+    #[test]
+    fn a_client_that_does_not_read_cannot_hold_the_broker() {
+        let (socket, client) = net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        let send = |is_wanted: &dyn Fn() -> bool| {
+            send_frame(socket.as_fd(), STDERR, 42, 0, &[0; OUTPUT_CHUNK], is_wanted)
+        };
+        while send(&|| false) {}
+        let checks = Cell::new(0);
+        assert!(!send(&|| checks.replace(checks.get() + 1) < 2));
+        assert_eq!(checks.get(), 3);
+        // It gets the frame if it reads in time
+        assert!(send(&|| net::recv(
+            &client,
+            &mut [0; 1],
+            RecvFlags::empty()
+        )
+        .is_ok()));
+        drop(client);
+        assert!(!send(&|| true));
     }
 }
