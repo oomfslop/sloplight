@@ -21,9 +21,7 @@ fn parse_unsigned(text: &str, radix: u32) -> Option<u64> {
         Some(b'+') => (false, &text[1..]),
         _ => (false, text),
     };
-    let hex = text.len() > 2
-        && text[..2].eq_ignore_ascii_case("0x")
-        && text.as_bytes()[2].is_ascii_hexdigit();
+    let hex = matches!(text.as_bytes(), [b'0', b'x' | b'X', digit, ..] if digit.is_ascii_hexdigit());
     let (radix, text) = match radix {
         0 if hex => (16, &text[2..]),
         0 if text.starts_with('0') => (8, text),
@@ -187,7 +185,7 @@ pub fn update_desk(info: &RawRequest, mut request: Box<HttpRequest>) {
                 quiet_idle: number("quiet", 0) != 0,
                 direct: number("direct", 0) != 0,
             };
-            let (w, h) = (number("w", 0), number("h", 0));
+            let (w, h) = (number("w", 0).min(16384), number("h", 0).min(16384));
             let desk = state::open(&uuid, w, h, number("fps", 60), number("dpi", 96), options);
             let Some(desk) = desk else {
                 let body =

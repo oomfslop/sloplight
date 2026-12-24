@@ -1171,10 +1171,10 @@ impl State {
                 release,
             } => self.press_key(input, code & 0xFF, modifiers, flags, release, settings),
             Packet::Text(text) => {
-                if settings.keyboard {
-                    if let Ok(text) = str::from_utf8(&text) {
-                        with_injector(|injector| injector.type_text(text));
-                    }
+                if settings.keyboard
+                    && let Ok(text) = str::from_utf8(&text)
+                {
+                    with_injector(|injector| injector.type_text(text));
                 }
             }
             Packet::Gamepad {
@@ -1363,7 +1363,7 @@ impl State {
 
     fn move_mouse_to(&mut self, x: i16, y: i16, width: i16, height: i16) {
         self.absolute_mouse = true;
-        if width == 0 || height == 0 {
+        if width <= 0 || height <= 0 {
             warn!("Moonlight passed invalid dimensions");
             return;
         }

@@ -624,8 +624,12 @@ impl Stream {
 
         match event.event_type {
             ENET_EVENT_TYPE_RECEIVE => {
-                let data = unsafe {
-                    std::slice::from_raw_parts((*event.packet).data, (*event.packet).data_length)
+                // ENet has no data for an empty packet
+                let data = match unsafe { &*event.packet } {
+                    packet if packet.data.is_null() => &[],
+                    packet => unsafe {
+                        std::slice::from_raw_parts(packet.data, packet.data_length)
+                    },
                 };
                 session.receive(handler, data);
                 unsafe { enet_packet_destroy(event.packet) };

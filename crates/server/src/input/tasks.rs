@@ -31,7 +31,10 @@ pub fn stop() {
 }
 
 pub fn schedule(delay: Duration, task: impl FnOnce() + Send + 'static) {
-    let at = (!delay.is_zero()).then(|| Instant::now() + delay);
+    let Some(at) = Instant::now().checked_add(delay) else {
+        return;
+    };
+    let at = (!delay.is_zero()).then_some(at);
     if let Some((sender, _)) = &*WORKER.lock().unwrap() {
         let _ = sender.send((at, Box::new(task)));
     }

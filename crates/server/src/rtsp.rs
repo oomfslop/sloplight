@@ -529,6 +529,20 @@ fn parse_announce(payload: &str, request: &Request) -> Option<Announce> {
         pyrowave_peer_link_bps: 0,
         pyrowave_peer_pace_bps: 0,
     };
+    let is_in_range = (1..=16384).contains(&announce.width)
+        && (1..=16384).contains(&announce.height)
+        && (64..=16384).contains(&announce.packet_size)
+        && (0..=255).contains(&announce.min_required_fec_packets)
+        && (0..=255).contains(&announce.slices_per_frame)
+        && (0..=16).contains(&announce.num_ref_frames)
+        && (0..=i64::from(c_int::MAX)).contains(&announce.configured_bitrate_kbps)
+        && announce.bitrate >= 0
+        && matches!(announce.audio_channels, 2 | 6 | 8)
+        && matches!(announce.audio_packet_duration, 5 | 10 | 20 | 40 | 60);
+    if !is_in_range {
+        warn!("Rejecting an ANNOUNCE with a value out of range");
+        return None;
+    }
     // Legacy clients use nvFeatureFlags to indicate support for audio encryption
     if get("x-nv-general.featureFlags")? & 0x20 != 0 {
         announce.encryption_flags |= SS_ENC_AUDIO;
