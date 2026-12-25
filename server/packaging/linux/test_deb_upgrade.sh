@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs an older DEB, upgrades to a new one and removes it. Only for disposable machines without a desktop.
+# Installs a new DEB and removes it, then upgrades to it from an older one. Only for disposable machines without a desktop.
 # Usage: sudo test_deb_upgrade.sh OLD NEW DESKTOP_USER
 set -uo pipefail
 old=$(realpath "$1") new=$(realpath "$2") user=$3
@@ -51,7 +51,7 @@ check_installation() {
   version=$(dpkg-deb -f "$package" Version)
   check "version $version is installed" is_equal "$(dpkg-query -W -f '${Status} ${Version}' vibeshine)" "install ok installed $version"
   check 'the files are those of the package' is_verified
-  check 'the program starts' /usr/bin/vibeshine --version
+  check 'the program starts' runuser -u "$user" -- /usr/bin/vibeshine --version
   check 'the public program has no capabilities' is_empty "$(getcap "$(realpath /usr/bin/vibeshine)")"
   check 'owner and mode of the host' is_equal "$(stat -c '%U:%G %a' $helpers/vibeshine-host)" 'root:vibeshine 750'
   check 'capabilities of the host' is_equal "$(getcap $helpers/vibeshine-host)" "$helpers/vibeshine-host cap_sys_admin,cap_sys_nice=p"
@@ -70,7 +70,13 @@ check_service() {
     journalctl --no-pager -n 30 -u vibeshine-session-controller.service
 }
 
-if dpkg-query -W vibeshine >/dev/null 2>&1; then
+configure() {
+  step "configure it for $user" /usr/bin/vibeshine configure "$user"
+  step 'start the controller' systemctl enable --now vibeshine-session-controller.service
+  check_service
+}
+
+if [[ $(dpkg-query -W -f '${db:Status-Status}' vibeshine 2>/dev/null) != @(|not-installed) ]]; then
   echo 'The server is already installed here' >&2
   exit 1
 fi
@@ -78,11 +84,30 @@ export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 list_files "$old" >"$work/old"
 list_files "$new" >"$work/new"
 
+purge() {
+  step 'purge' apt-get purge -y vibeshine
+  check 'all files are gone' are_absent "$1"
+  printf '%s\n' /etc/vibeshine /var/lib/vibeshine >"$work/state"
+  check 'the configuration and the profile are gone' are_absent "$work/state"
+}
+
+step 'install the new package' apt-get install -y --no-install-recommends "$new"
+check_installation "$new"
+configure
+purge "$work/new"
+
+# Two mistakes in the scripts of packages made with CPack stopped every installation
+dpkg-deb -R "$old" "$work/package"
+sed -i -e '/systemctl show \\$/{n;s/session-restore@\.service/session-restore@mask-probe.service/}' \
+  -e '/^vibeshine_restore_template_is_masked() { /s/@\.service/@mask-probe.service/' "$work"/package/DEBIAN/p*
+sed -i 's/^vibeshine_main="\(.*\)"$/vibeshine_main=$(readlink -f "\1")/' "$work/package/DEBIAN/postinst"
+chmod 755 "$work"/package/DEBIAN/p*
+dpkg-deb -b "$work/package" "$work/old.deb"
+old=$work/old.deb
+
 step 'install the older package' apt-get install -y --no-install-recommends "$old"
 check_installation "$old"
-step "configure it for $user" /usr/bin/vibeshine configure "$user"
-step 'start the controller' systemctl enable --now vibeshine-session-controller.service
-check_service
+configure
 cp /etc/vibeshine/machine.conf "$work/machine.conf"
 find /var/lib/vibeshine | sort >"$work/profile"
 
@@ -97,12 +122,10 @@ check "the $(wc -l <"$work/profile") files of the profile are kept" \
 
 step 'remove' apt-get remove -y vibeshine
 check 'all files are gone' are_absent "$work/new"
-check 'no units are left' is_empty "$(systemctl list-units --all --plain --no-legend 'vibeshine*')"
+check 'no units are left' is_empty "$(systemctl list-units --all --plain --no-legend 'vibeshine*' | grep -v ' not-found ')"
 check 'the configuration is kept' cmp "$work/machine.conf" /etc/vibeshine/machine.conf
 
-step 'purge' apt-get purge -y vibeshine
-printf '%s\n' /etc/vibeshine /var/lib/vibeshine >"$work/state"
-check 'the configuration and the profile are gone' are_absent "$work/state"
+purge "$work/new"
 
 if ((failures)); then
   printf '\n%s checks failed\n' "$failures"
