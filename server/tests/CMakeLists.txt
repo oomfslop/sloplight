@@ -244,14 +244,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set_tests_properties(test_component_linux_steamos_replace_sunshine PROPERTIES LABELS "component")
     find_program(SUNSHINE_TEST_PYTHON_EXECUTABLE NAMES python3)
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
-        if(WAYLAND_FOUND)
-            add_test(NAME test_component_linux_display_event_observer
-                COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-                    "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_event_observer.py"
-                    "${SUNSHINE_TEST_REPOSITORY_ROOT}" "${CMAKE_BINARY_DIR}/generated-src"
-                    "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
-            set_tests_properties(test_component_linux_display_event_observer PROPERTIES LABELS "component")
-        endif()
         add_test(NAME test_component_linux_global_limiter
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
                 "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_global_limiter.py")
@@ -288,16 +280,10 @@ endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
 
     add_test(NAME test_component_linux_helpers
-        COMMAND "${CARGO_EXECUTABLE}" test -p linux-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
+        COMMAND "${CARGO_EXECUTABLE}" test -p linux-helpers -p desktop-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
         WORKING_DIRECTORY "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
     set_tests_properties(test_component_linux_helpers PROPERTIES LABELS "component")
     pkg_check_modules(TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
-    add_executable(test_linux_display_borrow_fence
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_borrow_fence.c")
-    target_include_directories(test_linux_display_borrow_fence PRIVATE "${SUNSHINE_TEST_REPOSITORY_ROOT}")
-    add_test(NAME test_component_linux_display_borrow_fence COMMAND test_linux_display_borrow_fence)
-    set_tests_properties(test_component_linux_display_borrow_fence PROPERTIES LABELS "component" TIMEOUT 5)
-
     pkg_check_modules(TEST_TOUCH_WAYLAND IMPORTED_TARGET wayland-client wayland-server)
     if(TEST_TOUCH_WAYLAND_FOUND)
         add_executable(test_linux_touch_output
@@ -312,18 +298,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
     target_link_libraries(test_linux_touch_map PRIVATE PkgConfig::TEST_GIO)
     add_test(NAME test_component_linux_touch_map COMMAND test_linux_touch_map)
     set_tests_properties(test_component_linux_touch_map PROPERTIES LABELS "component" TIMEOUT 15)
-
-    add_executable(test_linux_display_power
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_power.c")
-    target_link_libraries(test_linux_display_power PRIVATE PkgConfig::TEST_GIO)
-    add_test(NAME test_component_linux_display_power COMMAND test_linux_display_power)
-    set_tests_properties(test_component_linux_display_power PROPERTIES LABELS "component" TIMEOUT 30)
-
-    add_executable(test_linux_display_power_command
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_display_power_command.c")
-    target_link_libraries(test_linux_display_power_command PRIVATE PkgConfig::TEST_GIO)
-    add_test(NAME test_component_linux_display_power_command COMMAND test_linux_display_power_command)
-    set_tests_properties(test_component_linux_display_power_command PROPERTIES LABELS "component" TIMEOUT 5)
 
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_socket_peer

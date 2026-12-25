@@ -103,11 +103,11 @@ else()
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.1-lifecycle.sh"
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.2-fuse-scan.sh"
                 DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/vibeshine/installer-migrations")
-        # Written in Rust (crates/linux-helpers)
+        # Written in Rust (crates/linux-helpers, crates/desktop-helpers)
         set(_vibeshine_helper_directory "${CMAKE_BINARY_DIR}/cargo/linux-helpers")
         add_custom_target(vibeshine_linux_helpers ALL
-                COMMAND "${CARGO_EXECUTABLE}" build -p linux-helpers --profile linux-helpers
-                        --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
+                COMMAND "${CARGO_EXECUTABLE}" build -p linux-helpers -p desktop-helpers
+                        --profile linux-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
                 USES_TERMINAL
                 VERBATIM)
@@ -116,22 +116,10 @@ else()
         set_target_properties(vibeshine_touch_map PROPERTIES OUTPUT_NAME "vibeshine-touch-map")
         target_include_directories(vibeshine_touch_map PRIVATE ${GIO_INCLUDE_DIRS})
         target_link_libraries(vibeshine_touch_map PRIVATE ${GIO_LIBRARIES})
-        add_executable(vibeshine_display_power
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-display-power.c")
-        set_target_properties(vibeshine_display_power PROPERTIES OUTPUT_NAME "vibeshine-display-power")
-        target_include_directories(vibeshine_display_power PRIVATE ${GIO_INCLUDE_DIRS})
-        target_link_libraries(vibeshine_display_power PRIVATE ${GIO_LIBRARIES})
         if(WAYLAND_FOUND)
             target_compile_definitions(vibeshine_touch_map PRIVATE VIBESHINE_HAVE_WAYLAND_TOUCH_MAP=1)
             target_include_directories(vibeshine_touch_map PRIVATE ${WAYLAND_INCLUDE_DIRS})
             target_link_libraries(vibeshine_touch_map PRIVATE ${WAYLAND_LIBRARIES})
-            add_executable(vibeshine_display_observer
-                    "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-display-observer.c"
-                    "${CMAKE_BINARY_DIR}/generated-src/dpms.c")
-            set_target_properties(vibeshine_display_observer PROPERTIES OUTPUT_NAME "vibeshine-display-observer")
-            target_include_directories(vibeshine_display_observer PRIVATE
-                    "${CMAKE_BINARY_DIR}/generated-src" ${WAYLAND_INCLUDE_DIRS})
-            target_link_libraries(vibeshine_display_observer PRIVATE ${WAYLAND_LIBRARIES})
         endif()
         add_executable(vibeshine_provider_scan
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
@@ -201,16 +189,14 @@ else()
         endif()
         install(PROGRAMS
                 "${_vibeshine_helper_directory}/vibeshine-app-supervisor"
+                "${_vibeshine_helper_directory}/vibeshine-display-observer"
+                "${_vibeshine_helper_directory}/vibeshine-display-power"
                 "${_vibeshine_helper_directory}/vibeshine-kwin-session-environment"
                 "${_vibeshine_helper_directory}/vibeshine-profile-import"
                 "${_vibeshine_helper_directory}/vibeshine-session-exec"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_display_power vibeshine_app_focus vibeshine_touch_map
+        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_app_focus vibeshine_touch_map
                 RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        if(TARGET vibeshine_display_observer)
-            install(TARGETS vibeshine_display_observer
-                    RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        endif()
         install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-broker"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
                 PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
@@ -338,6 +324,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(CPACK_RPM_USER_FILELIST
             "%attr(0755,root,root) ${CMAKE_INSTALL_FULL_BINDIR}/vibeshine"
             "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-session-exec"
+            "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-display-observer"
             "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-display-power"
             "%attr(0700,root,root) %caps(cap_kill,cap_setgid,cap_setuid+p) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-session-broker"
             "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-app-supervisor"
@@ -347,10 +334,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-kwin-session-environment"
             "%attr(0750,root,vibeshine) %caps(cap_sys_admin,cap_sys_nice+p) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-host"
     )
-    if(TARGET vibeshine_display_observer)
-        list(APPEND CPACK_RPM_USER_FILELIST
-                "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-display-observer")
-    endif()
 endif()
 
 # Dependencies

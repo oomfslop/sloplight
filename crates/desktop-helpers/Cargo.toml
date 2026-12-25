@@ -1,0 +1,36 @@
+[package]
+name = "desktop-helpers"
+version = "0.1.0"
+edition = "2024"
+description = "The Linux server's helper programs that run as the user of the desktop session"
+license = "GPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "vibeshine-display-observer"
+path = "src/bin/display_observer.rs"
+test = false
+
+[[bin]]
+name = "vibeshine-display-power"
+path = "src/bin/display_power.rs"
+test = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5"
+async-io = "2.6.0"
+futures-lite = "2.6.1"
+libc = "0.2.191"
+linux-helpers = { path = "../linux-helpers" }
+nix = { version = "0.32", default-features = false, features = ["signal"] }
+rustix = { version = "1.1.5", features = ["net", "process", "stdio", "thread"] }
+# Without "log" it prints errors with eprintln!, which panics when stderr is closed
+wayland-backend = { version = "0.3", features = ["log"] }
+wayland-client = "0.31"
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
+zbus = "5.19"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tempfile = "3.27.0"
+wayland-protocols-plasma = { version = "0.3", features = ["server"] }
+wayland-server = "0.31"

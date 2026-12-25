@@ -56,10 +56,10 @@ host_unit = (linux / "vibeshine.service").read_text()
 broker_unit = (linux / "vibeshine-session-exec@.service").read_text()
 broker_socket_unit = (linux / "vibeshine-session-exec.socket").read_text()
 private_display = (root.resolve().parent / "crates/server/src/linux_display.rs").read_text()
-display_power = (linux / "vibeshine-display-power.h").read_text()
-display_borrow = (linux / "vibeshine-display-borrow.h").read_text()
 helpers = root.resolve().parent / "crates/linux-helpers/src"
 kwin_environment = (helpers / "kwin_session_environment.rs").read_text()
+display_fence = (helpers / "display_fence.rs").read_text()
+display_power = (root.resolve().parent / "crates/desktop-helpers/src/display_power.rs").read_text()
 broker = (helpers / "session_broker/mod.rs").read_text()
 broker_relay = (helpers / "session_broker/relay.rs").read_text()
 display_power_client = (root.resolve().parent / "crates/server/src/display_power.rs").read_text()
@@ -347,11 +347,14 @@ require(doctor_body, "HELPER_COMPLETION_UNKNOWN.store(true", "uncertain completi
 if not doctor_body.index("HELPER_COMPLETION_UNKNOWN.store(true") < doctor_body.index("TOPOLOGY_MUTATION_GATE.write()"):
     raise AssertionError("standalone helper uncertainty must publish before draining the mutation gate")
 require(private_display, "has_helper_budget(Duration::from_secs(8))", "full connector drain budget")
-require(display_borrow, "DISPLAY_BORROW_FTRUNCATE(fd,1)", "durable write-ahead display mutation marker")
-require(display_borrow, "DISPLAY_BORROW_FDATASYNC(fd)==0", "marker sync before native action")
-require(display_borrow, "flock(fd,LOCK_EX|LOCK_NB)", "single exclusive borrow/mutation admission")
-require(display_borrow, "st.st_size==0", "empty-only clean marker state")
-require(display_power, "if(result && !display_borrow_clear_uncertainty(lock))result=false", "wake marker-clear failure propagates as failure")
+mark_uncertain = display_fence.split("fn mark_uncertain(", 1)[1].split("\n}", 1)[0]
+marker_order = [mark_uncertain.index(step) for step in (
+    "is_marker_clean(lock)", "ftruncate(lock, 1)", "pwrite(lock", "fdatasync(lock)",
+)]
+if marker_order != sorted(marker_order):
+    raise AssertionError("the display mutation marker must be written ahead and synced")
+require(display_fence, "FlockOperation::NonBlockingLockExclusive", "single exclusive borrow/mutation admission")
+require(display_power, "run_doctor() && display_fence::clear_uncertainty(lock)", "wake marker-clear failure propagates as failure")
 require(controller, "recover-display-fence", "explicit manual marker recovery")
 require(controller, "--acknowledge-display-state-inspected", "operator display-state acknowledgment")
 require(controller, 'system_unit_is_stopped "$controller_service"', "controller cannot restart admission during manual recovery")
@@ -381,21 +384,19 @@ if not run_request.index("drop_to_session(identity)") < run_request.index("ident
     raise AssertionError("a request must execute only after permanent capability/UID drop")
 for forbidden in ("chvt", "ActivateSession", "SwitchTo", "RestartUnit", "SetBrightness"):
     forbid(display_power, forbidden, "passive display power recovery")
-require(display_power, 'setenv("QT_QPA_PLATFORM", "wayland", 1)', "Wayland DPMS transport")
-display_power_compact = re.sub(r"\s+", "", display_power)
-require(display_power_compact, 'write(STDOUT_FILENO,"R",1)==1', "power readiness handshake")
+require(display_power, 'set_var("QT_QPA_PLATFORM", "wayland")', "Wayland DPMS transport")
 require(display_power_client, "token[0] == b'R'", "power readiness consumption")
 require(display_power_client, "Duration::from_secs(8)", "bounded power readiness")
 require(display_power_client, "static SHARED_LEASE: Mutex<Weak<HelperLease>>", "shared power broker admission")
 require(display_power_client, 'start_ready("display-wake")', "new launch wakes retained display")
-require(packaging, "vibeshine_steam_launch vibeshine_display_power", "capability-free power helper installation")
+require(packaging, "/vibeshine-display-power\"", "capability-free power helper installation")
 require(rpm, "%attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibeshine-display-power", "COPR power helper payload")
 prepare = private_display.split("fn prepare_desktop_session(", 1)[1]
 if prepare.index("display_power::acquire()") > prepare.index("session.clear_virtual_display()"):
     raise AssertionError("power recovery must precede display topology preparation")
 if prepare.index("could not be woken for streaming") > prepare.index("cancel_scheduled_revert()"):
     raise AssertionError("failed power admission must preserve scheduled display cleanup")
-require(display_power, "retained_inhibition_policies = 4u", "retained screen hold never inhibits suspend")
+require(display_power, "Mode::Retained { .. } => 4,", "retained screen hold never inhibits suspend")
 require(display_power_client, 'start_ready("display-retain")', "retained screen hold is not the capture lease")
 require(private_display, "self.retained_screen_hold = None", "restore releases retained screen hold")
 
