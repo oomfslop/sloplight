@@ -177,6 +177,9 @@ jobs:
     # Oldest supported release, so that the package installs on the newer ones too
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
     defaults:
       run:
         working-directory: server
@@ -229,6 +232,19 @@ jobs:
           name: sloplight-server-linux-x64
           path: server/build/cpack_artifacts/*.deb
           if-no-files-found: error
+
+      - name: Upgrade from an older DEB
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The last run that made the DEB with CPack. Its artifacts expire on 2027-03-25.
+          CPACK_RUN: "51712660585"
+        run: |
+          gh run download "$CPACK_RUN" -n sloplight-server-linux-x64 -D older || {
+            run=$(gh run list -w server.yml -s success -L 1 --json databaseId -q '.[0].databaseId')
+            gh run download "$run" -n sloplight-server-linux-x64 -D older
+          }
+          sudo ./packaging/linux/test_deb_upgrade.sh older/Vibeshine.deb build/cpack_artifacts/Vibeshine.deb "$USER"
 
   release:
     name: Attach to release
