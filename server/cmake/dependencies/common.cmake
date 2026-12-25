@@ -34,12 +34,7 @@ if(WIN32)
 elseif(UNIX)
     include("${CMAKE_MODULE_PATH}/dependencies/unix.cmake")
 
-    if(APPLE)
-        include("${CMAKE_MODULE_PATH}/dependencies/macos.cmake")
-    else()
+    if(NOT APPLE)
         include("${CMAKE_MODULE_PATH}/dependencies/linux.cmake")
     endif()
 endif()
-
-# PyroWave codec library (optional)
-include("${CMAKE_MODULE_PATH}/dependencies/pyrowave.cmake")

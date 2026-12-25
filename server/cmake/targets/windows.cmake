@@ -1,14 +1,4 @@
 # windows specific target definitions
-set_target_properties(sunshine PROPERTIES LINK_SEARCH_START_STATIC 1)
-list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
-        Windowsapp.lib
-        Wtsapi32.lib
-        Mscms.lib
-        version.lib)
-
-# The version and icon, from crates/server/build.rs
-target_link_options(sunshine PRIVATE "${SUNSHINE_CARGO_OUTPUT_DIR}/main_res.o")
-
 add_dependencies(sunshine rust_tools)
 
 # Build lightweight uninstall UI executable (same UX as installer, no embedded MSI payload)

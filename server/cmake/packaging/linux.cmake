@@ -40,11 +40,10 @@ install(PROGRAMS "${SUNSHINE_SOURCE_ASSETS_DIR}/linux/misc/vibeshine-mangohud"
 if(SUNSHINE_BUILD_STEAMOS)
     # Transitive application dependencies also resolve from the bundle. Keep
     # the OS loader, C library and graphics/session drivers owned by SteamOS.
-    set_target_properties(sunshine PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
-    target_link_options(sunshine PRIVATE "LINKER:--disable-new-dtags")
+    install(CODE "set(_steamos_executable \"${SUNSHINE_EXECUTABLE}\")")
     install(CODE [[
         file(GET_RUNTIME_DEPENDENCIES
-            EXECUTABLES "$<TARGET_FILE:sunshine>"
+            EXECUTABLES "${_steamos_executable}"
             RESOLVED_DEPENDENCIES_VAR _steamos_libraries
             UNRESOLVED_DEPENDENCIES_VAR _steamos_missing
             PRE_EXCLUDE_REGEXES
@@ -219,7 +218,7 @@ else()
         # Native package hooks make it root:vibeshine 0750 and attach only
         # cap_sys_admin,cap_sys_nice+p.  With no effective file bit, its loader
         # and the first statement in main() run with E/I/A empty.
-        install(PROGRAMS "$<TARGET_FILE:sunshine>"
+        install(PROGRAMS "${SUNSHINE_EXECUTABLE}"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
                 RENAME "vibeshine-host"
                 PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE GROUP_READ GROUP_EXECUTE)

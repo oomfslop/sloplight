@@ -210,7 +210,6 @@ fn embed_web_ui() {
 }
 
 fn compile_windows_resource(server: &Path) {
-    println!("cargo:rerun-if-env-changed=RESOURCE_DIR");
     let name = env::var("PROJECT_NAME").unwrap_or_default();
     let Some(mut resource) = windows_resource::create_version_resource(&name) else {
         return;
@@ -219,8 +218,7 @@ fn compile_windows_resource(server: &Path) {
     println!("cargo:rerun-if-changed={}", icon.display());
     resource
         .set_icon_with_id(icon.to_str().unwrap(), "SuperDuperAmazing")
-        .set_output_directory(&env::var("RESOURCE_DIR").unwrap())
-        .compile()
+        .compile_for("sunshine")
         .unwrap();
 }
 
@@ -229,11 +227,7 @@ fn build_pyrowave(server: &Path) -> Vec<String> {
     let source = server.join("third-party/pyrowave");
     println!("cargo:rerun-if-changed={}", source.display());
     let output = get_output("pyrowave");
-    let mut build = cmake::Config::new(source);
-    if cfg!(windows) {
-        build.generator("Ninja");
-    }
-    build
+    cmake::Config::new(source)
         .define("CMAKE_ARCHIVE_OUTPUT_DIRECTORY", &output)
         .build_target("pyrowave-capi")
         .build();
@@ -251,9 +245,12 @@ fn build_pyrowave(server: &Path) -> Vec<String> {
 
 /// Only for the server itself: what links the library for other parts of it needs no FFmpeg
 fn link_server(server: &Path, os: &str) {
-    for variable in ["INFO_PLIST", "MINHOOK_LIBRARY"] {
+    println!("cargo:rerun-if-env-changed=LDFLAGS");
+    for variable in ["INFO_PLIST", "MINHOOK_LIBRARY", "RUSTC_LINKER"] {
         println!("cargo:rerun-if-env-changed={variable}");
-        if let Ok(path) = env::var(variable) {
+        if let Ok(path) = env::var(variable)
+            && Path::new(&path).is_absolute()
+        {
             println!("cargo:rerun-if-changed={path}");
         }
     }
@@ -278,11 +275,28 @@ fn link_server(server: &Path, os: &str) {
     if cfg!(feature = "pyrowave") {
         arguments.extend(build_pyrowave(server));
     }
+    match (os, env::var("MINHOOK_LIBRARY"), env::var("INFO_PLIST")) {
+        ("windows", Ok(minhook), _) => arguments.push(minhook),
+        ("windows", ..) => arguments.push("-lMinHook".into()),
+        ("macos", _, Ok(plist)) => {
+            arguments.push(format!("-Wl,-sectcreate,__TEXT,__info_plist,{plist}"))
+        }
+        ("linux", ..) => {
+            let compatibility = server.join("src/platform/linux/libva_compat.c");
+            println!("cargo:rerun-if-changed={}", compatibility.display());
+            cc::Build::new()
+                .file(compatibility)
+                .cargo_metadata(false)
+                .compile("va_compat");
+            arguments.push(get_output("libva_compat.a").to_str().unwrap().into());
+        }
+        _ => {}
+    }
     let mut add = |more: &str| arguments.extend(more.split_whitespace().map(String::from));
     match os {
         "windows" => {
+            add(&env::var("LDFLAGS").unwrap_or_default());
             add("-Wl,-Bstatic -lvpl");
-            add(&env::var("MINHOOK_LIBRARY").unwrap_or("-lMinHook".into()));
             // The ARM64 toolchain has the runtime libraries of LLVM instead of GCC's
             add(if env::var("CARGO_CFG_TARGET_ABI").unwrap() == "llvm" {
                 "-lc++ -lunwind"
@@ -294,7 +308,8 @@ fn link_server(server: &Path, os: &str) {
             add("-lole32 -luuid -ld3d11 -ldxgi -lmfplat -lstrmiids -lmfuuid");
         }
         "macos" => {
-            add("-lc++");
+            // Packaging changes the paths of the libraries
+            add("-lc++ -Wl,-headerpad_max_install_names");
             for framework in [
                 "AppKit",
                 "ApplicationServices",
@@ -310,18 +325,8 @@ fn link_server(server: &Path, os: &str) {
             ] {
                 add(&format!("-framework {framework}"));
             }
-            if let Ok(plist) = env::var("INFO_PLIST") {
-                add(&format!("-Wl,-sectcreate,__TEXT,__info_plist,{plist}"));
-            }
         }
         _ => {
-            let compatibility = server.join("src/platform/linux/libva_compat.c");
-            println!("cargo:rerun-if-changed={}", compatibility.display());
-            cc::Build::new()
-                .file(compatibility)
-                .cargo_metadata(false)
-                .compile("va_compat");
-            add(get_output("libva_compat.a").to_str().unwrap());
             // CUDA can need an older compiler, whose static library lacks symbols that objects from
             // the system's compiler use
             add(if cfg!(feature = "cuda") {

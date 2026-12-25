@@ -894,13 +894,17 @@ pub fn spawn_shared<T: Send + 'static>(
     name: &'static str,
     run: impl FnOnce() -> T + Send + 'static,
 ) -> JoinHandle<T> {
-    spawn(name, move || {
-        panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| {
-            error!("{name} panicked, ending the server");
-            log::logger().flush();
-            std::process::abort()
-        })
-    })
+    spawn(name, move || run_shared(name, run))
+}
+
+pub fn run_shared<T>(name: &str, run: impl FnOnce() -> T) -> T {
+    panic::catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|_| abort_after_panic(name))
+}
+
+pub fn abort_after_panic(name: &str) -> ! {
+    error!("{name} panicked, ending the server");
+    log::logger().flush();
+    std::process::abort()
 }
 
 /// Stops in the debugger, or ends the process

@@ -8,32 +8,6 @@ else()
     set(SUNSHINE_ASSETS_DIR_DEF "../Resources/assets")
 endif()
 
-set(MACOS_LINK_DIRECTORIES
-        /opt/homebrew/lib
-        /opt/local/lib
-        /usr/local/lib)
-
-foreach(dir ${MACOS_LINK_DIRECTORIES})
-    if(EXISTS ${dir})
-        link_directories(${dir})
-    endif()
-endforeach()
-
-list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
-        ${APP_KIT_LIBRARY}
-        ${APP_SERVICES_LIBRARY}
-        ${AUDIO_TOOLBOX_LIBRARY}
-        ${AUDIO_UNIT_LIBRARY}
-        ${AV_FOUNDATION_LIBRARY}
-        ${CORE_AUDIO_LIBRARY}
-        ${CORE_MEDIA_LIBRARY}
-        ${CORE_VIDEO_LIBRARY}
-        ${FOUNDATION_LIBRARY}
-        ${VIDEO_TOOLBOX_LIBRARY})
-
 set(APPLE_PLIST_TEMPLATE "${SUNSHINE_SOURCE_ASSETS_DIR}/macos/build/Info.plist.in")
 set(APPLE_PLIST_FILE "${CMAKE_BINARY_DIR}/Info.plist")
 configure_file("${APPLE_PLIST_TEMPLATE}" "${APPLE_PLIST_FILE}" @ONLY)
-
-set(PLATFORM_TARGET_FILES
-        ${APPLE_PLIST_FILE})

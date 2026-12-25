@@ -16,5 +16,8 @@ lto = true
 codegen-units = 1
 strip = true
 
+[profile.release.package.server]
+strip = true
+
 [profile.release.package.deskwm]
 debug = 1

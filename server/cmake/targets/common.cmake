@@ -1,13 +1,21 @@
 # common target definitions
 # this file will also load platform specific macros
 
-if(APPLE AND NOT SUNSHINE_BUILD_HOMEBREW)
-    add_executable(sunshine MACOSX_BUNDLE "${CMAKE_SOURCE_DIR}/src/main.c" ${PLATFORM_TARGET_FILES})
+# The server in the build folder
+if(WIN32)
+    set(SUNSHINE_EXECUTABLE "${CMAKE_BINARY_DIR}/sunshine.exe")
+elseif(SUNSHINE_BUILD_HOMEBREW AND APPLE)
+    set(SUNSHINE_EXECUTABLE "${CMAKE_BINARY_DIR}/sunshine")
+elseif(APPLE)
+    set(SUNSHINE_APP "${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.app")
+    set(SUNSHINE_EXECUTABLE "${SUNSHINE_APP}/Contents/MacOS/${CMAKE_PROJECT_NAME}")
 else()
-    add_executable(sunshine "${CMAKE_SOURCE_DIR}/src/main.c" ${PLATFORM_TARGET_FILES})
+    set(SUNSHINE_EXECUTABLE "${CMAKE_BINARY_DIR}/vibeshine")
 endif()
-# PyroWave is in C++
-set_target_properties(sunshine PROPERTIES LINKER_LANGUAGE CXX)
+if(NOT WIN32 AND NOT SUNSHINE_BUILD_STEAMOS)
+    set(SUNSHINE_EXECUTABLE_LINK "${SUNSHINE_EXECUTABLE}")
+    string(APPEND SUNSHINE_EXECUTABLE "-${PROJECT_VERSION}")
+endif()
 
 include(${CMAKE_MODULE_PATH}/targets/web.cmake)
 include(${CMAKE_MODULE_PATH}/targets/rust.cmake)
@@ -15,22 +23,6 @@ include(${CMAKE_MODULE_PATH}/targets/rust.cmake)
 # platform specific target definitions
 if(WIN32)
     include(${CMAKE_MODULE_PATH}/targets/windows.cmake)
-elseif(UNIX)
-    include(${CMAKE_MODULE_PATH}/targets/unix.cmake)
-
-    if(APPLE)
-        include(${CMAKE_MODULE_PATH}/targets/macos.cmake)
-    else()
-        include(${CMAKE_MODULE_PATH}/targets/linux.cmake)
-    endif()
-endif()
-
-target_link_libraries(sunshine ${SUNSHINE_EXTERNAL_LIBRARIES} ${EXTRA_LIBS})
-if(TARGET sunshine_libvirtualdisplay_uapi)
-    target_link_libraries(sunshine sunshine_libvirtualdisplay_uapi)
-endif()
-if(NOT SUNSHINE_BUILD_STEAMOS)
-    set_target_properties(sunshine PROPERTIES
-            VERSION ${PROJECT_VERSION}
-            SOVERSION ${PROJECT_VERSION_MAJOR})
+elseif(APPLE AND NOT SUNSHINE_BUILD_HOMEBREW)
+    include(${CMAKE_MODULE_PATH}/targets/macos.cmake)
 endif()

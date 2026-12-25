@@ -11,16 +11,14 @@ else()
     # .app build
     set(APPLE_CODESIGN_IDENTITY "" CACHE STRING "Codesign identity, e.g. 'Developer ID Application: Name (TEAMID)'")
 
-    # Build an .app
-    set(CMAKE_MACOSX_BUNDLE YES)
-
     set(MAC_BUNDLE_NAME "${CMAKE_PROJECT_NAME}.app")
     set(MAC_BUNDLE_CONTENTS "${MAC_BUNDLE_NAME}/Contents")
     set(MAC_BUNDLE_RESOURCES "${MAC_BUNDLE_CONTENTS}/Resources")
 
-    install(TARGETS sunshine
-        BUNDLE DESTINATION .
-        COMPONENT Runtime)
+    install(DIRECTORY "${SUNSHINE_APP}"
+            DESTINATION .
+            COMPONENT Runtime
+            USE_SOURCE_PERMISSIONS)
 
     install(FILES "${APPLE_PLIST_FILE}"
             DESTINATION "${MAC_BUNDLE_CONTENTS}"

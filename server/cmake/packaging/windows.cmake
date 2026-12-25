@@ -3,7 +3,7 @@ include("${CMAKE_SOURCE_DIR}/cmake/packaging/windows_virtual_display_contract.cm
 include("${CMAKE_SOURCE_DIR}/cmake/packaging/windows_virtual_gamepad_contract.cmake")
 include("${CMAKE_SOURCE_DIR}/cmake/packaging/windows_usbip_contract.cmake")
 
-install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
+install(PROGRAMS "${SUNSHINE_EXECUTABLE}" DESTINATION "." COMPONENT application)
 install(FILES "${CMAKE_SOURCE_DIR}/packaging/windows/dualsense_usbip_NOTICES.txt"
         DESTINATION "licenses" COMPONENT application)
 

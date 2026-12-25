@@ -1,7 +1,5 @@
 # windows specific compile definitions
 
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -static")
-
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/version.py" --file-version "${PROJECT_VERSION_FULL}"
     OUTPUT_VARIABLE PROJECT_FILE_VERSION
@@ -10,8 +8,7 @@ execute_process(
 message(STATUS "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}")
 list(APPEND SUNSHINE_BUILD_INFO
         "APP_USER_MODEL_ID=${WINDOWS_APP_USER_MODEL_ID}"
-        "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}"
-        "RESOURCE_DIR=${SUNSHINE_CARGO_OUTPUT_DIR}")
+        "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}")
 
 # The small tools and the helpers are written in Rust (crates/windows-tools, crates/display-helper, crates/wgc-capture)
 set(SUNSHINE_RUST_TOOLS audio-info dxgi-info sloplight_launchables sunshine_display_helper sunshine_end_stream_hotkey sunshine_wgc_capture sunshinesvc)
@@ -35,33 +32,3 @@ add_custom_target(rust_tools ALL
 set(VIGEMBUS_PACKAGED_V "1.21.442")
 set(VIGEMBUS_PACKAGED_V_2 "${VIGEMBUS_PACKAGED_V}.0")
 list(APPEND SUNSHINE_BUILD_INFO "VIGEMBUS_PACKAGED_VERSION=${VIGEMBUS_PACKAGED_V_2}")
-
-list(APPEND PLATFORM_LIBRARIES windowsapp)
-
-list(PREPEND PLATFORM_LIBRARIES
-        advapi32
-        cfgmgr32
-        d3d11
-        D3DCompiler
-        dwmapi
-        dxgi
-        iphlpapi
-        libssp.a
-        libstdc++.a
-        libwinpthread.a
-        minhook::minhook
-        ntdll
-        ole32
-        powrprof
-        setupapi
-        shlwapi
-        shell32
-        crypt32
-        taskschd
-        synchronization.lib
-        Windowscodecs
-        userenv
-        wintrust
-        ws2_32
-        wsock32
-)

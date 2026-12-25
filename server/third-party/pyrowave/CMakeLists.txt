@@ -3,9 +3,6 @@
 # the top-level project, so compile pyrowave_c.cpp (and the colour-conversion
 # scaler it uses) into a static target here, against the same pruned Granite
 # the codec library uses. Modelled on Punktfunk's pyrowave-sys build.
-#
-# Consumers link `pyrowave::capi` and include <pyrowave.h> after
-# <vulkan/vulkan_core.h>; both include directories are provided by the target.
 
 cmake_minimum_required(VERSION 3.20)
 project(PyroWaveForServer LANGUAGES C CXX)
@@ -81,11 +78,3 @@ if(WIN32)
     # Granite's breadcrumbs tracker reports device hangs with MessageBoxA.
     target_link_libraries(pyrowave-capi PRIVATE user32)
 endif()
-
-# Public face: the C header and the Vulkan headers it was compiled against.
-add_library(pyrowave-capi-interface INTERFACE)
-target_include_directories(pyrowave-capi-interface INTERFACE
-        "${PYROWAVE_VENDOR_DIR}"
-        "${PYROWAVE_VENDOR_DIR}/Granite/third_party/khronos/vulkan-headers/include")
-target_link_libraries(pyrowave-capi-interface INTERFACE pyrowave-capi)
-add_library(pyrowave::capi ALIAS pyrowave-capi-interface)

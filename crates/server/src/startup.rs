@@ -6,14 +6,14 @@ mod signals;
 mod windows;
 
 use std::path::{Path, PathBuf};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
 use std::{env, fs, panic};
 
 use log::{LevelFilter, error, info, warn};
 
 use crate::build_info::{self, COMMIT, NAME, VERSION};
 use crate::rtsp::launches;
-use crate::session::spawn_shared;
+use crate::session::{abort_after_panic, run_shared, spawn_shared};
 use crate::settings::Launch;
 use crate::shutdown::{self, log_fatal, set_phase};
 use crate::{
@@ -43,10 +43,18 @@ const HELP: &str = "    Any configurable option can be overwritten with: \"name=
         -p | Enable/Disable UPnP
 ";
 
+/// Nothing limits how long a teardown takes that a panic started
+fn abort_teardown_after_panic() {
+    if thread::panicking() {
+        abort_after_panic("main");
+    }
+}
+
 struct OnDrop<F: FnMut()>(F);
 
 impl<F: FnMut()> Drop for OnDrop<F> {
     fn drop(&mut self) {
+        abort_teardown_after_panic();
         self.0();
     }
 }
@@ -62,6 +70,7 @@ impl<T: Send + 'static> Background<T> {
 
 impl<T> Drop for Background<T> {
     fn drop(&mut self) {
+        abort_teardown_after_panic();
         let _ = self.0.take().map(JoinHandle::join);
     }
 }
@@ -154,8 +163,11 @@ fn start_history() {
 }
 
 /// Runs the server until it's told to stop. Returns the exit code.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_main() -> i32 {
+pub fn run_server() -> i32 {
+    run_shared("main", run)
+}
+
+fn run() -> i32 {
     // A write to a connection that the peer closed raises it
     #[cfg(unix)]
     unsafe {

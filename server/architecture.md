@@ -33,14 +33,14 @@ At runtime, Sunshine is fundamentally a set of long-lived service threads (HTTP 
 - `rtsp.rs`, `session.rs`, `stream.rs`: session management and media/control plane.
 - `video/`: colorspace, encode (NVENC/AMF/FFmpeg/…); produces encoded packets.
 - `platform.rs`, `platform/`, `win.rs`: OS-specific code.
-- `server/src/main.c`: calls `rust_main()`; `server/packaging/linux`: privileged Linux helpers.
+- `server/packaging/linux`: privileged Linux helpers.
 - `server/src_assets/common/assets/web/`: the Web UI (Vue + TS), embedded into the executable.
 
 ---
 
 ## 3) Runtime process and thread model
 
-`rust_main()` (`startup.rs`) performs:
+`run_server()` (`startup.rs`) performs:
 
 1. Linux maintenance commands and capability sanitizing, before any other thread exists.
 2. Configuration parse (`settings::init`), then logging setup.
