@@ -283,22 +283,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND SUNSHINE_TEST_ENABLE_COMPONENT)
         COMMAND "${CARGO_EXECUTABLE}" test -p linux-helpers -p desktop-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
         WORKING_DIRECTORY "${SUNSHINE_TEST_REPOSITORY_ROOT}/..")
     set_tests_properties(test_component_linux_helpers PROPERTIES LABELS "component")
-    pkg_check_modules(TEST_GIO REQUIRED IMPORTED_TARGET gio-2.0 gio-unix-2.0)
-    pkg_check_modules(TEST_TOUCH_WAYLAND IMPORTED_TARGET wayland-client wayland-server)
-    if(TEST_TOUCH_WAYLAND_FOUND)
-        add_executable(test_linux_touch_output
-            "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_touch_output.c")
-        target_link_libraries(test_linux_touch_output PRIVATE PkgConfig::TEST_TOUCH_WAYLAND PkgConfig::TEST_GIO Threads::Threads)
-        add_test(NAME test_component_linux_touch_output COMMAND test_linux_touch_output)
-        set_tests_properties(test_component_linux_touch_output PROPERTIES LABELS "component" TIMEOUT 5)
-    endif()
-
-    add_executable(test_linux_touch_map
-        "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_touch_map.c")
-    target_link_libraries(test_linux_touch_map PRIVATE PkgConfig::TEST_GIO)
-    add_test(NAME test_component_linux_touch_map COMMAND test_linux_touch_map)
-    set_tests_properties(test_component_linux_touch_map PROPERTIES LABELS "component" TIMEOUT 15)
-
     if(SUNSHINE_TEST_PYTHON_EXECUTABLE)
         add_test(NAME test_component_linux_hyprland_socket_peer
             COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/unit/platform/linux/test_hyprland_socket_peer.py"

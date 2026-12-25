@@ -111,16 +111,6 @@ else()
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
                 USES_TERMINAL
                 VERBATIM)
-        add_executable(vibeshine_touch_map
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-touch-map.c")
-        set_target_properties(vibeshine_touch_map PROPERTIES OUTPUT_NAME "vibeshine-touch-map")
-        target_include_directories(vibeshine_touch_map PRIVATE ${GIO_INCLUDE_DIRS})
-        target_link_libraries(vibeshine_touch_map PRIVATE ${GIO_LIBRARIES})
-        if(WAYLAND_FOUND)
-            target_compile_definitions(vibeshine_touch_map PRIVATE VIBESHINE_HAVE_WAYLAND_TOUCH_MAP=1)
-            target_include_directories(vibeshine_touch_map PRIVATE ${WAYLAND_INCLUDE_DIRS})
-            target_link_libraries(vibeshine_touch_map PRIVATE ${WAYLAND_LIBRARIES})
-        endif()
         add_executable(vibeshine_provider_scan
                 "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
         set_target_properties(vibeshine_provider_scan PROPERTIES OUTPUT_NAME "vibeshine-provider-scan")
@@ -194,8 +184,9 @@ else()
                 "${_vibeshine_helper_directory}/vibeshine-kwin-session-environment"
                 "${_vibeshine_helper_directory}/vibeshine-profile-import"
                 "${_vibeshine_helper_directory}/vibeshine-session-exec"
+                "${_vibeshine_helper_directory}/vibeshine-touch-map"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_app_focus vibeshine_touch_map
+        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_app_focus
                 RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
         install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-broker"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"

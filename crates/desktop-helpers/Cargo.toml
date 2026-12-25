@@ -16,6 +16,11 @@ name = "vibeshine-display-power"
 path = "src/bin/display_power.rs"
 test = false
 
+[[bin]]
+name = "vibeshine-touch-map"
+path = "src/bin/touch_map.rs"
+test = false
+
 [target.'cfg(target_os = "linux")'.dependencies]
 async-channel = "2.5"
 async-io = "2.6.0"
