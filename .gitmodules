@@ -10,10 +10,6 @@
 	path = server/third-party/build-deps
 	url = https://github.com/Nonary/build-deps.git
 	branch = maintainer/native-dolby
-[submodule "server/third-party/doxyconfig"]
-	path = server/third-party/doxyconfig
-	url = https://github.com/LizardByte/doxyconfig.git
-	branch = master
 [submodule "server/third-party/googletest"]
 	path = server/third-party/googletest
 	url = https://github.com/google/googletest.git

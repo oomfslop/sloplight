@@ -121,31 +121,7 @@ endif()
                 if result.returncode == 0 or 'FFmpeg archive checksum mismatch' not in result.stderr:
                     raise AssertionError('Tampered FFmpeg archive was not rejected by its checksum')
 
-        source = directory / 'zlib'
-        source.mkdir()
-        # Stand in only for dependency discovery, not for the production lists.
-        (source / 'FindZLIB.cmake').write_text('''
-if(NOT ZLIB_FIND_REQUIRED)
-    message(FATAL_ERROR "ZLIB must be required")
-endif()
-add_library(ZLIB::ZLIB INTERFACE IMPORTED)
-''')
-        code = common + f'''
-list(PREPEND CMAKE_MODULE_PATH "{source}")
-function(FIND_LIBRARY name)
-    set(${{name}} "fixture-library" PARENT_SCOPE)
-endfunction()
-set(SUNSHINE_ENABLE_TRAY FALSE)
-set(SUNSHINE_SOURCE_ASSETS_DIR "{root}/src_assets")
-include("{root}/cmake/dependencies/macos.cmake")
-include("{root}/cmake/compile_definitions/macos.cmake")
-if(NOT TARGET ZLIB::ZLIB OR NOT "ZLIB::ZLIB" IN_LIST SUNSHINE_EXTERNAL_LIBRARIES)
-    message(FATAL_ERROR "macOS application does not discover and link ZLIB")
-endif()
-'''
-        (source / 'CMakeLists.txt').write_text(code)
-        subprocess.run([args.cmake, '-S', str(source), '-B', str(source / 'build')], check=True)
-    print('Apple archive/component frameworks and application ZLIB dependency checks passed')
+    print('Apple archive/component framework checks passed')
 
 
 if __name__ == '__main__':

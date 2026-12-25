@@ -112,9 +112,9 @@ maintainers to run the tests locally.
 
 <div class="section_buttons">
 
-| Previous                |                                                         Next |
-|:------------------------|-------------------------------------------------------------:|
-| [Building](building.md) | [Source Code](../third-party/doxyconfig/docs/source_code.md) |
+| Previous                |
+|:------------------------|
+| [Building](building.md) |
 
 </div>
 

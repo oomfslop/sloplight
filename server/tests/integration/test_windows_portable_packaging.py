@@ -45,8 +45,7 @@ def main():
         # No SDK/system imports. Model /MD TrueHDR and a transitive VC CRT import.
         redist = fixture / "compiler redist"
         redist.mkdir()
-        imports = []
-        for name in ("vcruntime140_1", "vcruntime140", "zlib1", "vibeshine_truehdr", "nvngx_truehdr"):
+        for name in ("vcruntime140_1", "vcruntime140", "vibeshine_truehdr", "nvngx_truehdr"):
             source = fixture / f"{name}.c"
             dependency = "vcruntime140_1" if name == "vcruntime140" else "vcruntime140" if name == "vibeshine_truehdr" else None
             extra_import = f"__declspec(dllimport) int {dependency}_fixture(void);\n" if dependency else ""
@@ -58,19 +57,16 @@ def main():
             run([args.link, "/dll", "/noentry", "/nodefaultlib", f"/machine:{machine}",
                  f"/out:{payload / (name + '.dll')}", f"/implib:{library}", str(obj),
                  *([str(fixture / (dependency + ".lib"))] if dependency else [])])
-            if name == "zlib1":
-                imports.append(library)
         for name in ("vcruntime140", "vcruntime140_1"):
             shutil.move(payload / (name + ".dll"), redist / (name + ".dll"))
         source = fixture / "host.c"
-        source.write_text("""__declspec(dllimport) int zlib1_fixture(void);
-volatile int zero_filled_fixture[256];
-int main(void) { return zlib1_fixture() + zero_filled_fixture[0]; }
+        source.write_text("""volatile int zero_filled_fixture[256];
+int main(void) { return zero_filled_fixture[0]; }
 """)
         obj = fixture / "host.obj"
         run([args.clang, f"--target={target}", "-c", str(source), "-o", str(obj)])
         run([args.link, "/entry:main", "/subsystem:console", "/nodefaultlib", f"/machine:{machine}",
-             f"/out:{payload / 'sunshine.exe'}", str(obj), *map(str, imports)])
+             f"/out:{payload / 'sunshine.exe'}", str(obj)])
         shutil.copyfile(payload / "sunshine.exe", payload / "uninstall.exe")
         tools = payload / "tools"
         tools.mkdir()
@@ -105,7 +101,6 @@ set(CPACK_PACKAGE_VERSION 2.0.1)
 set(CPACK_PACKAGE_FILE_NAME Vibeshine)
 set(CPACK_PACKAGE_DIRECTORY "${{CMAKE_BINARY_DIR}}/packages")
 set(CPACK_PROJECT_CONFIG_FILE "{cmake_path(repository)}/packaging/windows/wix/generate_sortable_product_guid.cmake")
-set(ZLIB "{cmake_path(payload)}/zlib1.dll")
 set(SUNSHINE_TRUEHDR_RUNTIME_FILES "{cmake_path(payload)}/vibeshine_truehdr.dll;{cmake_path(payload)}/nvngx_truehdr.dll")
 foreach(tool IN ITEMS sunshine_wgc_capture sunshine_display_helper)
     add_custom_target(${{tool}})
@@ -124,7 +119,7 @@ include(CPack)
             with zipfile.ZipFile(archive) as zipped:
                 prefix = f"Vibeshine-Windows-{args.architecture}-2.0.1-beta.1-portable/"
                 contents = {name.removeprefix(prefix) for name in zipped.namelist()}
-                for required in ("sunshine.exe", "zlib1.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+                for required in ("sunshine.exe", "vcruntime140.dll", "vcruntime140_1.dll",
                                  "vibeshine_truehdr.dll", "nvngx_truehdr.dll",
                                  "tools/sunshine_display_helper.exe", "tools/sunshine_wgc_capture.exe",
                                  *assets,
@@ -220,7 +215,7 @@ include(CPack)
         for image, replacement in (
             (payload / "sunshine.exe", wrong_exe),
             (payload / "tools/sunshine_wgc_capture.exe", wrong_exe),
-            (payload / "zlib1.dll", wrong_dll),
+            (payload / "vibeshine_truehdr.dll", wrong_dll),
             (redist / "vcruntime140_1.dll", wrong_dll),
         ):
             backup = image.read_bytes()
@@ -260,7 +255,7 @@ include(CPack)
         # Exercise the real CPack hook for selected roots, resolved staged DLLs
         # and a transitive redistributable. Import discovery alone can accept
         # these code sections even when their raw-data range is outside EOF.
-        for image in (payload / "sunshine.exe", payload / "zlib1.dll", redist / "vcruntime140_1.dll"):
+        for image in (payload / "sunshine.exe", payload / "vibeshine_truehdr.dll", redist / "vcruntime140_1.dll"):
             backup = image.read_bytes()
             sections = section_headers(backup)
             backed = [section for section in sections
@@ -347,7 +342,7 @@ include(CPack)
             finally:
                 path.write_bytes(backup)
 
-        missing("zlib1.dll", "Required portable runtime file missing: zlib1.dll")
+        missing("vibeshine_truehdr.dll", "Required portable runtime file missing: vibeshine_truehdr.dll")
         missing("tools/sunshine_wgc_capture.exe", "Required portable runtime file missing: tools/sunshine_wgc_capture.exe")
         crt = redist / "vcruntime140_1.dll"
         crt_backup = crt.read_bytes()

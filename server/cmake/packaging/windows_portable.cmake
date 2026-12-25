@@ -4,7 +4,7 @@ set(SUNSHINE_PORTABLE_EXECUTABLES sunshine.exe tools/dxgi-info.exe tools/audio-i
     tools/sunshine_wgc_capture.exe)
 
 set(SUNSHINE_PORTABLE_LIBRARIES)
-set(_portable_runtime_files "${ZLIB}" ${SUNSHINE_TRUEHDR_RUNTIME_FILES})
+set(_portable_runtime_files ${SUNSHINE_TRUEHDR_RUNTIME_FILES})
 if(DEFINED _MINHOOK_DLL)
     list(APPEND _portable_runtime_files "${_MINHOOK_DLL}")
 endif()

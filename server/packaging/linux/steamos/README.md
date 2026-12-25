@@ -26,7 +26,6 @@ cmake -S . -B build-steamos -G Ninja \
   -D CMAKE_BUILD_TYPE=Release \
   -D CMAKE_INSTALL_PREFIX="$PWD/build-steamos/payload" \
   -D SUNSHINE_BUILD_STEAMOS=ON \
-  -D BUILD_DOCS=OFF \
   -D SUNSHINE_ENABLE_TRAY=OFF \
   -D SUNSHINE_ENABLE_CUDA=OFF
 cmake --build build-steamos

@@ -1529,7 +1529,7 @@ def configure_command(args, build, cache):
                f'-DBUILD_VERSION={args.version}', '-DBUILD_VIBESHINE_KWIN_GPU_BRIDGE=ON',
                '-DSUNSHINE_ASSETS_DIR=/usr/share/vibeshine', '-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/vibeshine',
                f'-DSUNSHINE_ENABLE_CUDA={"ON" if cuda else "OFF"}',
-               '-DBUILD_TESTS=ON', '-DBUILD_DOCS=OFF']
+               '-DBUILD_TESTS=ON']
     for key, value in (('CMAKE_C_COMPILER', cc), ('CMAKE_CXX_COMPILER', cxx)):
         if value:
             command.append(f'-D{key}={value}')

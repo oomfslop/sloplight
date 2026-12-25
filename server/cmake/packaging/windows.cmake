@@ -7,9 +7,6 @@ install(TARGETS sunshine RUNTIME DESTINATION "." COMPONENT application)
 install(FILES "${CMAKE_SOURCE_DIR}/packaging/windows/dualsense_usbip_NOTICES.txt"
         DESTINATION "licenses" COMPONENT application)
 
-# Hardening: include zlib1.dll (loaded via LoadLibrary() in openssl's libcrypto.a)
-install(FILES "${ZLIB}" DESTINATION "." COMPONENT application)
-
 # NVIDIA TrueHDR runtime. Installer builds stage the pinned runtime at CPack
 # time so RTX HDR cannot be shipped in a silently disabled state. Force the
 # cache value on so older local build trees do not keep the previous optional

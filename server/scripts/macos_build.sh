@@ -9,7 +9,6 @@ publisher_name="LizardByte"
 publisher_website="https://app.lizardbyte.dev"
 publisher_issue_url="https://app.lizardbyte.dev/support"
 step="all"
-build_docs="OFF"
 build_type="Release"
 sign_app="true"
 notarize="true"
@@ -26,8 +25,6 @@ export COMMIT
 
 required_formulas=(
   "cmake"
-  "doxygen"
-  "graphviz"
   "pkgconf"
   "opus"
   "rust"
@@ -88,7 +85,6 @@ function run_step_cmake() {
   cmake_args=(
     "-B=build"
     "-S=."
-    "-DBUILD_DOCS=${build_docs}"
     "-DBUILD_TESTS=ON"
     "-DCMAKE_BUILD_TYPE=${build_type}"
     "-DOpus_ROOT_DIR=$(brew --prefix opus 2>/dev/null)"
@@ -203,9 +199,6 @@ while getopts ":h-:" opt; do
           ;;
         debug)
           build_type="Debug"
-          ;;
-        build-docs)
-          build_docs="ON"
           ;;
         skip-codesign)
          sign_app=""

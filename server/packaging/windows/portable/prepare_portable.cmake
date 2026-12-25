@@ -115,7 +115,7 @@ function(sunshine_prepare_windows_portable)
     endforeach()
 
     # Catch imports satisfied on a developer's machine but absent from the ZIP.
-    # zlib/TrueHDR are also checked explicitly above because they are dlopened.
+    # TrueHDR is also checked explicitly above because it is dlopened.
     set(CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM windows+pe)
     set(CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL objdump)
     if(PORTABLE_OBJDUMP)

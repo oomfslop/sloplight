@@ -165,7 +165,6 @@ export function getConfigSelectOptions(
         vhf_steam: 'config.gamepad_vhf_steam',
       };
       const prioritizedByPlatform: Record<string, string[]> = {
-        freebsd: ['switch', 'xone'],
         linux: ['xone', 'ds4', 'ds5', 'switch'],
         windows: [
           'x360',

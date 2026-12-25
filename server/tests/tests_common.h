@@ -81,11 +81,6 @@ namespace test_utils {
 #else
   #define IS_MACOS false
 #endif
-#ifdef __FreeBSD__
-  #define IS_FREEBSD true
-#else
-  #define IS_FREEBSD false
-#endif
 
 // Compatibility base for tests not yet converted to a local provider fixture.
 // It intentionally performs no platform initialization.

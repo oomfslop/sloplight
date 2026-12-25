@@ -4,11 +4,7 @@ if(UNIX)
     endif()
 endif()
 
-if(APPLE)
-    if(${SUNSHINE_CONFIGURE_PORTFILE})
-        configure_file(packaging/macos/Portfile Portfile @ONLY)
-    endif()
-elseif(UNIX)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # configure the .desktop file
     set(SUNSHINE_DESKTOP_ICON "${PROJECT_FQDN}")
     if(${SUNSHINE_BUILD_APPIMAGE})
@@ -30,7 +26,7 @@ elseif(UNIX)
 
     # configure service
     configure_file(packaging/linux/app-${PROJECT_FQDN}.service.in app-${PROJECT_FQDN}.service @ONLY)
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT SUNSHINE_BUILD_STEAMOS)
+    if(NOT SUNSHINE_BUILD_STEAMOS)
         # These files are executed/read by root. They intentionally do not
         # follow a user-selectable CMAKE_INSTALL_PREFIX.
         set(VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR "/usr/libexec/vibeshine")

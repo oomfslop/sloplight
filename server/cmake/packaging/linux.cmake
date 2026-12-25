@@ -329,11 +329,6 @@ endif()
 # RPM specific
 set(CPACK_RPM_PACKAGE_LICENSE "GPLv3")
 
-# FreeBSD specific
-set(CPACK_FREEBSD_PACKAGE_MAINTAINER "${CPACK_PACKAGE_VENDOR}")
-set(CPACK_FREEBSD_PACKAGE_ORIGIN "misc/${CPACK_PACKAGE_NAME}")
-set(CPACK_FREEBSD_PACKAGE_LICENSE "GPLv3")
-
 # Native package lifecycle hooks build the managed-display module on a
 # best-effort basis. The system service retries the custom module on boot.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -370,22 +365,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND CPACK_RPM_USER_FILELIST
                 "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-display-observer")
     endif()
-endif()
-
-# FreeBSD post install/deinstall scripts
-if(FREEBSD)
-    # Note: CPack's FreeBSD generator does NOT natively support install/deinstall scripts
-    # like CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA or CPACK_RPM_POST_INSTALL_SCRIPT_FILE.
-    # This is a known limitation of the CPack FREEBSD generator.
-    #
-    # Workaround: Use CPACK_POST_BUILD_SCRIPTS to extract the generated .pkg file,
-    # add the install/deinstall scripts, and repack the package. This ensures they are
-    # recognized as package control scripts rather than installed files.
-    set(CPACK_FREEBSD_PACKAGE_SCRIPTS
-        "${SUNSHINE_SOURCE_ASSETS_DIR}/bsd/misc/+POST_INSTALL"
-        "${SUNSHINE_SOURCE_ASSETS_DIR}/bsd/misc/+PRE_DEINSTALL"
-    )
-    list(APPEND CPACK_POST_BUILD_SCRIPTS "${CMAKE_MODULE_PATH}/packaging/freebsd_custom_cpack.cmake")
 endif()
 
 # Dependencies
@@ -450,13 +429,6 @@ if(VIBESHINE_DESKTOP_TRAY_PACKAGED)
     string(APPEND CPACK_DEBIAN_PACKAGE_RECOMMENDS ", python3-pyside6.qtwidgets")
     string(APPEND CPACK_RPM_PACKAGE_SUGGESTS ", python3-pyside6")
 endif()
-list(APPEND CPACK_FREEBSD_PACKAGE_DEPS
-        audio/opus
-        multimedia/pipewire
-        net/avahi
-        x11/libX11
-)
-
 # This should automatically figure out dependencies on packages
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 set(CPACK_RPM_PACKAGE_AUTOREQ ON)

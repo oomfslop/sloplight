@@ -34,8 +34,3 @@ if(NOT SUNSHINE_BUILD_STEAMOS)
             VERSION ${PROJECT_VERSION}
             SOVERSION ${PROJECT_VERSION_MAJOR})
 endif()
-
-# docs
-if(BUILD_DOCS)
-    add_subdirectory(third-party/doxyconfig docs)
-endif()

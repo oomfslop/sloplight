@@ -7,7 +7,6 @@ set(SUNSHINE_PUBLISHER_ISSUE_URL "https://github.com/Nonary/vibeshine/issues"
         CACHE STRING "The URL of the publisher's support site or issue tracker.
         If you provide a modified version of Sunshine, we kindly request that you use your own url.")
 
-option(BUILD_DOCS "Build documentation" ON)
 option(BUILD_TESTS "Build unit tests." ON)
 
 # if this option is set, the build will exit after configuring special package configuration files
@@ -31,15 +30,9 @@ if(UNIX)
             "Configure Homebrew formula. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
 endif()
 
-if(APPLE)
-    option(SUNSHINE_CONFIGURE_PORTFILE
-            "Configure macOS Portfile. Recommended to use with SUNSHINE_CONFIGURE_ONLY" OFF)
-elseif(UNIX)  # Linux
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     option(SUNSHINE_BUILD_STEAMOS "Build a relocatable SteamOS user bundle." OFF)
     if(SUNSHINE_BUILD_STEAMOS)
-        if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-            message(FATAL_ERROR "The SteamOS bundle requires Linux")
-        endif()
         if(SUNSHINE_BUILD_APPIMAGE OR SUNSHINE_BUILD_FLATPAK OR SUNSHINE_CONFIGURE_PKGBUILD)
             message(FATAL_ERROR "The SteamOS bundle cannot be combined with other packaging profiles")
         endif()

@@ -48,32 +48,6 @@ off to use newer CUDA toolkits with a reduced set of GPU targets.
 
 Install [Rust](https://rustup.rs) and the packages for your platform.
 
-#### FreeBSD
-> [!CAUTION]
-> Sunshine support for FreeBSD is experimental and may be incomplete or not work as expected
-
-##### Install dependencies
-```sh
-pkg install -y \
-  audio/opus \
-  audio/pulseaudio \
-  devel/cmake \
-  devel/evdev-proto \
-  devel/git \
-  devel/ninja \
-  devel/pkgconf \
-  graphics/libdrm \
-  graphics/wayland \
-  multimedia/libva \
-  ports-mgmt/pkg \
-  shells/bash \
-  x11/libX11 \
-  x11/libxcb \
-  x11/libXfixes \
-  x11/libXrandr \
-  x11/libXtst
-```
-
 #### Linux
 Dependencies vary depending on the distribution. You can reference our
 [linux_build.sh](https://github.com/LizardByte/Sunshine/blob/master/scripts/linux_build.sh) script for a list of
@@ -110,32 +84,16 @@ does not require users to install the CUDA toolkit to run Vibeshine.
 > according to [CUDA Toolkit Archive](https://developer.nvidia.com/cuda-toolkit-archive)
 
 #### macOS
-You can either use [Homebrew](https://brew.sh) or [MacPorts](https://www.macports.org) to install dependencies.
+Use [Homebrew](https://brew.sh) to install dependencies.
 
-##### Homebrew
 ```bash
 dependencies=(
   "cmake"
-  "doxygen"  # Optional, for docs
-  "graphviz"  # Optional, for docs
   "ninja"
   "opus"
   "pkg-config"
 )
 brew install "${dependencies[@]}"
-```
-
-##### MacPorts
-```bash
-dependencies=(
-  "cmake"
-  "doxygen"  # Optional, for docs
-  "graphviz"  # Optional, for docs
-  "libopus"
-  "ninja"
-  "pkgconfig"
-)
-sudo port install "${dependencies[@]}"
 ```
 
 #### Windows
@@ -168,12 +126,6 @@ export TOOLCHAIN="clang-aarch64"
 dependencies=(
   "git"
   "mingw-w64-${TOOLCHAIN}-cmake"
-  "mingw-w64-${TOOLCHAIN}-cppwinrt"
-  "mingw-w64-${TOOLCHAIN}-doxygen"  # Optional, for docs... better to install official Doxygen
-  "mingw-w64-${TOOLCHAIN}-graphviz"  # Optional, for docs
-  "mingw-w64-${TOOLCHAIN}-libjpeg-turbo"
-  "mingw-w64-${TOOLCHAIN}-libpng"
-  "mingw-w64-${TOOLCHAIN}-libwebp"
   "mingw-w64-${TOOLCHAIN}-onevpl"
   "mingw-w64-${TOOLCHAIN}-opus"
   "mingw-w64-${TOOLCHAIN}-toolchain"
@@ -217,11 +169,6 @@ ninja -C build
 ### Package
 
 @tabs{
-  @tab{FreeBSD | @tabs{
-    @tab{pkg | ```bash
-      cpack -G FREEBSD --config ./build/CPackConfig.cmake
-      ```}
-  }}
   @tab{Linux | @tabs{
     @tab{deb | ```bash
       cpack -G DEB --config ./build/CPackConfig.cmake
