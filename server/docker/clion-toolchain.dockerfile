@@ -33,7 +33,6 @@ apt-get install -y --no-install-recommends \
   gdb \
   git \
   graphviz \
-  libcap-dev \
   libdrm-dev \
   libgbm-dev \
   libminiupnpc-dev \

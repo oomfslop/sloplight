@@ -3678,6 +3678,7 @@ checksum = "7e57c38c1e860fd37c604281cdfb1dd2216977fd76a50f85ba2f388ef3219616"
 name = "linux-helpers"
 version = "0.1.0"
 dependencies = [
+ "drm-ffi",
  "libc",
  "nix 0.32.0",
  "regex-lite",

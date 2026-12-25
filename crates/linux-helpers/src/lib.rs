@@ -5,12 +5,15 @@
 pub mod app_supervisor;
 pub mod capabilities;
 pub mod display_fence;
+pub mod kms_capture;
+pub mod kms_protocol;
 pub mod kwin_session_environment;
 pub mod process;
 pub mod profile_import;
 pub mod protocol;
 pub mod session_broker;
 pub mod session_exec;
+mod socket;
 pub mod touch_policy;
 
 /// Skips the runtime of std, which ignores SIGPIPE and installs signal handlers before `main`

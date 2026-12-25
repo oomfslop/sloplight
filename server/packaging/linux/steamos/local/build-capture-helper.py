@@ -1,34 +1,35 @@
 #!/usr/bin/env python3
 """Build the small capture helper without the host's application linker flags."""
 import argparse
+import json
 import pathlib
 import re
+import shutil
 import subprocess
+import tempfile
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--cc', default='cc', help='Native-compatible C compiler executable')
+    parser.add_argument('--cargo', default='cargo', help='Cargo executable')
     parser.add_argument('--output', type=pathlib.Path, required=True)
-    parser.add_argument('--drm-include', type=pathlib.Path, default=pathlib.Path('/usr/include/libdrm'))
     parser.add_argument('--readelf', default='readelf')
     args = parser.parse_args()
-    repo = pathlib.Path(__file__).resolve().parents[4]
+    workspace = pathlib.Path(__file__).resolve().parents[5]
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run([
-        args.cc, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-        '-fstack-protector-strong', '-D_FORTIFY_SOURCE=2', '-fPIE', '-pie',
-        '-Wl,-z,relro,-z,now',
-        '-I' + str(repo / 'third-party/libvirtualdisplay/linux/vibeshine-drm'),
-        '-I' + str(args.drm_include),
-        str(pathlib.Path(__file__).with_name('vibeshine-kms-capture.c')),
-        '-ldrm', '-lcap', '-o', str(args.output),
-    ], check=True)
+    with tempfile.TemporaryDirectory() as target:
+        messages = subprocess.run([
+            args.cargo, 'build', '-p', 'linux-helpers', '--bin', 'vibeshine-kms-capture',
+            '--profile', 'linux-helpers', '--locked', '--target-dir', target,
+            '--message-format', 'json-render-diagnostics',
+        ], cwd=workspace, check=True, stdout=subprocess.PIPE, text=True).stdout
+        [executable] = filter(None, (json.loads(line).get('executable') for line in messages.splitlines()))
+        shutil.copy2(executable, args.output)
     dynamic = subprocess.check_output([args.readelf, '-d', str(args.output)], text=True)
     needed = set(re.findall(r'\(NEEDED\).*\[([^]]+)\]', dynamic))
-    if needed != {'libdrm.so.2', 'libcap.so.2', 'libc.so.6'} or re.search(r'\((RPATH|RUNPATH)\)', dynamic):
+    if needed != {'libc.so.6'} or re.search(r'\((RPATH|RUNPATH)\)', dynamic):
         raise RuntimeError('Capture helper has unexpected runtime dependencies or a library search path')
-    print(f'Built {args.output}; only system libc, libdrm, and libcap are required.')
+    print(f'Built {args.output}; only system libc is required.')
 
 
 if __name__ == '__main__':

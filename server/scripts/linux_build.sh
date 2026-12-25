@@ -267,7 +267,6 @@ function add_arch_deps() {
     "gcc${gcc_version}"
     "gcc${gcc_version}-libs"
     'git'
-    'libcap'
     'libdrm'
     'libmfx'
     'libpulse'
@@ -309,7 +308,6 @@ function add_debian_based_deps() {
     "gcc-${gcc_version}"
     "g++-${gcc_version}"
     "git"
-    "libcap-dev"  # KMS
     "libdrm-dev"  # KMS
     "libclang-dev"  # PipeWire bindings
     "libgbm-dev"
@@ -396,7 +394,6 @@ function add_fedora_deps() {
     "gcc${gcc_version}-c++"
     "git"
     "libappstream-glib"
-    "libcap-devel"
     "libdrm-devel"
     "libX11-devel"  # X11
     "libxcb-devel"  # X11

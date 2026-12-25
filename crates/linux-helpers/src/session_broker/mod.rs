@@ -9,20 +9,15 @@ mod request;
 mod service;
 
 use std::ffi::OsStr;
-use std::io::{self, IoSliceMut};
-use std::mem::MaybeUninit;
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
 use nix::sys::signal::{SigHandler, Signal};
-use nix::sys::socket::{getsockopt, sockopt};
 use nix::unistd::{Gid, Uid, User, setgid, setgroups, setuid};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
-use rustix::net::{
-    self, AddressFamily, RecvAncillaryBuffer, RecvFlags, ReturnFlags, SocketFlags, SocketType,
-    sockopt::{socket_domain, socket_type},
-};
+use rustix::net::{self, AddressFamily, SocketFlags, SocketType};
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::setpgid;
 use rustix::stdio::{dup2_stderr, dup2_stdin, dup2_stdout, stdin};
@@ -34,6 +29,7 @@ use crate::process::{
     watch_input,
 };
 use crate::protocol::{EXIT, MAX_MESSAGE, STDERR};
+use crate::socket::{is_peer_authorized, receive_packet};
 use identity::SessionIdentity;
 use relay::{Client, Worker, send_frame, start_send_deadline};
 use request::{DisplayLock, Launch, Request, plan_request};
@@ -145,14 +141,6 @@ fn run_request(request: &Request, identity: &SessionIdentity, service_gid: u32) 
     }
 }
 
-fn is_peer_authorized(socket: BorrowedFd, uid: Uid, gid: Gid) -> bool {
-    socket_type(socket) == Ok(SocketType::SEQPACKET)
-        && socket_domain(socket) == Ok(AddressFamily::UNIX)
-        && getsockopt(&socket, sockopt::PeerCredentials).is_ok_and(|peer| {
-            peer.pid() > 0 && peer.uid() == uid.as_raw() && peer.gid() == gid.as_raw()
-        })
-}
-
 fn receive_request(socket: BorrowedFd) -> Option<Vec<u8>> {
     let mut watched = [watch_input(Some(socket.as_raw_fd()))];
     poll(&mut watched, 5000).ok()?;
@@ -160,26 +148,8 @@ fn receive_request(socket: BorrowedFd) -> Option<Vec<u8>> {
         return None;
     }
     let mut packet = vec![0; MAX_MESSAGE];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-    let mut control = RecvAncillaryBuffer::new(&mut space);
-    let message = rustix::io::retry_on_intr(|| {
-        net::recvmsg(
-            socket,
-            &mut [IoSliceMut::new(&mut packet)],
-            &mut control,
-            RecvFlags::CMSG_CLOEXEC,
-        )
-    })
-    .ok()?;
-    let has_control = control.drain().count() > 0;
-    if has_control
-        || message
-            .flags
-            .intersects(ReturnFlags::TRUNC | ReturnFlags::CTRUNC)
-    {
-        return None;
-    }
-    packet.truncate(message.bytes);
+    let length = receive_packet(socket, &mut packet).ok()?;
+    packet.truncate(length);
     Some(packet)
 }
 
@@ -328,26 +298,4 @@ pub fn run() -> i32 {
         return 126;
     }
     serve(stdin(), service.gid.as_raw())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_the_service_may_send_requests() {
-        let connect = |kind| {
-            net::socketpair(AddressFamily::UNIX, kind, SocketFlags::CLOEXEC, None)
-                .unwrap()
-                .0
-        };
-        let (uid, gid) = (Uid::current(), Gid::current());
-        let socket = connect(SocketType::SEQPACKET);
-        let is_authorized = |uid, gid| is_peer_authorized(socket.as_fd(), uid, gid);
-        assert!(is_authorized(uid, gid));
-        assert!(!is_authorized(Uid::from_raw(uid.as_raw() + 1), gid));
-        assert!(!is_authorized(uid, Gid::from_raw(gid.as_raw() + 1)));
-        let stream = connect(SocketType::STREAM);
-        assert!(!is_peer_authorized(stream.as_fd(), uid, gid));
-    }
 }

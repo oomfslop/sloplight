@@ -12,6 +12,11 @@ path = "src/bin/app_supervisor.rs"
 test = false
 
 [[bin]]
+name = "vibeshine-kms-capture"
+path = "src/bin/kms_capture.rs"
+test = false
+
+[[bin]]
 name = "vibeshine-kwin-session-environment"
 path = "src/bin/kwin_session_environment.rs"
 test = false
@@ -32,6 +37,7 @@ path = "src/bin/session_exec.rs"
 test = false
 
 [target.'cfg(target_os = "linux")'.dependencies]
+drm-ffi = "0.9"
 libc = "0.2.191"
 nix = { version = "0.32", default-features = false, features = ["signal", "socket", "user"] }
 regex-lite = "0.1"

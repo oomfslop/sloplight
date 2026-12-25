@@ -106,8 +106,8 @@ helper; its backup records the previous service and installation state.
 
 ## Managed virtual displays in Desktop Mode
 
-The native host remains an ordinary capability-free user bundle. A separate C helper uses
-only system libc, libdrm and libcap, and is installed as immutable root-owned
+The native host remains an ordinary capability-free user bundle. A separate helper
+(`crates/linux-helpers`) uses only system libc, and is installed as immutable root-owned
 code with exactly `cap_sys_admin=p`. It accepts fixed requests for the managed
 `vibeshine_drm` device only; physical GPUs and arbitrary ioctl requests are
 rejected. Frame and fence descriptors cross the process boundary with
@@ -127,7 +127,9 @@ The second patch is required on KScreen 6.4, whose `kscreen-doctor` lacks
 3024×1890 and odd widths; pixel-clock rounding remains within the host's
 0.2 Hz matching tolerance. Generate `vibeshine_drm_version.h` as for the normal
 module build. Build `linux/vkms_peercred.cpp` against the host ABI, then build
-and stage the capture helper:
+and stage the capture helper. That needs the whole repository, a
+current stable Rust toolchain, the crates of `Cargo.lock` (Cargo downloads them),
+and GCC with the static `libgcc_eh.a`:
 
 ```bash
 python3 packaging/linux/steamos/local/build-capture-helper.py \

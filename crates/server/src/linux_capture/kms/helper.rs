@@ -12,51 +12,14 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{ptr, thread};
 
+use linux_helpers::kms_protocol::{
+    FRAME, FRAMEBUFFER, HELPER_SOCKET, MAGIC, MAX_FDS, OPEN, Request, Response, VERSION, WAIT,
+};
+
 use super::super::wayland::poll;
 use super::uapi::{self, WaitPresent};
 
 const HELPER: &CStr = c"/opt/vibeshine-private-display/current/bin/vibeshine-kms-capture";
-const HELPER_SOCKET: RawFd = 3;
-const MAGIC: u32 = 0x564b_4350;
-const VERSION: u16 = 1;
-const MAX_FDS: usize = 8;
-
-const OPEN: u16 = 1;
-const FRAMEBUFFER: u16 = 2;
-const WAIT: u16 = 3;
-const FRAME: u16 = 4;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct Request {
-    magic: u32,
-    version: u16,
-    operation: u16,
-    card_major: u32,
-    card_minor: u32,
-    crtc_id: u32,
-    plane_id: u32,
-    fb_id: u32,
-    timeout_ms: u32,
-    sequence: u64,
-    reserved: [u64; 2],
-}
-
-/// The descriptors of the frame are indices of the received ones
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
-struct Response {
-    magic: u32,
-    version: u16,
-    operation: u16,
-    error: i32,
-    fd_count: u32,
-    frame: uapi::Frame,
-    presentation: WaitPresent,
-}
-
-const _: () = assert!(size_of::<Request>() == 56);
-const _: () = assert!(size_of::<Response>() == 216);
 
 /// A framebuffer or presentation, with the descriptors it owns
 pub(super) struct ExportedFrame {
