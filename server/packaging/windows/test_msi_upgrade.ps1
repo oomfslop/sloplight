@@ -39,7 +39,8 @@ function Get-InstalledPrograms {
 
 function Get-FileHashes([string]$Directory) {
     $hashes = @{}
-    Get-ChildItem -LiteralPath $Directory -Recurse -File | ForEach-Object {
+    # The running server has its log open
+    Get-ChildItem -LiteralPath $Directory -Recurse -File | Where-Object FullName -NotLike "$Directory\config\*" | ForEach-Object {
         $hashes[[IO.Path]::GetRelativePath($Directory, $_.FullName)] = (Get-FileHash -LiteralPath $_.FullName).Hash
     }
     $hashes
@@ -64,7 +65,7 @@ function Test-Installation([string]$Msi, [string]$Name) {
         "$_ $state, packaged version $((Get-Item -LiteralPath (Join-Path $package $_)).VersionInfo.FileVersion)"
     })
     Assert-That ($wrong.Count -eq 0) "all $($expected.Count) files are those of the package" $wrong
-    $extra = @($actual.Keys | Where-Object { -not $expected.ContainsKey($_) -and $_ -notlike 'config\*' })
+    $extra = @($actual.Keys | Where-Object { -not $expected.ContainsKey($_) })
     Assert-That ($extra.Count -eq 0) 'no other files outside of config' $extra
     Write-Host "      sunshine.exe $((Get-Item (Join-Path $root 'sunshine.exe') -ErrorAction Ignore).VersionInfo.FileVersion)"
 
