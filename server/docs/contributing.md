@@ -2,28 +2,6 @@
 Read our contribution guide in our organization level
 [docs](https://docs.lizardbyte.dev/latest/developers/contributing.html).
 
-## Canary and stable releases
-
-Target `canary` for contributions. Trusted contributors with repository write
-access can push directly to it. The nightly workflow runs at 06:17 UTC every
-day and builds the exact remote `canary` commit, including all commits in its
-history. A successful Windows and Linux qualification publishes a prerelease;
-an unchanged source is skipped. New commits after the source is selected wait
-for the next nightly.
-
-`master` remains the default branch and the stable review lane. The maintainer
-reviews and promotes selected changes from `canary` for stable releases;
-nightly publication never promotes changes automatically.
-
-Repository rules reserve updates to `master` and non-nightly release tags for
-administrators, and prevent contributor force pushes or deletion of `canary`.
-Repository write access is broader than a single branch, so grant it only to
-trusted contributors. Keep these protections in place when adding writers.
-
-Workflow changes must be reviewed and synchronized to both `master` and
-`canary`: nightly publication requires identical `.github/workflows` trees.
-See [daily prereleases](daily-prereleases.md) for activation and qualification.
-
 ## Recommended Tools
 
 | Tool                                                                                                                                                                           | Description                                                             |
@@ -102,8 +80,9 @@ python ./scripts/update_clang_format.py
 ```
 
 #### Unit Testing
-Unit tests are enabled for every project build. For a bug fix, first demonstrate the failure with a focused test,
-then make that same test pass with the correction. Run the narrowest relevant test target during local iteration.
+`python3 tests/run.py` runs the tests that are scripts, or only those whose path contains one of its arguments.
+`cargo test` runs the Rust tests. For a bug fix, first demonstrate the failure with a focused test, then make that
+same test pass with the correction.
 
 Even if your changes cannot be covered in the CI, we still encourage you to write the tests for them. This will allow
 maintainers to run the tests locally.
