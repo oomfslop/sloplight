@@ -116,17 +116,15 @@ fn run_doctor() -> io::Result<bool> {
     unsafe { libc::_exit(126) }
 }
 
-/// A wake that ran and failed keeps the lock with its marker, so that only this process can retry
-fn wake_displays(is_lock_held: &mut bool) -> bool {
-    let Ok(lock) = display_fence::get_inherited_lock() else {
-        return false;
-    };
-    let Some(lock) = lock else {
-        return run_doctor().unwrap_or(false);
+/// A wake that ran and failed keeps the lock with its marker, so that only this process can retry.
+/// An error if it didn't run, or if the marker is still there after it worked.
+fn wake_displays(is_lock_held: &mut bool) -> io::Result<bool> {
+    let Some(lock) = display_fence::get_inherited_lock()? else {
+        return run_doctor();
     };
     let is_retry = *is_lock_held;
     if !is_retry && !display_fence::acquire_lock(lock) {
-        return false;
+        return Err(io::ErrorKind::WouldBlock.into());
     }
     let result = run_doctor();
     let is_known = match result {
@@ -135,10 +133,13 @@ fn wake_displays(is_lock_held: &mut bool) -> bool {
     };
     *is_lock_held = !is_known || !display_fence::clear_uncertainty(lock);
     if *is_lock_held {
-        return false;
+        return match result {
+            Ok(true) => Err(io::ErrorKind::Other.into()),
+            result => result,
+        };
     }
     display_fence::release_lock(lock);
-    result.is_ok()
+    result
 }
 
 async fn get_power_owner(bus: &Connection, timeout_milliseconds: u64) -> Option<String> {
@@ -254,15 +255,27 @@ impl Power {
             && self.has_same_owner().await
     }
 
-    async fn prepare(&mut self) -> bool {
+    /// None if the displays are ready, else the time to wait before the next attempt
+    async fn prepare(&mut self) -> Option<Duration> {
+        let delay = Duration::from_millis(100);
         if !self.inhibit().await || (self.is_borrow() && !self.is_borrow_enforced().await) {
-            return false;
+            return Some(delay);
         }
-        if self.needs_wake && !wake_displays(&mut self.is_lock_held) {
-            return false;
+        if self.needs_wake {
+            let started = Instant::now();
+            match wake_displays(&mut self.is_lock_held) {
+                Ok(true) => {}
+                // Without a compositor Qt aborts, which can leave a core dump each time. One that
+                // hung has already taken its time from the deadline.
+                Ok(false) => {
+                    let pause = Duration::from_millis(500).saturating_sub(started.elapsed());
+                    return Some(pause.max(delay));
+                }
+                Err(_) => return Some(delay),
+            }
         }
         self.needs_wake = false;
-        true
+        None
     }
 
     fn report_lost_borrow(&mut self) {
@@ -273,7 +286,7 @@ impl Power {
     /// Resume and PowerDevil restarts can temporarily make the services unavailable. Keep the
     /// lease, and retry while this stream still owns it.
     async fn refresh(&mut self) {
-        let is_ready = self.prepare().await;
+        let is_ready = self.prepare().await.is_none();
         if !is_ready && !self.is_retrying {
             print_error(b"vibeshine-session-broker: retrying display power recovery\n");
         } else if is_ready && self.is_retrying {
@@ -524,13 +537,13 @@ async fn prepare_before(power: &mut Power, events: &mut Events, deadline: Instan
             }
             continue;
         }
-        if power.prepare().await {
+        let Some(delay) = power.prepare().await else {
             return true;
-        }
-        if Instant::now() >= deadline {
+        };
+        if Instant::now() + delay >= deadline {
             return false;
         }
-        pause = Timer::after(Duration::from_millis(100));
+        pause = Timer::after(delay);
     }
 }
 
@@ -677,7 +690,7 @@ pub fn run() -> i32 {
     unsafe { std::env::set_var("QT_QPA_PLATFORM", "wayland") };
     match mode {
         Some(mode) => run_mode(mode),
-        None if wake_displays(&mut false) && write_byte(b'R') => 0,
+        None if wake_displays(&mut false).unwrap_or(false) && write_byte(b'R') => 0,
         None => 126,
     }
 }
