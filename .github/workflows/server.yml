@@ -233,6 +233,12 @@ jobs:
           path: server/build/cpack_artifacts/*.deb
           if-no-files-found: error
 
+      - name: Test
+        run: |
+          sudo apt-get install -y --no-install-recommends libarchive-tools
+          PATH="/usr/lib/llvm-18/bin:$PATH" python3 tests/run.py
+          cargo test --release --locked --target-dir build/cargo -p server -p linux-helpers -p desktop-helpers
+
       - name: Upgrade from an older DEB
         timeout-minutes: 15
         env:
