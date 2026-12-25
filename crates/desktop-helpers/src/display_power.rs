@@ -53,6 +53,7 @@ struct Power {
     bus: Connection,
     inhibition: Option<Inhibition>,
     needs_wake: bool,
+    is_lock_held: bool,
     is_published: bool,
     has_failed: bool,
     is_retrying: bool,
@@ -68,7 +69,8 @@ enum Event {
     BorrowChanged { new_owner: Option<String> },
 }
 
-fn run_doctor() -> bool {
+/// Whether it succeeded, an error if it never ran
+fn run_doctor() -> io::Result<bool> {
     let parent = getpid();
     let mut command = Command::new("/usr/bin/kscreen-doctor");
     command
@@ -92,13 +94,11 @@ fn run_doctor() -> bool {
             Ok(())
         })
     };
-    let Ok(mut child) = command.spawn() else {
-        return false;
-    };
+    let mut child = command.spawn()?;
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
+            Ok(Some(status)) => return Ok(status.success()),
             Ok(None) => sleep(Duration::from_millis(20)),
             Err(_) => break,
         }
@@ -106,7 +106,7 @@ fn run_doctor() -> bool {
     let _ = child.kill();
     for _ in 0..25 {
         if !matches!(child.try_wait(), Ok(None)) {
-            return false;
+            return Ok(false);
         }
         sleep(Duration::from_millis(10));
     }
@@ -116,19 +116,29 @@ fn run_doctor() -> bool {
     unsafe { libc::_exit(126) }
 }
 
-fn wake_displays() -> bool {
+/// A wake that ran and failed keeps the lock with its marker, so that only this process can retry
+fn wake_displays(is_lock_held: &mut bool) -> bool {
     let Ok(lock) = display_fence::get_inherited_lock() else {
         return false;
     };
     let Some(lock) = lock else {
-        return run_doctor();
+        return run_doctor().unwrap_or(false);
     };
-    if !display_fence::acquire_lock(lock) {
+    let is_retry = *is_lock_held;
+    if !is_retry && !display_fence::acquire_lock(lock) {
         return false;
     }
-    let is_awake = run_doctor() && display_fence::clear_uncertainty(lock);
+    let result = run_doctor();
+    let is_known = match result {
+        Ok(is_awake) => is_awake,
+        Err(_) => !is_retry,
+    };
+    *is_lock_held = !is_known || !display_fence::clear_uncertainty(lock);
+    if *is_lock_held {
+        return false;
+    }
     display_fence::release_lock(lock);
-    is_awake
+    result.is_ok()
 }
 
 async fn get_power_owner(bus: &Connection, timeout_milliseconds: u64) -> Option<String> {
@@ -248,7 +258,7 @@ impl Power {
         if !self.inhibit().await || (self.is_borrow() && !self.is_borrow_enforced().await) {
             return false;
         }
-        if self.needs_wake && !wake_displays() {
+        if self.needs_wake && !wake_displays(&mut self.is_lock_held) {
             return false;
         }
         self.needs_wake = false;
@@ -550,6 +560,7 @@ async fn hold(mode: Mode, signals: Async<SignalFd>) -> i32 {
     };
     let mut power = Power {
         needs_wake: matches!(mode, Mode::Active { .. }),
+        is_lock_held: false,
         mode,
         bus,
         inhibition: None,
@@ -666,7 +677,7 @@ pub fn run() -> i32 {
     unsafe { std::env::set_var("QT_QPA_PLATFORM", "wayland") };
     match mode {
         Some(mode) => run_mode(mode),
-        None if wake_displays() && write_byte(b'R') => 0,
+        None if wake_displays(&mut false) && write_byte(b'R') => 0,
         None => 126,
     }
 }

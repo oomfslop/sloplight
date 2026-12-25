@@ -354,7 +354,7 @@ marker_order = [mark_uncertain.index(step) for step in (
 if marker_order != sorted(marker_order):
     raise AssertionError("the display mutation marker must be written ahead and synced")
 require(display_fence, "FlockOperation::NonBlockingLockExclusive", "single exclusive borrow/mutation admission")
-require(display_power, "run_doctor() && display_fence::clear_uncertainty(lock)", "wake marker-clear failure propagates as failure")
+require(display_power, "*is_lock_held = !is_known || !display_fence::clear_uncertainty(lock);", "wake marker-clear failure propagates as failure")
 require(controller, "recover-display-fence", "explicit manual marker recovery")
 require(controller, "--acknowledge-display-state-inspected", "operator display-state acknowledgment")
 require(controller, 'system_unit_is_stopped "$controller_service"', "controller cannot restart admission during manual recovery")
