@@ -23,75 +23,6 @@ option(SUNSHINE_TEST_ENABLE_COMPONENT "Configure narrowly scoped component test 
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/SunshineTestTargets.cmake")
 
-include("${SUNSHINE_TEST_REPOSITORY_ROOT}/cmake/packaging/windows_virtual_display_contract.cmake")
-
-function(sunshine_contract_cpp_list input_variable output_variable)
-    set(_contract_cpp_items "")
-    foreach(_contract_item IN LISTS ${input_variable})
-        string(REPLACE "\\" "\\\\" _contract_item "${_contract_item}")
-        string(REPLACE "\"" "\\\"" _contract_item "${_contract_item}")
-        list(APPEND _contract_cpp_items "\"${_contract_item}\"")
-    endforeach()
-    string(JOIN ", " _contract_cpp_list ${_contract_cpp_items})
-    set(${output_variable} "${_contract_cpp_list}" PARENT_SCOPE)
-endfunction()
-
-function(sunshine_contract_cpp_bool input_variable output_variable)
-    if(${input_variable})
-        set(${output_variable} true PARENT_SCOPE)
-    else()
-        set(${output_variable} false PARENT_SCOPE)
-    endif()
-endfunction()
-
-foreach(_contract_list IN ITEMS
-        SUNSHINE_VDD_DRIVER_REQUIRED_FILES
-        SUNSHINE_VDD_DRIVER_OPTIONAL_FILES
-        SUNSHINE_VDD_VULKAN_LAYER_FILES
-        SUNSHINE_VDD_TRUEHDR_FILES
-        SUNSHINE_VDD_CONFLICT_PRODUCT_NAMES
-        SUNSHINE_VDD_MSI_INSTALL_OPERATIONS
-        SUNSHINE_VDD_DRIVER_REBOOT_MARKERS
-        SUNSHINE_VDD_RENDER_ADAPTER_SELECTION_ORDER
-        SUNSHINE_VDD_HEALTH_RECOVERY_SEQUENCE
-        SUNSHINE_VDD_INSTALL_SEQUENCE
-        SUNSHINE_VDD_UNINSTALL_SEQUENCE)
-    sunshine_contract_cpp_list(${_contract_list} "${_contract_list}_CPP")
-endforeach()
-
-foreach(_contract_bool IN ITEMS
-        SUNSHINE_VDD_REFRESH_BEFORE_MSI
-        SUNSHINE_VDD_INSTALLER_BEST_EFFORT
-        SUNSHINE_VDD_FORCE_KILL_UMDF
-        SUNSHINE_VDD_REMOVE_LEGACY_DRIVERS
-        SUNSHINE_VDD_REPLACE_ONLY_CHANGED_PACKAGE
-        SUNSHINE_VDD_REQUIRE_VALID_CATALOG_SIGNATURE
-        SUNSHINE_VDD_MSI_TRANSACTIONAL_REPLACEMENT
-        SUNSHINE_VDD_MSI_ALLOW_DOWNGRADES
-        SUNSHINE_VDD_CONFLICT_NAMES_EXACT
-        SUNSHINE_VDD_FACTORY_RESET_REQUIRES_INSTALL_SENTINEL
-        SUNSHINE_VDD_CI_REQUIRES_VALID_RELEASE_SIGNATURES
-        SUNSHINE_VDD_CI_SELF_SIGN_WITHOUT_PERSISTENT_SECRET
-        SUNSHINE_VDD_UPGRADE_SHOWS_DRIVER_CHOICE
-        SUNSHINE_VDD_INSTALL_SELECTION_SEEDS_RUNTIME_FLAG
-        SUNSHINE_VDD_CLI_PRESERVES_DRIVER_SELECTION
-        SUNSHINE_VDD_UNINSTALL_PASSES_REMOVAL_CHOICE
-        SUNSHINE_VDD_FORWARD_QUOTED_CLI_ARGUMENTS
-        SUNSHINE_VDD_DIRECT_MSI_CONFLICTS_BLOCK
-        SUNSHINE_VDD_ADMIN_INSTALL_PREUNINSTALL
-        SUNSHINE_VDD_DRIVER_REBOOT_RETURNS_3010
-        SUNSHINE_VDD_RUNTIME_SUDOVDA_FALLBACK_ENABLED)
-    sunshine_contract_cpp_bool(${_contract_bool} "${_contract_bool}_CPP")
-endforeach()
-
-set(SUNSHINE_TEST_GENERATED_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
-file(MAKE_DIRECTORY "${SUNSHINE_TEST_GENERATED_INCLUDE_DIR}")
-
-configure_file(
-    "${CMAKE_CURRENT_LIST_DIR}/support/virtual_display_package_contract.h.in"
-    "${SUNSHINE_TEST_GENERATED_INCLUDE_DIR}/virtual_display_package_contract.generated.h"
-    @ONLY)
-
 set(SUNSHINE_TEST_GTEST_SOURCE_DIR "" CACHE PATH
     "Optional GoogleTest source tree for an isolated test worktree")
 if(SUNSHINE_TEST_GTEST_SOURCE_DIR)
@@ -265,8 +196,6 @@ if(TARGET test_component_resource_locale_catalog)
     set_tests_properties(test_component_resource_locale_catalog PROPERTIES
         WORKING_DIRECTORY "${SUNSHINE_TEST_REPOSITORY_ROOT}")
 endif()
-sunshine_register_component(NAME test_component_virtual_display_manifest TEST_SOURCE integration/test_virtual_display_packaging.cpp
-    INCLUDE_DIRECTORIES "${SUNSHINE_TEST_GENERATED_INCLUDE_DIR}")
 
 find_program(SUNSHINE_TEST_POWERSHELL NAMES pwsh powershell)
 if(SUNSHINE_TEST_POWERSHELL AND SUNSHINE_TEST_ENABLE_COMPONENT)
@@ -529,12 +458,6 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/WindowsPortablePackagingTest.cmake")
 
-if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
-    add_test(NAME test_component_truehdr_install
-        COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/test_truehdr_install.py")
-    set_tests_properties(test_component_truehdr_install PROPERTIES LABELS "component" TIMEOUT 60)
-endif()
 if(SUNSHINE_TEST_PYTHON_EXECUTABLE AND NOT WIN32)
     add_test(NAME test_component_appimage_launcher
         COMMAND "${SUNSHINE_TEST_PYTHON_EXECUTABLE}"

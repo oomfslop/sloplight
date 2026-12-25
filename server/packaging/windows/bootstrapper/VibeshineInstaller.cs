@@ -3132,8 +3132,7 @@ namespace VibeshineInstaller {
     // suffix (the ARP DisplayVersion written by new installers, e.g.
     // "1.18.0-beta.2"), into the ordinal-encoded space used by new-scheme MSI
     // ProductVersions: third field = patch * 100 + ordinal, where alpha.N = N,
-    // beta.N = 30 + N, rc.N = 60 + N, stable[.N] = 99 (mirrors
-    // cmake/packaging/windows_wix.cmake). Keeps comparisons between ARP
+    // beta.N = 30 + N, rc.N = 60 + N, stable[.N] = 99. Keeps comparisons between ARP
     // registrations and MSI ProductVersions in one consistent ordering.
     // Four-part numeric strings are already ProductVersions and pass through
     // untouched via ParseVersion's Version.TryParse fallback.

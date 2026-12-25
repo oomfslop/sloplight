@@ -127,11 +127,6 @@ try {
     Assert-That ($realLock.tag -ceq 'v1.6.5' -and $realLock.source_revision -ceq 'b6874684d82925d0d76f487d8e4ba3ec71c9721a' -and
         $realLock.archive_sha256 -ceq 'e37967d86c0102903bcff0bc40c5aece6653686165276c5e1045a7e11aad522d' -and
         $realLock.driver_ver -ceq '10/29/2026,1.6.5.0') 'Reviewed production display identity must remain exact'
-    $cmake = Get-Content (Join-Path $RepositoryRoot 'cmake/packaging/windows.cmake') -Raw
-    Assert-That ($cmake.Contains('-LockPath "${SUNSHINE_VDD_LIBVIRTUALDISPLAY_RELEASE_LOCK}"') -and
-        $cmake.Contains('set(_sunshine_vdd_provenance_args -ValidateOnly)')) 'CMake must verify explicit prebuilt roots too'
-    $contract = Get-Content (Join-Path $RepositoryRoot 'cmake/packaging/windows_virtual_display_contract.cmake') -Raw
-    Assert-That ($contract.Contains('string(JSON SUNSHINE_VDD_LIBVIRTUALDISPLAY_RELEASE_TAG GET')) 'Display declaration must read release tag from same lock'
     Write-Host 'Display producer provenance tests passed: fresh/cache, every payload tamper, metadata, tag, digest, archive, inventory and real INF version. Network mocked; no keys/trust/installers/services.'
 } finally {
     $resolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $testRoot).Path)

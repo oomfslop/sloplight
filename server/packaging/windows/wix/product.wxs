@@ -1,6 +1,57 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<CPackWiXPatch>
-  <CPackWiXFragment Id="#PRODUCT">
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Upgrades need the same UpgradeCode in every version. -->
+  <Product Id="$(var.ProductCode)"
+           Name="Vibeshine"
+           Language="1033"
+           Version="$(var.ProductVersion)"
+           Manufacturer="Nonary"
+           UpgradeCode="{C2C36624-2D9C-4AFD-9C79-6B7861AE4A0D}">
+    <Package InstallerVersion="301" Compressed="yes"/>
+    <Media Id="1" Cabinet="media1.cab" EmbedCab="yes"/>
+
+    <!-- AllowDowngrades makes every transition (upgrade, same-version
+         rebuild, downgrade) a single-transaction major upgrade: the
+         installed product is removed inside the transaction
+         (afterInstallInitialize), so a failed install rolls back to the
+         previous version instead of leaving neither installed.
+         ProductVersion is ordinal-encoded so prerelease channels are
+         ordered numerically. Stable respins share the stable ordinal. MSI does not order ProductCode GUIDs: this
+         unbounded Upgrade row explicitly includes equal numeric versions.
+         Sortable ProductCodes are only a bootstrapper presentation hint. -->
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowDowngrades="yes"/>
+
+    <!-- Validation packages share service/file locations with released builds, so a
+         second UpgradeCode would not make side-by-side installation safe. Permit a
+         clean-machine test install, but reject replacement of any related product.
+         Maintenance of an already installed validation product remains possible.
+         FindRelatedProducts runs before LaunchConditions, which rejects replacement
+         before the install transaction or RemoveExistingProducts can run. -->
+    <?if $(var.PrValidation) = 1 ?>
+    <Condition Message="PR validation packages cannot replace an existing Vibeshine installation. Use a clean test machine.">Installed OR NOT WIX_UPGRADE_DETECTED</Condition>
+    <?endif?>
+
+    <!-- Read from the payload by the bootstrapper
+         (PayloadSupportsTransactionalReplacement): this package replaces
+         any installed version inside its own transaction, so the
+         bootstrapper must NOT run its legacy uninstall-then-install
+         workaround before launching it. -->
+    <Property Id="VIBESHINE_TRANSACTIONAL_REPLACEMENT" Value="1" Secure="yes"/>
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)..\LICENSE.rtf"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALL_ROOT"/>
+    <UIRef Id="WixUI_FeatureTree"/>
+    <UIRef Id="WixUI_ErrorProgressText"/>
+
+    <Icon Id="ProductIcon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\..\..\sunshine.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="ProductIcon.ico"/>
+    <Property Id="ARPCOMMENTS" Value="Self-hosted game stream host for Moonlight"/>
+    <Property Id="ARPCONTACT" Value="https://github.com/Nonary/vibeshine/issues"/>
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Nonary/vibeshine"/>
+    <Property Id="INSTALL_ROOT" Secure="yes">
+      <RegistrySearch Id="FindInstallLocation" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Uninstall\[WIX_UPGRADE_DETECTED]" Name="InstallLocation" Type="raw"/>
+    </Property>
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[INSTALL_ROOT]" After="CostFinalize"/>
     <Property Id="ALLUSERS" Value="1"/>
     <Property Id="ARPSYSTEMCOMPONENT" Value="1"/>
     <Property Id="LEGACY_SUNSHINE_PRESENT" Secure="yes">
@@ -31,6 +82,31 @@
     <Property Id="INSTALL_USBIP_TRANSPORT" Value="0" Secure="yes"/>
     <Property Id="SKIP_REMOVE_CONFLICTING_PRODUCTS" Value="0" Secure="yes"/>
     <Condition Message="Administrator privileges are required.">Privileged</Condition>
+    <Feature Id="ProductFeature" Title="Vibeshine" Level="1" Display="expand" Absent="disallow" ConfigurableDirectory="INSTALL_ROOT">
+      <Feature Id="CM_G_Core" Title="Core" Level="1" Display="expand">
+        <Feature Id="CM_C_application" Title="Vibeshine" Description="Vibeshine main application and required components." Level="1" Absent="disallow"/>
+        <Feature Id="CM_C_assets" Title="Required Assets" Description="Shaders, default box art, and configuration-server assets." Level="1" Absent="disallow"/>
+        <Feature Id="CM_C_autostart" Title="Launch on Startup" Description="If enabled, launches Vibeshine automatically on system startup." Level="1"/>
+      </Feature>
+      <Feature Id="CM_G_Drivers" Title="Drivers" Level="1">
+        <Feature Id="CM_C_sudovda" Title="SudoVDA" Description="Bundled rollback virtual display driver." Level="1" Absent="disallow"/>
+        <?if $(var.UsbIpTransportBundled) = 1 ?>
+        <Feature Id="CM_C_usbip_transport" Title="DualSense USB Audio and Haptics" Description="Optional Microsoft-signed USB/IP transport for waveform haptics with a compatible Moonlight client." Level="1" Absent="disallow"/>
+        <?endif?>
+        <Feature Id="CM_C_virtual_display_driver" Title="Vibeshine Display Driver" Description="Default virtual display driver." Level="1" Absent="disallow"/>
+        <?if $(var.VhfGamepadDriverBundled) = 1 ?>
+        <Feature Id="CM_C_virtual_gamepad_driver" Title="Vibeshine Virtual Gamepad Driver" Description="Pinned VHF UMDF gamepad source-driver package." Level="1" Absent="disallow"/>
+        <?endif?>
+      </Feature>
+      <Feature Id="CM_G_Scripts" Title="Scripts" Level="1">
+        <Feature Id="CM_C_firewall" Title="Add Firewall Exclusions" Description="Scripts to enable or disable firewall rules." Level="1"/>
+      </Feature>
+      <Feature Id="CM_G_Tools" Title="Tools" Level="1">
+        <Feature Id="CM_C_audio" Title="audio-info" Description="CLI tool providing information about sound devices." Level="1"/>
+        <Feature Id="CM_C_dxgi" Title="dxgi-info" Description="CLI tool providing information about graphics cards and displays." Level="1"/>
+      </Feature>
+      <Feature Id="CM_C_Unspecified" Title="Unspecified" Level="1" Display="hidden" Absent="disallow"/>
+    </Feature>
     <Feature Id="VibeshineExtras" Title="Vibeshine Components" Level="1" Absent="disallow">
       <ComponentRef Id="CtlStopSunshine"/>
       <ComponentRef Id="SunshineSvc"/>
@@ -141,5 +217,5 @@
 
       <Custom Action="RepairCompletePrompt" After="ExecuteAction">REINSTALL AND NOT REMOVE AND NOT UPGRADINGPRODUCTCODE AND UILevel &gt; 2</Custom>
     </InstallUISequence>
-  </CPackWiXFragment>
-</CPackWiXPatch>
+  </Product>
+</Wix>

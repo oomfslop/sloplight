@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $installScript = Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/install.ps1'
 $workflowPath = Join-Path $repositoryRoot '.github/workflows/ci-windows.yml'
-$windowsPackagingCmake = Join-Path $repositoryRoot 'cmake/packaging/windows.cmake'
 $expectedSignPathFoundationSignerSubject = 'CN=SignPath Foundation, O=SignPath Foundation, L=Lewes, S=Delaware, C=US'
 $tokens = $null
 $parseErrors = $null
@@ -276,10 +275,6 @@ foreach ($requiredPostSignCheck in @(
     }
 }
 
-$packagingText = Get-Content -LiteralPath $windowsPackagingCmake -Raw
-if ($packagingText.IndexOf('test_publisher_trust.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-    throw 'The publisher trust policy test was added to the installed VHF payload.'
-}
 if (Test-Path -LiteralPath (Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/tests/test_publisher_trust.ps1')) {
     throw 'The publisher trust policy test remains under the volatile installed payload root.'
 }

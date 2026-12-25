@@ -4,7 +4,6 @@ $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../
 $refreshScript = Join-Path $repositoryRoot 'packaging/windows/virtual_gamepad_driver/refresh_driver_package.ps1'
 $installScript = Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/install.ps1'
 $workflowPath = Join-Path $repositoryRoot '.github/workflows/ci-windows.yml'
-$windowsPackagingCmake = Join-Path $repositoryRoot 'cmake/packaging/windows.cmake'
 $manifestPayload = @(
     'driver/VibeshineVhfGamepad.inf',
     'driver/VibeshineVhfGamepad.dll',
@@ -246,10 +245,6 @@ if (-not (Test-WorkflowContainsManifestContractGate `
         -WorkflowText $workflowText `
         -ExpectedGate $expectedGate)) {
     throw 'The ordinary/release Windows build does not run this manifest contract test.'
-}
-$packagingText = Get-Content -LiteralPath $windowsPackagingCmake -Raw
-if ($packagingText.IndexOf('test_manifest_channel_contract.ps1', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-    throw 'The manifest contract test was added to the installed VHF payload.'
 }
 if (Test-Path -LiteralPath (Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/tests/test_manifest_channel_contract.ps1')) {
     throw 'The manifest contract test is under the volatile installed payload root.'

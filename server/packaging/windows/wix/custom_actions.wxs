@@ -11,11 +11,11 @@
 
     Notes:
     - Relies on WixUtilExtension (WixQuietExec) to run commands quietly with logging.
-    - Uses [INSTALL_ROOT] as the install directory property used by CPack WiX.
+    - Uses [INSTALL_ROOT] as the install directory property.
   -->
 
   <Fragment>
-    <!-- Pull this fragment into the CPack-generated MSI -->
+    <!-- Pull this fragment into the MSI -->
     <FeatureRef Id="ProductFeature"/>
     <Property Id="DAILY_UNSIGNED_DRIVER_POLICY" Value="$(var.DailyUnsignedDriverPolicy)" Secure="yes"/>
     <!-- Driver selection covers the verified reusable beta signer; opt-outs skip trust. -->
@@ -106,8 +106,7 @@
   <Fragment>
     <DirectoryRef Id="DIR_Tools">
       <Component Id="SunshineSvc" Guid="*">
-        <!-- The service executable bound in at link-time via PayloadRoot binder path -->
-        <File Id="SunshineSvcExe" Source="!(bindpath.PayloadRoot)tools\sunshinesvc.exe" KeyPath="yes" />
+        <File Id="SunshineSvcExe" Source="$(var.ServiceProgram)" KeyPath="yes" />
         <ServiceInstall
             Id="SunshineServiceInstall"
             Name="SunshineService"

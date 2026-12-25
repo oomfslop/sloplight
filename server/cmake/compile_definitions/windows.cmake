@@ -20,9 +20,8 @@ add_custom_target(rust_tools ALL
     COMMAND ${CMAKE_COMMAND} -E env "PROJECT_FILE_VERSION=${PROJECT_FILE_VERSION}"
             "PROJECT_VERSION=${PROJECT_VERSION_FULL}" "PUBLISHER_NAME=${SUNSHINE_PUBLISHER_NAME}"
             "${CARGO_EXECUTABLE}" build -p windows-tools -p display-helper -p wgc-capture ${SUNSHINE_CARGO_ARGUMENTS}
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools" "${CMAKE_BINARY_DIR}/wix_payload/tools"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tools"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_rust_tool_files} "${CMAKE_BINARY_DIR}/tools"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_BINARY_DIR}/tools/sunshinesvc.exe" "${CMAKE_BINARY_DIR}/wix_payload/tools"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
     USES_TERMINAL
     VERBATIM

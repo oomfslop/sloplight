@@ -178,7 +178,7 @@ try {
         }
         Write-Host "$driver safety matrix passed (mocked queries/signatures only)."
     }
-    $wix=Get-Content (Join-Path $RepositoryRoot 'packaging/windows/wix/patch_custom_actions.wxs') -Raw
+    $wix=Get-Content (Join-Path $RepositoryRoot 'packaging/windows/wix/product.wxs') -Raw
     foreach ($action in @('UninstallSudovda','UninstallVirtualDisplayDriver','RemoveVirtualGamepadRoot')) {
         Assert-That ($wix -match ('<Custom Action="'+$action+'"[^>]*>[^<]*NOT UPGRADINGPRODUCTCODE')) "Upgrade driver removal must be guarded: $action"
     }

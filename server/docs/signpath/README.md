@@ -196,7 +196,7 @@ stripped in CI and never signed on the runner). The `msi-file` config is the
 | `sunshine.exe` | `Sunshine\` |
 | `uninstall.exe` | `Sunshine\` |
 | `vibeshine_truehdr.dll` | `Sunshine\` |
-| `sunshinesvc.exe` | `Sunshine\tools\` (bound via the `wix_payload` binder) |
+| `sunshinesvc.exe` | `Sunshine\tools\` |
 | `dxgi-info.exe` | `Sunshine\tools\` |
 | `audio-info.exe` | `Sunshine\tools\` |
 | `sunshine_wgc_capture.exe` | `Sunshine\tools\` |
@@ -261,8 +261,8 @@ or a newly added binary missing from Strategy-1 enumeration) before release.
 
 ## Local builds are unsigned by design
 
-Local / offline packaging never signs. `package_installer` always passes
-`-DisableSignPath`, and `build_bootstrapper.ps1` only signs when `-SignWithSignPath`
+Local / offline packaging never signs. `scripts/package_msi.py --installer`
+always passes `-DisableSignPath`, and `build_bootstrapper.ps1` only signs when `-SignWithSignPath`
 is passed explicitly. Origin verification is impossible from a developer machine
 (the origin metadata must come from GitHub), so signing is a CI-only concern.
 `scripts/signpath_sign.ps1` remains available for manual/test signing but is

@@ -21,8 +21,6 @@ include(${CMAKE_MODULE_PATH}/targets/web.cmake)
 include(${CMAKE_MODULE_PATH}/targets/rust.cmake)
 
 # platform specific target definitions
-if(WIN32)
-    include(${CMAKE_MODULE_PATH}/targets/windows.cmake)
-elseif(APPLE AND NOT SUNSHINE_BUILD_HOMEBREW)
+if(APPLE AND NOT SUNSHINE_BUILD_HOMEBREW)
     include(${CMAKE_MODULE_PATH}/targets/macos.cmake)
 endif()

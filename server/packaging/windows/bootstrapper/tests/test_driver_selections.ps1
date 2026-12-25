@@ -18,7 +18,7 @@ try {
     & $output
     if ($LASTEXITCODE -ne 0) { throw 'Driver-selection regression failed.' }
     & (Join-Path $PSScriptRoot 'test_gamepad_bundle_metadata.ps1') -RegressionExe $output -OutputDirectory $scratch
-    [xml]$patch = Get-Content (Join-Path $repo 'packaging/windows/wix/patch_custom_actions.wxs') -Raw
+    [xml]$patch = (Get-Content (Join-Path $repo 'packaging/windows/wix/product.wxs') -Raw) -replace ' xmlns="[^"]+"'
     foreach ($id in @('SetInstallSudovda', 'InstallSudovda', 'SetInstallVirtualDisplayDriver', 'InstallVirtualDisplayDriver')) {
         $action = $patch.SelectSingleNode("//InstallExecuteSequence/Custom[@Action='$id']")
         if ($null -eq $action -or $action.InnerText -notmatch 'INSTALL_DISPLAY_DRIVERS\s*=\s*"1"') { throw "Display opt-out not enforced by $id" }

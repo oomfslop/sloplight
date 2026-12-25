@@ -23,8 +23,7 @@ if (!$FixtureCase) {
         if ($LASTEXITCODE -ne 0) { throw "Retained display device fixture failed: $case" }
     }
     # Installation opt-outs must bypass the driver script entirely.
-    [xml]$wix = Get-Content (Join-Path $RepositoryRoot 'packaging/windows/wix/patch_custom_actions.wxs') -Raw
-    # CPackWiXPatch is an unnamespaced patch document, unlike custom_actions.wxs.
+    [xml]$wix = (Get-Content (Join-Path $RepositoryRoot 'packaging/windows/wix/product.wxs') -Raw) -replace ' xmlns="[^"]+"'
     $action = $wix.SelectSingleNode('//Custom[@Action="InstallVirtualDisplayDriver"]')
     if (!$action -or !$action.InnerText.Contains('NOT REMOVE') -or
         !$action.InnerText.Contains('INSTALL_DISPLAY_DRIVERS = "1"') -or

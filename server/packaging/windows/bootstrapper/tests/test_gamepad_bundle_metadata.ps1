@@ -1,7 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$RegressionExe, [Parameter(Mandatory=$true)][string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
-[xml]$patch = Get-Content (Join-Path $repo 'packaging/windows/wix/patch_custom_actions.wxs') -Raw
+[xml]$patch = (Get-Content (Join-Path $repo 'packaging/windows/wix/product.wxs') -Raw) -replace ' xmlns="[^"]+"'
 [xml]$custom = Get-Content (Join-Path $repo 'packaging/windows/wix/custom_actions.wxs') -Raw
 $ns = New-Object Xml.XmlNamespaceManager($custom.NameTable)
 $ns.AddNamespace('w', 'http://schemas.microsoft.com/wix/2006/wi')

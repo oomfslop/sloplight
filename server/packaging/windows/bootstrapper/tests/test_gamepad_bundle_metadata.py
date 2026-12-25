@@ -11,7 +11,7 @@ WIX = '{http://schemas.microsoft.com/wix/2006/wi}'
 class GamepadBundleMetadataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.patch = ET.parse(ROOT / 'packaging/windows/wix/patch_custom_actions.wxs')
+        cls.patch = ET.parse(ROOT / 'packaging/windows/wix/product.wxs')
         cls.custom = ET.parse(ROOT / 'packaging/windows/wix/custom_actions.wxs')
         cls.source = (ROOT / 'packaging/windows/bootstrapper/VibeshineInstaller.cs').read_text()
 
@@ -19,7 +19,7 @@ class GamepadBundleMetadataTests(unittest.TestCase):
         # Discover the property's name from the production reader rather than
         # testing a duplicate definition or a fabricated PayloadMsiInfo object.
         name = re.search(r'var virtualGamepadDriverBundled = ReadMsiProperty\(packageHandle, "([^"]+)"\)', self.source).group(1)
-        property_node = self.patch.find(f'.//Property[@Id="{name}"]')
+        property_node = self.patch.find(f'.//{WIX}Property[@Id="{name}"]')
         self.assertIsNotNone(property_node)
         self.assertEqual(property_node.get('Value'), '$(var.VhfGamepadDriverBundled)')
         self.assertNotEqual(name.upper(), name, 'private MSI capability cannot be a command-line property')
@@ -27,7 +27,7 @@ class GamepadBundleMetadataTests(unittest.TestCase):
         for bundled in ('0', '1'):
             for selection in (None, '0', '1'):
                 with self.subTest(bundled=bundled, selection=selection):
-                    metadata = {node.get('Id'): node.get('Value', '') for node in self.patch.findall('.//Property')}
+                    metadata = {node.get('Id'): node.get('Value', '') for node in self.patch.findall(f'.//{WIX}Property')}
                     metadata['INSTALL_VIRTUAL_GAMEPAD_DRIVER'] = selection or ''
                     metadata[name] = metadata[name].replace('$(var.VhfGamepadDriverBundled)', bundled)
                     self.assertEqual(metadata[name] == '1', bundled == '1')
@@ -36,14 +36,14 @@ class GamepadBundleMetadataTests(unittest.TestCase):
         self.assertIn('HasBundledVirtualGamepadDriver = string.Equals(virtualGamepadDriverBundled, "1", StringComparison.Ordinal)', self.source)
 
     def test_selection_defaults_and_explicit_optouts_remain_independent(self):
-        selection = self.patch.find('.//Property[@Id="INSTALL_VIRTUAL_GAMEPAD_DRIVER"]')
+        selection = self.patch.find(f'.//{WIX}Property[@Id="INSTALL_VIRTUAL_GAMEPAD_DRIVER"]')
         self.assertNotIn('Value', selection.attrib)
         self.assertEqual(selection.get('Secure'), 'yes')
         default = self.custom.find(f'.//{WIX}CustomAction[@Id="DefaultGamepadDriverSelection"]')
         self.assertEqual(default.get('Value'), '$(var.VhfGamepadDriverBundled)')
         self.assertEqual(default.get('Property'), 'INSTALL_VIRTUAL_GAMEPAD_DRIVER')
         for action in ('RestoreSavedGamepadDriverSelection', 'DefaultGamepadDriverSelection'):
-            condition = self.patch.find(f'.//InstallExecuteSequence/Custom[@Action="{action}"]').text
+            condition = self.patch.find(f'.//{WIX}InstallExecuteSequence/{WIX}Custom[@Action="{action}"]').text
             self.assertIn('INSTALL_VIRTUAL_GAMEPAD_DRIVER=""', condition)
 
     def test_native_fixtures_are_in_the_existing_safety_suite(self):

@@ -147,7 +147,7 @@ Add the Rust target the host links with, `aarch64-pc-windows-gnullvm` on ARM64:
 rustup target add x86_64-pc-windows-gnu
 ```
 
-Creating a WiX installer requires the [.NET SDK](https://dotnet.microsoft.com/download).
+Creating an MSI requires WiX Toolset v3.14 (e.g. `choco install wixtoolset`).
 
 ### Clone
 Ensure [git](https://git-scm.com) is installed on your system, then clone the repository using the following command:
@@ -189,18 +189,21 @@ ninja -C build
       ```}
   }}
   @tab{Windows | @tabs{
-    @tab{Installer | ```bash
-      cpack -G WIX --config ./build/CPackConfig.cmake
-      # note: MSI packaging requires WiX Toolset v3 to be installed (e.g. `choco install wixtoolset`)
-      ```}
-    @tab{WiX Installer | ```bash
-      cpack -G WIX --config ./build/CPackConfig.cmake
+    @tab{MSI | ```bash
+      BUILD_VERSION=2.0.0 python3 scripts/package_msi.py
       ```}
     @tab{Portable | ```bash
       BUILD_VERSION=2.0.0 python3 scripts/package_portable.py
       ```}
   }}
 }
+
+### Windows MSI
+
+`scripts/package_msi.py` builds the server and creates `build/cpack_artifacts/Vibeshine.msi`.
+Set `BUILD_VERSION`, and run it in the MSYS2 shell. `--wix` is the folder with the WiX programs,
+if they are in another place. `--installer` also creates the setup program around the MSI, and
+`--gamepad-driver` adds the virtual gamepad driver.
 
 ### Windows portable package
 

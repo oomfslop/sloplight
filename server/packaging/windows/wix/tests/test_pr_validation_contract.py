@@ -1,17 +1,20 @@
-"""Exercise real version/template output and the packaged MSI without installing it."""
+"""Check the version contract of the MSI, and the packaged MSI without installing it."""
 
 import argparse
 import ctypes
-import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
+import sys
 import unittest
 import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from package_msi import create_definitions
+
 UPGRADE_CODE = "{C2C36624-2D9C-4AFD-9C79-6B7861AE4A0D}"
 GUARD = "Installed OR NOT WIX_UPGRADE_DETECTED"
 NS = {"w": "http://schemas.microsoft.com/wix/2006/wi"}
@@ -19,37 +22,11 @@ MSI_PATH = None
 BUILD_VERSION = None
 
 
-def configure_contract(version, directory):
-    """Include the whole production modules, not a copied version calculation."""
-    directory = Path(directory)
-    probe = directory / "contract.cmake"
-    probe.write_text(r'''
-cmake_minimum_required(VERSION 3.25)
-set(CMAKE_SOURCE_DIR "${REPO_ROOT}")
-include("${REPO_ROOT}/cmake/prep/build_version.cmake")
-include("${REPO_ROOT}/cmake/packaging/windows_wix.cmake")
-# Include the CPack serialization round trip used by the real package build.
-set(CPACK_PACKAGE_NAME ValidationContract)
-set(CPACK_OUTPUT_CONFIG_FILE "${OUTPUT_DIR}/CPackConfig.cmake")
-set(CPACK_SOURCE_OUTPUT_CONFIG_FILE "${OUTPUT_DIR}/CPackSourceConfig.cmake")
-include(CPack)
-unset(CPACK_WIX_VALIDATION_CONDITION)
-include("${CPACK_OUTPUT_CONFIG_FILE}")
-configure_file("${CPACK_WIX_TEMPLATE}" "${OUTPUT_DIR}/product.wxs" @ONLY)
-file(WRITE "${OUTPUT_DIR}/contract.json"
-  "{\"full\":\"${PROJECT_VERSION_FULL}\",\"numeric\":\"${PROJECT_VERSION_NUMERIC}\","
-  "\"msi\":\"${CPACK_WIX_PRODUCT_VERSION}\",\"upgrade\":\"${CPACK_WIX_UPGRADE_GUID}\"}")
-''', encoding="utf-8")
-    environment = dict(os.environ)
-    environment.pop("BUILD_VERSION", None)
-    result = subprocess.run(
-        ["cmake", f"-DREPO_ROOT={ROOT.as_posix()}", f"-DBUILD_VERSION={version}",
-         f"-DOUTPUT_DIR={directory.as_posix()}", "-P", str(probe)],
-        env=environment, capture_output=True, text=True,
-    )
-    if result.returncode:
-        raise AssertionError(result.stdout + result.stderr)
-    return json.loads((directory / "contract.json").read_text()), ET.parse(directory / "product.wxs")
+def create_contract(version):
+    environment = os.environ | {"BUILD_VERSION": version}
+    output = subprocess.run([sys.executable, str(ROOT / "scripts/version.py")], env=environment, check=True,
+                            stdout=subprocess.PIPE, text=True).stdout
+    return create_definitions(dict(line.split("=", 1) for line in output.splitlines()))
 
 
 class Msi:
@@ -83,15 +60,17 @@ class Msi:
         self.ole32.CoUninitialize.argtypes = []
         self.ole32.CoUninitialize.restype = None
         self.com_initialized = False
+        # Python of MSYS2 has slashes in paths, MsiOpenPackageEx fails with them
+        path = str(path).replace("/", "\\")
         try:
             # MsiOpenPackageEx requires COM initialized on this same thread.
             result = self.ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
             if result not in (0, 1):  # S_OK or S_FALSE, both need CoUninitialize.
                 raise AssertionError(f"COM initialization failed: {result}")
             self.com_initialized = True
-            self.check(self.api.MsiOpenDatabaseW(str(path), None, ctypes.byref(self.database)))
+            self.check(self.api.MsiOpenDatabaseW(path, None, ctypes.byref(self.database)))
             # IGNOREMACHINESTATE: no install action, registry write, or elevation.
-            self.check(self.api.MsiOpenPackageExW(str(path), 1, ctypes.byref(self.session)))
+            self.check(self.api.MsiOpenPackageExW(path, 1, ctypes.byref(self.session)))
         except Exception:
             self.close()
             raise
@@ -145,44 +124,42 @@ class Msi:
 
 
 class ValidationContractTest(unittest.TestCase):
-    def test_zero_version_is_still_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with self.assertRaisesRegex(AssertionError, "Version resolution produced 0.0.0"):
-                configure_contract("0.0.0", directory)
-
-    def test_configured_validation_and_production_contracts(self):
-        for version, numeric, msi_version, validation in (
-            ("2.0.0-pr-validation", "2.0.0", "2.0.90.0", True),
-            ("v2.0.0-pr-validation", "2.0.0", "2.0.90.0", True),
-            ("2.0.2-daily.d20261022+aaaaaaaaaaaa", "2.0.2", "2.0.290.0", False),
-            ("2.0.0", "2.0.0", "2.0.99.0", False),
-            ("2.0.2-stable.1", "2.0.2", "2.0.299.0", False),
-            ("2.0.2-beta.1", "2.0.2", "2.0.231.0", False),
+    def test_versions(self):
+        for version, msi_version, validation, daily in (
+            ("2.0.0-pr-validation", "2.0.90.0", True, False),
+            ("v2.0.0-pr-validation", "2.0.90.0", True, False),
+            ("2.0.0-nightly.d20261011.aaaaaaaaaaaa", "2.0.90.0", False, True),
+            ("2.0.2-daily.d20261022+aaaaaaaaaaaa", "2.0.290.0", False, True),
+            ("255.255.654-daily.d20991231+aaaaaaaaaaaa", "255.255.65490.0", False, True),
+            ("2.0.0", "2.0.99.0", False, False),
+            ("2.0.2-stable.1", "2.0.299.0", False, False),
+            ("2.0.2-beta.1", "2.0.231.0", False, False),
         ):
-            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
-                contract, template = configure_contract(version, directory)
-                self.assertEqual(contract["full"], version.removeprefix("v"))
-                self.assertEqual(contract["numeric"], numeric)
-                self.assertEqual(contract["msi"], msi_version)
-                self.assertEqual(contract["upgrade"], UPGRADE_CODE)
-                conditions = [element.text for element in template.findall("w:Product/w:Condition", NS)]
-                self.assertEqual(conditions, [GUARD] if validation else [])
-                upgrade = template.find("w:Product/w:MajorUpgrade", NS)
-                self.assertEqual(upgrade.attrib, {"Schedule": "afterInstallInitialize", "AllowDowngrades": "yes"})
-                marker = template.find("w:Product/w:Property[@Id='VIBESHINE_TRANSACTIONAL_REPLACEMENT']", NS)
-                self.assertEqual(marker.get("Value"), "1")
+            with self.subTest(version=version):
+                contract = create_contract(version)
+                self.assertEqual(contract["VibeshineSemVer"], version.removeprefix("v"))
+                self.assertEqual(contract["ProductVersion"], msi_version)
+                self.assertEqual(contract["PrValidation"], validation)
+                self.assertEqual(contract["DailyUnsignedDriverPolicy"], daily)
+        with self.assertRaises(SystemExit):
+            create_contract("2.0.655")
+
+    def test_replacement_policy(self):
+        product = ET.parse(ROOT / "packaging/windows/wix/product.wxs").find("w:Product", NS)
+        self.assertEqual(product.get("UpgradeCode"), UPGRADE_CODE)
+        upgrade = product.find("w:MajorUpgrade", NS)
+        self.assertEqual(upgrade.attrib, {"Schedule": "afterInstallInitialize", "AllowDowngrades": "yes"})
 
     @unittest.skipUnless(os.name == "nt", "compiled MSI inspection requires Windows Installer")
     def test_actual_packaged_msi(self):
         if MSI_PATH is None:
             self.skipTest("pass --msi and --version after packaging to inspect the actual artifact")
-        with tempfile.TemporaryDirectory() as directory:
-            contract, template = configure_contract(BUILD_VERSION, directory)
-        expected_guards = [element.text for element in template.findall("w:Product/w:Condition", NS)]
+        contract = create_contract(BUILD_VERSION)
+        expected_guards = [GUARD] if contract["PrValidation"] else []
         msi = Msi(MSI_PATH)
         try:
             properties = dict(msi.query("SELECT `Property`, `Value` FROM `Property`"))
-            self.assertEqual(properties["ProductVersion"], contract["msi"])
+            self.assertEqual(properties["ProductVersion"], contract["ProductVersion"])
             self.assertEqual(properties["UpgradeCode"].upper(), UPGRADE_CODE)
             self.assertEqual(properties["VIBESHINE_TRANSACTIONAL_REPLACEMENT"], "1")
             # WiX AllowDowngrades emits an inclusive zero lower bound and no
