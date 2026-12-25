@@ -17,24 +17,16 @@ KDE hosts and the optional `vibeshine_drm` virtual-display driver.
 
 ## Build, payload layout, and installation
 
-Configure the dedicated rootless profile from the repository. The install
-prefix is only the staging directory; runtime assets are deliberately compiled
-as bundle-relative paths.
+Build the dedicated rootless profile from the repository. Runtime assets are
+deliberately compiled as bundle-relative paths.
 
 ```bash
-cmake -S . -B build-steamos -G Ninja \
-  -D CMAKE_BUILD_TYPE=Release \
-  -D CMAKE_INSTALL_PREFIX="$PWD/build-steamos/payload" \
-  -D SUNSHINE_BUILD_STEAMOS=ON \
-  -D SUNSHINE_ENABLE_TRAY=OFF \
-  -D SUNSHINE_ENABLE_CUDA=OFF
-cmake --build build-steamos
-cmake --install build-steamos
+BUILD_VERSION=2.0.0 python3 scripts/package_linux.py --steamos --no-tray --no-cuda --build-dir build-steamos
 ```
 
-Use the normal Linux build dependencies and initialize the pinned Linux
-submodules, including `libvirtualdisplay` (its userspace library and UAPI are
-still build dependencies; this profile installs no kernel module). Vulkan
+It prints the path of the archive. The payload is the folder next to it.
+
+Use the normal Linux build dependencies. Vulkan
 headers and a shader compiler must be present for the command above. Build on
 the oldest supported SteamOS-compatible userspace: a newer distribution's
 compiler and libraries can introduce symbols missing on SteamOS. The installer

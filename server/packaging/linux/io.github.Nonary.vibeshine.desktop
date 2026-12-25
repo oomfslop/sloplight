@@ -1,9 +1,9 @@
 [Desktop Entry]
 Actions=RunInTerminal;
 Categories=RemoteAccess;Network;
-Comment=@PROJECT_DESCRIPTION@
+Comment=Self-hosted game stream host for Moonlight
 Exec=/usr/bin/env systemctl start --u app-@PROJECT_FQDN@
-Icon=@SUNSHINE_DESKTOP_ICON@
+Icon=@PROJECT_FQDN@
 StartupWMClass=@PROJECT_FQDN@
 Keywords=vibeshine;gamestream;stream;moonlight;remote play;
 Name=@PROJECT_NAME@

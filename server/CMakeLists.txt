@@ -15,17 +15,8 @@ project(Vibeshine VERSION 0.0.0
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-set(PROJECT_LICENSE "GPL-3.0-only")
-
 set(PROJECT_FQDN "io.github.Nonary.vibeshine")
 set(WINDOWS_APP_USER_MODEL_ID "Vibeshine.Vibeshine")
-
-set(PROJECT_BRIEF_DESCRIPTION "GameStream host for Moonlight")  # must be <= 35 characters
-
-set(PROJECT_LONG_DESCRIPTION "Offering low latency, cloud gaming server capabilities with support for AMD, Intel, \
-and Nvidia GPUs for hardware encoding. Software encoding is also available. You can connect to Sunshine from any \
-Moonlight client on a variety of devices. A configuration API remains available for configuration and client-pairing \
-integrations.")
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "Setting build type to 'Release' as none was specified.")

@@ -3,10 +3,10 @@
   <id>@PROJECT_FQDN@</id>
 
   <name>@PROJECT_NAME@</name>
-  <summary>@PROJECT_BRIEF_DESCRIPTION@</summary>
+  <summary>GameStream host for Moonlight</summary>
 
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>@PROJECT_LICENSE@</project_license>
+  <project_license>GPL-3.0-only</project_license>
 
   <supports>
     <control>pointing</control>
@@ -15,14 +15,14 @@
     <control>gamepad</control>
   </supports>
 
-  <url type="homepage">@PROJECT_HOMEPAGE_URL@</url>
+  <url type="homepage">https://github.com/Nonary/vibeshine</url>
   <url type="bugtracker">https://github.com/Nonary/vibeshine/issues</url>
   <url type="faq">https://github.com/Nonary/vibeshine/blob/vibe/docs/troubleshooting.md</url>
   <url type="help">https://github.com/Nonary/vibeshine/tree/vibe/docs</url>
   <url type="contact">https://github.com/Nonary/vibeshine/discussions</url>
 
   <description>
-    <p>@PROJECT_LONG_DESCRIPTION@</p>
+    <p>Offering low latency, cloud gaming server capabilities with support for AMD, Intel, and Nvidia GPUs for hardware encoding. Software encoding is also available. You can connect to Sunshine from any Moonlight client on a variety of devices. A configuration API remains available for configuration and client-pairing integrations.</p>
 
     <p>NOTE: Vibeshine requires additional installation steps on Flatpak.</p>
     <p>

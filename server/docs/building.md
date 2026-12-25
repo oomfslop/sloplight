@@ -174,7 +174,8 @@ ninja -C build
 @tabs{
   @tab{Linux | @tabs{
     @tab{deb | ```bash
-      cpack -G DEB --config ./build/CPackConfig.cmake
+      # builds the server too, into build/cpack_artifacts/Vibeshine.deb
+      BUILD_VERSION=2.0.0 CC=gcc-14 CXX=g++-14 python3 scripts/package_linux.py
       ```}
     @tab{rpm | ```bash
       cpack -G RPM --config ./build/CPackConfig.cmake

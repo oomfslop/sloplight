@@ -153,7 +153,6 @@ def build_server(options):
     }
     if shutil.which('ninja'):
         environment.setdefault('CMAKE_GENERATOR', 'Ninja')
-    packages = [['server']]
     if SYSTEM == 'Windows':
         assets = 'assets'
         if MACHINE == 'aarch64':
@@ -175,7 +174,6 @@ def build_server(options):
         for name in ('CC', 'CXX', 'CFLAGS', 'CXXFLAGS'):
             if value := environment.pop(name, None):
                 environment[f'{name}_{target.replace("-", "_")}'] = value
-        packages.insert(0, ['windows-tools', 'display-helper', 'wgc-capture'])
     else:
         # Cargo's own link arguments come after libraries that these flags may have to come before
         linker = build / 'cargo-linker'
@@ -210,7 +208,8 @@ def build_server(options):
 
     cargo = shutil.which('cargo') or shutil.which('cargo', path=Path.home() / '.cargo/bin') or 'cargo'
     output = build / 'cargo/release'
-    arguments = ['--release', '--locked', '--target-dir', build / 'cargo']
+    arguments = ['--locked', '--target-dir', build / 'cargo']
+    builds = [['-p', 'server', '--release', '--features', ','.join(features)]]
     suffix = ''
     if SYSTEM == 'Windows':
         # The default toolchain links with MSVC
@@ -220,9 +219,21 @@ def build_server(options):
         results['tools'] = [output / f'{name}.exe' for name in (
             'audio-info', 'dxgi-info', 'sloplight_launchables', 'sunshine_display_helper',
             'sunshine_end_stream_hotkey', 'sunshine_wgc_capture', 'sunshinesvc')]
-    for names in packages:
-        run(cargo, 'build', *(part for name in names for part in ('-p', name)), *arguments,
-            *(['--features', ','.join(features)] if names == ['server'] else []), cwd=SERVER.parent, env=environment)
+        builds.append(['-p', 'windows-tools', '-p', 'display-helper', '-p', 'wgc-capture', '--release'])
+    if SYSTEM == 'Linux' and not options.steamos:
+        profile = 'linux-helpers'
+        # Two builds, else the features that the server needs of the common dependencies would add libraries
+        # to the other helpers. CUDA kernels would only be compiled a second time.
+        builds += [
+            ['-p', 'linux-helpers', '-p', 'desktop-helpers', '--profile', profile],
+            ['-p', 'game-helpers', '--profile', profile, '--features',
+             ','.join(f'server/{feature}' for feature in features if not feature.startswith('cuda'))],
+        ]
+        results['helpers'] = [build / 'cargo' / profile / f'vibeshine-{name}' for name in (
+            'app-focus', 'app-supervisor', 'display-observer', 'display-power', 'kwin-session-environment',
+            'profile-import', 'provider-scan', 'session-broker', 'session-exec', 'steam-launch', 'touch-map')]
+    for command in builds:
+        run(cargo, 'build', *command, *arguments, cwd=SERVER.parent, env=environment)
     results['server'] = output / f'sunshine{suffix}'
     return results
 
