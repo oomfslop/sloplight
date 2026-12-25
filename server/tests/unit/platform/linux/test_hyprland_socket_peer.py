@@ -4,11 +4,10 @@ import pathlib
 import shlex
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 
-root = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(__file__).resolve().parents[4]
 with tempfile.TemporaryDirectory() as directory:
     path = pathlib.Path(directory)
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

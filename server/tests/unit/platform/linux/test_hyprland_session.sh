@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Execute controller and package policy with inert process/systemd boundaries.
 set -euo pipefail
-root=$1
+root=$(realpath "$(dirname "$0")/../../../..")
 (
 source "$root/packaging/linux/vibeshine-session-controller"
 fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }

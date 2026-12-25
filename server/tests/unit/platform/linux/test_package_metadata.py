@@ -7,7 +7,7 @@ import shutil
 import subprocess
 import sys
 
-root = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(__file__).resolve().parents[4]
 brand = sys.argv[2] if len(sys.argv) > 2 else 'vibeshine'
 assert brand in ('vibepollo', 'vibeshine')
 rpm = (root / 'packaging/linux/copr/Sunshine.spec').read_text()

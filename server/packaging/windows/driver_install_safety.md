@@ -16,7 +16,7 @@ Driver actions targeting System64Folder PowerShell use WixQuietExec64, because a
 
 USB/IP uses the pinned original Microsoft-signed package and retains existing shared devices, services and staged packages. It does not invoke the vendor's destructive upgrade installer. ViGEm is not replaced by the VHF installer.
 
-Run `powershell -NoProfile -File packaging/windows/test_driver_install_safety.ps1` before daily publication. It includes the numeric version/signature matrix, mocked exact-certificate consent/import/staging/rollback tests, compiled bootstrapper consent tests, and read-only native crypto tests against existing signed public fixtures and modified copies. These tests never import certificates, execute a driver installer or generate keys. Publication additionally compares extracted MSI script hashes with this source.
+Run `python tests/run.py packaging/windows` on Windows before daily publication. It includes the numeric version/signature matrix, mocked exact-certificate consent/import/staging/rollback tests, compiled bootstrapper consent tests, and read-only native crypto tests against existing signed public fixtures and modified copies. These tests never import certificates, execute a driver installer or generate keys. Publication additionally compares extracted MSI script hashes with this source.
 
 The initial Sunshine and SudoVDA inventories retain a 15-second fast-path budget.
 A confirmed child-process timeout now permits one fresh, complete read-only

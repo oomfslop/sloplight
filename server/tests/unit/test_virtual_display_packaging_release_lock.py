@@ -35,7 +35,7 @@ class DisplayPackagingReleaseLock(unittest.TestCase):
     def test_cmake_selects_the_source_for_each_target(self):
         module = ROOT / "cmake/dependencies/libvirtualdisplay_source.cmake"
         with tempfile.TemporaryDirectory() as directory:
-            checkout = Path(directory)
+            checkout = Path(directory).resolve()
             windows_source = checkout / "third-party/libvirtualdisplay"
             linux_source = checkout / "third-party/libvirtualdisplay-linux"
             for source in (windows_source, linux_source):

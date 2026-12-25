@@ -285,13 +285,13 @@ run_host
 if __name__ == "__main__":
     if pathlib.Path(sys.argv[0]).name == "vibeshine.conf":
         fake_host(pathlib.Path(sys.argv[0]).parent)
-    elif sys.argv[1] == "--broker":
+    elif sys.argv[1:2] == ["--broker"]:
         fake_broker(pathlib.Path(sys.argv[2]))
-    elif sys.argv[1] == "--detached-client":
+    elif sys.argv[1:2] == ["--detached-client"]:
         fake_detached_client(pathlib.Path(sys.argv[2]))
     else:
         for case in (
             "before-launch", "before-assignment", "readiness", "ready", "supervisor-error",
             "readiness-timeout", "notify-failure", "early-exit", "preflight-outside-group",
         ):
-            run_case(pathlib.Path(sys.argv[1]).resolve(), case)
+            run_case(pathlib.Path(__file__).resolve().parents[4] / "packaging/linux/vibeshine-machine-host", case)

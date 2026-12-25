@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-wrapper=$1
+wrapper=$(realpath "$(dirname "$0")/../../../..")/src_assets/linux/misc/vibeshine-mangohud
 test_root=$(mktemp -d)
 trap 'rm -rf -- "$test_root"' EXIT HUP INT TERM
 

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory, [string]$Published200MsiPath = '')
+param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'bootstrap-migration'), [string]$Published200MsiPath = '')
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $source = Join-Path $repo 'packaging/windows/bootstrapper/VibeshineInstaller.cs'
@@ -14,8 +14,7 @@ $references = @()
 foreach ($reference in @('System.dll','System.Core.dll','System.Data.dll','System.Xml.dll','System.Xaml.dll','System.Windows.Forms.dll','WPF/WindowsBase.dll','WPF/PresentationCore.dll','WPF/PresentationFramework.dll')) { $references += '/reference:' + (Join-Path $framework $reference) }
 & (Join-Path $framework 'csc.exe') /nologo /target:exe /main:MigrationRegression "/out:$output" @references $source $harness
 if ($LASTEXITCODE -ne 0) { throw 'Production installer compilation failed' }
-$wix = Join-Path ${env:ProgramFiles(x86)} 'WiX Toolset v3.14/bin'
-if (!(Test-Path -LiteralPath (Join-Path $wix 'candle.exe'))) { throw 'WiX required for real MSI metadata regression' }
+$wix = Split-Path -Parent (Get-Command candle.exe).Source
 [IO.File]::WriteAllText((Join-Path $OutputDirectory 'payload.txt'), 'Metadata fixture only; never install.')
 $fixtureSource = @'
 <?xml version="1.0" encoding="utf-8"?>
@@ -132,9 +131,6 @@ $dispatchOutput = Join-Path $OutputDirectory 'dispatch-regression.exe'
 if ($LASTEXITCODE -ne 0) { throw 'Production legacy dispatcher compilation failed' }
 & $dispatchOutput
 if ($LASTEXITCODE -ne 0) { throw 'Legacy uninstall dispatcher regression failed' }
-
-# Run the shared full-source rollback/transactional dispatch regression too.
-& (Join-Path $PSScriptRoot 'test_bootstrap_rollback.ps1') -OutputDirectory (Join-Path $OutputDirectory 'rollback')
 
 [xml]$patch = (Get-Content -LiteralPath (Join-Path $repo 'packaging/windows/wix/product.wxs') -Raw) -replace ' xmlns="[^"]+"'
 [xml]$custom = Get-Content -LiteralPath (Join-Path $repo 'packaging/windows/wix/custom_actions.wxs') -Raw

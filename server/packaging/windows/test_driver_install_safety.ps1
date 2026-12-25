@@ -182,28 +182,10 @@ try {
     foreach ($action in @('UninstallSudovda','UninstallVirtualDisplayDriver','RemoveVirtualGamepadRoot')) {
         Assert-That ($wix -match ('<Custom Action="'+$action+'"[^>]*>[^<]*NOT UPGRADINGPRODUCTCODE')) "Upgrade driver removal must be guarded: $action"
     }
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_display_inventory_query.ps1') -RepositoryRoot $RepositoryRoot
     $bootstrap=Get-Content (Join-Path $RepositoryRoot 'packaging/windows/bootstrapper/VibeshineInstaller.cs') -Raw
     Assert-That ($bootstrap.Contains('args.Add("UPGRADINGPRODUCTCODE=1")')) 'Bootstrapper pre-uninstall must preserve drivers'
     Assert-That (([regex]::Matches($bootstrap, 'args.Add\("UPGRADINGPRODUCTCODE=1"\)')).Count -eq 2) 'Both MSI pre-uninstall routes must preserve drivers'
     Assert-That ($bootstrap.Contains('logPhase.StartsWith("cli_remove_"')) 'CLI pre-uninstall must preserve drivers'
-    # Execute the production stash/pre-uninstall/recovery methods with external
-    # boundaries stubbed. A removed warning string cannot establish ordering or
-    # prove that transactional replacements avoid standalone pre-uninstall.
-    & (Join-Path $RepositoryRoot 'packaging/windows/bootstrapper/tests/test_bootstrap_rollback.ps1') -OutputDirectory (Join-Path $testRoot 'rollback')
-    & (Join-Path $RepositoryRoot 'scripts/tests/test_display_producer_provenance.ps1') -RepositoryRoot $RepositoryRoot
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_gamepad_certificate_trust.ps1') -RepositoryRoot $RepositoryRoot
-    & (Join-Path $RepositoryRoot 'packaging/windows/bootstrapper/tests/test_driver_selections.ps1')
-    & (Join-Path $RepositoryRoot 'packaging/windows/bootstrapper/tests/test_gamepad_certificate_consent.ps1')
-    $windowsPowerShell = Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    & $windowsPowerShell -NoProfile -File (Join-Path $RepositoryRoot 'packaging/windows/test_gamepad_certificate_crypto.ps1') -RepositoryRoot $RepositoryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Read-only native VHF certificate verification tests failed.' }
-    & $windowsPowerShell -NoProfile -File (Join-Path $RepositoryRoot 'packaging/windows/test_display_release_trust.ps1') -RepositoryRoot $RepositoryRoot
-    if ($LASTEXITCODE -ne 0) { throw 'Display release identity/trust validation tests failed.' }
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_gamepad_cleanup_paths.ps1') -RepositoryRoot $RepositoryRoot
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_optional_display_guard.ps1') -RepositoryRoot $RepositoryRoot
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_retained_display_device.ps1') -RepositoryRoot $RepositoryRoot
-    & (Join-Path $RepositoryRoot 'packaging/windows/test_display_reboot_state.ps1') -RepositoryRoot $RepositoryRoot
     Write-Host 'Driver installation safety checks passed. No installers, drivers, trust stores, services or restarts were executed.'
 } finally {
     # Only delete the exact uniquely created scratch directory.

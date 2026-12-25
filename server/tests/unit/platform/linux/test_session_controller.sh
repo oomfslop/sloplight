@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-readonly controller_source=$1
+readonly controller_source=$(realpath "$(dirname "$0")/../../../..")/packaging/linux/vibeshine-session-controller
 # shellcheck source=/dev/null
 source "$controller_source"
 controller_binding_definition=$(declare -f binding_matches_candidate)
@@ -805,7 +805,7 @@ done
 # A manager that acknowledges stop but keeps the exact unit active cannot make
 # cleanup succeed. Advance a virtual clock at each polling sleep so scheduler
 # delays cannot consume the entire budget before the first stop request. Real
-# command deadlines remain covered by test_session_command_timeout.sh below.
+# command deadlines remain covered by test_session_command_timeout.sh.
 (
   mock_reset_app_state
   mock_app_default_output=$'vibeshine-app-42-606.service loaded active running wedged\n'
@@ -934,8 +934,5 @@ done
   stop_broker_instances "$((SECONDS + 5))" || fail_test 'late broker cleanup failed'
   ((broker_pass == 13 && broker_stops == 1)) || fail_test 'late broker did not reset the clean window'
 )
-
-/usr/bin/bash "$(/usr/bin/dirname "${BASH_SOURCE[0]}")/test_session_command_timeout.sh" \
-  "$controller_source" || fail_test 'session command timeout regression'
 
 /usr/bin/printf 'PASS: deterministic machine-session controller transitions\n'

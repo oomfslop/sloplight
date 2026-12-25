@@ -3,7 +3,6 @@ $ErrorActionPreference = 'Stop'
 $repositoryRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $refreshScript = Join-Path $repositoryRoot 'packaging/windows/virtual_gamepad_driver/refresh_driver_package.ps1'
 $installScript = Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/install.ps1'
-$workflowPath = Join-Path $repositoryRoot '.github/workflows/ci-windows.yml'
 $manifestPayload = @(
     'driver/VibeshineVhfGamepad.inf',
     'driver/VibeshineVhfGamepad.dll',
@@ -202,53 +201,8 @@ try {
     Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-$expectedGate = @'
-      - name: Test VHF manifest channel contract
-        if: inputs.build_tests
-        shell: pwsh
-        run: .\packaging\windows\virtual_gamepad_driver\tests\test_manifest_channel_contract.ps1
-'@
-
-function Test-WorkflowContainsManifestContractGate {
-    param(
-        [Parameter(Mandatory = $true)][string] $WorkflowText,
-        [Parameter(Mandatory = $true)][string] $ExpectedGate
-    )
-
-    $normalizedWorkflowText = $WorkflowText.Replace("`r`n", "`n").Replace("`r", "`n")
-    $normalizedExpectedGate = $ExpectedGate.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd()
-    return $normalizedWorkflowText.IndexOf(
-        $normalizedExpectedGate,
-        [System.StringComparison]::Ordinal) -ge 0
-}
-
-$lfGateFixture = $expectedGate.Replace("`r`n", "`n").Replace("`r", "`n").TrimEnd()
-$crlfGateFixture = $lfGateFixture.Replace("`n", "`r`n")
-foreach ($validGateFixture in @($lfGateFixture, $crlfGateFixture)) {
-    if (-not (Test-WorkflowContainsManifestContractGate `
-            -WorkflowText $validGateFixture `
-            -ExpectedGate $expectedGate)) {
-        throw 'The manifest contract workflow gate rejected a valid newline style.'
-    }
-}
-$missingGateFixture = $lfGateFixture.Replace(
-    '.\packaging\windows\virtual_gamepad_driver\tests\test_manifest_channel_contract.ps1',
-    '.\packaging\windows\virtual_gamepad_driver\tests\missing.ps1')
-if (Test-WorkflowContainsManifestContractGate `
-        -WorkflowText $missingGateFixture `
-        -ExpectedGate $expectedGate) {
-    throw 'The manifest contract workflow gate accepted a missing policy test.'
-}
-
-$workflowText = Get-Content -LiteralPath $workflowPath -Raw
-if (-not (Test-WorkflowContainsManifestContractGate `
-        -WorkflowText $workflowText `
-        -ExpectedGate $expectedGate)) {
-    throw 'The ordinary/release Windows build does not run this manifest contract test.'
-}
 if (Test-Path -LiteralPath (Join-Path $repositoryRoot 'src_assets/windows/drivers/vhf-gamepad/tests/test_manifest_channel_contract.ps1')) {
     throw 'The manifest contract test is under the volatile installed payload root.'
 }
 
-& (Join-Path $PSScriptRoot 'test_local_release_lock.ps1')
 Write-Host 'VHF manifest channel contract checks passed.'

@@ -2,7 +2,7 @@
 
 set -uo pipefail
 
-source "$1"
+source "${1:-$(realpath "$(dirname "$0")/../../../..")/packaging/linux/vibeshine-session-controller}"
 target_uid=$(/usr/bin/id -u)
 target_gid=$(/usr/bin/id -g)
 restricted_root=0

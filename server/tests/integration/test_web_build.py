@@ -37,9 +37,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--cmake", default="cmake")
-    parser.add_argument("--generator", required=True, choices=("Unix Makefiles", "Ninja"))
-    parser.add_argument("--make-program", required=True)
+    parser.add_argument("--generator", choices=("Unix Makefiles", "Ninja"))
+    parser.add_argument("--make-program")
     args = parser.parse_args()
+    if args.generator:
+        test(args, args.generator, args.make_program)
+    else:
+        # The make of macOS compares whole seconds
+        if sys.platform != "darwin":
+            test(args, "Unix Makefiles", shutil.which("make"))
+        test(args, "Ninja", shutil.which("ninja"))
+
+
+def test(args, generator, make_program):
     repository = args.repository.resolve()
 
     # Spaces also exercise quoting of the output directory passed through -E env.
@@ -93,8 +103,8 @@ add_custom_target(native_consumer ALL
     VERBATIM)
 add_dependencies(native_consumer web_ui)
 ''')
-        run([args.cmake, "-S", str(source), "-B", str(build), "-G", args.generator,
-             f"-DCMAKE_MAKE_PROGRAM={args.make_program}", f"-DSUNSHINE_NPM_EXECUTABLE={npm}"], env=env)
+        run([args.cmake, "-S", str(source), "-B", str(build), "-G", generator,
+             f"-DCMAKE_MAKE_PROGRAM={make_program}", f"-DSUNSHINE_NPM_EXECUTABLE={npm}"], env=env)
         index = build / "web_ui/index.html"
         cycles = 0
 
@@ -132,7 +142,7 @@ add_dependencies(native_consumer web_ui)
         run([args.cmake, "--build", str(build), "--target", "clean"], env=env)
         assert not index.exists()
         build_web()
-        print(f"PASS: {args.generator}: parallel build, incremental no-ops, output/source recovery, "
+        print(f"PASS: {generator}: parallel build, incremental no-ops, output/source recovery, "
               "ignored generated files, failure/retry and clean")
 
 

@@ -17,7 +17,7 @@ import sys
 import tempfile
 
 
-root = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(__file__).resolve().parents[4]
 linux = root / "packaging/linux"
 brand = "vibeshine"
 hook_paths = {

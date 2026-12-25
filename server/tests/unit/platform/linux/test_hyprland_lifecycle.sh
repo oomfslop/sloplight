@@ -5,7 +5,7 @@ fixture_runtime=$(mktemp -d)
 trap 'rm -rf -- "$fixture_runtime"' EXIT
 # Redirect only the fixed runtime-directory filesystem edge for portable CI.
 source <(sed 's|^  candidate_runtime=/run/user/\$candidate_uid$|  candidate_runtime='"$fixture_runtime"'|' \
-  "$1/packaging/linux/vibeshine-session-controller")
+  "$(realpath "$(dirname "$0")/../../../..")/packaging/linux/vibeshine-session-controller")
 fail_test() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 desktop_user=fixture desktop_uid=1000 desktop_backend=hyprland-kms
 fixture_unit=active fixture_substate=running fixture_pid=42

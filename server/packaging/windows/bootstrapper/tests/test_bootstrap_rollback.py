@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run production rollback methods and the Windows harness without WPF (.NET 8).
+"""Run production rollback methods and the Windows harness without WPF.
 
 Usage: python test_bootstrap_rollback.py [path/to/dotnet]
 Only the external boundaries in rollback_boundary_methods.cs.in are stubbed.
@@ -55,7 +55,7 @@ def run(source_path=None):
     harness = (HERE / "rollback_regression.cs").read_text(encoding="utf-8").replace("PRODUCT_NAMESPACE", namespace)
     with tempfile.TemporaryDirectory(prefix="vibeshine-rollback-test-") as directory:
         path = pathlib.Path(directory)
-        (path / "Test.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>')
+        (path / "Test.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework></PropertyGroup></Project>')
         (path / "NuGet.Config").write_text('<configuration><packageSources><clear /></packageSources></configuration>')
         (path / "Production.cs").write_text(portable, encoding="utf-8")
         (path / "Regression.cs").write_text(harness, encoding="utf-8")

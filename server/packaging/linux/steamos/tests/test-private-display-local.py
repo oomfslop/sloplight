@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import pwd
 import shutil
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+USER = pwd.getpwuid(os.geteuid() or 65534).pw_name
 LOCAL = pathlib.Path(__file__).resolve().parents[1] / 'local'
 spec = importlib.util.spec_from_file_location('activate_private_display', LOCAL / 'activate-private-display.py')
 installer = importlib.util.module_from_spec(spec)
@@ -69,7 +71,7 @@ class PrivateDisplayTests(unittest.TestCase):
         self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         installer.stage(argparse.Namespace(module=self.module, peercred=self.peercred,
                                            driver_source=self.source, output=self.stage,
-                                           user='deck', capture_helper=None))
+                                           user=USER, capture_helper=None))
         self.manifest = loader.verify(self.stage, privileged=False)
         self.destination = pathlib.Path(self.manifest['install_root'])
 
@@ -98,14 +100,14 @@ class PrivateDisplayTests(unittest.TestCase):
         candidate = self.root / 'updated-stage'
         installer.stage(argparse.Namespace(module=self.module, peercred=self.peercred,
                                            driver_source=self.source, output=candidate,
-                                           user='deck', capture_helper=None))
+                                           user=USER, capture_helper=None))
         manifest = loader.verify(candidate, privileged=False)
         return candidate, pathlib.Path(manifest['install_root']), manifest
 
     def test_stage_pins_kernel_and_broker_root_ownership(self):
         socket = (self.stage / 'units/vibeshine-vkms-control.socket').read_text()
         self.assertIn('SocketUser=root\n', socket)
-        self.assertIn('SocketGroup=deck\n', socket)
+        self.assertIn(f'SocketGroup={USER}\n', socket)
         self.assertIn('SocketMode=0660\n', socket)
         with mock.patch.object(loader.platform, 'release', return_value='different-kernel'):
             with self.assertRaisesRegex(RuntimeError, 'Kernel changed'):
@@ -315,7 +317,7 @@ class PrivateDisplayTests(unittest.TestCase):
         stage = self.root / 'capture-stage'
         installer.stage(argparse.Namespace(module=self.module, peercred=self.peercred,
                                            driver_source=self.source, output=stage,
-                                           user='deck', capture_helper=pathlib.Path('/usr/bin/true')))
+                                           user=USER, capture_helper=pathlib.Path('/usr/bin/true')))
         manifest = loader.verify(stage, privileged=False)
         destination = pathlib.Path(manifest['install_root'])
         installer.install_root(argparse.Namespace(stage=stage))

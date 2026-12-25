@@ -18,14 +18,19 @@ def run(command):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--clang", required=True)
-    parser.add_argument("--link", required=True)
-    parser.add_argument("--architecture", choices=("AMD64", "ARM64"), default="AMD64")
+    parser.add_argument("--clang", default="clang")
+    parser.add_argument("--link", default="lld-link")
+    parser.add_argument("--architecture", choices=("AMD64", "ARM64"))
     args = parser.parse_args()
+    for architecture in [args.architecture] if args.architecture else ["AMD64", "ARM64"]:
+        test(args, architecture)
+
+
+def test(args, architecture):
     target, machine, machine_id = {
         "AMD64": ("x86_64-pc-windows-msvc", "x64", 0x8664),
         "ARM64": ("aarch64-pc-windows-msvc", "arm64", 0xaa64),
-    }[args.architecture]
+    }[architecture]
     with tempfile.TemporaryDirectory(prefix="portable package ") as temp:
         fixture = Path(temp)
         payload = fixture / "payload"

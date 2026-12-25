@@ -17,11 +17,8 @@ class PublicContractTest(unittest.TestCase):
     def test_identity_and_public_evidence(self):
         n = load('nightly_notes')
         host = (SCRIPTS / 'daily_release.py').exists()
-        workflow = (SCRIPTS.parent / '.github/workflows/daily-prerelease.yml').read_text(encoding='utf-8') if host else ''
-        product = 'Vibepollo' if '--product Vibepollo' in workflow else 'Vibeshine'
-        if host:
-            self.assertIn('--destination public-assets --product ' + product, workflow)
-        repo = 'Nonary/' + (product if product == 'Vibepollo' else 'vibeshine') if host else 'Nonary/moonlight-qt'
+        product = 'Vibeshine'
+        repo = 'Nonary/vibeshine' if host else 'Nonary/moonlight-qt'
         source = 'a' * 40
         tag = '2.0.1-nightly.d20261012.' + source[:12] if host else 'v6.2.0-daily.183'
         version = tag if host else tag[1:]

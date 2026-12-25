@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the real NSIS detection/launch methods without Windows or the WPF UI.
 
-Usage: python test_legacy_uninstall.py [path/to/dotnet] (requires .NET 8 SDK)
+Usage: python test_legacy_uninstall.py [path/to/dotnet]
 The process boundary is stubbed; a Windows migration remains an integration test.
 """
 import pathlib
@@ -100,7 +100,7 @@ class Test {
 '''
 with tempfile.TemporaryDirectory(prefix="vibeshine-nsis-test-") as directory:
     path = pathlib.Path(directory)
-    (path / "Test.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>')
+    (path / "Test.csproj").write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework></PropertyGroup></Project>')
     (path / "NuGet.Config").write_text('<configuration><packageSources><clear /></packageSources></configuration>')
     (path / "Test.cs").write_text(harness + "\n".join(methods) + "\n}")
     subprocess.run([sys.argv[1] if len(sys.argv) > 1 else "dotnet", "run", "--project", str(path / "Test.csproj")], check=True)

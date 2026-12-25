@@ -11,7 +11,6 @@ runtime behavior and must not be reported as such.
 import json
 import pathlib
 import re
-import sys
 
 
 def require(text: str, needle: str, label: str) -> None:
@@ -46,7 +45,7 @@ def require_force_guard(text: str, label: str) -> None:
     require(text, '[ "$vibeshine_stop_fenced" = yes ]', label)
 
 
-root = pathlib.Path(sys.argv[1])
+root = pathlib.Path(__file__).resolve().parents[4]
 linux = root / "packaging/linux"
 controller = (linux / "vibeshine-session-controller").read_text()
 controller_unit = (linux / "vibeshine-session-controller.service").read_text()

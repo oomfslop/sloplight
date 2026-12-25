@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$OutputDirectory)
+param([string]$OutputDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'bootstrap-rollback'))
 $ErrorActionPreference = 'Stop'
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../../..'))
 $sourceText = Get-Content -LiteralPath (Join-Path $repo 'packaging/windows/bootstrapper/VibeshineInstaller.cs') -Raw -Encoding UTF8

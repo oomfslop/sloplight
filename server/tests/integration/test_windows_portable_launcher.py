@@ -41,10 +41,10 @@ def run(command, **kwargs):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--repository", type=Path, required=True)
-    parser.add_argument("--clang", required=True)
-    parser.add_argument("--link", required=True)
-    parser.add_argument("--kernel32", required=True, help="Windows SDK or Wine kernel32 import library")
+    parser.add_argument("--repository", type=Path, default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--clang", default="clang")
+    parser.add_argument("--link", default="lld-link")
+    parser.add_argument("--kernel32", default="kernel32.lib", help="Windows SDK or Wine kernel32 import library")
     parser.add_argument("--wine", help="Explicit Wine executable for a Linux-only behavioral test")
     args = parser.parse_args()
     if os.name != "nt" and not args.wine:

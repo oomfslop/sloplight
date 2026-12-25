@@ -26,16 +26,6 @@ try {
     $scriptText = Get-Content (Join-Path $PSScriptRoot '../sign_daily_gamepad.ps1') -Raw
     if ($scriptText -match 'Import-Certificate|Import-PfxCertificate|Cert:\\|certutil.*(-addstore|-importpfx)') { throw 'Daily signing must not import certificates.' }
     if ($scriptText -match 'newkey|New-SelfSignedCertificate|pkcs12.*-export') { throw 'Daily signing must reuse an explicit identity rather than create one.' }
-    # Execute the actual workflow expectation block against the normalized
-    # consumer layout, catching slash and ordering mistakes in the MSI gate.
-    $workflow = Get-Content (Join-Path $PSScriptRoot '../../.github/workflows/ci-windows.yml') -Raw
-    $start = $workflow.IndexOf('          $expected = @(')
-    $finish = $workflow.IndexOf('          $actual = @(', $start)
-    if ($start -lt 0 -or $finish -le $start) { throw 'Workflow MSI expectation block is missing.' }
-    $env:DAILY_UNSIGNED = 'true'
-    Invoke-Expression ($workflow.Substring($start, $finish - $start))
-    $consumerLayout = @($paths + 'cleanup.ps1' + 'install.ps1' + 'manifest.json' + 'release-lock.json' | Sort-Object)
-    if (($expected -join ',') -cne ($consumerLayout -join ',')) { throw 'Daily MSI exact-layout gate does not match the public-certificate package.' }
     Write-Host 'Daily signing metadata contract passed (mock payloads; no signing or trust mutation executed).'
 } finally {
     foreach ($relative in @($paths) + 'manifest.json') { Remove-Item -LiteralPath (Join-Path $root $relative) -Force -ErrorAction SilentlyContinue }

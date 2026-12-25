@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-root = Path(sys.argv[1]).resolve()
+root = Path(__file__).resolve().parents[4]
 brand = sys.argv[2] if len(sys.argv) > 2 else 'vibeshine'
 assert brand in ('vibeshine', 'vibepollo')
 contexts = [(f'packaging/linux/Arch/{brand}.install', 0),

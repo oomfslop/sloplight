@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise installation outcomes without touching real modules or services.
 set -euo pipefail
-source "$1"
+source "$(realpath "$(dirname "$0")/../../../..")/packaging/linux/vibeshine-ds5-install.in"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 SYS_MODULE_ROOT="$work/sys"

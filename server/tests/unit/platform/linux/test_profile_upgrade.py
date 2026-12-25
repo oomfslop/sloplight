@@ -7,10 +7,9 @@ ownership syscalls still require separate integration testing on Linux.
 import pathlib
 import shutil
 import subprocess
-import sys
 import tempfile
 
-root = pathlib.Path(sys.argv[1]).resolve()
+root = pathlib.Path(__file__).resolve().parents[4]
 source = (root / "packaging/linux/vibeshine-machine-host").read_text()
 
 

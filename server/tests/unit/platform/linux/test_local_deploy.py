@@ -72,14 +72,6 @@ def package(extra=(), omit=()):
     return tarfile.open(fileobj=stream, mode='r:gz')
 
 
-class InstallerShellTests(unittest.TestCase):
-    def test_installer_shell_contract(self):
-        result = subprocess.run(
-            ['bash', str(ROOT / 'tests/unit/platform/linux/test_linux_installer.sh')],
-            capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
 class ArchiveTests(unittest.TestCase):
     def test_current_native_companion_and_package_preflight_paths(self):
         for path in ('usr/bin/vibeshine-tray',

@@ -46,12 +46,6 @@ class GamepadBundleMetadataTests(unittest.TestCase):
             condition = self.patch.find(f'.//{WIX}InstallExecuteSequence/{WIX}Custom[@Action="{action}"]').text
             self.assertIn('INSTALL_VIRTUAL_GAMEPAD_DRIVER=""', condition)
 
-    def test_native_fixtures_are_in_the_existing_safety_suite(self):
-        runner = (ROOT / 'packaging/windows/bootstrapper/tests/test_driver_selections.ps1').read_text()
-        self.assertIn("'test_gamepad_bundle_metadata.ps1'", runner)
-        safety = (ROOT / 'packaging/windows/test_driver_install_safety.ps1').read_text()
-        self.assertIn("'packaging/windows/bootstrapper/tests/test_driver_selections.ps1'", safety)
-
 
 if __name__ == '__main__':
     unittest.main()

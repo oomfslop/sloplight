@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 parser = argparse.ArgumentParser()
-parser.add_argument('root', type=pathlib.Path)
+parser.add_argument('root', type=pathlib.Path, nargs='?', default=pathlib.Path(__file__).resolve().parents[4])
 parser.add_argument('brand', choices=('vibepollo', 'vibeshine'), nargs='?', default='vibeshine')
 args = parser.parse_args()
 ROOT = args.root.resolve()

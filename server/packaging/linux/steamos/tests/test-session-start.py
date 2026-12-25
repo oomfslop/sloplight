@@ -86,7 +86,8 @@ if __name__ == '__main__':
     source = (pathlib.Path(__file__).resolve().parent.parent /
               'vibeshine-steamos.service').read_text()
     if systemctl('show-environment', check=False).returncode:
-        raise SystemExit('A reachable systemd user manager is required for this test.')
+        print('A reachable systemd user manager is required for this test.')
+        raise SystemExit(77)
     exercise(source, direct_start=False)
     exercise(source, direct_start=True)
     print('Reproduced missing Gaming Mode startup; corrected service starts after compositor readiness.')

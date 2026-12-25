@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-readonly controller_source=$1
+readonly controller_source=$(realpath "$(dirname "$0")/../../../..")/packaging/linux/vibeshine-session-controller
 # shellcheck source=/dev/null
 source "$controller_source"
 
