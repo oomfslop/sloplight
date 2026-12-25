@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the real CMake dependency loader with local, isolated archives."""
+"""Exercise the real FFmpeg loader and its CMake module with local, isolated archives."""
 import hashlib
 import io
+import json
 from pathlib import Path, PureWindowsPath
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import tempfile
 import unittest
 
 
-LOADER = Path(__file__).resolve().parents[2] / "cmake/dependencies/ffmpeg.cmake"
+SERVER = Path(__file__).resolve().parents[2]
 
 
 class FFmpegPackagePin(unittest.TestCase):
@@ -21,10 +22,12 @@ class FFmpegPackagePin(unittest.TestCase):
         self.source = self.root / "source"
         self.build = self.root / "build"
         self.release = self.root / "release"
-        self.source.mkdir()
+        (self.source / "scripts").mkdir(parents=True)
+        (self.source / "cmake/dependencies").mkdir(parents=True)
         self.build.mkdir()
         self.release.mkdir()
-        shutil.copyfile(LOADER, self.source / "ffmpeg.cmake")
+        for path in ("cmake/dependencies/ffmpeg.cmake", "scripts/fetch_ffmpeg.py"):
+            shutil.copyfile(SERVER / path, self.source / path)
         self.archive = self.release / "Linux-x86_64-ffmpeg.tar.gz"
         with tarfile.open(self.archive, "w:gz") as archive:
             content = b"pinned-new-encoder-package"
@@ -33,11 +36,8 @@ class FFmpegPackagePin(unittest.TestCase):
             archive.addfile(entry, io.BytesIO(content))
         self.digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
         self.archive_bytes = self.archive.read_bytes()
-        (self.source / "ffmpeg-release.cmake").write_text(
-            'set(FFMPEG_RELEASE_TAG "test-pin")\n'
-            f'set(FFMPEG_RELEASE_URL "{self.release.as_uri()}")\n'
-            f'set(FFMPEG_SHA256_Linux_x86_64 "{self.digest}")\n'
-        )
+        (self.source / "scripts/ffmpeg.json").write_text(json.dumps({"Linux-x86_64": {
+            "version": "test-pin", "url": self.archive.as_uri(), "sha256": self.digest}}))
 
     def run_loader(self, extra="", expected=0):
         script = self.root / "driver.cmake"
@@ -45,7 +45,7 @@ class FFmpegPackagePin(unittest.TestCase):
             f'set(CMAKE_BINARY_DIR "{self.build.as_posix()}")\n'
             'set(CMAKE_SYSTEM_NAME "Linux")\n'
             'set(CMAKE_SYSTEM_PROCESSOR "x86_64")\n'
-            f'{extra}\ninclude("{self.source.as_posix()}/ffmpeg.cmake")\n'
+            f'{extra}\ninclude("{self.source.as_posix()}/cmake/dependencies/ffmpeg.cmake")\n'
             f'file(WRITE "{self.root.as_posix()}/selected.txt" "${{FFMPEG_PREPARED_BINARIES}}")\n'
         )
         result = subprocess.run(["cmake", "-P", str(script)], text=True, capture_output=True, timeout=30)
@@ -75,7 +75,7 @@ class FFmpegPackagePin(unittest.TestCase):
     def test_rejects_wrong_download_hash(self):
         self.archive.write_bytes(b"wrong release asset")
         result = self.run_loader(expected=1)
-        self.assertIn("HASH mismatch", result.stderr)
+        self.assertIn("checksum mismatch", result.stderr)
         self.archive.write_bytes(self.archive_bytes)
         self.run_loader()
 
@@ -84,7 +84,7 @@ class FFmpegPackagePin(unittest.TestCase):
         self.assertIn("No pinned FFmpeg archive", result.stderr)
 
     def test_prepared_binaries_override_needs_no_release_manifest(self):
-        (self.source / "ffmpeg-release.cmake").unlink()
+        (self.source / "scripts/ffmpeg.json").unlink()
         for prepared in (self.root / "custom-package", PureWindowsPath(r"C:\ffmpeg-path-format-test\custom-package")):
             with self.subTest(prepared=str(prepared)):
                 self.run_loader(f'set(FFMPEG_PREPARED_BINARIES "{prepared.as_posix()}")')

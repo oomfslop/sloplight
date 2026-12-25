@@ -1,0 +1,47 @@
+{
+  "Alpine-aarch64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Alpine-aarch64-ffmpeg.tar.gz",
+    "sha256": "668364186a55b9708302ee05073ed80b746b82dc69f4896b473cf25a310f6d38"
+  },
+  "Alpine-x86_64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Alpine-x86_64-ffmpeg.tar.gz",
+    "sha256": "cacaec15498c3a04c64241d6a2ef2e4ffce20145aceda1eff63a8d959f32512d"
+  },
+  "Darwin-arm64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Darwin-arm64-ffmpeg.tar.gz",
+    "sha256": "707813b81590d80f0f411e05ddbac9a4e2f1c4dbc1e3f61d32d512454317bfa6"
+  },
+  "Darwin-x86_64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Darwin-x86_64-ffmpeg.tar.gz",
+    "sha256": "fce51e3ecb41d60c39b0378a548e786c5e11e6c5834fdb805a6cc531b4458bf0"
+  },
+  "Linux-aarch64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Linux-aarch64-ffmpeg.tar.gz",
+    "sha256": "10b6c9440ba6178ec3b944f6c6f697253497cad5196d23a2d32d335daae0062e"
+  },
+  "Linux-ppc64le": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Linux-ppc64le-ffmpeg.tar.gz",
+    "sha256": "8b7b0ba5eaa12bc9bfb6e3561fb14a50453ce688f6c8cab81aa70fb85bc4e3fb"
+  },
+  "Linux-x86_64": {
+    "version": "v2026.516.30821-nonary.1",
+    "url": "https://github.com/Nonary/build-deps/releases/download/v2026.516.30821-nonary.1/Linux-x86_64-ffmpeg.tar.gz",
+    "sha256": "c38e1e87d819560aecbc6e3906702c6e49ef71d3a7d26b3a9e24a69f1819536a"
+  },
+  "Windows-AMD64": {
+    "version": "v2026.516.30821-nonary.1",
+    "url": "https://github.com/Nonary/build-deps/releases/download/v2026.516.30821-nonary.1/Windows-AMD64-ffmpeg.tar.gz",
+    "sha256": "6afb6b7b913ed608dd8c965569d4e1d7b389fa30b83f52b911afdb400433b791"
+  },
+  "Windows-ARM64": {
+    "version": "v2026.516.30821",
+    "url": "https://github.com/LizardByte/build-deps/releases/download/v2026.516.30821/Windows-ARM64-ffmpeg.tar.gz",
+    "sha256": "0675898a1c7175e133b8f0e9cdb737038c53b9bd86d1a5b63fe2ea88a974d2e6"
+  }
+}

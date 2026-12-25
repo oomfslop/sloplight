@@ -6,8 +6,8 @@ This checks target/library composition, not a native Apple linker invocation.
 import argparse
 import hashlib
 import io
+import json
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tarfile
@@ -27,17 +27,10 @@ cmake_minimum_required(VERSION 3.20)
 project(LinkDependencies NONE)
 set(WIN32 FALSE)
 set(UNIX TRUE)
-set(FREEBSD FALSE)
 set(APPLE TRUE)
 set(CMAKE_SYSTEM_NAME Darwin)
 set(CMAKE_SYSTEM_PROCESSOR arm64)
 # The automatic path is given a populated archive cache. No network access.
-function(execute_process)
-    cmake_parse_arguments(ARG "" "OUTPUT_VARIABLE" "" ${ARGN})
-    if(ARG_OUTPUT_VARIABLE)
-        set(${ARG_OUTPUT_VARIABLE} fixture-tag PARENT_SCOPE)
-    endif()
-endfunction()
 '''
     with tempfile.TemporaryDirectory() as temporary:
         directory = Path(temporary)
@@ -52,17 +45,15 @@ endfunction()
             tar.addfile(entry, io.BytesIO(content))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
 
-        fragments = directory / 'cmake-dependencies'
-        fragments.mkdir()
+        fragments = directory / 'cmake/dependencies'
+        fragments.mkdir(parents=True)
         shutil.copyfile(root / 'cmake/dependencies/ffmpeg.cmake', fragments / 'ffmpeg.cmake')
-        release = (root / 'cmake/dependencies/ffmpeg-release.cmake').read_text()
-        release, count = re.subn(
-            r'(?m)^(set\(FFMPEG_SHA256_Darwin_arm64 ")[0-9a-f]{64}("\))$',
-            lambda match: match.group(1) + digest + match.group(2), release,
-        )
-        if count != 1:
-            raise AssertionError('Expected exactly one Darwin arm64 FFmpeg pin')
-        (fragments / 'ffmpeg-release.cmake').write_text(release)
+        scripts = directory / 'scripts'
+        scripts.mkdir()
+        shutil.copyfile(root / 'scripts/fetch_ffmpeg.py', scripts / 'fetch_ffmpeg.py')
+        release = json.loads((root / 'scripts/ffmpeg.json').read_text())
+        release['Darwin-arm64']['sha256'] = digest
+        (scripts / 'ffmpeg.json').write_text(json.dumps(release))
 
         for mode in ('automatic', 'supplied', 'override', 'linux', 'windows'):
             source = directory / mode
