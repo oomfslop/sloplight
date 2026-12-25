@@ -2,16 +2,22 @@
 name = "server"
 version = "0.1.0"
 edition = "2024"
-description = "The parts of the streaming server written in Rust, linked into it as a static library"
+description = "The streaming server"
 license = "GPL-3.0-or-later"
 publish = false
 
 [lib]
 name = "sloplight_server"
-crate-type = ["staticlib"]
+# The static library is for the helpers in C++
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "sunshine"
+path = "src/main.rs"
+test = false
 
 [features]
-# Needs the C++ PyroWave library when linked
+# Builds the C++ PyroWave library with CMake
 pyrowave = ["dep:ash"]
 # Compiles the CUDA kernels with nvcc
 cuda = []
@@ -23,6 +29,7 @@ steamos = []
 
 [build-dependencies]
 cc = "1"
+cmake = "0.1.58"
 windows-resource = { path = "../windows-resource" }
 
 [dependencies]

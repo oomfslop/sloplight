@@ -7,6 +7,9 @@
 # Consumers link `pyrowave::capi` and include <pyrowave.h> after
 # <vulkan/vulkan_core.h>; both include directories are provided by the target.
 
+cmake_minimum_required(VERSION 3.20)
+project(PyroWaveForServer LANGUAGES C CXX)
+
 set(PYROWAVE_VENDOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/pyrowave")
 if(NOT EXISTS "${PYROWAVE_VENDOR_DIR}/pyrowave.h")
     message(FATAL_ERROR "Vendored PyroWave is missing at ${PYROWAVE_VENDOR_DIR}. "

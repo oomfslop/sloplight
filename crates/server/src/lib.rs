@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub use startup::rust_main;
 use log::{Level, Log, Metadata, Record};
 
 #[cfg(windows)]

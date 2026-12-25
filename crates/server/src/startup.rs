@@ -155,7 +155,7 @@ fn start_history() {
 
 /// Runs the server until it's told to stop. Returns the exit code.
 #[unsafe(no_mangle)]
-extern "C" fn rust_main() -> i32 {
+pub extern "C" fn rust_main() -> i32 {
     // A write to a connection that the peer closed raises it
     #[cfg(unix)]
     unsafe {

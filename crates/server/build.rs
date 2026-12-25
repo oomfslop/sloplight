@@ -8,6 +8,7 @@ fn check_ffmpeg_bindings(server: &Path, is_linux: bool) {
     let Some(ffmpeg) = env::var_os("FFMPEG_DIR") else {
         return;
     };
+    println!("cargo:rerun-if-changed={}", ffmpeg.display());
     let mut code = String::from(
         "#include <stddef.h>\n\
          #include <libavcodec/avcodec.h>\n\
@@ -223,11 +224,135 @@ fn compile_windows_resource(server: &Path) {
         .unwrap();
 }
 
+/// Returns the libraries in the order the linker needs
+fn build_pyrowave(server: &Path) -> Vec<String> {
+    let source = server.join("third-party/pyrowave");
+    println!("cargo:rerun-if-changed={}", source.display());
+    let output = get_output("pyrowave");
+    let mut build = cmake::Config::new(source);
+    if cfg!(windows) {
+        build.generator("Ninja");
+    }
+    build
+        .define("CMAKE_ARCHIVE_OUTPUT_DIRECTORY", &output)
+        .build_target("pyrowave-capi")
+        .build();
+    [
+        "pyrowave-capi",
+        "pyrowave",
+        "granite-vulkan",
+        "granite-volk",
+        "granite-util",
+        "granite-math",
+    ]
+    .map(|name| format!("{}/lib{name}.a", output.display()))
+    .into()
+}
+
+/// Only for the server itself: what links the library for other parts of it needs no FFmpeg
+fn link_server(server: &Path, os: &str) {
+    for variable in ["INFO_PLIST", "MINHOOK_LIBRARY"] {
+        println!("cargo:rerun-if-env-changed={variable}");
+        if let Ok(path) = env::var(variable) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let Some(ffmpeg) = env::var_os("FFMPEG_DIR") else {
+        return;
+    };
+    let mut arguments: Vec<String> = [
+        "avcodec",
+        "swscale",
+        "avutil",
+        "cbs",
+        "SvtAv1Enc",
+        "x264",
+        "x265",
+        "hdr10plus",
+    ]
+    .iter()
+    .map(|name| Path::new(&ffmpeg).join(format!("lib/lib{name}.a")))
+    .filter(|library| library.exists())
+    .map(|library| library.to_str().unwrap().into())
+    .collect();
+    if cfg!(feature = "pyrowave") {
+        arguments.extend(build_pyrowave(server));
+    }
+    let mut add = |more: &str| arguments.extend(more.split_whitespace().map(String::from));
+    match os {
+        "windows" => {
+            add("-Wl,-Bstatic -lvpl");
+            add(&env::var("MINHOOK_LIBRARY").unwrap_or("-lMinHook".into()));
+            // The ARM64 toolchain has the runtime libraries of LLVM instead of GCC's
+            add(if env::var("CARGO_CFG_TARGET_ABI").unwrap() == "llvm" {
+                "-lc++ -lunwind"
+            } else {
+                "-lstdc++ -lgcc -lgcc_eh"
+            });
+            add("-lssp -lwinpthread -lmingw32 -lmingwex -Wl,-Bdynamic");
+            add("-lmsvcrt -lkernel32 -luser32 -ladvapi32 -lgdi32 -lshell32 -lntdll -lbcrypt");
+            add("-lole32 -luuid -ld3d11 -ldxgi -lmfplat -lstrmiids -lmfuuid");
+        }
+        "macos" => {
+            add("-lc++");
+            for framework in [
+                "AppKit",
+                "ApplicationServices",
+                "AudioToolbox",
+                "AudioUnit",
+                "AVFoundation",
+                "CoreAudio",
+                "CoreFoundation",
+                "CoreMedia",
+                "CoreVideo",
+                "Foundation",
+                "VideoToolbox",
+            ] {
+                add(&format!("-framework {framework}"));
+            }
+            if let Ok(plist) = env::var("INFO_PLIST") {
+                add(&format!("-Wl,-sectcreate,__TEXT,__info_plist,{plist}"));
+            }
+        }
+        _ => {
+            let compatibility = server.join("src/platform/linux/libva_compat.c");
+            println!("cargo:rerun-if-changed={}", compatibility.display());
+            cc::Build::new()
+                .file(compatibility)
+                .cargo_metadata(false)
+                .compile("va_compat");
+            add(get_output("libva_compat.a").to_str().unwrap());
+            // CUDA can need an older compiler, whose static library lacks symbols that objects from
+            // the system's compiler use
+            add(if cfg!(feature = "cuda") {
+                "-lstdc++"
+            } else {
+                "-Wl,-Bstatic -lstdc++ -Wl,-Bdynamic"
+            });
+            add("-lnuma -lva -lva-drm -lva-x11 -lX11 -lm -lgcc -lc");
+            // Rust can default to LLD, which refuses text relocations. x264 has some.
+            add("-fuse-ld=bfd");
+            if cfg!(feature = "steamos") {
+                add("-Wl,-rpath,$ORIGIN/../lib,--disable-new-dtags");
+            }
+        }
+    }
+    if os != "macos" {
+        // These libraries come after libgcc and the C library
+        arguments.insert(0, "-Wl,--start-group".into());
+        arguments.push("-Wl,--end-group".into());
+    }
+    for argument in arguments {
+        println!("cargo:rustc-link-arg-bin=sunshine={argument}");
+    }
+}
+
 fn main() {
     embed_web_ui();
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server");
     compile_windows_resource(&server);
-    let is_linux = env::var("CARGO_CFG_TARGET_OS").unwrap() == "linux";
+    let os = env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let is_linux = os == "linux";
     check_ffmpeg_bindings(&server, is_linux);
     if is_linux {
         println!("cargo:rerun-if-env-changed=TRUEHDR_RUNTIME_DIR");
@@ -250,4 +375,9 @@ fn main() {
         .flag_if_supported("-funroll-loops")
         .warnings(false)
         .compile("rswrapper");
+    if is_linux {
+        // Else Rust's panics make the programs need libgcc_s.so
+        println!("cargo:rustc-link-lib=static:-bundle=gcc_eh");
+    }
+    link_server(&server, &os);
 }

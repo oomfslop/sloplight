@@ -36,7 +36,7 @@ add_custom_target(rust_server_build
     COMMAND ${CMAKE_COMMAND} -E env "MACOSX_DEPLOYMENT_TARGET=${CMAKE_OSX_DEPLOYMENT_TARGET}"
             "FFMPEG_DIR=${FFMPEG_PREPARED_BINARIES}" "WEB_UI_DIR=${SUNSHINE_WEB_OUTPUT_DIR}"
             ${SUNSHINE_BUILD_INFO} ${_rust_environment}
-            "${CARGO_EXECUTABLE}" build -p server --features "${_rust_features}" ${SUNSHINE_CARGO_ARGUMENTS}
+            "${CARGO_EXECUTABLE}" build -p server --lib --features "${_rust_features}" ${SUNSHINE_CARGO_ARGUMENTS}
     BYPRODUCTS "${_rust_library}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
     USES_TERMINAL
