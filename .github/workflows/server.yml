@@ -52,6 +52,9 @@ jobs:
     name: Windows x64
     runs-on: windows-2022
     timeout-minutes: 180
+    permissions:
+      actions: read
+      contents: read
     defaults:
       run:
         shell: msys2 {0}
@@ -150,6 +153,24 @@ jobs:
             server/build/cpack_artifacts/*.zip
             server/build/cpack_artifacts/*.msi
           if-no-files-found: error
+
+      - name: Upgrade from an older MSI
+        shell: pwsh
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The last run that made the MSI with CPack. Its artifacts expire on 2027-03-25.
+          CPACK_RUN: "51712660585"
+          NEW_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh run download $env:CPACK_RUN -n sloplight-server-windows-x64 -D older
+          if ($LASTEXITCODE) {
+            $run = gh run list -w server.yml -s success -L 1 --json databaseId -q '.[0].databaseId'
+            gh run download $run -n sloplight-server-windows-x64 -D older
+            if ($LASTEXITCODE) { throw 'There is no older MSI to upgrade from' }
+          }
+          ./packaging/windows/test_msi_upgrade.ps1 -OldMsi older/Vibeshine.msi `
+            -NewMsi build/cpack_artifacts/Vibeshine.msi -NewVersion $env:NEW_VERSION
 
   linux:
     name: Linux x64 DEB
