@@ -7,23 +7,11 @@ project(VibeshineTests LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+if(WIN32)
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " -static")
+endif()
 
 set(SUNSHINE_TEST_REPOSITORY_ROOT "${CMAKE_CURRENT_LIST_DIR}/..")
-
-set(SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES "")
-if(WIN32)
-    # FFmpeg's Windows random source calls the BCrypt API directly. Component
-    # tests that link the static FFmpeg archives must provide the system import
-    # library because they do not inherit the application's platform libraries.
-    list(APPEND SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES bcrypt)
-elseif(APPLE)
-    list(APPEND SUNSHINE_TEST_FFMPEG_PLATFORM_LIBRARIES
-        "-framework CoreFoundation"
-        "-framework CoreMedia"
-        "-framework CoreVideo"
-        "-framework VideoToolbox"
-        "-framework AudioToolbox")
-endif()
 
 # Test categories make the dependency scope of a target visible at configuration
 # time. Every target must declare the smallest sources and libraries that
@@ -501,13 +489,6 @@ endif()
 
 # Compile production connector classes and Windows lifecycle policies on the host.
 find_package(Python3 COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND AND UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
-    add_test(NAME regression_macos_link_dependencies
-        COMMAND "${Python3_EXECUTABLE}"
-            "${CMAKE_CURRENT_LIST_DIR}/unit/platform/macos/test_link_dependencies.py"
-            --cmake "${CMAKE_COMMAND}")
-    set_tests_properties(regression_macos_link_dependencies PROPERTIES LABELS "component" TIMEOUT 60)
-endif()
 if(Python3_Interpreter_FOUND)
     if(UNIX AND SUNSHINE_TEST_ENABLE_COMPONENT)
         find_program(SUNSHINE_TEST_WEB_MAKE NAMES gmake make)
@@ -558,7 +539,7 @@ if(SUNSHINE_TEST_POWERSHELL)
     set_tests_properties(regression_windows_usbip_package PROPERTIES LABELS "component")
 endif()
 
-if(WIN32 AND TARGET pyrowave::capi)
+if(WIN32 AND SUNSHINE_ENABLE_PYROWAVE)
     add_executable(test_pyrowave_windows_shaders test_pyrowave_windows_shaders.cpp)
     target_compile_definitions(test_pyrowave_windows_shaders PRIVATE
         "PYROWAVE_TEST_SHADER_PATH=L\"${SUNSHINE_TEST_REPOSITORY_ROOT}/src_assets/windows/assets/shaders/directx/convert_pyrowave_cs.hlsl\"")

@@ -12,8 +12,6 @@ with tempfile.TemporaryDirectory(prefix='homebrew-formula-') as tmp:
     assert 'bin/"sunshine"' not in formula
     for consumer in ('bin/HOST_BINARY if OS.mac?', 'run [opt_bin/HOST_BINARY,', 'system bin/HOST_BINARY, "--version"'):
         assert consumer in formula,consumer
-    linux=(root/'cmake/targets/linux.cmake').read_text()
-    assert re.search(r'OUTPUT_NAME\s+'+product.lower()+r'\)',linux)
-    mac=(root/'cmake/targets/macos.cmake').read_text().split('else()',1)[0]
-    assert 'SUNSHINE_BUILD_HOMEBREW' in mac and 'OUTPUT_NAME' not in mac
+    names=re.findall(r'\(SUNSHINE_EXECUTABLE "\$\{CMAKE_BINARY_DIR\}/(\S+)"',(root/'cmake/targets/common.cmake').read_text())
+    assert names==['sunshine.exe','sunshine',product.lower()],names
     print('Rendered Homebrew formula uses the actual Linux and macOS host names for signing, service and test paths.')
