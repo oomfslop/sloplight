@@ -57,12 +57,6 @@ cmake() {
   if [[ "$1" == --build ]]; then echo FULL-GATE; else echo CONFIGURE-GATE; fi
   printf '%s\\n' "$@"
 }
-# This policy fixture does not have configured component source/dependencies.
-# Stub only the external helper and verify its actual invocation and order.
-python3() {
-  [[ "$1" == "$srcdir/$pkgname/scripts/build-linux-component-tests.py" && "$2" == build ]] || return 97
-  echo COMPONENT-GATE
-}
 appstreamcli() { :; }
 appstream-util() { :; }
 desktop-file-validate() { :; }
@@ -70,14 +64,14 @@ build
 '''
             for enabled in ("true", "false"):
                 fixture_src = Path(directory).as_posix()
-                env = dict(os.environ, REPO=ROOT.as_posix(), srcdir=fixture_src, _build_tests="ON",
+                env = dict(os.environ, REPO=ROOT.as_posix(), srcdir=fixture_src,
                            _use_cuda=enabled, CUDA_PATH="/opt/cuda-13",
                            NVCC_CCBIN="/usr/bin/g++-15")
                 result = subprocess.run([BASH, "-c", script], cwd=directory, env=env,
                                         capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 gates = [line for line in result.stdout.splitlines() if line.endswith("-GATE")]
-                self.assertEqual(gates, ["CONFIGURE-GATE", "COMPONENT-GATE", "FULL-GATE"])
+                self.assertEqual(gates, ["CONFIGURE-GATE", "FULL-GATE"])
                 if enabled == "true":
                     self.assertIn(f"-DCMAKE_CUDA_COMPILER={fixture_src}/cuda/bin/nvcc", result.stdout)
                     self.assertIn("-DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-14", result.stdout)
@@ -86,9 +80,9 @@ build
                     self.assertIn("-DSUNSHINE_ENABLE_CUDA=OFF", result.stdout)
                     self.assertNotIn("-DCMAKE_CUDA_COMPILER=", result.stdout)
 
-    def test_final_pascal_ctest_and_package_gates_still_run_in_order(self):
+    def test_final_pascal_tests_and_package_gates_still_run_in_order(self):
         # Execute the real recipe check/package functions with tiny external
-        # tool fixtures. A failed Pascal or CTest gate must block packaging.
+        # tool fixtures. A failed Pascal or test gate must block packaging.
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)
             (stage / "build").mkdir()
@@ -104,7 +98,11 @@ chmod +x build/vibeshine cuda/bin/cuobjdump
 source "$REPO/packaging/linux/Arch/PKGBUILD"
 srcdir="$PWD"
 pkgdir="$PWD/pkg"
-ctest() { echo ctest >> "$GATE_LOG"; return "$CTEST_RESULT"; }
+python3() {
+  [[ "$1" == "$srcdir/$pkgname/tests/run.py" ]] || return 97
+  echo tests >> "$GATE_LOG"
+  return "$TEST_RESULT"
+}
 cmake() {
   [[ "$1" == --install && "$2" == build ]] || return 97
   install -Dm4755 /dev/null "$DESTDIR/usr/lib/$pkgname/kwin-bridge/libvibeshine-kwin-gpu.so"
@@ -115,16 +113,16 @@ cd "$srcdir"
 package
 [[ "$(stat -c %a "$pkgdir/usr/lib/$pkgname/kwin-bridge/libvibeshine-kwin-gpu.so")" == 644 ]]
 '''
-            for name, elf, ctest_result, gates in (
-                    ("success", "fixture.sm_61.cubin", "0", ["version", "pascal", "ctest", "package"]),
+            for name, elf, test_result, gates in (
+                    ("success", "fixture.sm_61.cubin", "0", ["version", "pascal", "tests", "package"]),
                     ("missing-pascal", "fixture.sm_89.cubin", "0", ["version", "pascal"]),
-                    ("failed-ctest", "fixture.sm_61.cubin", "1", ["version", "pascal", "ctest"])):
+                    ("failed-tests", "fixture.sm_61.cubin", "1", ["version", "pascal", "tests"])):
                 with self.subTest(gate=name):
                     (stage / "gates").unlink(missing_ok=True)
                     result = subprocess.run([BASH, "-c", script], cwd=stage,
                                             env=dict(os.environ, REPO=ROOT.as_posix(), CARCH="x86_64",
                                                      _use_cuda="true", _build_tests="ON",
-                                                     DEVICE_ELF=elf, CTEST_RESULT=ctest_result),
+                                                     DEVICE_ELF=elf, TEST_RESULT=test_result),
                                             capture_output=True, text=True)
                     self.assertEqual((stage / "gates").read_text().splitlines(), gates)
                     if name == "success":

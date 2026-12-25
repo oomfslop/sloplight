@@ -823,19 +823,16 @@ class PolicyTests(unittest.TestCase):
 
     def test_tests_are_skipped_unless_enforced(self):
         with mock.patch.object(deploy.subprocess, 'run') as run:
-            deploy.enforce_tests(ROOT / 'build', False)
+            deploy.enforce_tests(False)
         run.assert_not_called()
 
     def test_enforce_gates_every_test_failure(self):
         for code in (1, 8):
             with mock.patch.object(deploy.subprocess, 'run', return_value=mock.Mock(returncode=code)):
                 with self.assertRaisesRegex(deploy.DeployError, 'Enforced tests failed'):
-                    deploy.enforce_tests(ROOT / 'build', True)
-        with mock.patch.object(deploy.subprocess, 'run', return_value=mock.Mock(returncode=0)) as run:
-            deploy.enforce_tests(ROOT / 'build', True, jobs=3)
-        self.assertEqual(run.call_args.args[0][0], 'ctest')
-        self.assertIn('--no-tests=error', run.call_args.args[0])
-        self.assertIn('-j3', run.call_args.args[0])
+                    deploy.enforce_tests(True)
+        with mock.patch.object(deploy.subprocess, 'run', return_value=mock.Mock(returncode=0)):
+            deploy.enforce_tests(True)
 
     def test_quiesce_masks_before_stopping_and_never_starts_host(self):
         calls = []

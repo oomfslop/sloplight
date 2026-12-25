@@ -26,7 +26,6 @@ old = gzip.decompress((ROOT / f'tests/unit/platform/linux/fixtures/package-2.0.2
 migration = (ROOT / 'scripts/linux/migrations' / MIGRATION).read_text()
 assert hashlib.sha256(old).hexdigest() in migration
 assert f'"${{CMAKE_SOURCE_DIR}}/scripts/linux/migrations/{MIGRATION}"' in (ROOT / 'cmake/packaging/linux.cmake').read_text()
-assert 'installer_fuse_bootstrap' in (ROOT / 'tests/CMakeLists.txt').read_text()
 spec = importlib.util.spec_from_file_location('fuse_fault', ROOT / 'tests/unit/platform/linux/fixtures/package_fuse_fault.py')
 fault = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fault)

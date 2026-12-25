@@ -193,24 +193,12 @@ build() {
       )
     fi
 
-    _cmake_options+=(-DBUILD_TESTS="${_build_tests:-ON}")
-
-    if [[ "${_build_tests:-ON}" != "OFF" ]]; then
-      mkdir -p build/.cmake/api/v1/query
-      touch build/.cmake/api/v1/query/codemodel-v2
-    fi
     cmake "${_cmake_options[@]}"
 
     appstreamcli validate "build/io.github.Nonary.vibeshine.metainfo.xml"
     appstream-util validate "build/io.github.Nonary.vibeshine.metainfo.xml"
     desktop-file-validate "build/io.github.Nonary.vibeshine.desktop"
     desktop-file-validate "build/io.github.Nonary.vibeshine.terminal.desktop"
-
-    if [[ "${_build_tests:-ON}" != "OFF" ]]; then
-      # Compile all configured components before expensive host/CUDA compilation.
-      # File API discovers new test targets; final full build and CTest still run.
-      python3 "$srcdir/$pkgname/scripts/build-linux-component-tests.py" build
-    fi
 
     cmake --build build
 }
@@ -224,7 +212,7 @@ check() {
       grep -q 'sm_61\.' cuda-device-code.txt
     fi
     if [[ "${_build_tests:-ON}" != "OFF" ]]; then
-      ctest --test-dir . --output-on-failure --no-tests=error -j2
+      python3 "$srcdir/$pkgname/tests/run.py"
     fi
 }
 

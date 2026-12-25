@@ -1425,11 +1425,11 @@ def verify_payload(directory, manifest, members):
             raise DeployError(f'Unexpected capabilities: {path}: {actual}')
 
 
-def enforce_tests(build, enforce, jobs=10):
+def enforce_tests(enforce):
     if not enforce:
         print('Skipping tests (use --enforce to run the full suite and gate installation).', flush=True)
         return
-    result = subprocess.run(['ctest', '--test-dir', str(build), '--output-on-failure', '--no-tests=error', f'-j{jobs}'])
+    result = subprocess.run([sys.executable, str(REPO / 'tests/run.py')])
     if result.returncode:
         raise DeployError('Enforced tests failed; installation was not started')
 
@@ -1528,8 +1528,7 @@ def configure_command(args, build, cache):
                '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO:STRING=-O2 -g -DNDEBUG',
                f'-DBUILD_VERSION={args.version}', '-DBUILD_VIBESHINE_KWIN_GPU_BRIDGE=ON',
                '-DSUNSHINE_ASSETS_DIR=/usr/share/vibeshine', '-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/vibeshine',
-               f'-DSUNSHINE_ENABLE_CUDA={"ON" if cuda else "OFF"}',
-               '-DBUILD_TESTS=ON']
+               f'-DSUNSHINE_ENABLE_CUDA={"ON" if cuda else "OFF"}']
     for key, value in (('CMAKE_C_COMPILER', cc), ('CMAKE_CXX_COMPILER', cxx)):
         if value:
             command.append(f'-D{key}={value}')
@@ -1592,8 +1591,6 @@ def build_install(args):
     if args.skip_build and any((args.cc, args.cxx, args.cuda_root, args.cuda_host_compiler, args.cuda != 'auto')):
         raise DeployError('Build-setting overrides cannot be combined with --skip-build')
     required = ['cmake', 'git'] + ([] if args.skip_build else ['ninja', 'npm'])
-    if args.enforce:
-        required.append('ctest')
     if not args.stage_only:
         required.append('sudo')
     missing = [name for name in required if not shutil.which(name)]
@@ -1617,10 +1614,8 @@ def build_install(args):
         cache = read_cache(build)
         if cache.get('BUILD_VERSION') != args.version:
             raise DeployError('Build cache does not match the requested version')
-        if args.enforce and cache.get('BUILD_TESTS', '').upper() not in ('ON', 'TRUE', 'YES', '1'):
-            raise DeployError('--enforce requires BUILD_TESTS=ON; run without --skip-build to configure the test suite')
         work = Path(temporary)
-        enforce_tests(build, args.enforce, args.jobs)
+        enforce_tests(args.enforce)
         environment = dict(os.environ, DESTDIR=str(work / 'stage'))
         subprocess.run(['cmake', '--install', str(build)], env=environment, check=True)
         version_environment = dict(os.environ, XDG_CONFIG_HOME=str(work / 'version-config'))

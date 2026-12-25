@@ -31,7 +31,6 @@ modules:
   # Test dependencies
 
   # Build dependencies
-  - "modules/nlohmann_json.json"
 
   # Runtime dependencies
   - "modules/numactl.json"
@@ -52,7 +51,6 @@ modules:
     buildsystem: cmake-ninja
     config-opts:
       - -DBUILD_DOCS=OFF
-      - -DBUILD_TESTS=ON
       - -DCMAKE_BUILD_TYPE=Release
       - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
       - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg

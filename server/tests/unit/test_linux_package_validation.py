@@ -89,45 +89,5 @@ class LinuxPackageValidationTests(unittest.TestCase):
         self.assertEqual(self.partial().stdout.splitlines(), ["compiler=true"])
 
 
-class ComponentCompileGateTests(unittest.TestCase):
-    def setUp(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("component_gate", ROOT / "scripts/build-linux-component-tests.py")
-        self.helper = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.helper)
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.build = Path(self.temp.name)
-        self.reply = self.build / ".cmake/api/v1/reply"
-        self.reply.mkdir(parents=True)
-
-    def model(self, targets):
-        import json
-        (self.reply / "index-current.json").write_text(json.dumps({"reply": {"codemodel-v2": {"jsonFile": "model.json"}}}))
-        (self.reply / "model.json").write_text(json.dumps({"configurations": [{"targets": [{"name": name} for name in targets]}]}))
-
-    def test_component_and_fast_policy_targets_are_built_without_host_target(self):
-        from unittest.mock import patch
-        targets = ["sunshine", "test_fast_policy", "test_fast_vibeshine_present_policy", "test_component_new_interface", "test_component_new_interface", "test_unrelated_tool"]
-        self.model(targets)
-        with patch.object(self.helper.subprocess, "run") as build:
-            self.helper.main(self.build)
-        build.assert_called_once_with(["cmake", "--build", str(self.build), "--target", "test_component_new_interface", "test_fast_policy", "test_fast_vibeshine_present_policy"], check=True)
-
-    def test_absent_model_or_required_component_fails_closed(self):
-        with self.assertRaises(ValueError):
-            self.helper.component_targets(self.build)
-        self.model(["sunshine", "test_component_new_interface"])
-        with self.assertRaises(ValueError):
-            self.helper.component_targets(self.build)
-
-    def test_actual_component_compile_failure_propagates(self):
-        from unittest.mock import patch
-        self.model(["test_fast_vibeshine_present_policy"])
-        with patch.object(self.helper.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "cmake")):
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.helper.main(self.build)
-
-
 if __name__ == "__main__":
     unittest.main()

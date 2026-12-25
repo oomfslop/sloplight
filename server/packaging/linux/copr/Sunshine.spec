@@ -204,7 +204,6 @@ cmake_args=(
   "-G=Unix Makefiles"
   "-S=."
   "-DBUILD_DOCS=OFF"
-  "-DBUILD_TESTS=ON"
   "-DCMAKE_BUILD_TYPE=Release"
   "-DCMAKE_INSTALL_PREFIX=%{_prefix}"
   "-DSUNSHINE_ASSETS_DIR=%{_datadir}/vibeshine"

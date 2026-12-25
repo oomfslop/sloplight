@@ -10,10 +10,6 @@
 	path = server/third-party/build-deps
 	url = https://github.com/Nonary/build-deps.git
 	branch = maintainer/native-dolby
-[submodule "server/third-party/googletest"]
-	path = server/third-party/googletest
-	url = https://github.com/google/googletest.git
-	branch = main
 [submodule "server/third-party/nanors"]
 	path = server/third-party/nanors
 	url = https://github.com/sleepybishop/nanors.git

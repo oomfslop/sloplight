@@ -131,11 +131,6 @@ class Sunshine < Formula
     ]
   end
 
-  def add_test_args(args)
-    args << "-DBUILD_TESTS=ON"
-    ohai "Building tests: enabled"
-  end
-
   def add_docs_args(args)
     if build.with? "docs"
       ohai "Building docs: enabled"
@@ -170,7 +165,6 @@ class Sunshine < Formula
 
   def build_cmake_args
     args = base_cmake_args
-    add_test_args(args)
     add_docs_args(args)
     add_cuda_args(args)
     args

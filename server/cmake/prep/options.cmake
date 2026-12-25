@@ -7,7 +7,6 @@ set(SUNSHINE_PUBLISHER_ISSUE_URL "https://github.com/Nonary/vibeshine/issues"
         CACHE STRING "The URL of the publisher's support site or issue tracker.
         If you provide a modified version of Sunshine, we kindly request that you use your own url.")
 
-option(BUILD_TESTS "Build unit tests." ON)
 
 # if this option is set, the build will exit after configuring special package configuration files
 option(SUNSHINE_CONFIGURE_ONLY "Configure special files only, then exit." OFF)

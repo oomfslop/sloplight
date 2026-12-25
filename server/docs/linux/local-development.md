@@ -99,7 +99,7 @@ locations. `--cuda-host-compiler` selects a compatible CUDA host compiler.
 An existing CUDA-enabled build never silently downgrades when its toolkit is
 missing. A toolkit's presence does not establish GPU/driver compatibility.
 
-`--jobs` controls build and enforced-test parallelism; the default is the CPU
+`--jobs` controls build parallelism; the default is the CPU
 count capped at 10. One checkout uses one `build` directory and deployment lock.
 Do not run another CMake/Ninja/npm build in that checkout concurrently. CMake
 may require a clean build when changing compilers; this script never deletes
@@ -200,8 +200,7 @@ recovery; `--part2` can finish it as well.
 
 `--skip-build` reuses the configured artifacts without checking for changed source;
 normally let the incremental build run. It cannot be combined with compiler/CUDA
-overrides. Combine with `--enforce` to test an existing `BUILD_TESTS=ON` build;
-disabled or undiscovered tests cannot pass the enforced gate.
+overrides.
 `--stage-only` produces `build/local-deploy-candidate.tar.gz` without sudo or
 service changes. `--yes` skips the switchover confirmation, not sudo
 authentication. Interactive confirmation clears queued build-time keystrokes,

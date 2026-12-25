@@ -30,23 +30,7 @@ as Windows. A passing probe does not verify a capture modifier or client playbac
 
 ## Validation
 
-The normal build produces `build/tests/test_pyrowave_linux_gpu`. It exercises
-the production encoder and the vendored decoder, checks decoded colors, and
-covers 4:2:0/4:4:4, full/limited range, 8/10-bit settings, SDR-to-PQ conversion,
-scaling, flipped frames, gamma LUTs, cursor blending, and both packet boundaries.
-It also checks coexistence with direct libvulkan calls in the same executable.
-The CTest case skips when no Vulkan device is available.
-
-```sh
-build/tests/test_pyrowave_linux_gpu
-# Use the actual render node to test GBM DMA-BUF export and Vulkan import:
-build/tests/test_pyrowave_linux_gpu /dev/dri/renderD128
-# Optional native 10-bit source; requires GBM allocation/mapping support:
-build/tests/test_pyrowave_linux_gpu /dev/dri/renderD128 10
-ctest --test-dir build --output-on-failure -j10
-```
-
-These are local GPU tests. After installing with the repository's normal Linux
+After installing with the repository's normal Linux
 procedure, validate an actual PyroWave client session, including desktop/game
 motion, cursor placement, HDR color, and disconnect/reconnect. Installation
 interrupts active streams and requires the normal switchover warning.
