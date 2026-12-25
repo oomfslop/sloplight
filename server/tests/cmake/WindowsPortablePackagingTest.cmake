@@ -1,40 +1,18 @@
-# PE fixtures exercise the Windows ZIP stage on any host, without an SDK or
+# PE fixtures exercise the Windows ZIP on any host, without an SDK or
 # linking the application. Register when the small fixture toolchain is present.
 find_program(SUNSHINE_TEST_PORTABLE_PYTHON NAMES python3 python)
 find_program(SUNSHINE_TEST_PORTABLE_CLANG NAMES clang)
 find_program(SUNSHINE_TEST_PORTABLE_LINK NAMES lld-link)
-find_program(SUNSHINE_TEST_PORTABLE_OBJDUMP NAMES objdump llvm-objdump)
-if(SUNSHINE_TEST_PORTABLE_PYTHON AND SUNSHINE_TEST_PORTABLE_CLANG AND
-        SUNSHINE_TEST_PORTABLE_LINK AND SUNSHINE_TEST_PORTABLE_OBJDUMP)
-    add_test(NAME test_component_windows_portable_packaging
-        COMMAND "${SUNSHINE_TEST_PORTABLE_PYTHON}"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/tests/integration/test_windows_portable_packaging.py"
-            --repository "${SUNSHINE_TEST_REPOSITORY_ROOT}"
-            --cmake "${CMAKE_COMMAND}" --cpack "${CMAKE_CPACK_COMMAND}"
-            --clang "${SUNSHINE_TEST_PORTABLE_CLANG}" --link "${SUNSHINE_TEST_PORTABLE_LINK}"
-            --objdump "${SUNSHINE_TEST_PORTABLE_OBJDUMP}")
-    set_tests_properties(test_component_windows_portable_packaging PROPERTIES LABELS "component;packaging" TIMEOUT 180)
-    add_test(NAME test_component_windows_portable_packaging_x86
-        COMMAND "${SUNSHINE_TEST_PORTABLE_PYTHON}"
-            "${SUNSHINE_TEST_REPOSITORY_ROOT}/tests/integration/test_windows_portable_packaging.py"
-            --repository "${SUNSHINE_TEST_REPOSITORY_ROOT}" --architecture x86
-            --cmake "${CMAKE_COMMAND}" --cpack "${CMAKE_CPACK_COMMAND}"
-            --clang "${SUNSHINE_TEST_PORTABLE_CLANG}" --link "${SUNSHINE_TEST_PORTABLE_LINK}"
-            --objdump "${SUNSHINE_TEST_PORTABLE_OBJDUMP}")
-    set_tests_properties(test_component_windows_portable_packaging_x86 PROPERTIES LABELS "component;packaging" TIMEOUT 180)
-
-    # GNU objdump installations may support x86 only; use LLVM for ARM64 PE.
-    find_program(SUNSHINE_TEST_PORTABLE_LLVM_OBJDUMP NAMES llvm-objdump)
-    if(SUNSHINE_TEST_PORTABLE_LLVM_OBJDUMP)
-        add_test(NAME test_component_windows_portable_packaging_arm64
+if(SUNSHINE_TEST_PORTABLE_PYTHON AND SUNSHINE_TEST_PORTABLE_CLANG AND SUNSHINE_TEST_PORTABLE_LINK)
+    foreach(_architecture IN ITEMS AMD64 ARM64)
+        add_test(NAME test_component_windows_portable_packaging_${_architecture}
             COMMAND "${SUNSHINE_TEST_PORTABLE_PYTHON}"
                 "${SUNSHINE_TEST_REPOSITORY_ROOT}/tests/integration/test_windows_portable_packaging.py"
-                --repository "${SUNSHINE_TEST_REPOSITORY_ROOT}" --architecture ARM64
-                --cmake "${CMAKE_COMMAND}" --cpack "${CMAKE_CPACK_COMMAND}"
-                --clang "${SUNSHINE_TEST_PORTABLE_CLANG}" --link "${SUNSHINE_TEST_PORTABLE_LINK}"
-                --objdump "${SUNSHINE_TEST_PORTABLE_LLVM_OBJDUMP}")
-        set_tests_properties(test_component_windows_portable_packaging_arm64 PROPERTIES LABELS "component;packaging" TIMEOUT 180)
-    endif()
+                --architecture ${_architecture}
+                --clang "${SUNSHINE_TEST_PORTABLE_CLANG}" --link "${SUNSHINE_TEST_PORTABLE_LINK}")
+        set_tests_properties(test_component_windows_portable_packaging_${_architecture} PROPERTIES
+            LABELS "component;packaging" TIMEOUT 180)
+    endforeach()
 endif()
 
 # Native CMD execution complements archive/PE checks. Wine runs are explicit
