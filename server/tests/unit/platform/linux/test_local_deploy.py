@@ -194,24 +194,15 @@ class SharedBuildTests(unittest.TestCase):
         return SimpleNamespace(**dict(dict(version=VERSION, jobs=4, cc=None, cxx=None,
                                            cuda='auto', cuda_root=None, cuda_host_compiler=None), **values))
 
-    def test_real_cmake_cache_comments_and_blank_lines_do_not_swallow_keys(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            build = Path(temporary)
-            (build / 'CMakeCache.txt').write_text(
-                '# CMake cache\n\n//Version\nBUILD_VERSION:UNINITIALIZED=1.19.0-beta.5\n\n'
-                '//Compiler\nCMAKE_CXX_COMPILER:FILEPATH=/usr/bin/g++-15\n')
-            self.assertEqual(deploy.read_cache(build), {
-                'BUILD_VERSION': VERSION, 'CMAKE_CXX_COMPILER': '/usr/bin/g++-15'})
-
     def test_version_precedence_and_exact_clean_tag(self):
         with version_checkout() as (_, git):
             self.assertEqual(deploy.resolve_version(None, {}), '1.20.0')
-            self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': '1.20.0'}), '1.20.0')
+            self.assertEqual(deploy.resolve_version(None, {'version': '1.20.0'}), '1.20.0')
             sha = git('rev-parse', '--short=12', 'HEAD')
             with mock.patch.dict(os.environ, {'BUILD_VERSION': '1.20.0'}):
-                self.assertEqual(deploy.resolve_version(VERSION, {'BUILD_VERSION': '1.18.0'}), VERSION)
-                self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': '1.18.0'}), '1.20.0')
-            self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': VERSION}), VERSION + '-dirty-' + sha)
+                self.assertEqual(deploy.resolve_version(VERSION, {'version': '1.18.0'}), VERSION)
+                self.assertEqual(deploy.resolve_version(None, {'version': '1.18.0'}), '1.20.0')
+            self.assertEqual(deploy.resolve_version(None, {'version': VERSION}), VERSION + '-dirty-' + sha)
 
     def test_commits_ahead_of_release_are_automatically_marked(self):
         with version_checkout('1.20.0-beta.1') as (_, git):
@@ -220,8 +211,8 @@ class SharedBuildTests(unittest.TestCase):
             git('tag', 'developer-snapshot')
             expected = '1.20.0-beta.1-dirty-' + git('rev-parse', '--short=12', 'HEAD')
             self.assertEqual(deploy.resolve_version(None, {}), expected)
-            self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': '1.20.0-beta.1'}), expected)
-            self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': expected}), expected)
+            self.assertEqual(deploy.resolve_version(None, {'version': '1.20.0-beta.1'}), expected)
+            self.assertEqual(deploy.resolve_version(None, {'version': expected}), expected)
             self.assertEqual(deploy.arch_package_version(expected), expected.replace('-', '.') + '-1')
 
     def test_dirty_tagged_checkout_and_explicit_override(self):
@@ -243,7 +234,7 @@ class SharedBuildTests(unittest.TestCase):
 
     def test_automatic_suffix_is_refreshed_and_removed_on_clean_release(self):
         with version_checkout() as (root, git):
-            cached = {'BUILD_VERSION': '1.20.0-dirty-012345abcdef'}
+            cached = {'version': '1.20.0-dirty-012345abcdef'}
             self.assertEqual(deploy.resolve_version(None, cached), '1.20.0')
             (root / 'source').write_text('modified\n')
             self.assertEqual(deploy.resolve_version(None, cached),
@@ -253,71 +244,40 @@ class SharedBuildTests(unittest.TestCase):
         with version_checkout(None) as (_, git):
             with self.assertRaisesRegex(deploy.DeployError, 'Supply --version'):
                 deploy.resolve_version(None, {})
-            self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': VERSION}),
+            self.assertEqual(deploy.resolve_version(None, {'version': VERSION}),
                              VERSION + '-dirty-' + git('rev-parse', '--short=12', 'HEAD'))
 
     def test_skip_build_retains_artifact_version_without_using_current_git_state(self):
         with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(deploy, 'run') as run:
             for version in (VERSION, VERSION + '-dirty-012345abcdef'):
-                self.assertEqual(deploy.resolve_version(None, {'BUILD_VERSION': version}, skip_build=True), version)
+                self.assertEqual(deploy.resolve_version(None, {'version': version}, skip_build=True), version)
             with self.assertRaisesRegex(deploy.DeployError, 'existing build version'):
                 deploy.resolve_version(None, {}, skip_build=True)
             run.assert_not_called()
 
-    def test_cached_toolchain_and_cuda_are_preserved(self):
+    def test_toolchain_and_cuda_of_the_last_build_are_preserved(self):
         with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
+            root = Path(temporary).resolve()
             (root / 'bin').mkdir()
             (root / 'bin/nvcc').write_bytes(b'fixture')
-            cache = {'CMAKE_C_COMPILER': '/toolchain/gcc', 'CMAKE_CXX_COMPILER': '/toolchain/g++',
-                     'CMAKE_CUDA_HOST_COMPILER': '/toolchain/g++', 'SUNSHINE_ENABLE_CUDA': 'ON',
-                     'CUDA_TOOLKIT_ROOT_DIR': temporary}
+            saved = {'version': VERSION, 'cc': '/toolchain/gcc', 'cxx': '/toolchain/g++', 'cuda': True,
+                     'cuda_root': str(root), 'cuda_host_compiler': '/toolchain/g++-14'}
             with mock.patch.dict(os.environ, {}, clear=True), \
                     mock.patch.object(deploy.shutil, 'which', side_effect=lambda name: name):
-                command = deploy.configure_command(self.args(), root / 'build', cache)
-            self.assertIn('-DCMAKE_C_COMPILER=/toolchain/gcc', command)
-            self.assertIn('-DCMAKE_CUDA_HOST_COMPILER=/toolchain/g++', command)
-            self.assertIn(f'-DCMAKE_CUDA_COMPILER={root}/bin/nvcc', command)
-            self.assertIn('-DSUNSHINE_ENABLE_CUDA=ON', command)
+                self.assertEqual(deploy.select_build_settings(self.args(), saved), saved)
+                self.assertFalse(deploy.select_build_settings(self.args(), saved | {'cuda': False})['cuda'])
 
     def test_no_cuda_detection_and_explicit_overrides(self):
         with mock.patch.dict(os.environ, {'CC': 'env-gcc', 'CXX': 'env-g++'}, clear=True), \
                 mock.patch.object(deploy.shutil, 'which', side_effect=lambda name: None if name == 'nvcc' else name), \
                 mock.patch.object(Path, 'is_file', return_value=False):
-            command = deploy.configure_command(self.args(cc='chosen-gcc'), ROOT / 'build', {})
-            self.assertIn('-DCMAKE_C_COMPILER=chosen-gcc', command)
-            self.assertIn('-DCMAKE_CXX_COMPILER=env-g++', command)
-            self.assertIn('-DSUNSHINE_ENABLE_CUDA=OFF', command)
+            settings = deploy.select_build_settings(self.args(cc='chosen-gcc'), {})
+            self.assertEqual((settings['cc'], settings['cxx'], settings['cuda']), ('chosen-gcc', 'env-g++', False))
             with self.assertRaisesRegex(deploy.DeployError, 'CUDA is enabled'):
-                deploy.configure_command(self.args(cuda='on'), ROOT / 'build', {})
+                deploy.select_build_settings(self.args(cuda='on'), {})
             with self.assertRaisesRegex(deploy.DeployError, 'CUDA is enabled'):
-                deploy.configure_command(self.args(), ROOT / 'build', {'SUNSHINE_ENABLE_CUDA': 'ON'})
-            command = deploy.configure_command(self.args(cuda='off'), ROOT / 'build', {'SUNSHINE_ENABLE_CUDA': 'ON'})
-            self.assertIn('-DSUNSHINE_ENABLE_CUDA=OFF', command)
-
-    def test_release_build_overrides_unoptimized_cached_flags(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            (root / 'bin').mkdir()
-            (root / 'bin/nvcc').write_bytes(b'fixture')
-            for cuda in ('on', 'off'):
-                for old_flags in (None, '', '-O0 -g'):
-                    with self.subTest(cuda=cuda, old_flags=old_flags):
-                        cache = {} if old_flags is None else {
-                            f'CMAKE_{language}_FLAGS_RELWITHDEBINFO': old_flags
-                            for language in ('C', 'CXX')}
-                        with mock.patch.dict(os.environ, {}, clear=True):
-                            command = deploy.configure_command(
-                                self.args(cuda=cuda, cuda_root=temporary), root / 'build', cache)
-                        # Apply the actual CMake cache overrides to the old settings.
-                        configured = dict(cache)
-                        for argument in command:
-                            if argument.startswith('-D'):
-                                key, value = argument[2:].split('=', 1)
-                                configured[key.split(':', 1)[0]] = value
-                        for language in ('C', 'CXX'):
-                            self.assertEqual(configured.get(f'CMAKE_{language}_FLAGS_RELWITHDEBINFO'),
-                                             '-O2 -g -DNDEBUG')
+                deploy.select_build_settings(self.args(), {'cuda': True})
+            self.assertFalse(deploy.select_build_settings(self.args(cuda='off'), {'cuda': True})['cuda'])
 
     def test_stage_only_platform_check_does_not_need_systemd(self):
         with mock.patch.object(deploy.sys, 'platform', 'linux'), \

@@ -19,21 +19,22 @@ The script locates its checkout relative to its own file, so an absolute path
 to the script also works from any directory. It never assumes a username or
 home-directory layout and does not install shell aliases.
 
-The command configures an incremental Ninja/RelWithDebInfo `/usr` build, builds
-both web interfaces and the host, stages a SHA-256-pinned payload, and
+The command builds the web interface, the host and its helpers with
+`scripts/build_server.py`, stages a SHA-256-pinned payload with
+`scripts/stage_linux.py`, and
 prompts before elevating for installation. Tests are skipped by default;
 `--enforce` runs the full suite and blocks installation on **any** failure.
 Archive, ownership, driver and startup checks always apply. Arch installations
 retain a local `build/vibeshine-*.pkg.tar.gz` and a SHA-256-verified root-private
 copy. Pacman performs the installation and conflict removal in one transaction;
 no prebuilt host release is downloaded. This tool does not commit, push, or
-delete itself. The normal CMake/npm build may download its declared
+delete itself. The normal cargo/npm build may download its declared
 build dependencies.
 
 ## Supported scope and caveats
 
-- Python 3.11+, native x86_64 Linux, and the repository's C++23 build dependencies.
-  CMake, Ninja, npm, and Git must already be available. CUDA is optional.
+- Python 3.11+, native x86_64 Linux, and the repository's build dependencies.
+  Rust, a C++23 compiler, CMake, npm, pkg-config, and Git must already be available. CUDA is optional.
 - Live deployment requires systemd, cgroup v2, Linux 6.16+, and a merged module
   layout where `/lib/modules` resolves to `/usr/lib/modules`. It requires the
   existing Vibeshine service account, machine configuration, shared state,
@@ -63,14 +64,11 @@ options do not permit changing privileged installation or signing paths.
 
 ## Build settings
 
-Normal builds explicitly set the C and C++ `RelWithDebInfo` flags to
-`-O2 -g -DNDEBUG`. This repairs
-empty or unoptimized configuration flags left in an existing CMake cache;
-selecting `RelWithDebInfo` alone does not reset them. `--skip-build` uses the
-existing artifacts and does not repair or rebuild them.
+Builds are always release builds. The settings of the last build are kept in
+`build/local-deploy.json`. `--skip-build` uses the results of that build and
+does not rebuild them.
 
-`--version` overrides the `BUILD_VERSION` environment variable, then the existing
-`build/CMakeCache.txt` version, then the nearest reachable release tag (an optional
+`--version` overrides the `BUILD_VERSION` environment variable, then the version of the last build, then the nearest reachable release tag (an optional
 `v` prefix is removed). Without `--version`, normal builds append
 `-dirty-<12-character HEAD SHA>` when commits are ahead of that tag or the checkout
 has staged, unstaged, untracked, or submodule changes. For example,
@@ -79,31 +77,30 @@ the base commit, not the contents of uncommitted changes. A cached/environment
 version that differs from the tag, or has no reachable release tag, also receives
 the suffix. An old automatic suffix is replaced rather than accumulated and is
 removed on a matching clean release tag. An explicit `--version` is used unchanged.
-`--skip-build` retains the configured artifact version instead of relabeling old
+`--skip-build` retains the version of the last build instead of relabeling old
 binaries from the current checkout. A checkout without release tags or a cached/
 environment version still needs `--version`. Positive-major release versions,
 numbered alpha/beta/rc/stable versions, and these dirty suffixes are accepted;
 the script never invents `0.0.0`. The example version above is illustrative,
 not a pinned script default.
 
-`--cc` and `--cxx` select compiler executables. Otherwise `CC`/`CXX`, existing
-cache settings, and finally CMake defaults apply, in that order. Use a compiler
+`--cc` and `--cxx` select compiler executables. Otherwise `CC`/`CXX`, those of
+the last build, and finally the system's defaults apply, in that order. Use a compiler
 and standard library satisfying the repository's C++23 requirements. Options
 accept executable names/paths, not shell command strings.
 
-`--cuda auto` preserves a cached CUDA choice; on a fresh build it enables CUDA
+`--cuda auto` preserves the CUDA choice of the last build; on a fresh build it enables CUDA
 when it finds `nvcc`. `--cuda on` requires a toolkit; `--cuda off` disables it.
 Use `--cuda-root` for a directory containing `bin/nvcc`, or let the script use
-`CUDAToolkit_ROOT`/`CUDA_PATH`, the build cache, PATH, then common toolkit
+`CUDAToolkit_ROOT`/`CUDA_PATH`, the last build, PATH, then common toolkit
 locations. `--cuda-host-compiler` selects a compatible CUDA host compiler.
 An existing CUDA-enabled build never silently downgrades when its toolkit is
 missing. A toolkit's presence does not establish GPU/driver compatibility.
 
 `--jobs` controls build parallelism; the default is the CPU
 count capped at 10. One checkout uses one `build` directory and deployment lock.
-Do not run another CMake/Ninja/npm build in that checkout concurrently. CMake
-may require a clean build when changing compilers; this script never deletes
-your cache/build tree automatically.
+Do not run another build in that checkout concurrently. This script never
+deletes your build tree automatically.
 
 For example, stage a non-CUDA build using explicit compilers without touching
 system services:
@@ -113,7 +110,7 @@ python3 scripts/linux_local_deploy.py install --version 1.19.0-beta.5 \
   --cc gcc --cxx g++ --cuda off --jobs 4 --stage-only
 ```
 
-Existing configurations remain usable with simply:
+Later builds keep these settings with simply:
 
 ```bash
 python3 scripts/linux_local_deploy.py install
@@ -198,7 +195,7 @@ recovery; `--part2` can finish it as well.
 
 ## Useful options and limits
 
-`--skip-build` reuses the configured artifacts without checking for changed source;
+`--skip-build` reuses the last build without checking for changed source;
 normally let the incremental build run. It cannot be combined with compiler/CUDA
 overrides.
 `--stage-only` produces `build/local-deploy-candidate.tar.gz` without sudo or

@@ -1434,15 +1434,8 @@ def enforce_tests(enforce):
         raise DeployError('Enforced tests failed; installation was not started')
 
 
-def read_cache(build):
-    path = build / 'CMakeCache.txt'
-    if not path.is_file():
-        return {}
-    return dict(re.findall(r'^([A-Za-z_][A-Za-z0-9_]*):[^=\r\n]+=([^\r\n]*)$', path.read_text(), re.M))
-
-
-def resolve_version(explicit, cache, *, skip_build=False):
-    version = explicit or os.environ.get('BUILD_VERSION') or cache.get('BUILD_VERSION') or ''
+def resolve_version(explicit, saved, *, skip_build=False):
+    version = explicit or os.environ.get('BUILD_VERSION') or saved.get('version') or ''
     # Reusing artifacts must retain their built-in version, rather than stamp
     # them with the identity of a checkout that may have changed since building.
     if not explicit and not skip_build:
@@ -1461,7 +1454,7 @@ def resolve_version(explicit, cache, *, skip_build=False):
             version = description[1].removeprefix('v')
         if not VERSION.fullmatch(version):
             raise DeployError('Supply --version with a nonzero release version (e.g. 1.19.0-beta.5). '
-                              'Defaults are BUILD_VERSION, the existing build cache, then the nearest release tag.')
+                              'Defaults are BUILD_VERSION, the version of the last build, then the nearest release tag.')
         dirty = run('git', '-C', REPO, 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none')
         if (not description or int(description[2]) > 0 or dirty.stdout.strip()
                 or version != description[1].removeprefix('v')):
@@ -1469,7 +1462,7 @@ def resolve_version(explicit, cache, *, skip_build=False):
             version += '-dirty-' + sha
     if not VERSION.fullmatch(version):
         raise DeployError('Supply --version with a nonzero release version (e.g. 1.19.0-beta.5). '
-                          'Defaults are BUILD_VERSION, the existing build cache, then the nearest release tag. '
+                          'Defaults are BUILD_VERSION, the version of the last build, then the nearest release tag. '
                           '--skip-build requires an existing build version.')
     return version
 
@@ -1495,52 +1488,47 @@ def platform_preflight(native=True):
         raise DeployError('Missing native installation tools: ' + ', '.join(missing))
 
 
-def configure_command(args, build, cache):
-    cc = args.cc or os.environ.get('CC') or cache.get('CMAKE_C_COMPILER')
-    cxx = args.cxx or os.environ.get('CXX') or cache.get('CMAKE_CXX_COMPILER')
-    for compiler in (cc, cxx, args.cuda_host_compiler):
+def select_build_settings(args, saved):
+    cc = args.cc or os.environ.get('CC') or saved.get('cc')
+    cxx = args.cxx or os.environ.get('CXX') or saved.get('cxx')
+    host = args.cuda_host_compiler or saved.get('cuda_host_compiler')
+    for compiler in (cc, cxx, host):
         if compiler and not shutil.which(compiler):
             raise DeployError(f'Compiler not found: {compiler}; pass a compiler executable, not a shell command')
-    root = args.cuda_root or os.environ.get('CUDAToolkit_ROOT') or os.environ.get('CUDA_PATH')
-    cached_root = cache.get('CUDA_TOOLKIT_ROOT_DIR', '')
-    if not root and cached_root and not cached_root.endswith('-NOTFOUND'):
-        root = cached_root
+    root = (args.cuda_root or os.environ.get('CUDAToolkit_ROOT') or os.environ.get('CUDA_PATH')
+            or saved.get('cuda_root'))
     if not root:
-        nvcc = cache.get('CMAKE_CUDA_COMPILER')
-        if not nvcc or nvcc.endswith('-NOTFOUND'):
-            nvcc = shutil.which('nvcc')
+        nvcc = shutil.which('nvcc')
         if nvcc:
             root = str(Path(nvcc).resolve().parent.parent)
         else:
             root = next((path for path in ('/usr/local/cuda', '/opt/cuda')
                          if (Path(path) / 'bin/nvcc').is_file()), None)
     available = bool(root and (Path(root) / 'bin/nvcc').is_file())
-    cached_cuda = cache.get('SUNSHINE_ENABLE_CUDA')
-    cuda = (args.cuda == 'on' or (args.cuda == 'auto' and
-            (cached_cuda.upper() in ('ON', 'TRUE', '1', 'YES') if cached_cuda else available)))
+    cuda = args.cuda == 'on' or (args.cuda == 'auto' and saved.get('cuda', available))
     if cuda and not available:
         raise DeployError('CUDA is enabled but nvcc was not found; pass --cuda-root or explicitly use --cuda off')
-    command = ['cmake', '-S', str(REPO), '-B', str(build), '-G', 'Ninja',
-               '-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_INSTALL_PREFIX=/usr',
-               # A build type alone does not repair empty or -O0 flags in an
-               # existing cache. Host framing also needs release optimization.
-               '-DCMAKE_C_FLAGS_RELWITHDEBINFO:STRING=-O2 -g -DNDEBUG',
-               '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO:STRING=-O2 -g -DNDEBUG',
-               f'-DBUILD_VERSION={args.version}', '-DBUILD_VIBESHINE_KWIN_GPU_BRIDGE=ON',
-               '-DSUNSHINE_ASSETS_DIR=/usr/share/vibeshine', '-DSUNSHINE_EXECUTABLE_PATH=/usr/bin/vibeshine',
-               f'-DSUNSHINE_ENABLE_CUDA={"ON" if cuda else "OFF"}']
-    for key, value in (('CMAKE_C_COMPILER', cc), ('CMAKE_CXX_COMPILER', cxx)):
-        if value:
-            command.append(f'-D{key}={value}')
-    if cuda:
-        command.append(f'-DCUDA_TOOLKIT_ROOT_DIR={Path(root).resolve()}')
-        command.append(f'-DCMAKE_CUDA_COMPILER={Path(root).resolve() / "bin/nvcc"}')
-        host = args.cuda_host_compiler or cache.get('CMAKE_CUDA_HOST_COMPILER') or cxx
-        if host:
-            command.append(f'-DCMAKE_CUDA_HOST_COMPILER={host}')
     print(f'Build settings: version={args.version}, jobs={args.jobs}, CUDA={"on" if cuda else "off"}, '
-          f'C={cc or "CMake default"}, C++={cxx or "CMake default"}', flush=True)
-    return command
+          f'C={cc or "default"}, C++={cxx or "default"}', flush=True)
+    return {'version': args.version, 'cc': cc, 'cxx': cxx, 'cuda': cuda,
+            'cuda_root': root and str(Path(root).resolve()), 'cuda_host_compiler': host}
+
+
+def build_host(settings, build, jobs):
+    """Returns the output of build_server.py"""
+    command = [sys.executable, str(REPO / 'scripts/build_server.py'), '--build-dir', str(build)]
+    environment = dict(os.environ, BUILD_VERSION=settings['version'], CARGO_BUILD_JOBS=str(jobs))
+    for name, value in (('CC', settings['cc']), ('CXX', settings['cxx'])):
+        if value:
+            environment[name] = value
+    if settings['cuda']:
+        command += ['--cuda', '--truehdr-dir', '/usr/lib/vibeshine/truehdr']
+        environment['NVCC'] = str(Path(settings['cuda_root']) / 'bin/nvcc')
+        if host := settings['cuda_host_compiler'] or settings['cxx']:
+            environment['NVCC_FLAGS'] = f'{environment.get("NVCC_FLAGS", "")} -ccbin={host}'.strip()
+    else:
+        command.append('--no-cuda')
+    return subprocess.run(command, env=environment, check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
 def confirm_install():
@@ -1590,7 +1578,7 @@ def build_install(args):
         raise DeployError('Use --jobs 1..1024 and --timeout 10..300')
     if args.skip_build and any((args.cc, args.cxx, args.cuda_root, args.cuda_host_compiler, args.cuda != 'auto')):
         raise DeployError('Build-setting overrides cannot be combined with --skip-build')
-    required = ['cmake', 'git'] + ([] if args.skip_build else ['ninja', 'npm'])
+    required = ['git', 'pkg-config'] + ([] if args.skip_build else ['cmake', 'npm'])
     if not args.stage_only:
         required.append('sudo')
     missing = [name for name in required if not shutil.which(name)]
@@ -1603,21 +1591,23 @@ def build_install(args):
     with (build / '.local-deploy.lock').open('w') as lock, tempfile.TemporaryDirectory(prefix='vibeshine-local-stage-') as temporary:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         print(run('git', '-C', REPO, 'status', '--short').stdout, end='')
-        cache = read_cache(build)
-        args.version = resolve_version(args.version, cache, skip_build=args.skip_build)
+        settings_path, results_path = build / 'local-deploy.json', build / 'local-deploy-results.json'
+        settings = json.loads(settings_path.read_text()) if settings_path.is_file() else {}
+        args.version = resolve_version(args.version, settings, skip_build=args.skip_build)
         if not args.skip_build:
-            command = configure_command(args, build, cache)
-            # CMake also reads BUILD_VERSION from its environment. Do not let
-            # a stale exported value silently override the explicit CLI choice.
-            subprocess.run(command, env=dict(os.environ, BUILD_VERSION=args.version), check=True)
-            subprocess.run(['cmake', '--build', str(build), f'-j{args.jobs}'], check=True)
-        cache = read_cache(build)
-        if cache.get('BUILD_VERSION') != args.version:
-            raise DeployError('Build cache does not match the requested version')
-        work = Path(temporary)
+            settings = select_build_settings(args, settings)
+            results_path.unlink(missing_ok=True)
+            write_json(settings_path, settings)
+            results_path.write_text(build_host(settings, build, args.jobs))
+        if not results_path.is_file():
+            raise DeployError('There is no finished build; run without --skip-build')
+        if settings.get('version') != args.version:
+            raise DeployError('The build does not match the requested version')
         enforce_tests(args.enforce)
-        environment = dict(os.environ, DESTDIR=str(work / 'stage'))
-        subprocess.run(['cmake', '--install', str(build)], env=environment, check=True)
+        work = Path(temporary)
+        environment = dict(os.environ, CXX=settings['cxx']) if settings['cxx'] else None
+        subprocess.run([sys.executable, str(REPO / 'scripts/stage_linux.py'), str(results_path), str(work / 'stage')],
+                       env=environment, check=True)
         version_environment = dict(os.environ, XDG_CONFIG_HOME=str(work / 'version-config'))
         reported = run(work / 'stage' / f'usr/bin/vibeshine-{args.version}', '--version',
                        env=version_environment).stdout
@@ -1664,14 +1654,14 @@ def parse_arguments(argv=None):
     action = install.add_mutually_exclusive_group()
     action.add_argument('--part2', action='store_true', help='Resume/validate the latest installation after reboot or a readiness failure')
     action.add_argument('--recover', action='store_true', help='Restore the previous installation from the latest transaction')
-    install.add_argument('--version', help='Explicit version; otherwise BUILD_VERSION, cached version, or nearest release tag, with a dirty-SHA suffix for local builds')
+    install.add_argument('--version', help='Explicit version; otherwise BUILD_VERSION, that of the last build, or nearest release tag, with a dirty-SHA suffix for local builds')
     install.add_argument('--jobs', type=int, default=min(10, os.cpu_count() or 1), help='Build/test parallelism (default: up to 10 CPUs)')
-    install.add_argument('--cc', help='C compiler executable; otherwise CC, build cache, or CMake default')
-    install.add_argument('--cxx', help='C++23 compiler executable; otherwise CXX, build cache, or CMake default')
-    install.add_argument('--cuda', choices=('auto', 'on', 'off'), default='auto', help='Preserve cached CUDA choice, or detect toolkit on a fresh build')
+    install.add_argument('--cc', help='C compiler executable; otherwise CC, that of the last build, or the default')
+    install.add_argument('--cxx', help='C++23 compiler executable; otherwise CXX, that of the last build, or the default')
+    install.add_argument('--cuda', choices=('auto', 'on', 'off'), default='auto', help='Preserve the CUDA choice of the last build, or detect toolkit on a fresh build')
     install.add_argument('--cuda-root', help='CUDA toolkit directory containing bin/nvcc')
     install.add_argument('--cuda-host-compiler', help='Host compiler executable supported by the CUDA toolkit')
-    install.add_argument('--skip-build', action='store_true', help='Use existing configured artifacts')
+    install.add_argument('--skip-build', action='store_true', help='Use the existing build')
     install.add_argument('--stage-only', action='store_true', help='Build/stage without sudo or service changes')
     install.add_argument('--enforce', action='store_true', help='Run all tests and stop installation on any failure')
     install.add_argument('--yes', action='store_true')
