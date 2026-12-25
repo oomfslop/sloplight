@@ -24,7 +24,7 @@ units = ['product.service', 'product-session-exec.socket',
 shells = ['bash', 'sh']
 dash = Path('/tmp/upgrade-dash/bin/dash')
 if dash.is_file(): shells.append(str(dash))
-elif shutil.which('dash'): shells.append(shutil.which('dash'))
+elif shutil.which('dash') and not Path(shutil.which('dash')).samefile(shutil.which('sh')): shells.append(shutil.which('dash'))
 count = 0
 for relative, index in contexts:
     if relative.endswith('Sunshine.spec'):

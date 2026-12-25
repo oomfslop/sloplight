@@ -305,7 +305,7 @@ def main():
     dash = shutil.which('dash')
     if not dash and pathlib.Path('/tmp/upgrade-dash/bin/dash').is_file():
         dash = '/tmp/upgrade-dash/bin/dash'
-    if dash:
+    if dash and not pathlib.Path(dash).samefile(shutil.which('sh')):
         sources = tuple((relative, shells + ((dash,) if relative != 'packaging/linux/Arch/vibeshine.install' else ()), context) for relative, shells, context in sources)
     count = 0
     # Exercise the real clock parser too; the case matrix accelerates time.

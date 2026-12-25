@@ -7,6 +7,8 @@ import shutil
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[4]
+DASH = shutil.which('dash')
+SHELLS = ['sh', 'bash'] + ([DASH] if DASH and not pathlib.Path(DASH).samefile(shutil.which('sh')) else [])
 MOCKS = r'''
 # Synthetic root metadata retains real file types, modes and inode identities.
 stat() {
@@ -134,7 +136,7 @@ def main(scenarios=None):
     assert 'remove | purge | disappear | 0)' in (ROOT/'packaging/linux/vibeshine-postrm.in').read_text()
     count = 0
     for context in ('DEB', 'RPM'):
-        for shell in tuple(['sh', 'bash'] + ([shutil.which('dash')] if shutil.which('dash') else [])):
+        for shell in SHELLS:
             for scenario in (scenarios or ('idle', 'graceful', 'default_timeout', 'force_timeout', 'failed_stop', 'cleanup_failure', 'preexisting_mask', 'no_systemd', 'retry_cleanup', 'early_failure', 'early_cancel', 'late_cancel', 'stale_record', 'unsafe_transaction', 'missing_timeout', 'retry_timeout', 'legacy_success', 'legacy_late_cancel', 'real_activation', 'real_partial_failure', 'real_activation_cancel', 'real_new_owner_cancel', 'real_admin_barrier_cancel')):
                 with tempfile.TemporaryDirectory(prefix='removal-fixture-') as tmp:
                     f = pathlib.Path(tmp)

@@ -24,6 +24,14 @@ def function(source, name, subshell=False):
     return match.group()
 
 
+def read_barrier_helpers(hook):
+    source = (ROOT / hook).read_text().replace("%%", "%")
+    return "# Package barriers are" + source.split("# Package barriers are", 1)[1].split("vibeshine_quiesce_step=''", 1)[0]
+
+
+DISTINCT_HELPER_HOOKS = tuple({read_barrier_helpers(hook): hook for hook in HOOKS}.values())
+
+
 class PackageRecovery(unittest.TestCase):
     def model(self, hook, scenario, signal_name=None):
         with tempfile.TemporaryDirectory() as temp:
@@ -44,7 +52,7 @@ class PackageRecovery(unittest.TestCase):
                 handoff.chmod(0o755)
             original_handoff = handoff.stat().st_ino if handoff.exists() else None
             source = (ROOT / hook).read_text().replace("%%", "%")
-            helpers = "# Package barriers are" + source.split("# Package barriers are", 1)[1].split("vibeshine_quiesce_step=''", 1)[0]
+            helpers = read_barrier_helpers(hook)
             # Preserve production validation and use this unprivileged fixture UID/GID.
             helpers = helpers.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
             helpers = helpers.replace("/run/systemd/system", str(systemd)).replace("/run/vibeshine-package-transaction", str(stage / "transaction")).replace("/run/vibeshine/session.env", str(runtime / "session.env"))
@@ -303,8 +311,7 @@ vibeshine_activate_host_upgrade_fence
                         self.assertFalse(result["transaction"])
 
     def record_fixture_code(self, hook, stage):
-        source = (ROOT / hook).read_text().replace("%%", "%")
-        helpers = "# Package barriers are" + source.split("# Package barriers are", 1)[1].split("vibeshine_quiesce_step=''", 1)[0]
+        helpers = read_barrier_helpers(hook)
         helpers = helpers.replace("0:0:", f"{os.getuid()}:{os.getgid()}:")
         helpers = helpers.replace("/run/systemd/system", str(stage / "systemd")).replace("/run/vibeshine-package-transaction", str(stage / "transaction")).replace("/run/vibeshine/session.env", str(stage / "runtime/session.env"))
         return helpers + r"""
@@ -323,7 +330,7 @@ vibeshine_host_is_stable_or_quiescent() { return 0; }
 """
 
     def test_stale_record_temporaries_are_cleaned_under_the_exclusive_lock(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for kind in ("empty", "partial", "malformed", "symlink", "mode", "owner", "hardlink", "unknown", "extra-dot", "extra-mask-dot", "mask-empty", "mask-symlink", "mask-linked"):
                 with self.subTest(hook=hook, kind=kind), tempfile.TemporaryDirectory() as temp:
                     stage = Path(temp)
@@ -379,7 +386,7 @@ stat() {
                             self.assertEqual((record_dir / name).read_bytes(), value)
 
     def test_sigkill_during_mask_intent_and_exclusive_publication_can_retry(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for point in ('before-intent', 'before-link', 'after-link'):
                 with self.subTest(hook=hook, point=point), tempfile.TemporaryDirectory() as temp:
                     stage = Path(temp)
@@ -429,7 +436,7 @@ vibeshine_package_mask vibeshine.service
                     self.assertFalse((stage / 'transaction').exists())
 
     def test_sigkill_during_real_record_publication_can_retry(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for point in ("empty", "partial"):
                 with self.subTest(hook=hook, point=point), tempfile.TemporaryDirectory() as temp:
                     stage = Path(temp)
@@ -481,7 +488,7 @@ vibeshine_package_write_record phase late
                     self.assertEqual(retried, original)
 
     def test_retired_and_incomplete_initialization_retry(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for kind in ("no-phase", "retired", "retired-no-lock", "retired-empty"):
                 with self.subTest(hook=hook, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     stage = Path(tmp)
@@ -506,7 +513,7 @@ vibeshine_package_write_record phase late
                     self.assertEqual((transaction / "phase").read_text(), "early\n")
 
     def test_force_reader_matches_exact_operation_and_failure_class(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:
                 stage = Path(tmp)
                 (stage / "systemd").mkdir()
@@ -555,7 +562,7 @@ exit "$initial"
                     self.assertEqual((stage / "proof").read_text(), "0\n")
 
     def test_exact_drained_legacy_signature_can_be_adopted(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for kind in ("exact", "changed", "populated"):
                 with self.subTest(hook=hook, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     stage = Path(tmp); (stage / "systemd").mkdir(); (stage / "runtime").mkdir()
@@ -580,7 +587,7 @@ fi
                     self.assertEqual(result.returncode == 0, kind != "populated", result.stderr)
 
     def test_missing_owned_barrier_can_retry_but_replaced_inode_blocks(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for kind in ("missing", "replacement"):
                 with self.subTest(hook=hook, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp); (stage / "systemd").mkdir(); (stage / "runtime").mkdir()
@@ -599,7 +606,7 @@ vibeshine_package_begin
                     self.assertEqual(result.returncode==0,kind=="missing",result.stderr)
 
     def test_sigkill_during_atomic_forget_and_gc_can_retry(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for point in ("renamed", "lock-removed", "empty"):
                 with self.subTest(hook=hook, point=point), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp);(stage / "systemd").mkdir();(stage / "runtime").mkdir()
@@ -635,7 +642,7 @@ vibeshine_package_forget
                     self.assertEqual((stage / "transaction/phase").read_text(),"early\n")
 
     def test_legacy_adoption_marker_does_not_pin_interrupted_release(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for cut in ("fence-only", "reload-failure"):
                 with self.subTest(hook=hook, cut=cut), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp); (stage / "systemd").mkdir(); (stage / "runtime").mkdir()
@@ -671,7 +678,7 @@ exit 0
                     self.assertEqual(result.returncode,0,result.stderr)
 
     def test_native_retry_rebaselines_only_a_wholly_unwound_transaction(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for kind in ("native", "same-installer-run", "new-installer-run", "owned-barrier", "unstable", "pending-job", "changed-unowned-path"):
                 with self.subTest(hook=hook, kind=kind), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp);(stage / "systemd").mkdir();(stage / "runtime").mkdir()
@@ -720,7 +727,7 @@ exit 0
                     self.assertEqual(result.returncode,0,result.stderr)
 
     def test_legacy_adoption_pending_metadata_can_resume_at_each_write(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for cut in ("legacy-adopted", "fence.owned", "fence.before", "vibeshine-session-exec.socket.owned", "vibeshine-session-restore@.service.before", "phase"):
                 with self.subTest(hook=hook, cut=cut), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp);(stage / "systemd").mkdir();(stage / "runtime").mkdir()
@@ -761,7 +768,7 @@ done
                     self.assertEqual(result.returncode,0,result.stderr)
 
     def test_native_nonce_publication_precedes_identity_rebaseline(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             with self.subTest(hook=hook), tempfile.TemporaryDirectory() as tmp:
                 stage=Path(tmp);(stage / "systemd").mkdir();(stage / "runtime").mkdir()
                 source=(ROOT/hook).read_text().replace("%%","%")
@@ -793,7 +800,7 @@ vibeshine_package_begin || exit 98
                 self.assertEqual(result.returncode,0,result.stderr)
 
     def test_partial_adoption_recovers_after_fence_and_mask_disappearance(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for cut in ("legacy-adopted", "fence.owned", "fence.before", "vibeshine-session-exec.socket.owned", "vibeshine-session-restore@.service.before", "phase"):
                 for change in ("fence-only", "one-mask", "all-masks", "native-fence-only", "native-all-masks", "changed-mask", "non-mask-link", "changed-fence", "failed-proof"):
                     with self.subTest(hook=hook, cut=cut, change=change), tempfile.TemporaryDirectory() as tmp:
@@ -867,7 +874,7 @@ done
                         self.assertEqual(result.returncode,0,result.stderr)
 
     def test_pending_adoption_recovery_preserves_edited_fence_and_authority(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for cut in ("legacy-adopted", "fence.before", "vibeshine-session-exec.socket.owned"):
                 for edit in ("comment", "newline", "unchanged"):
                     with self.subTest(hook=hook, cut=cut, edit=edit), tempfile.TemporaryDirectory() as tmp:
@@ -928,7 +935,7 @@ fi
                         self.assertEqual(result.returncode,0,result.stderr)
 
     def test_legacy_adoption_rechecks_after_proof_and_publication(self):
-        for hook in HOOKS:
+        for hook in DISTINCT_HELPER_HOOKS:
             for scenario in ("proof-edit", "pending-proof-edit", "publication-edit", "publication-mask-replace", "missing-proof-new-fence", "unchanged"):
                 with self.subTest(hook=hook, scenario=scenario), tempfile.TemporaryDirectory() as tmp:
                     stage=Path(tmp); (stage/"systemd").mkdir(); (stage/"runtime").mkdir()
