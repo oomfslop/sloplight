@@ -25,7 +25,7 @@ source = (ROOT / f'packaging/linux/Arch/{BRAND}.install').read_text()
 old = gzip.decompress((ROOT / f'tests/unit/platform/linux/fixtures/package-2.0.2-fuse/{BRAND}.install.gz').read_bytes())
 migration = (ROOT / 'scripts/linux/migrations' / MIGRATION).read_text()
 assert hashlib.sha256(old).hexdigest() in migration
-assert f'"${{CMAKE_SOURCE_DIR}}/scripts/linux/migrations/{MIGRATION}"' in (ROOT / 'cmake/packaging/linux.cmake').read_text()
+assert f"'{MIGRATION.removesuffix('.sh')}'" in (ROOT / 'scripts/stage_linux.py').read_text()
 spec = importlib.util.spec_from_file_location('fuse_fault', ROOT / 'tests/unit/platform/linux/fixtures/package_fuse_fault.py')
 fault = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fault)

@@ -16,6 +16,7 @@ import shutil
 from pathlib import Path
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import types
@@ -26,6 +27,8 @@ ROOT = Path(__file__).resolve().parents[4]
 spec = importlib.util.spec_from_file_location("tray", ROOT / "packaging/linux/vibeshine-tray.py")
 tray = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tray)
+sys.path.insert(0, str(ROOT / "scripts"))
+import stage_linux
 
 
 class DesktopStandins:
@@ -681,29 +684,24 @@ class TrayPackagingTests(unittest.TestCase):
                                   capture_output=True, text=True, check=True)
         self.assertIn("pyside6", metadata.stdout.splitlines())
 
-    def test_native_cmake_stage_installs_companion_and_login_entry(self):
-        with tempfile.TemporaryDirectory() as directory:
+    def test_only_the_native_stage_with_tray_installs_companion_and_login_entry(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(stage_linux, "compile_cpp"), \
+                patch.object(stage_linux, "stage_kwin_bridge"), \
+                patch.object(stage_linux, "find_libraries", return_value=[]):
             base = Path(directory)
-            project = base / "project"
-            project.mkdir()
-            (project / "CMakeLists.txt").write_text(
-                "cmake_minimum_required(VERSION 3.20)\nproject(tray_stage C)\n"
-                "include(GNUInstallDirs)\n"
-                'set(PROJECT_FQDN "io.github.Nonary.vibeshine")\n'
-                f'include("{ROOT}/cmake/packaging/linux_desktop_tray.cmake")\n')
-            for options, installed in (([], True), (["-DSUNSHINE_TRAY=0"], False),
-                                       (["-DSUNSHINE_BUILD_APPIMAGE=ON"], False),
-                                       (["-DSUNSHINE_BUILD_FLATPAK=ON"], False),
-                                       (["-DSUNSHINE_BUILD_STEAMOS=ON"], False)):
-                index = len(list(base.glob("build*")))
-                build, stage = base / f"build{index}", base / f"stage{index}"
-                subprocess.run(["cmake", "-S", str(project), "-B", str(build),
-                                "-DCMAKE_INSTALL_PREFIX=/usr", "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
-                                "-DSUNSHINE_TRAY=1", *options], check=True, capture_output=True)
-                subprocess.run(["cmake", "--install", str(build)], check=True,
-                               env={**os.environ, "DESTDIR": str(stage)}, capture_output=True)
+            server = base / "server"
+            server.write_bytes(b"server")
+            version = {"PROJECT_VERSION": "2.0.0", "PROJECT_VERSION_FULL": "2.0.0",
+                       "PROJECT_VERSION_NUMERIC": "2.0.0", "PROJECT_RELEASE_DAY": "2026-01-01"}
+            results = {"version": version, "server": server, "helpers": []}
+            stage_linux.stage_steamos(results, base / "steamos")
+            stage_linux.stage_linux(results | {"tray": False}, base / "without")
+            stage_linux.stage_linux(results | {"tray": True}, base / "with")
+            for name, installed in (("steamos", False), ("without", False), ("with", True)):
+                stage = base / name
                 if not installed:
-                    self.assertFalse(stage.exists())
+                    self.assertEqual(list(stage.rglob("*vibeshine-tray*")), [])
                     continue
                 executable = stage / "usr/bin/vibeshine-tray"
                 self.assertEqual(executable.stat().st_mode & 0o777, 0o755)

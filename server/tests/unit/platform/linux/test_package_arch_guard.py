@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Installed ALPM guard contract and private complete-library execution.
 
-CMake wiring is inspected, not compiled or installed. The replacement boundary
+The staging script is inspected, not run or installed. The replacement boundary
 is modeled from AbortOnFail, and all runtime/helper/proc paths are private.
 """
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 import sys
@@ -18,15 +17,14 @@ assert brand in ("vibepollo", "vibeshine")
 arch = root / "packaging/linux/Arch"
 hook = (arch / f"00-{brand}-quiesce.hook").read_text()
 helper = (arch / f"{brand}-package-preflight").read_text()
-cmake = (root / "cmake/packaging/linux.cmake").read_text()
+staging = (root / "scripts/stage_linux.py").read_text()
 for line in ("Operation = Install", "Operation = Upgrade", "Operation = Remove", "Type = Package", f"Target = {brand}", "When = PreTransaction", f"Exec = /usr/libexec/vibeshine/{brand}-package-preflight", "AbortOnFail"):
     assert line in hook.splitlines(), line
 assert f'. /usr/share/{brand}/arch-package-hooks || exit 1' in helper
 assert helper.rstrip().endswith(f"{brand}_quiesce_or_abort")
-blocks = re.findall(r'install\([^)]*\)', cmake, re.S)
-assert any("PROGRAMS" in b and f"Arch/{brand}-package-preflight" in b and 'DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"' in b for b in blocks)
-assert any("FILES" in b and f"Arch/{brand}.install" in b and f'${{CMAKE_INSTALL_DATADIR}}/{brand}' in b and 'RENAME "arch-package-hooks"' in b for b in blocks)
-assert any("FILES" in b and f"Arch/00-{brand}-quiesce.hook" in b and '${CMAKE_INSTALL_DATADIR}/libalpm/hooks' in b for b in blocks)
+assert f"PACKAGING / 'Arch/{brand}-package-preflight'" in staging
+assert f"(PACKAGING / 'Arch/{brand}.install', 'usr/share/{brand}/arch-package-hooks')" in staging
+assert f"(PACKAGING / 'Arch/00-{brand}-quiesce.hook', 'usr/share/libalpm/hooks/')" in staging
 assert f"install={brand}.install" in (arch / "PKGBUILD").read_text()
 spec = (root / "packaging/linux/copr/Sunshine.spec").read_text()
 rpm_install = spec.split("\n%install\n", 1)[1].split("\n%pre\n", 1)[0]

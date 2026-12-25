@@ -71,8 +71,9 @@ startup = (root.resolve().parent / "crates/server/src/startup.rs").read_text()
 signals = (root.resolve().parent / "crates/server/src/startup/signals.rs").read_text()
 shutdown = (root.resolve().parent / "crates/server/src/shutdown.rs").read_text()
 sysusers = (linux / "vibeshine.sysusers").read_text()
-packaging = (root / "cmake/packaging/linux.cmake").read_text()
-special_packaging = (root / "cmake/prep/special_package_configuration.cmake").read_text()
+packaging = (root / "scripts/stage_linux.py").read_text()
+build = (root / "scripts/build_server.py").read_text()
+deb = (root / "scripts/package_linux.py").read_text()
 arch_install = (linux / "Arch/vibeshine.install").read_text()
 arch_pre = arch_install.split("\ndo_udev_reload()", 1)[0]
 arch_pkgbuild = (linux / "Arch/PKGBUILD").read_text()
@@ -388,7 +389,7 @@ require(display_power_client, "token[0] == b'R'", "power readiness consumption")
 require(display_power_client, "Duration::from_secs(8)", "bounded power readiness")
 require(display_power_client, "static SHARED_LEASE: Mutex<Weak<HelperLease>>", "shared power broker admission")
 require(display_power_client, 'start_ready("display-wake")', "new launch wakes retained display")
-require(packaging, "/vibeshine-display-power\"", "capability-free power helper installation")
+require(build, "'display-power'", "capability-free power helper installation")
 require(rpm, "%attr(0755,root,root) %{_prefix}/libexec/vibeshine/vibeshine-display-power", "COPR power helper payload")
 prepare = private_display.split("fn prepare_desktop_session(", 1)[1]
 if prepare.index("display_power::acquire()") > prepare.index("session.clear_virtual_display()"):
@@ -441,58 +442,20 @@ require(host, "/usr/bin/setpriv --inh-caps=-all --ambient-caps=-all", "private h
 # Native packages install and enable the controller, retain only the exact PAM
 # removal migration, and do not ship any obsolete login-path component.
 require(packaging, "vibeshine-session-controller", "native packaging")
-require(packaging, "vibeshine-kwin-session-environment", "native packaging")
+require(build, "'kwin-session-environment'", "native packaging")
 require(packaging, "vibeshine-kwin-session-environment.conf", "native packaging")
 if packaging.count("vibeshine-kwin-session-environment.conf") != 1:
     raise AssertionError("native packaging must define one shared KWin environment drop-in install rule")
 for kwin_unit in ("plasma-kwin_wayland", "plasma-login-kwin_wayland"):
     require(packaging, kwin_unit, "desktop and greeter KWin environment packaging")
-require(
-    packaging,
-    '"${SYSTEMD_USER_UNIT_INSTALL_DIR}/${vibeshine_kwin_unit}.service.d"',
-    "desktop and greeter KWin environment packaging",
-)
 require(packaging, "vibeshine-session-controller.service", "native packaging")
-require(packaging, "/vibeshine-session-broker\"", "native packaging")
-require(packaging, "set(CPACK_DEB_COMPONENT_INSTALL OFF)", "monolithic native DEB")
-for deb_arch_contract in (
-    'VIBESHINE_PACKAGE_PROCESSOR MATCHES "^(x86_64|amd64)$"',
-    'set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")',
-    'VIBESHINE_PACKAGE_PROCESSOR MATCHES "^(aarch64|arm64)$"',
-    'set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")',
-):
-    require(packaging, deb_arch_contract, "deterministic DEB architecture")
-rpm_filelist_match = re.search(
-    r"set\(CPACK_RPM_USER_FILELIST\s+(.*?)\n\s*\)", packaging, re.DOTALL
-)
-if rpm_filelist_match is None:
-    raise AssertionError("native packaging is missing the deterministic CPack RPM file list")
-rpm_filelist = rpm_filelist_match.group(1)
-rpm_entries = (
-    "%attr(0755,root,root) ${CMAKE_INSTALL_FULL_BINDIR}/vibeshine",
-    "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-session-exec",
-    "%attr(0700,root,root) %caps(cap_kill,cap_setgid,cap_setuid+p) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-session-broker",
-    "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-app-supervisor",
-    "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-steam-launch",
-    "%attr(0755,root,root) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-kwin-session-environment",
-    "%attr(0750,root,vibeshine) %caps(cap_sys_admin,cap_sys_nice+p) ${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-host",
-)
-for rpm_entry in rpm_entries:
-    require(rpm_filelist, rpm_entry, "deterministic CPack RPM file list")
-if rpm_filelist.count("%caps(") != 2:
-    raise AssertionError("CPack RPM metadata must grant capabilities only to the broker and private host")
-for capability_free_path in (
-    "${CMAKE_INSTALL_FULL_BINDIR}/vibeshine",
-    "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-session-exec",
-    "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-app-supervisor",
-    "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-steam-launch",
-    "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}/vibeshine-kwin-session-environment",
-):
-    filelist_line = next(line for line in rpm_filelist.splitlines() if capability_free_path in line)
-    forbid(filelist_line, "%caps(", f"capability-free RPM file {capability_free_path}")
+require(build, "'session-broker'", "native packaging")
+require(packaging, "0o700 if helper.name == 'vibeshine-session-broker' else 0o755", "private session broker")
+require(packaging, "helpers / 'vibeshine-host', 0o750)", "private host")
+require(deb, "{'x86_64': 'amd64', 'aarch64': 'arm64'}[MACHINE]", "deterministic DEB architecture")
 for forbidden in ("pam_vibeshine", "vibeshine-machine-prepare", "vibeshine-session-handoff", "vibeshine-session-restore"):
     forbid(packaging, forbidden, "native packaging")
-for dependency_file, label in ((arch_pkgbuild, "Arch dependencies"), (rpm, "RPM dependencies"), (packaging, "native dependencies")):
+for dependency_file, label in ((arch_pkgbuild, "Arch dependencies"), (rpm, "RPM dependencies"), (deb, "native dependencies")):
     forbid(dependency_file, "pam-devel", label)
     forbid(dependency_file, "libpam0g", label)
 for lifecycle, label in ((arch_install, "Arch lifecycle"), (rpm, "RPM lifecycle"), (postinst, "native lifecycle")):
@@ -777,7 +740,5 @@ for dropin in (
     "%{_userunitdir}/plasma-login-kwin_wayland.service.d/vibeshine-kwin-session-environment.conf",
 ):
     require(rpm, dropin, "RPM deterministic manifest")
-require(special_packaging, 'SUNSHINE_SERVICE_READINESS_COMMAND "ExecStartPre=/bin/sleep 5"', "ordinary user service")
-forbid(special_packaging, "vibeshine-session-ready", "ordinary user service")
 
 print("PASS: static machine-service contracts and residual source wiring guards")

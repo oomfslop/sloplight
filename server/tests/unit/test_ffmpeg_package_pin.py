@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise the real FFmpeg loader and its CMake module with local, isolated archives."""
+"""Exercise the real FFmpeg loader with local, isolated archives."""
 import hashlib
 import io
 import json
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -23,11 +24,9 @@ class FFmpegPackagePin(unittest.TestCase):
         self.build = self.root / "build"
         self.release = self.root / "release"
         (self.source / "scripts").mkdir(parents=True)
-        (self.source / "cmake/dependencies").mkdir(parents=True)
         self.build.mkdir()
         self.release.mkdir()
-        for path in ("cmake/dependencies/ffmpeg.cmake", "scripts/fetch_ffmpeg.py"):
-            shutil.copyfile(SERVER / path, self.source / path)
+        shutil.copyfile(SERVER / "scripts/fetch_ffmpeg.py", self.source / "scripts/fetch_ffmpeg.py")
         self.archive = self.release / "Linux-x86_64-ffmpeg.tar.gz"
         with tarfile.open(self.archive, "w:gz") as archive:
             content = b"pinned-new-encoder-package"
@@ -39,16 +38,9 @@ class FFmpegPackagePin(unittest.TestCase):
         (self.source / "scripts/ffmpeg.json").write_text(json.dumps({"Linux-x86_64": {
             "version": "test-pin", "url": self.archive.as_uri(), "sha256": self.digest}}))
 
-    def run_loader(self, extra="", expected=0):
-        script = self.root / "driver.cmake"
-        script.write_text(
-            f'set(CMAKE_BINARY_DIR "{self.build.as_posix()}")\n'
-            'set(CMAKE_SYSTEM_NAME "Linux")\n'
-            'set(CMAKE_SYSTEM_PROCESSOR "x86_64")\n'
-            f'{extra}\ninclude("{self.source.as_posix()}/cmake/dependencies/ffmpeg.cmake")\n'
-            f'file(WRITE "{self.root.as_posix()}/selected.txt" "${{FFMPEG_PREPARED_BINARIES}}")\n'
-        )
-        result = subprocess.run(["cmake", "-P", str(script)], text=True, capture_output=True, timeout=30)
+    def run_loader(self, platform="Linux-x86_64", expected=0):
+        result = subprocess.run([sys.executable, self.source / "scripts/fetch_ffmpeg.py", self.build / "_deps", platform],
+                                text=True, capture_output=True, timeout=30)
         if expected == 0:
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
@@ -59,15 +51,13 @@ class FFmpegPackagePin(unittest.TestCase):
         old = self.build / "_deps/ffmpeg/lib"
         old.mkdir(parents=True)
         (old / "libavcodec.a").write_bytes(b"stock-without-audio-encoders")
-        self.run_loader()
-        selected = Path((self.root / "selected.txt").read_text())
+        selected = Path(self.run_loader().stdout.strip())
         self.assertIn(self.digest, str(selected))
         self.assertEqual((selected / "lib/libavcodec.a").read_bytes(), b"pinned-new-encoder-package")
         self.assertEqual((old / "libavcodec.a").read_bytes(), b"stock-without-audio-encoders")
 
     def test_checks_cached_archive_even_when_extracted_library_exists(self):
-        self.run_loader()
-        selected = Path((self.root / "selected.txt").read_text())
+        selected = Path(self.run_loader().stdout.strip())
         (selected.parent / self.archive.name).write_bytes(b"corrupt cached archive")
         result = self.run_loader(expected=1)
         self.assertIn("checksum mismatch", result.stderr)
@@ -80,16 +70,8 @@ class FFmpegPackagePin(unittest.TestCase):
         self.run_loader()
 
     def test_unpinned_platform_requires_explicit_override(self):
-        result = self.run_loader('set(CMAKE_SYSTEM_PROCESSOR "unsupported")', expected=1)
+        result = self.run_loader("Linux-unsupported", expected=1)
         self.assertIn("No pinned FFmpeg archive", result.stderr)
-
-    def test_prepared_binaries_override_needs_no_release_manifest(self):
-        (self.source / "scripts/ffmpeg.json").unlink()
-        for prepared in (self.root / "custom-package", PureWindowsPath(r"C:\ffmpeg-path-format-test\custom-package")):
-            with self.subTest(prepared=str(prepared)):
-                self.run_loader(f'set(FFMPEG_PREPARED_BINARIES "{prepared.as_posix()}")')
-                self.assertEqual((self.root / "selected.txt").read_text(), prepared.as_posix())
-        self.assertFalse((self.build / "_deps").exists())
 
 
 if __name__ == "__main__":

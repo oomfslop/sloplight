@@ -130,8 +130,7 @@ def source(section):
 
 
 def main(scenarios=None):
-    native = (ROOT/'cmake/packaging/linux.cmake').read_text()
-    assert 'set(CPACK_RPM_POST_UNINSTALL_SCRIPT_FILE "${CMAKE_CURRENT_BINARY_DIR}/postrm")' in native
+    assert "'postrm'" in (ROOT/'scripts/stage_linux.py').read_text()
     assert 'remove | purge | disappear | 0)' in (ROOT/'packaging/linux/vibeshine-postrm.in').read_text()
     count = 0
     for context in ('DEB', 'RPM'):

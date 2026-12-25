@@ -6,40 +6,25 @@ repository=$(CDPATH= cd -- "$(dirname -- "$0")/../../../.." && pwd -P)
 build_root=$(mktemp -d /tmp/vibeshine-steamos-profile.XXXXXXXX)
 trap 'rm -rf -- "$build_root"' EXIT
 
-cmake -S "$repository" -B "$build_root/profile" \
-  -DBUILD_VERSION=2.0.2-beta.3 -DSUNSHINE_BUILD_STEAMOS=ON -DSUNSHINE_CONFIGURE_ONLY=ON > "$build_root/configure.log" 2>&1 || {
-  cat "$build_root/configure.log"
-  exit 1
-}
-test ! -e "$build_root/profile/vibeshine-vkms.service"
-test ! -e "$build_root/profile/vibeshine-drm-install"
-test ! -e "$build_root/profile/postinst"
-grep -qx 'BUILD_VIBESHINE_KWIN_GPU_BRIDGE:BOOL=OFF' "$build_root/profile/CMakeCache.txt"
-grep -qx 'SUNSHINE_ENABLE_CUDA:BOOL=OFF' "$build_root/profile/CMakeCache.txt"
+# Bash stands in for the host, as a program with a library outside of the system's own
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$repository/scripts" python3 - "$(command -v bash)" "$build_root/payload" <<'EOF'
+from pathlib import Path
+import sys
 
-# Exercise the shared Unix path handling: an absolute build prefix must not
-# leak into either the installed assets or the SteamOS runtime definition.
-cat > "$build_root/assets.cmake" <<'EOF'
-set(CMAKE_INSTALL_PREFIX "/temporary/build/prefix")
-set(SUNSHINE_ASSETS_DIR "share/vibeshine")
-set(SUNSHINE_BUILD_STEAMOS ON)
-include("${REPOSITORY}/cmake/compile_definitions/unix.cmake")
-if(NOT SUNSHINE_ASSETS_DIR STREQUAL "share/vibeshine")
-    message(FATAL_ERROR "SteamOS assets must remain bundle-relative")
-endif()
-set(SUNSHINE_BUILD_STEAMOS OFF)
-include("${REPOSITORY}/cmake/compile_definitions/unix.cmake")
-if(NOT SUNSHINE_ASSETS_DIR STREQUAL "/temporary/build/prefix/share/vibeshine")
-    message(FATAL_ERROR "Native Linux assets must retain the install prefix")
-endif()
+from stage_linux import stage_steamos
+
+stage_steamos({'server': sys.argv[1]}, Path(sys.argv[2]))
 EOF
-cmake -DREPOSITORY="$repository" -P "$build_root/assets.cmake"
 
-if cmake -S "$repository" -B "$build_root/conflicting" \
-  -DBUILD_VERSION=2.0.2-beta.3 -DSUNSHINE_BUILD_STEAMOS=ON -DSUNSHINE_BUILD_APPIMAGE=ON \
-  -DSUNSHINE_CONFIGURE_ONLY=ON > "$build_root/conflicting.log" 2>&1; then
-  printf 'ERROR: incompatible packaging profiles were accepted\n' >&2
-  exit 1
-fi
-grep -q 'cannot be combined' "$build_root/conflicting.log"
+cd -- "$build_root/payload"
+[[ $(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tr '\n' ' ') == 'bin lib share ' ]]
+[[ $(find . -name '*.service' -o -name '*.socket' -o -name '*.desktop' -o -name 'postinst' -o -name '*drm*') == \
+  ./share/vibeshine/steamos/vibeshine-steamos.service ]]
+test -f share/vibeshine/apps.json
+test -x share/vibeshine/steamos/install-user.sh
+for library in lib/*; do
+  test -f "$library"
+done
+test ! -e lib/libc.so.6
+LD_LIBRARY_PATH="$PWD/lib" ldd bin/vibeshine | grep -q "=> $PWD/lib/"
 printf 'SteamOS profile tests passed\n'
