@@ -2,7 +2,7 @@
 
 use std::mem;
 use std::os::windows::io::OwnedHandle;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use log::warn;
 use windows::Win32::Foundation::{GENERIC_ALL, S_OK, WAIT_ABANDONED, WAIT_TIMEOUT};
@@ -289,58 +289,17 @@ impl Converter {
     }
 
     fn get_shader(&mut self, transfer: Transfer) -> Result<ID3D11ComputeShader, String> {
-        let (index, define) = match transfer {
-            Transfer::None => (0, None),
-            Transfer::Srgb => (1, Some(s!("LINEAR"))),
-            Transfer::Pq => (2, Some(s!("PQ"))),
-            Transfer::SdrToPq(_) => (3, Some(s!("SDR_TO_PQ"))),
-            Transfer::ScaledPq(_) => (4, Some(s!("TRUEHDR_PEAK"))),
+        let index = match transfer {
+            Transfer::None => 0,
+            Transfer::Srgb => 1,
+            Transfer::Pq => 2,
+            Transfer::SdrToPq(_) => 3,
+            Transfer::ScaledPq(_) => 4,
         };
         if let Some(shader) = &self.shaders[index] {
             return Ok(shader.clone());
         }
-        let subsample = (!self.is_yuv444).then_some(s!("SUBSAMPLE_420"));
-        let mut macros: Vec<D3D_SHADER_MACRO> = [define, subsample]
-            .into_iter()
-            .flatten()
-            .map(|name| D3D_SHADER_MACRO {
-                Name: name,
-                Definition: s!("1"),
-            })
-            .collect();
-        macros.push(D3D_SHADER_MACRO {
-            Name: PCSTR::null(),
-            Definition: PCSTR::null(),
-        });
-        let (mut code, mut messages) = (None, None);
-        // SAFETY: D3D_COMPILE_STANDARD_FILE_INCLUDE is the pointer 1
-        let result = unsafe {
-            let include = mem::transmute::<usize, ID3DInclude>(1);
-            D3DCompileFromFile(
-                &HSTRING::from(self.shader_path.as_path()),
-                Some(macros.as_ptr()),
-                &include,
-                s!("main_cs"),
-                s!("cs_5_0"),
-                D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-                0,
-                &mut code,
-                Some(&mut messages),
-            )
-        };
-        let to_bytes = |blob: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
-            std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
-                .to_vec()
-        };
-        result.map_err(|e| {
-            let messages = messages.as_ref().map(to_bytes).unwrap_or_default();
-            format!(
-                "compiling {} failed: {e}: {}",
-                self.shader_path.display(),
-                String::from_utf8_lossy(&messages)
-            )
-        })?;
-        let code = to_bytes(&code.ok_or("compiling a shader gave no code")?);
+        let code = compile_shader(&self.shader_path, SHADER_DEFINES[index], self.is_yuv444)?;
         let mut shader = None;
         unsafe {
             self.device
@@ -522,5 +481,75 @@ impl Converter {
             self.context.Flush();
         }
         Ok(true)
+    }
+}
+
+const SHADER_DEFINES: [Option<PCSTR>; 5] = [
+    None,
+    Some(s!("LINEAR")),
+    Some(s!("PQ")),
+    Some(s!("SDR_TO_PQ")),
+    Some(s!("TRUEHDR_PEAK")),
+];
+
+fn compile_shader(path: &Path, define: Option<PCSTR>, is_yuv444: bool) -> Result<Vec<u8>, String> {
+    let subsample = (!is_yuv444).then_some(s!("SUBSAMPLE_420"));
+    let mut macros: Vec<D3D_SHADER_MACRO> = [define, subsample]
+        .into_iter()
+        .flatten()
+        .map(|name| D3D_SHADER_MACRO {
+            Name: name,
+            Definition: s!("1"),
+        })
+        .collect();
+    macros.push(D3D_SHADER_MACRO {
+        Name: PCSTR::null(),
+        Definition: PCSTR::null(),
+    });
+    let (mut code, mut messages) = (None, None);
+    // SAFETY: D3D_COMPILE_STANDARD_FILE_INCLUDE is the pointer 1
+    let result = unsafe {
+        let include = mem::transmute::<usize, ID3DInclude>(1);
+        D3DCompileFromFile(
+            &HSTRING::from(path),
+            Some(macros.as_ptr()),
+            &include,
+            s!("main_cs"),
+            s!("cs_5_0"),
+            D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
+            0,
+            &mut code,
+            Some(&mut messages),
+        )
+    };
+    let to_bytes = |blob: &windows::Win32::Graphics::Direct3D::ID3DBlob| unsafe {
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+            .to_vec()
+    };
+    result.map_err(|e| {
+        let messages = messages.as_ref().map(to_bytes).unwrap_or_default();
+        format!(
+            "compiling {} failed: {e}: {}",
+            path.display(),
+            String::from_utf8_lossy(&messages)
+        )
+    })?;
+    Ok(to_bytes(&code.ok_or("compiling a shader gave no code")?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compiles_every_shader() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+            "../../server/src_assets/windows/assets/shaders/directx/convert_pyrowave_cs.hlsl",
+        );
+        for define in SHADER_DEFINES {
+            for is_yuv444 in [false, true] {
+                compile_shader(&path, define, is_yuv444).unwrap();
+            }
+        }
     }
 }

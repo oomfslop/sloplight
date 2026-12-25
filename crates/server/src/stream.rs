@@ -25,8 +25,8 @@ pub mod qos;
 pub mod route;
 mod video;
 
-use video::{Pacer, Sender, Video};
 pub use frames::Frames;
+use video::{Pacer, Sender, Video};
 pub use video::{VideoConfig, VideoStats};
 
 const VIDEO: usize = 0;
@@ -75,6 +75,19 @@ unsafe extern "C" {
 /// Before any stream: chooses the error correction for this CPU
 pub fn init() {
     unsafe { reed_solomon_init() };
+}
+
+fn create_audio_fec() -> *mut ReedSolomon {
+    unsafe {
+        let rs =
+            reed_solomon_new_fn.unwrap()(AUDIO_DATA_SHARDS as c_int, AUDIO_FEC_SHARDS as c_int);
+        ptr::copy_nonoverlapping(
+            AUDIO_PARITY.as_ptr(),
+            ptr::addr_of_mut!((*rs).p).cast(),
+            AUDIO_PARITY.len(),
+        );
+        rs
+    }
 }
 
 pub enum Event<'a> {
@@ -240,10 +253,9 @@ static VIDEO_EPOCH: Mutex<Option<Instant>> = Mutex::new(None);
 /// the frames that show them
 #[cfg(windows)]
 pub fn get_video_clock() -> u32 {
-    VIDEO_EPOCH
-        .lock()
-        .unwrap()
-        .map_or(0, |epoch| video::round_to_rtp(epoch.elapsed().as_nanos() as i128))
+    VIDEO_EPOCH.lock().unwrap().map_or(0, |epoch| {
+        video::round_to_rtp(epoch.elapsed().as_nanos() as i128)
+    })
 }
 
 pub fn bind() -> Result<Arc<Stream>, String> {
@@ -381,18 +393,7 @@ impl Stream {
                     .into_boxed_slice()
                     .try_into()
                     .unwrap(),
-                rs: unsafe {
-                    let rs = reed_solomon_new_fn.unwrap()(
-                        AUDIO_DATA_SHARDS as c_int,
-                        AUDIO_FEC_SHARDS as c_int,
-                    );
-                    ptr::copy_nonoverlapping(
-                        AUDIO_PARITY.as_ptr(),
-                        ptr::addr_of_mut!((*rs).p).cast(),
-                        AUDIO_PARITY.len(),
-                    );
-                    rs
-                },
+                rs: create_audio_fec(),
             }),
             video: Mutex::new(Video::new(
                 (config.encryption_flags & SS_ENC_VIDEO != 0).then(|| Aes128Gcm::new(&key.into())),
@@ -1277,5 +1278,34 @@ fn send_from(
             }
             Ok(_) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_audio_parity_that_clients_can_decode() {
+        init();
+        let rs = create_audio_fec();
+        let mut shards = [[0u8; 1000]; AUDIO_DATA_SHARDS + AUDIO_FEC_SHARDS];
+        for (index, shard) in shards[..AUDIO_DATA_SHARDS].iter_mut().enumerate() {
+            shard.iter_mut().skip(index).step_by(4).for_each(|x| *x = 1);
+        }
+        let mut pointers = shards.each_mut().map(|shard| shard.as_mut_ptr());
+        let result = unsafe {
+            reed_solomon_encode_fn.unwrap()(
+                rs,
+                pointers.as_mut_ptr(),
+                pointers.len() as c_int,
+                1000,
+            )
+        };
+        unsafe { reed_solomon_release_fn.unwrap()(rs) };
+        assert_eq!(result, 0);
+        let [.., first, second] = shards;
+        assert!(first.chunks(4).all(|x| x == [0x77, 0x40, 0x38, 0x0e]));
+        assert!(second.chunks(4).all(|x| x == [0xc7, 0xa7, 0x0d, 0x6c]));
     }
 }
