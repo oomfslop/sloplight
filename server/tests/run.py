@@ -16,6 +16,7 @@ SERVER = Path(__file__).resolve().parents[1]
 DISPLAY = SERVER / 'third-party/libvirtualdisplay-linux'
 MANUAL = {
     'packaging/linux/steamos/tests/test-gamescope-repaint.py': 'needs the source of a patched Gamescope',
+    'packaging/linux/test_deb_upgrade.sh': 'installs a DEB',
     'packaging/windows/bootstrapper/tests/test_gamepad_bundle_metadata.ps1': 'test_driver_selections.ps1 runs it',
     'packaging/windows/bootstrapper/tests/test_install_success.ps1': 'needs an installer build',
     'packaging/windows/bootstrapper/tests/test_msi_driver_selections.ps1': 'needs an MSI',
