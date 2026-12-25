@@ -165,9 +165,16 @@ jobs:
           ccache --show-stats
 
       - name: Package portable ZIP
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: |
           export PATH="$PATH:$(cygpath -u "$NODEJS_PATH")"
-          cmake --build build --target package_portable
+          ZIP="$(python3 scripts/package_portable.py --no-pyrowave \
+            --npm "$(cygpath -m "${NODEJS_PATH}/npm.cmd")" \
+            --publisher-name "${GITHUB_REPOSITORY_OWNER}" \
+            --publisher-website "https://github.com/${GITHUB_REPOSITORY}" \
+            --publisher-issue-url "https://github.com/${GITHUB_REPOSITORY}/issues")"
+          mv "$ZIP" build/cpack_artifacts/
           ls -la build/cpack_artifacts/
 
       - name: Package MSI
