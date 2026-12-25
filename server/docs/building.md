@@ -90,8 +90,10 @@ Use [Homebrew](https://brew.sh) to install dependencies.
 dependencies=(
   "cmake"
   "ninja"
+  "node"
   "opus"
   "pkg-config"
+  "rust"
 )
 brew install "${dependencies[@]}"
 ```
@@ -179,8 +181,11 @@ ninja -C build
       ```}
   }}
   @tab{macOS | @tabs{
-    @tab{DragNDrop | ```bash
-      cpack -G DragNDrop --config ./build/CPackConfig.cmake
+    @tab{dmg | ```bash
+      # builds the server too
+      python3 -m venv build/venv
+      build/venv/bin/pip install dmgbuild
+      build/venv/bin/python scripts/package_macos.py
       ```}
   }}
   @tab{Windows | @tabs{
