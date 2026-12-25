@@ -64,7 +64,7 @@ options do not permit changing privileged installation or signing paths.
 ## Build settings
 
 Normal builds explicitly set the C and C++ `RelWithDebInfo` flags to
-`-O2 -g -DNDEBUG`, and apply the same flags to CUDA when enabled. This repairs
+`-O2 -g -DNDEBUG`. This repairs
 empty or unoptimized configuration flags left in an existing CMake cache;
 selecting `RelWithDebInfo` alone does not reset them. `--skip-build` uses the
 existing artifacts and does not repair or rebuild them.

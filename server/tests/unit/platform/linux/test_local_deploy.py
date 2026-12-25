@@ -312,7 +312,7 @@ class SharedBuildTests(unittest.TestCase):
                     with self.subTest(cuda=cuda, old_flags=old_flags):
                         cache = {} if old_flags is None else {
                             f'CMAKE_{language}_FLAGS_RELWITHDEBINFO': old_flags
-                            for language in ('C', 'CXX', 'CUDA')}
+                            for language in ('C', 'CXX')}
                         with mock.patch.dict(os.environ, {}, clear=True):
                             command = deploy.configure_command(
                                 self.args(cuda=cuda, cuda_root=temporary), root / 'build', cache)
@@ -322,7 +322,7 @@ class SharedBuildTests(unittest.TestCase):
                             if argument.startswith('-D'):
                                 key, value = argument[2:].split('=', 1)
                                 configured[key.split(':', 1)[0]] = value
-                        for language in ('C', 'CXX') + (('CUDA',) if cuda == 'on' else ()):
+                        for language in ('C', 'CXX'):
                             self.assertEqual(configured.get(f'CMAKE_{language}_FLAGS_RELWITHDEBINFO'),
                                              '-O2 -g -DNDEBUG')
 

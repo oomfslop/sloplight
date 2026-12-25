@@ -13,6 +13,6 @@ set_target_properties(sunshine PROPERTIES OUTPUT_NAME vibeshine)
 list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         -static-libgcc
 )
-if(NOT CUDA_FOUND)
+if(NOT SUNSHINE_ENABLE_CUDA)
     list(APPEND SUNSHINE_EXTERNAL_LIBRARIES -static-libstdc++)
 endif()

@@ -1534,7 +1534,6 @@ def configure_command(args, build, cache):
         if value:
             command.append(f'-D{key}={value}')
     if cuda:
-        command.append('-DCMAKE_CUDA_FLAGS_RELWITHDEBINFO:STRING=-O2 -g -DNDEBUG')
         command.append(f'-DCUDA_TOOLKIT_ROOT_DIR={Path(root).resolve()}')
         command.append(f'-DCMAKE_CUDA_COMPILER={Path(root).resolve() / "bin/nvcc"}')
         host = args.cuda_host_compiler or cache.get('CMAKE_CUDA_HOST_COMPILER') or cxx

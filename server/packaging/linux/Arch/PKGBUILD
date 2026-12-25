@@ -176,7 +176,7 @@ build() {
     )
 
     if [[ "${_use_cuda::1}" != "t" ]]; then
-      _cmake_options+=(-DSUNSHINE_ENABLE_CUDA=OFF -DCUDA_FAIL_ON_MISSING=OFF)
+      _cmake_options+=(-DSUNSHINE_ENABLE_CUDA=OFF)
     else
       _cmake_options+=(
         -DSUNSHINE_ENABLE_CUDA=ON
@@ -190,7 +190,6 @@ build() {
       _cmake_options+=(
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
-        -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
       )
     fi
 

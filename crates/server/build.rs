@@ -99,15 +99,71 @@ fn compile_shader(server: &Path, name: &str) {
     assert!(status.success(), "compiling {} failed", source.display());
 }
 
-/// `NVCC` is the CUDA compiler, and `NVCC_FLAGS` what it's run with
+/// `NVCC` is the CUDA compiler if it isn't in `CUDA_PATH` or `PATH`, and `NVCC_FLAGS` more options for it
 fn compile_cuda_kernels() {
-    println!("cargo:rerun-if-env-changed=NVCC");
-    println!("cargo:rerun-if-env-changed=NVCC_FLAGS");
+    for variable in ["NVCC", "CUDA_PATH", "NVCC_FLAGS"] {
+        println!("cargo:rerun-if-env-changed={variable}");
+    }
     let kernels = "src/video/linux/kernels.cu";
     println!("cargo:rerun-if-changed={kernels}");
-    let flags = env::var("NVCC_FLAGS").unwrap_or_default();
-    let status = Command::new(env::var_os("NVCC").expect("NVCC is needed for the cuda feature"))
-        .args(flags.split_whitespace())
+    let nvcc = env::var_os("NVCC")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let nvcc = Path::new(&env::var_os("CUDA_PATH")?).join("bin/nvcc");
+            nvcc.exists().then_some(nvcc)
+        })
+        .unwrap_or_else(|| "nvcc".into());
+    let output = match Command::new(&nvcc).arg("--version").output() {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).into_owned(),
+        Err(error) => panic!(
+            "CUDA not found, running {} failed: {error}. Set NVCC, or build without the cuda feature",
+            nvcc.display()
+        ),
+    };
+    let version = output
+        .split_once("release ")
+        .and_then(|(_, output)| output.split_once(','))
+        .and_then(|(version, _)| version.split_once('.'))
+        .and_then(|(major, minor)| Some((major.parse().ok()?, minor.parse().ok()?)))
+        .unwrap_or_else(|| panic!("no version in the output of {}: {output}", nvcc.display()));
+
+    // https://docs.nvidia.com/cuda/archive/12.0.0/cuda-compiler-driver-nvcc/index.html
+    assert!(
+        version >= (12, 0),
+        "CUDA 12.0 or newer is needed, not {}.{}",
+        version.0,
+        version.1
+    );
+    let mut architectures = vec![75, 80, 86, 87, 89, 90];
+    // https://docs.nvidia.com/cuda/archive/12.8.0/cuda-compiler-driver-nvcc/index.html
+    if version >= (12, 8) {
+        architectures.extend([100, 101, 120]);
+    }
+    // https://docs.nvidia.com/cuda/archive/12.9.0/cuda-compiler-driver-nvcc/index.html
+    if version >= (12, 9) {
+        architectures.extend([103, 121]);
+    }
+    // https://docs.nvidia.com/cuda/archive/13.0.0/cuda-compiler-driver-nvcc/index.html
+    if version >= (13, 0) {
+        architectures.retain(|architecture| *architecture != 101);
+        architectures.push(110);
+    } else {
+        architectures.extend([50, 52, 53, 60, 61, 62, 70, 72]);
+    }
+    architectures.sort_unstable();
+    assert!(
+        !cfg!(feature = "cuda-pascal") || ((12, 9)..(13, 0)).contains(&version),
+        "release packages need CUDA 12.9 for Pascal (sm_61), not {}.{}",
+        version.0,
+        version.1
+    );
+
+    let status = Command::new(&nvcc)
+        .args(["-O3", "-DNDEBUG", "-std=c++17"])
+        .args(env::var("NVCC_FLAGS").unwrap_or_default().split_whitespace())
+        .args(architectures.iter().map(|architecture| {
+            format!("--generate-code=arch=compute_{architecture},code=[compute_{architecture},sm_{architecture}]")
+        }))
         .args(["-fatbin", kernels, "-o"])
         .arg(get_output("kernels.fatbin"))
         .status()

@@ -627,7 +627,6 @@ function run_step_cmake() {
   if [[ -n "${SUNSHINE_COMPILER_LAUNCHER:-}" ]]; then
     cmake_args+=("-DCMAKE_C_COMPILER_LAUNCHER=${SUNSHINE_COMPILER_LAUNCHER}")
     cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=${SUNSHINE_COMPILER_LAUNCHER}")
-    cmake_args+=("-DCMAKE_CUDA_COMPILER_LAUNCHER=${SUNSHINE_COMPILER_LAUNCHER}")
   fi
 
   # Publisher metadata

@@ -1,7 +1,7 @@
 # The native C API needs no SDK headers or Python at runtime. Retain the pinned
 # wheel's layout/SONAMEs, licenses and provenance in the immutable library tree.
 option(SUNSHINE_ENABLE_NV_TRUEHDR "Enable native NVIDIA TrueHDR on Linux" ON)
-if(SUNSHINE_ENABLE_NV_TRUEHDR AND CUDA_FOUND AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+if(SUNSHINE_ENABLE_NV_TRUEHDR AND SUNSHINE_ENABLE_CUDA AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set(SUNSHINE_TRUEHDR_LINUX_ROOT "${CMAKE_BINARY_DIR}/truehdr-runtime" CACHE PATH "Extracted pinned NVIDIA VFX runtime")
     if(NOT EXISTS "${SUNSHINE_TRUEHDR_LINUX_ROOT}/runtime-provenance.txt")

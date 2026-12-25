@@ -11,41 +11,6 @@ BASH = r"C:\Program Files\Git\bin\bash.exe" if os.name == "nt" else "bash"
 
 
 class CudaReleasePolicy(unittest.TestCase):
-    def configure(self, version, required=True):
-        with tempfile.TemporaryDirectory() as directory:
-            script = Path(directory) / "policy.cmake"
-            script.write_text(
-                'cmake_minimum_required(VERSION 3.25)\n'
-                f'set(CMAKE_CUDA_COMPILER_VERSION "{version}")\n'
-                f'set(SUNSHINE_REQUIRE_CUDA_PASCAL {"ON" if required else "OFF"})\n'
-                f'include("{ROOT.as_posix()}/cmake/dependencies/cuda_architectures.cmake")\n'
-                'message(STATUS "TARGETS=${CMAKE_CUDA_ARCHITECTURES}")\n'
-            )
-            return subprocess.run(
-                ["cmake", "-P", str(script)], capture_output=True, text=True
-            )
-
-    def test_release_retains_pascal_and_modern_targets(self):
-        result = self.configure("12.9.86")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        targets = result.stdout.split("TARGETS=", 1)[1].strip().split(";")
-        for target in ("50", "61", "70", "75", "89", "120"):
-            self.assertIn(target, targets)
-
-    def test_release_rejects_incompatible_toolkits(self):
-        for version in ("12.8.93", "13.0.88", "13.3.73"):
-            with self.subTest(version=version):
-                result = self.configure(version)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Release packages require CUDA 12.9", result.stderr)
-
-    def test_nonrelease_build_can_use_cuda_13(self):
-        result = self.configure("13.3.73", required=False)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        targets = result.stdout.split("TARGETS=", 1)[1].strip().split(";")
-        self.assertNotIn("61", targets)
-        self.assertIn("120", targets)
-
     def test_shared_builder_uses_pin_and_rejects_stale_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             stage = Path(directory)

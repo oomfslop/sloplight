@@ -21,7 +21,6 @@ else()
     option(SUNSHINE_ENABLE_PYROWAVE "Enable the PyroWave video codec." OFF)
 endif()
 
-option(CUDA_FAIL_ON_MISSING "Fail the build if CUDA is not found." ON)
 option(SUNSHINE_REQUIRE_CUDA_PASCAL "Require Pascal-compatible CUDA for release packages" OFF)
 if(UNIX)
     option(SUNSHINE_BUILD_HOMEBREW

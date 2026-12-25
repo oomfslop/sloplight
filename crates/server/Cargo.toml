@@ -13,8 +13,10 @@ crate-type = ["staticlib"]
 [features]
 # Needs the C++ PyroWave library when linked
 pyrowave = ["dep:ash"]
-# Compiles the CUDA kernels with $NVCC and $NVCC_FLAGS
+# Compiles the CUDA kernels with nvcc
 cuda = []
+# Fails without the CUDA version that release packages need
+cuda-pascal = ["cuda"]
 vulkan = []
 # For the SteamOS user bundle
 steamos = []
