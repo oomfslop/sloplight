@@ -207,7 +207,8 @@ PY
 wait_package_transaction_child() {
   local result
   while :; do
-    if wait -f "$package_transaction_pid"; then result=0; else result=$?; fi
+    # Not wait -f: bash 5.2 can read the job after freeing it, then loops forever.
+    if wait "$package_transaction_pid"; then result=0; else result=$?; fi
     # A caught signal interrupts wait before the child exits. Reap the exact
     # child before the recovery callback can remove its package barriers.
     if jobs -pr | grep -qx "$package_transaction_pid"; then continue; fi
@@ -221,7 +222,10 @@ wait_package_transaction_child() {
 }
 
 run_package_transaction() {
-  local status answer monitor_was_set=0
+  local status answer
+  # With job control, wait returns for a stopped child.
+  local -
+  set +m
   new_package_transaction_run_id || return 1
   package_transaction_pid=''
   package_transaction_start_ticks=''
@@ -233,12 +237,8 @@ run_package_transaction() {
     warn 'Forced shutdown is enabled: active streams and applications may terminate, and cleanup may be incomplete.'
   fi
   package_transaction_spawn_pending=1
-  monitor_was_set=0
-  [[ $- != *m* ]] || monitor_was_set=1
-  set +m
   VIBESHINE_PACKAGE_RUN_ID="$package_transaction_run_id" VIBESHINE_PACKAGE_FORCE="$package_force_stop" package_transaction_exec "$@" <&0 &
   package_transaction_pid=$!
-  ((monitor_was_set == 0)) || set -m
   record_package_transaction_identity || true
   package_transaction_spawn_pending=0
   if ((package_transaction_cancelled)); then
@@ -267,12 +267,8 @@ run_package_transaction() {
   case "$answer" in y|Y|yes|YES) ;; *) recover_failed_package_transaction; return "$status" ;; esac
   package_transaction_returned=0
   package_transaction_spawn_pending=1
-  monitor_was_set=0
-  [[ $- != *m* ]] || monitor_was_set=1
-  set +m
   VIBESHINE_PACKAGE_RUN_ID="$package_transaction_run_id" VIBESHINE_PACKAGE_FORCE=1 package_transaction_exec "$@" <&0 &
   package_transaction_pid=$!
-  ((monitor_was_set == 0)) || set -m
   record_package_transaction_identity || true
   package_transaction_spawn_pending=0
   if ((package_transaction_cancelled)); then
@@ -314,6 +310,7 @@ recover_failed_package_transaction() {
 }
 
 cleanup() {
+  set +m
   if [[ -n "$package_transaction_pid" ]]; then
     wait_package_transaction_child || true
   fi
