@@ -42,7 +42,10 @@ def encode_build(version, patch):
 
 
 def create_file_version(version, major, minor, patch):
-    """The last number grows every 2 minutes after the release tag, so installers replace the files of older builds."""
+    """The last number grows every 2 minutes after the release tag, or is the prerelease number if there is no tag.
+
+    It may not be lower than in older builds, Windows Installer would not replace their files.
+    """
     if patch > 65534:
         return f'{major}.{minor}.{patch // 100}.{patch % 100}'
     build = encode_build(version, patch)
@@ -60,6 +63,8 @@ def create_file_version(version, major, minor, patch):
             sys.exit(f'{version} needs the tag {major}.{minor}.{patch} or the one before it, in a clone with history')
     else:
         starts = [created for _, _, tag_build, created in tags if tag_build == build]
+    if not starts and (match := re.search(r'-[A-Za-z]+\.([0-9]+)', version)):
+        return f'{major}.{minor}.{build}.{min(int(match[1]), 65534)}'
     now = int(time.time())
     start = min(starts) if starts else int(run_git('log', '-1', '--format=%ct') or now)
     revision = max(now - start, 0) // 120 + 1
