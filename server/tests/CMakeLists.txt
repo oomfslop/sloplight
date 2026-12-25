@@ -129,9 +129,6 @@ endfunction()
 
 find_package(Threads REQUIRED)
 
-sunshine_register_component(NAME test_component_managed_app_focus TEST_SOURCE unit/test_managed_app_focus.cpp
-    PRODUCT_SOURCES "${SUNSHINE_TEST_REPOSITORY_ROOT}/src/managed_app_focus.cpp")
-
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(NOT TARGET sunshine_libvirtualdisplay_uapi)
         if(SUNSHINE_LIBVIRTUALDISPLAY_SOURCE_DIR)

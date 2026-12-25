@@ -2258,6 +2258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-helpers"
+version = "0.1.0"
+dependencies = [
+ "linux-helpers",
+ "server",
+]
+
+[[package]]
 name = "gamestream"
 version = "0.1.0"
 dependencies = [
@@ -6146,8 +6154,10 @@ dependencies = [
  "libloading",
  "libpulse-binding",
  "libpulse-simple-binding",
+ "linux-helpers",
  "log",
  "mach2",
+ "nix 0.32.0",
  "notify-rust",
  "nvml-wrapper",
  "objc2 0.6.5",

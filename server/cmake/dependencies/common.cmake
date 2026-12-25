@@ -33,8 +33,4 @@ if(WIN32)
     include("${CMAKE_MODULE_PATH}/dependencies/windows.cmake")
 elseif(UNIX)
     include("${CMAKE_MODULE_PATH}/dependencies/unix.cmake")
-
-    if(NOT APPLE)
-        include("${CMAKE_MODULE_PATH}/dependencies/linux.cmake")
-    endif()
 endif()

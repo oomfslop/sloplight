@@ -8,18 +8,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{env, ffi::CString};
 
-use crate::http::RawStr;
-
 const PRELOAD_LIBRARY: &str = "/usr/$LIB/mangohud/libMangoHud_shim.so";
-
-#[repr(C)]
-pub struct RawLimit {
-    provider: RawStr,
-    millihz: u32,
-    preset: RawStr,
-    always_show_graph: bool,
-    is_early: bool,
-}
 
 pub struct Limit<'a> {
     pub provider: &'a str,
@@ -172,10 +161,28 @@ fn open_session_dir(creates: bool) -> io::Result<File> {
     Ok(dir)
 }
 
-fn write_session_state(id: &str, contents: &str) -> io::Result<()> {
+pub fn remove_state(id: &str) {
+    if is_app_id(id)
+        && let Some(dir) = get_state_dir()
+    {
+        let _ = fs::remove_file(dir.join(format!("{id}.state")));
+    }
+}
+
+/// Writes the limit for a Steam app
+pub fn write_app_state(id: &str, limit: &Limit) -> bool {
+    is_app_id(id) && write_state(id, &serialize(limit)).is_ok()
+}
+
+/// Writes the limit from the desktop session, where the helper runs and the directory must be
+/// private already
+pub fn write_session_state(app_id: u32, limit: &Limit) -> io::Result<()> {
     let dir = open_session_dir(true)?;
-    let name = CString::new(format!("{id}.state"))?;
-    let temporary = CString::new(format!("{id}.state.tmp-{}", uuid::Uuid::new_v4().simple()))?;
+    let name = CString::new(format!("{app_id}.state"))?;
+    let temporary = CString::new(format!(
+        "{app_id}.state.tmp-{}",
+        uuid::Uuid::new_v4().simple()
+    ))?;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC | libc::O_NOFOLLOW;
     let fd = unsafe { libc::openat(dir.as_raw_fd(), temporary.as_ptr(), flags, 0o600) };
     if fd < 0 {
@@ -183,7 +190,7 @@ fn write_session_state(id: &str, contents: &str) -> io::Result<()> {
     }
     let mut file = unsafe { File::from_raw_fd(fd) };
     let written = file
-        .write_all(contents.as_bytes())
+        .write_all(serialize(limit).as_bytes())
         .and_then(|()| file.set_permissions(Permissions::from_mode(0o600)))
         .and_then(|()| file.sync_all())
         .and_then(|()| {
@@ -209,41 +216,7 @@ fn write_session_state(id: &str, contents: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub fn remove_state(id: &str) {
-    if is_app_id(id)
-        && let Some(dir) = get_state_dir()
-    {
-        let _ = fs::remove_file(dir.join(format!("{id}.state")));
-    }
-}
-
-/// Writes the limit for a Steam app
-pub fn write_app_state(id: &str, limit: &Limit) -> bool {
-    is_app_id(id) && write_state(id, &serialize(limit)).is_ok()
-}
-
-/// Writes the limit from the desktop session, where the helper runs and the directory must be
-/// private already
-#[unsafe(no_mangle)]
-unsafe extern "C" fn rust_mangohud_write_session_state(
-    app_id: u32,
-    limit: *const RawLimit,
-) -> bool {
-    let limit = unsafe { &*limit };
-    let provider = String::from_utf8_lossy(unsafe { limit.provider.as_bytes() });
-    let preset = String::from_utf8_lossy(unsafe { limit.preset.as_bytes() });
-    let contents = serialize(&Limit {
-        provider: &provider,
-        millihz: limit.millihz,
-        preset: &preset,
-        always_show_graph: limit.always_show_graph,
-        is_early: limit.is_early,
-    });
-    app_id != 0 && write_session_state(&app_id.to_string(), &contents).is_ok()
-}
-
-#[unsafe(no_mangle)]
-extern "C" fn rust_mangohud_remove_session_state(app_id: u32) {
+pub fn remove_session_state(app_id: u32) {
     if let Ok(dir) = open_session_dir(false)
         && let Ok(name) = CString::new(format!("{app_id}.state"))
     {

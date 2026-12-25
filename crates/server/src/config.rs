@@ -15,7 +15,7 @@ use log::{error, info, warn};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::state;
+use crate::{focus, state};
 
 pub type Vars = BTreeMap<String, String>;
 
@@ -1164,18 +1164,12 @@ pub fn resolve(context: Context) -> Result<Value, &'static CStr> {
             )
         });
 
-    let focus_number = |r: &mut Reader, name, default: i32, maximum| {
-        r.take(name)
-            .filter(|value| !value.starts_with('+'))
-            .and_then(|value| value.parse::<i32>().ok())
-            .map_or(default, |value| value.clamp(0, maximum))
-    };
     let app_focus = json!({
-        "attempts": focus_number(&mut r, "app_focus_attempts", 3, 100),
-        "timeout_secs": focus_number(&mut r, "app_focus_timeout_secs", 15, 300),
-        "exit_on_first": r.take_nonempty("app_focus_exit_on_first").is_some_and(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "true" | "yes" | "enable" | "enabled" | "on" | "1")
-        }),
+        "attempts": focus::parse_attempts(&r.take("app_focus_attempts").unwrap_or_default()),
+        "timeout_secs": focus::parse_timeout(&r.take("app_focus_timeout_secs").unwrap_or_default()),
+        "exit_on_first": r
+            .take_nonempty("app_focus_exit_on_first")
+            .is_some_and(|value| focus::is_enabled(&value)),
     });
 
     let provider_bool = |r: &mut Reader, name, default| {

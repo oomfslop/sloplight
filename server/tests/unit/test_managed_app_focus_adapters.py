@@ -2,7 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import subprocess
 
 
@@ -12,8 +11,7 @@ def main():
     parser.add_argument('--repo', type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     root = args.repo.resolve()
-    header = (root / 'packaging/linux/managed_app_focus_kwin.h').read_text()
-    script = re.search(r'R"JS\((.*?)\)JS"', header, re.S).group(1)
+    script = (root.parent / 'crates/server/src/desktop_helpers/app_focus.js').read_text()
     script = script[:script.index('callDBus(')]
     js = r'''
 const assert=require('assert'),vm=require('vm');

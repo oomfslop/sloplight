@@ -1,15 +1,3 @@
-#pragma once
-
-#include <cstdint>
-#include <nlohmann/json.hpp>
-#include <string>
-#include <vector>
-
-namespace managed_app_focus {
-  // Used by the real one-shot KWin adapter and executed with a mock workspace
-  // in regression tests. internalId works for native Wayland and XWayland.
-  inline std::string kwin_script(const std::vector<std::uint64_t> &pids, const std::string &destination, const std::vector<std::string> &activate = {}) {
-    return "var pids=" + nlohmann::json(pids).dump() + ";var activate=" + nlohmann::json(activate).dump() + R"JS(;
 var result={windows:[],focused:false};
 var active=workspace.activeWindow;
 result.foreground_pid=active && active.normalWindow && !active.minimized ? Number(active.pid) : 0;
@@ -26,6 +14,4 @@ for (var i=0;i<windows.length;i++) {
   workspace.activeWindow=w;
   result.focused=workspace.activeWindow===w;
 }
-callDBus()JS" + nlohmann::json(destination).dump() + ",'/Focus','dev.vibeshine.Focus','Result',JSON.stringify(result));";
-  }
-}  // namespace managed_app_focus
+callDBus(destination,'/Focus','dev.vibeshine.Focus','Result',JSON.stringify(result));

@@ -65,7 +65,6 @@ if(SUNSHINE_EXECUTABLE_LINK)
     set(_link_command COMMAND ${CMAKE_COMMAND} -E create_symlink "${_executable_name}" "${SUNSHINE_EXECUTABLE_LINK}")
 endif()
 cmake_path(GET SUNSHINE_EXECUTABLE PARENT_PATH _executable_directory)
-set(_rust_library "${SUNSHINE_CARGO_OUTPUT_DIR}/libsloplight_server.a")
 list(JOIN _rust_features "," _rust_features)
 add_custom_target(sunshine ALL
     COMMAND ${CMAKE_COMMAND} -E env
@@ -76,18 +75,8 @@ add_custom_target(sunshine ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${SUNSHINE_CARGO_OUTPUT_DIR}/sunshine${CMAKE_EXECUTABLE_SUFFIX}" "${SUNSHINE_EXECUTABLE}"
     ${_link_command}
-    BYPRODUCTS "${_rust_library}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
     USES_TERMINAL
     VERBATIM
 )
 add_dependencies(sunshine web_ui)
-
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # For the packaged helpers
-    add_library(rust_server STATIC IMPORTED GLOBAL)
-    set_target_properties(rust_server PROPERTIES
-        IMPORTED_LOCATION "${_rust_library}"
-        INTERFACE_LINK_LIBRARIES "m;${CMAKE_DL_LIBS};pulse-simple;pulse;wayland-client;gbm;pipewire-0.3")
-    add_dependencies(rust_server sunshine)
-endif()

@@ -217,7 +217,7 @@ pub struct Game {
     pub app_type: String,
     launch_executable: PathBuf,
     launch_working_dir: PathBuf,
-    proton_path: PathBuf,
+    pub proton_path: PathBuf,
     proton_runtime_path: PathBuf,
     steam_client_path: PathBuf,
     compatdata_path: PathBuf,
@@ -1353,7 +1353,7 @@ pub fn get_launch_command(app_id: u32) -> String {
 pub const SESSION_EXEC: &str = "/usr/libexec/vibeshine/vibeshine-session-exec";
 
 #[cfg(target_os = "linux")]
-#[derive(serde::Deserialize, Clone)]
+#[derive(Clone)]
 pub struct SessionLaunchPolicy {
     pub provider: String,
     pub limit_millihz: u32,
@@ -1369,7 +1369,7 @@ pub struct SessionLaunchPolicy {
 }
 
 #[cfg(target_os = "linux")]
-fn is_valid_session_launch_policy(p: &SessionLaunchPolicy) -> bool {
+pub fn is_valid_session_launch_policy(p: &SessionLaunchPolicy) -> bool {
     let overlay = p.provider == "mangohud" || p.provider == "mangohud-proton";
     let limited = overlay || p.provider == "proton";
     if (p.playstation_controller_attached && !p.proton_dualsense_compatibility)
@@ -1569,28 +1569,6 @@ pub fn get_game_launch_command(game: &Game) -> String {
         // commands or operators, so preserve those semantics explicitly.
         format!("/bin/sh -c {}", shell_quote(&shell_command))
     }
-}
-
-/// The installed games as JSON with their launch commands, for the session helpers
-#[cfg(target_os = "linux")]
-pub fn describe_games(games: &[Game]) -> Value {
-    games
-        .iter()
-        .map(|game| {
-            json!({
-                "app_id": game.app_id,
-                "installed": game.installed,
-                "name": game.name,
-                "install_dir": generic(&game.install_dir),
-                "library_path": generic(&game.library_path),
-                "proton_path": generic(&game.proton_path),
-                "launch_os": game.launch_os,
-                "working_dir": generic(&game.launch_working_dir),
-                "command": get_game_launch_command(game),
-                "broker_command": get_launch_command(game.app_id),
-            })
-        })
-        .collect()
 }
 
 fn launch(app_id: u32) -> bool {

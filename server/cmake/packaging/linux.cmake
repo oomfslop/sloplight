@@ -103,38 +103,22 @@ else()
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.1-lifecycle.sh"
                 "${CMAKE_SOURCE_DIR}/scripts/linux/migrations/upgrade-2.0.2-fuse-scan.sh"
                 DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/vibeshine/installer-migrations")
-        # Written in Rust (crates/linux-helpers, crates/desktop-helpers)
+        # Written in Rust (crates/linux-helpers, crates/desktop-helpers, crates/game-helpers)
         set(_vibeshine_helper_directory "${CMAKE_BINARY_DIR}/cargo/linux-helpers")
+        # The CUDA kernels would only be compiled a second time
+        string(REGEX REPLACE ",?cuda[^,]*" "" _game_helper_features "${_rust_features}")
+        string(REGEX REPLACE "([^,]+)" "server/\\1" _game_helper_features "${_game_helper_features}")
+        # Two builds, else the features that the server needs of the common dependencies would add
+        # libraries to the other helpers
         add_custom_target(vibeshine_linux_helpers ALL
                 COMMAND "${CARGO_EXECUTABLE}" build -p linux-helpers -p desktop-helpers
+                        --profile linux-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
+                COMMAND "${CMAKE_COMMAND}" -E env "OPUS_LIB_DIR=${_opus_directory}" ${_rust_environment}
+                        "${CARGO_EXECUTABLE}" build -p game-helpers --features "${_game_helper_features}"
                         --profile linux-helpers --locked --target-dir "${CMAKE_BINARY_DIR}/cargo"
                 WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}/.."
                 USES_TERMINAL
                 VERBATIM)
-        add_executable(vibeshine_provider_scan
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-provider-scan.cpp")
-        set_target_properties(vibeshine_provider_scan PROPERTIES OUTPUT_NAME "vibeshine-provider-scan")
-        target_include_directories(vibeshine_provider_scan PRIVATE "${CMAKE_SOURCE_DIR}")
-        # The Rust library's system dependencies, as for the server. Without the unused sections it
-        # needs no FFmpeg.
-        set(_vibeshine_rust_libraries -Wl,--gc-sections rust_server ${CMAKE_THREAD_LIBS_INIT} ${SQLITE3_LIBRARIES} ${Opus_LIBRARY})
-        target_link_libraries(vibeshine_provider_scan PRIVATE ${_vibeshine_rust_libraries})
-        add_executable(vibeshine_app_focus
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-app-focus.cpp"
-                "${CMAKE_SOURCE_DIR}/src/managed_app_focus.cpp")
-        set_target_properties(vibeshine_app_focus PROPERTIES OUTPUT_NAME "vibeshine-app-focus")
-        target_include_directories(vibeshine_app_focus PRIVATE
-                "${CMAKE_SOURCE_DIR}" ${GIO_INCLUDE_DIRS})
-        target_link_libraries(vibeshine_app_focus PRIVATE
-                nlohmann_json::nlohmann_json ${GIO_LIBRARIES} ${_vibeshine_rust_libraries})
-        add_executable(vibeshine_steam_launch
-                "${CMAKE_SOURCE_DIR}/packaging/linux/vibeshine-steam-launch.cpp")
-        set_target_properties(vibeshine_steam_launch PROPERTIES
-                OUTPUT_NAME "vibeshine-steam-launch")
-        target_include_directories(vibeshine_steam_launch PRIVATE
-                "${CMAKE_SOURCE_DIR}")
-        target_link_libraries(vibeshine_steam_launch PRIVATE
-                nlohmann_json::nlohmann_json ${_vibeshine_rust_libraries})
         file(GENERATE
                 OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/vibeshine_drm_version.h"
                 CONTENT "#define VIBESHINE_DRM_VERSION \"${PROJECT_VERSION_NUMERIC}\"\n")
@@ -178,16 +162,17 @@ else()
             endforeach()
         endif()
         install(PROGRAMS
+                "${_vibeshine_helper_directory}/vibeshine-app-focus"
                 "${_vibeshine_helper_directory}/vibeshine-app-supervisor"
                 "${_vibeshine_helper_directory}/vibeshine-display-observer"
                 "${_vibeshine_helper_directory}/vibeshine-display-power"
                 "${_vibeshine_helper_directory}/vibeshine-kwin-session-environment"
                 "${_vibeshine_helper_directory}/vibeshine-profile-import"
+                "${_vibeshine_helper_directory}/vibeshine-provider-scan"
                 "${_vibeshine_helper_directory}/vibeshine-session-exec"
+                "${_vibeshine_helper_directory}/vibeshine-steam-launch"
                 "${_vibeshine_helper_directory}/vibeshine-touch-map"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
-        install(TARGETS vibeshine_provider_scan vibeshine_steam_launch vibeshine_app_focus
-                RUNTIME DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}")
         install(PROGRAMS "${_vibeshine_helper_directory}/vibeshine-session-broker"
                 DESTINATION "${VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR}"
                 PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)

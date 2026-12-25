@@ -22,7 +22,7 @@ mod clipboard;
 mod config;
 mod desk;
 #[cfg(target_os = "linux")]
-mod desktop_helpers;
+pub mod desktop_helpers;
 #[cfg(windows)]
 mod dhclient;
 #[cfg(windows)]
@@ -37,7 +37,10 @@ mod display_power;
 mod display_request;
 #[cfg(windows)]
 mod displays;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg_attr(
+    target_os = "linux",
+    allow(dead_code, reason = "the helper program has no worker")
+)]
 mod focus;
 #[cfg(windows)]
 mod foreground;

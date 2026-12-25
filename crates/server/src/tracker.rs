@@ -533,18 +533,15 @@ impl Tracker {
 }
 
 #[cfg(target_os = "linux")]
-mod session {
+pub mod session {
     //! For the helpers that run in the desktop session
 
-    use std::ffi::{c_char, c_void};
     use std::fs::File;
     use std::io::{BufRead, BufReader, Read};
 
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::desktop_helpers::{WriteBytes, to_str};
-    use crate::http::RawStr;
 
     /// The process's environment, bounded
     fn read_environment(pid: u32) -> Vec<u8> {
@@ -555,7 +552,7 @@ mod session {
         environment
     }
 
-    fn has_steam_id(pid: u32, id: &str) -> bool {
+    pub fn has_steam_id(pid: u32, id: &str) -> bool {
         File::open(format!("/proc/{pid}/environ")).is_ok_and(|file| {
             BufReader::new(file)
                 .split(0)
@@ -569,37 +566,25 @@ mod session {
         })
     }
 
-    /// The PIDs of an installed Steam or Lutris game, 4 bytes each
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn rust_games_find_processes(
-        provider: *const c_char,
-        id: *const c_char,
-        directory: *const c_char,
-        context: *mut c_void,
-        write: WriteBytes,
-    ) {
-        let (provider, id) = (to_str(provider), to_str(id));
-        let directory = to_str(directory);
-        let directory = Path::new(&*directory);
+    /// The PIDs of an installed Steam or Lutris game
+    pub fn find_processes(provider: &str, id: &str, directory: &Path) -> Vec<u32> {
         if directory.parent().is_none() {
-            return;
+            return Vec::new();
         }
-        for (pid, process) in take_snapshot().map_or(BTreeMap::new(), |s| s.processes) {
-            let belongs = !is_steam(&process)
-                && match &*provider {
+        let mut processes = take_snapshot().map_or(BTreeMap::new(), |s| s.processes);
+        processes.retain(|&pid, process| {
+            !is_steam(process)
+                && match provider {
                     // Proton wrappers run outside the install directory
-                    "steam" => has_steam_id(pid, &id),
+                    "steam" => has_steam_id(pid, id),
                     "lutris" => {
                         is_path_within(&process.executable, directory)
                             || is_path_within(&process.cwd, directory)
                     }
                     _ => false,
-                };
-            if belongs {
-                let pid = pid.to_ne_bytes();
-                unsafe { write(context, pid.as_ptr(), pid.len()) };
-            }
-        }
+                }
+        });
+        processes.into_keys().collect()
     }
 
     fn get_steam_app_id(pid: u32) -> u32 {
@@ -619,16 +604,10 @@ mod session {
         Some(boot.tv_sec as u64 * ticks + boot.tv_nsec as u64 * ticks / 1_000_000_000)
     }
 
-    /// Writes the processes before Big Picture starts, nothing if they can't be told apart later
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn rust_games_save_big_picture_baseline(
-        context: *mut c_void,
-        write: WriteBytes,
-    ) {
+    /// The processes before Big Picture starts, None if they can't be told apart later
+    pub fn describe_big_picture_baseline() -> Option<String> {
         let started = get_boot_ticks();
-        let Some(snapshot) = take_snapshot().filter(|s| started.is_some() || s.is_complete) else {
-            return;
-        };
+        let snapshot = take_snapshot().filter(|s| started.is_some() || s.is_complete)?;
         let pids: Vec<Value> = snapshot
             .processes
             .keys()
@@ -638,44 +617,23 @@ mod session {
             "version": 2,
             "started_after_ticks": started.unwrap_or(0),
             "pids": pids,
-        })
-        .to_string();
-        unsafe { write(context, baseline.as_ptr(), baseline.len()) };
+        });
+        Some(baseline.to_string())
     }
 
-    #[repr(C)]
-    pub struct RawStopped {
-        terminate_sent: usize,
-        kill_sent: usize,
-        skipped: usize,
-        is_complete: bool,
-    }
-
-    /// Stops the games started since the baseline. False if it's invalid.
-    #[unsafe(no_mangle)]
-    unsafe extern "C" fn rust_games_stop_big_picture(
-        baseline: RawStr,
-        result: *mut RawStopped,
-    ) -> bool {
-        let Some((started_after, pids)) =
-            serde_json::from_slice::<Value>(unsafe { baseline.as_bytes() })
-                .ok()
-                .and_then(|baseline| {
-                    let started_after = match baseline["version"].as_u64()? {
-                        1 => 0,
-                        2 => baseline["started_after_ticks"].as_u64()?,
-                        _ => return None,
-                    };
-                    let pids = baseline["pids"]
-                        .as_array()?
-                        .iter()
-                        .map(|entry| Some((entry[0].as_u64()?, entry[1].as_u64()?)))
-                        .collect::<Option<BTreeMap<u64, u64>>>()?;
-                    Some((started_after, pids))
-                })
-        else {
-            return false;
+    /// Stops the games started since the baseline. None if it's invalid.
+    pub fn stop_big_picture(baseline: &[u8]) -> Option<Stopped> {
+        let baseline: Value = serde_json::from_slice(baseline).ok()?;
+        let started_after = match baseline["version"].as_u64()? {
+            1 => 0,
+            2 => baseline["started_after_ticks"].as_u64()?,
+            _ => return None,
         };
+        let pids = baseline["pids"]
+            .as_array()?
+            .iter()
+            .map(|entry| Some((entry[0].as_u64()?, entry[1].as_u64()?)))
+            .collect::<Option<BTreeMap<u64, u64>>>()?;
         let mut games = take_snapshot().map_or(BTreeMap::new(), |s| s.processes);
         // A game that predates Big Picture owns its later children too. Untagged processes are
         // never selected, including shared runtimes.
@@ -688,15 +646,6 @@ mod session {
                     app => !pids.values().any(|&existing| existing == app),
                 }
         });
-        let stopped = stop_processes(&games, Duration::from_secs(5));
-        unsafe {
-            *result = RawStopped {
-                terminate_sent: stopped.terminate_sent,
-                kill_sent: stopped.kill_sent,
-                skipped: stopped.skipped,
-                is_complete: stopped.is_complete,
-            };
-        }
-        true
+        Some(stop_processes(&games, Duration::from_secs(5)))
     }
 }

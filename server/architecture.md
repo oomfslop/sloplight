@@ -197,8 +197,8 @@ time are excluded from results; legacy clients retain the original transfer.
 ## Managed application focus timing
 
 Timing follow-up reviewed from source primary `97835dbfb14faafd8b4f13d98bc00cc921d45296`
-(2026-10-18). `focus.rs` (Windows and macOS) and `server/src/managed_app_focus.h` (Linux)
-own the steady-clock discovery and activation bounds. Steam/Lutris sessions wait up to
+(2026-10-18). `focus.rs` owns the steady-clock discovery and activation bounds.
+Steam/Lutris sessions wait up to
 `max(180s, app_focus_timeout_secs)` for eligible window identities. Each unseen process/window identity arms the configured focus
 window, capped by the original hard limit; observations and status refreshes do
 not move that limit or restore confirmed-success counts. Expired activation
