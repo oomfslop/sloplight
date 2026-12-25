@@ -26,5 +26,5 @@ for library in lib/*; do
   test -f "$library"
 done
 test ! -e lib/libc.so.6
-LD_LIBRARY_PATH="$PWD/lib" ldd bin/vibeshine | grep -q "=> $PWD/lib/"
+[[ $(LD_LIBRARY_PATH="$PWD/lib" ldd bin/vibeshine) == *"=> $PWD/lib/"* ]]
 printf 'SteamOS profile tests passed\n'

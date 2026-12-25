@@ -229,6 +229,7 @@ jobs:
         run: ./scripts/linux_build.sh --step=deps --skip-cuda
 
       - name: Package DEB
+        id: package
         env:
           BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: >-
@@ -258,6 +259,7 @@ jobs:
           cargo test --release --locked --target-dir build/cargo -p server -p linux-helpers -p desktop-helpers
 
       - name: Upgrade from an older DEB
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}

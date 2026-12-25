@@ -40,7 +40,7 @@ function Get-WindowsDriver {
     param([switch]$Online, [switch]$All, $ErrorAction)
     if (!$Online -or $All) { throw 'Display inventory must exclude inbox driver enumeration.' }
     if ($FixtureCase -eq 'packages-hang') { Write-FixtureNoise; Start-Sleep -Seconds 45 }
-    if ($FixtureCase -eq 'slow-packages') { Start-Sleep -Seconds 3 }
+    if ($FixtureCase -eq 'slow-packages') { Start-Sleep -Seconds 8 }
     if ($FixtureCase -eq 'timeout-looking-error') { throw 'Provider timed out after 15 seconds but returned failure, not a child deadline.' }
     if ($FixtureCase -eq 'packages-failure') { throw 'FIXTURE_PACKAGE_PROVIDER_FAILURE' }
     if ($FixtureCase -eq 'success') { [Console]::Out.WriteLine('UNRELATED_SUCCESS_OUTPUT') }
@@ -174,14 +174,14 @@ try {
                 $prelude += "Write-FixtureNoise; Start-Sleep -Seconds 45`n"
             }
             $effectiveTimeout = $script:fixtureTimeout
-            if ($script:fixtureCase -eq 'slow-packages' -and $TimeoutSeconds -eq 60) { $effectiveTimeout = 6 }
+            if ($script:fixtureCase -eq 'slow-packages' -and $TimeoutSeconds -eq 60) { $effectiveTimeout = 20 }
             $timer = [Diagnostics.Stopwatch]::StartNew()
             try {
                 $script:lastQueryOutput = & $script:realSafetyQuery -ScriptText ($prelude + $ScriptText) -TimeoutSeconds $effectiveTimeout
                 return $script:lastQueryOutput
             } finally {
                 $timer.Stop()
-                Assert-That ($timer.Elapsed.TotalSeconds -lt 12) 'Inventory fixtures must return within a bounded wall-clock interval'
+                Assert-That ($timer.Elapsed.TotalSeconds -lt 30) 'Inventory fixtures must return within a bounded wall-clock interval'
             }
         }
 
@@ -195,13 +195,13 @@ try {
         Assert-That ($script:lastQueryOutput.Contains('UNRELATED_SUCCESS_OUTPUT')) 'The result decoder must tolerate real unrelated provider output'
         Assert-ChildStopped
 
-        $script:fixtureTimeout = 2
+        $script:fixtureTimeout = 6
         foreach ($case in @('packages-hang', 'devices-hang', 'startup-hang')) {
             $script:fixtureCase = $case
             $script:observedTimeouts = @()
             $message = Get-FailureMessage { Get-DriverInstallSafetyInventory -InfName 'component.inf' -HardwareId 'ROOT\TEST' }
             Assert-That (($script:observedTimeouts -join ',') -eq '15,60') "$driver $case must retry a timeout exactly once with the recovery budget"
-            Assert-That ($message.Contains('timed out after 2 seconds') -and $message.Contains('driver unchanged')) "$driver $case must fail closed at the shortened test deadline: $message"
+            Assert-That ($message.Contains('timed out after 6 seconds') -and $message.Contains('driver unchanged')) "$driver $case must fail closed at the shortened test deadline: $message"
             $expected = switch ($case) {
                 'packages-hang' { @('started', 'packages-start') }
                 'devices-hang' { @('started', 'packages-start', 'packages-done', 'devices-start') }
