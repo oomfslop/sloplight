@@ -192,6 +192,7 @@ def build_server(options):
             environment['INFO_PLIST'] = str(results['info_plist'])
     if SYSTEM == 'Linux':
         assets = 'share/vibeshine' if options.steamos else '/usr/share/vibeshine'
+        results['tray'] = options.tray
         if options.tray:
             environment['TRAY_PREFIX'] = APP_ID
         if options.cuda_pascal:
@@ -203,6 +204,7 @@ def build_server(options):
                 sys.exit('--truehdr-dir needs --cuda on x86-64')
             results['truehdr'] = build / 'truehdr-runtime'
             fetch_truehdr(results['truehdr'])
+            results['truehdr_dir'] = options.truehdr_dir
             environment['TRUEHDR_RUNTIME_DIR'] = options.truehdr_dir
     environment['ASSETS_DIR'] = options.assets_dir or assets
 

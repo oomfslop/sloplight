@@ -1,5 +1,8 @@
-"""Collects the files that the Linux packages install"""
+#!/usr/bin/env python3
+"""Collect the files that a Linux package installs, without its maintainer scripts"""
+import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -8,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-from build_server import APP_ID, MACHINE, NAME, SERVER, run
+from build_server import APP_ID, NAME, SERVER, run
 
 PACKAGING = SERVER / 'packaging/linux'
 
@@ -67,17 +70,29 @@ def stage_module(source, target, values):
     fill_template(source / 'dkms.conf.in', values, target / 'dkms.conf')
 
 
-def stage_kwin_bridge(source, stage, libraries):
+def stage_kwin_bridge(source, stage, folder, *flags):
     library = 'libvibeshine-kwin-gpu.so'
-    (stage / libraries).mkdir(parents=True, exist_ok=True)
-    compile_cpp(source / 'kwin_gpu_interposer.cpp', stage / libraries / library, '-shared', '-fPIC',
+    (stage / folder).mkdir(parents=True, exist_ok=True)
+    compile_cpp(source / 'kwin_gpu_interposer.cpp', stage / folder / library, '-shared', '-fPIC', *flags,
                 f'-Wl,-soname,{library}', *shlex.split(read_pkg_config('--cflags', '--libs', 'libdrm', 'gbm')), '-ldl')
     # The loader accepts it in KWin, which has capabilities, only with this bit
-    (stage / libraries / library).chmod(0o4755)
+    (stage / folder / library).chmod(0o4755)
     for unit, name in (('plasma-kwin_wayland', 'vibeshine-kwin-gpu'),
                        ('plasma-login-kwin_wayland', 'vibeshine-login-kwin-gpu')):
         fill_template(source / f'packaging/{name}.conf.in', {'VIBESHINE_KWIN_GPU_LIBRARY_NAME': library},
                       stage / f'usr/lib/systemd/user/{unit}.service.d/vibeshine-kwin-gpu.conf')
+
+
+def stage_kwin_bridge_refresh(stage, folder):
+    """Arch updates KWin at any time, so its bridge is only activated after a check of the installed KWin"""
+    source = PACKAGING / 'Arch'
+    install(source / 'vibeshine-kwin-bridge-rebuild', f'{stage}/usr/libexec/vibeshine/', 0o755)
+    for name in ('95-vibeshine-kwin-bridge.hook', '00-vibeshine-kwin-bridge-deactivate.hook'):
+        install(source / name, f'{stage}/usr/share/libalpm/hooks/')
+    install(source / 'vibeshine-kwin-build.conf', f'{stage}/usr/lib/sysusers.d/')
+    install(source / 'kwin_bridge_abi.h', f'{stage}/{folder}/')
+    for unit in ('plasma-kwin_wayland', 'plasma-login-kwin_wayland'):
+        install(source / 'vibeshine-kwin-local-gpu.conf', f'{stage}/usr/lib/systemd/user/{unit}.service.d/')
 
 
 def stage_truehdr(source, target):
@@ -99,13 +114,11 @@ def stage_assets(target):
                 install(path, f'{target}/')
 
 
-def stage_linux(options, results, stage, scripts):
+def stage_linux(results, stage, libraries='usr/lib', arch=False, scripts=None):
     """`results` are those of build_server(). The maintainer scripts go to `scripts`."""
     os.umask(0o022)
-    shutil.rmtree(stage, ignore_errors=True)
     version = results['version']
     numeric = version['PROJECT_VERSION_NUMERIC']
-    libraries = f'usr/lib/{MACHINE}-linux-gnu'
     helpers = stage / 'usr/libexec/vibeshine'
     share = stage / 'usr/share'
     data = share / 'vibeshine'
@@ -135,7 +148,7 @@ def stage_linux(options, results, stage, scripts):
 
     # Its capabilities must not be on the public program, so it has to be another inode
     install(results['server'], helpers / 'vibeshine-host', 0o750)
-    for helper in results['helpers']:
+    for helper in map(Path, results['helpers']):
         install(helper, helpers / helper.name, 0o700 if helper.name == 'vibeshine-session-broker' else 0o755)
     for path in (display / 'packaging/vibeshine-vkms', display / 'packaging/vibeshine-vkms-quiesce',
                  PACKAGING / 'vibeshine-global-limiter.py', PACKAGING / 'vibeshine-machine-host',
@@ -184,7 +197,7 @@ def stage_linux(options, results, stage, scripts):
     fill_template(PACKAGING / f'{APP_ID}.metainfo.xml', values, share / f'metainfo/{APP_ID}.metainfo.xml')
     icons = share / 'icons/hicolor/scalable'
     install(SERVER / 'sunshine.svg', icons / f'apps/{APP_ID}.svg')
-    if options.tray:
+    if results['tray']:
         install(SERVER / 'sunshine.svg', icons / f'status/{APP_ID}-tray.svg')
         for state in ('playing', 'pausing', 'locked'):
             install(SERVER / f'src_assets/common/assets/tray/sunshine-{state}.svg',
@@ -193,13 +206,18 @@ def stage_linux(options, results, stage, scripts):
         for folder in (share / 'applications', stage / 'etc/xdg/autostart'):
             fill_template(PACKAGING / 'vibeshine-tray.desktop.in', values, folder / 'vibeshine-tray.desktop')
 
+    if arch:
+        folder = 'usr/lib/vibeshine/kwin-bridge'
+        stage_kwin_bridge(display, stage, folder, '-DVIBESHINE_KWIN_NATIVE_ALLOCATOR=1')
+        stage_kwin_bridge_refresh(stage, folder)
     # Older versions of libdrm can't describe the virtual display's faux bus
-    if 'DRM_BUS_FAUX' in Path(read_pkg_config('--variable=includedir', 'libdrm'), 'xf86drm.h').read_text():
+    elif 'DRM_BUS_FAUX' in Path(read_pkg_config('--variable=includedir', 'libdrm'), 'xf86drm.h').read_text():
         stage_kwin_bridge(display, stage, libraries)
     if truehdr := results.get('truehdr'):
-        stage_truehdr(truehdr, stage / options.truehdr_dir.lstrip('/'))
-    for name in ('preinst', 'postinst', 'prerm', 'postrm'):
-        fill_template(PACKAGING / f'vibeshine-{name}.in', values, scripts / name, 0o755)
+        stage_truehdr(Path(truehdr), stage / results['truehdr_dir'].lstrip('/'))
+    if scripts:
+        for name in ('preinst', 'postinst', 'prerm', 'postrm'):
+            fill_template(PACKAGING / f'vibeshine-{name}.in', values, scripts / name, 0o755)
 
 
 def find_libraries(program):
@@ -252,3 +270,13 @@ def stage_steamos(results, stage):
         install_tree(source / name, target / name)
     for name in ('LICENSE', 'NOTICE'):
         install(SERVER / name, stage / 'share/licenses/vibeshine' / name)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('results', type=Path, help='file with the output of build_server.py')
+    parser.add_argument('stage', type=Path)
+    parser.add_argument('--libdir', default='usr/lib', help='folder of the KWin bridge')
+    parser.add_argument('--arch', action='store_true', help='check the KWin bridge after updates with pacman')
+    options = parser.parse_args()
+    stage_linux(json.loads(options.results.read_text()), options.stage, options.libdir, options.arch)

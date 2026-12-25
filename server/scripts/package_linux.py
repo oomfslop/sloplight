@@ -7,6 +7,7 @@ import argparse
 import hashlib
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -76,7 +77,8 @@ def main():
         run('tar', '--owner=root:0', '--group=root:0', '-C', stage.parent, '-czf', output, stage.name)
     else:
         stage = build / 'packages/deb'
-        stage_linux(options, results, stage, stage / 'DEBIAN')
+        shutil.rmtree(stage, ignore_errors=True)
+        stage_linux(results, stage, f'usr/lib/{MACHINE}-linux-gnu', scripts=stage / 'DEBIAN')
         output = build / 'cpack_artifacts' / f'{NAME}.deb'
         output.parent.mkdir(exist_ok=True)
         create_deb(options, version, stage, output)
