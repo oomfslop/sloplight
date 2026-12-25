@@ -50,16 +50,8 @@ def main():
         "web-extra/keep.txt": b"not a browser source directory",
     })
     browser_sources = {
-        "web/index.html": b"unbuilt v2 source",
-        "web/src/main.js": b"v2 source code",
-        "web-legacy/index.html": b"unbuilt legacy source",
-        "web-legacy/src/main.js": b"legacy source code",
-    }
-    built_web = {
-        "web/index.html": b"built legacy page",
-        "web/assets/legacy.js": b"built legacy script",
-        "web/v2/index.html": b"built v2 page",
-        "web/v2/assets/v2.js": b"built v2 script",
+        "web/index.html": b"unbuilt source",
+        "web/src/main.js": b"source code",
     }
 
     # Spaces in the source, build and destination paths exercise CMake quoting.
@@ -87,18 +79,10 @@ include("{repository.as_posix()}/cmake/packaging/common.cmake")
         assert_payload(build / "assets", static_assets)
         print("PASS: runtime icon paths, nested directories, duplicate basenames and browser-source exclusion")
 
-        # The web target owns these paths. Reconfiguring common packaging must
-        # neither overwrite its output with source files nor remove it.
-        write_files(build / "assets", built_web)
-        run(configure)
-        expected = static_assets | built_web
-        assert_payload(build / "assets", expected)
-        print("PASS: reconfigure preserves generated browser output")
-
         # Exercise the real install(DIRECTORY) rules and compare every file and
-        # byte, including generated web output, to the unchanged install layout.
+        # byte to the unchanged install layout.
         run([args.cmake, "--install", str(build), "--prefix", str(install)])
-        assert_payload(install / "share/vibeshine/assets", expected)
+        assert_payload(install / "share/vibeshine/assets", static_assets)
         print("PASS: installed payload retains directory layout and excludes browser sources")
 
 

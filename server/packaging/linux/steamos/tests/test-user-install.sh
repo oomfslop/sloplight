@@ -29,7 +29,8 @@ install -d \
   "$test_root/payload/bin" \
   "$test_root/payload/share/vibeshine" \
   "$test_root/runtime"
-install -m 0755 /usr/bin/env "$test_root/payload/bin/vibeshine"
+printf '%s\n' '#!/bin/sh' env > "$test_root/payload/bin/vibeshine"
+chmod +x "$test_root/payload/bin/vibeshine"
 touch "$test_root/payload/share/vibeshine/apps.json"
 cat > "$test_root/fakebin/systemctl" <<'EOF'
 #!/usr/bin/env bash

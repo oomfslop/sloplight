@@ -36,10 +36,10 @@ with tempfile.TemporaryDirectory(prefix=f'{brand}-host-scope-') as temporary:
     assert run(proof, f'{names[1]}', fixture).returncode == 0
     # Capture actual immutable installed root-owned binaries as the two fixed
     # paths. This validates the production metadata/ancestry code without edits.
-    capture = functions.replace(paths[0], '/usr/bin/sleep').replace(paths[1], '/usr/bin/true')
+    capture = functions.replace(paths[0], '/usr/bin/bash').replace(paths[1], '/usr/bin/tar')
     # The executor maps immutable host files to nobody; redirect only that
     # ownership boundary while retaining actual inode, mode and ancestry checks.
-    mapped_root_uid = pathlib.Path('/usr/bin/sleep').stat().st_uid
+    mapped_root_uid = pathlib.Path('/usr/bin/bash').stat().st_uid
     capture = capture.replace('st_uid != 0', f'st_uid != {mapped_root_uid}')
     result = run(capture, f'{names[0]}', fixture)
     assert result.returncode == 0, result.stderr
@@ -51,10 +51,10 @@ with tempfile.TemporaryDirectory(prefix=f'{brand}-host-scope-') as temporary:
     assert run(proof.replace('/usr/bin/python3', '/nonexistent/trusted-python'), f'{names[1]}', fixture).returncode == 0
     # Unsafe links and writable/foreign owned candidates fail source validation.
     unsafe = fixture / 'unsafe'
-    unsafe.symlink_to('/usr/bin/sleep')
+    unsafe.symlink_to('/usr/bin/bash')
     assert run(functions.replace(paths[0], str(unsafe)), f'{names[0]}', fixture).returncode != 0
     unsafe.unlink()
-    shutil.copyfile('/usr/bin/sleep', unsafe)
+    shutil.copyfile('/usr/bin/bash', unsafe)
     unsafe.chmod(0o777)
     assert run(functions.replace(paths[0], str(unsafe)), f'{names[0]}', fixture).returncode != 0
 
@@ -62,14 +62,14 @@ with tempfile.TemporaryDirectory(prefix=f'{brand}-host-scope-') as temporary:
     # record models the previously validated root snapshot; no process names or
     # argv are used by the actual proof. A distinct inode remains unrelated.
     host_binary = fixture / 'legacy-host'
-    shutil.copyfile('/usr/bin/sleep', host_binary)
+    shutil.copyfile('/usr/bin/bash', host_binary)
     host_binary.chmod(0o755)
     identity = host_binary.stat()
     snapshot = [{'path': paths[0], 'device': identity.st_dev, 'inode': identity.st_ino}]
     record.write_text(json.dumps(snapshot))
     assert run(proof.replace('/usr/bin/python3', '/nonexistent/trusted-python'), f'{names[1]}', fixture).returncode != 0
-    host = subprocess.Popen([str(host_binary), '30'], start_new_session=True)
-    sibling = subprocess.Popen(['/usr/bin/sleep', '30'], start_new_session=True)
+    host = subprocess.Popen([str(host_binary), '-c', 'read'], stdin=subprocess.PIPE, start_new_session=True)
+    sibling = subprocess.Popen(['/usr/bin/bash', '-c', 'read'], stdin=subprocess.PIPE, start_new_session=True)
     try:
         (proc / str(host.pid)).symlink_to(f'/proc/{host.pid}', target_is_directory=True)
         (proc / str(sibling.pid)).symlink_to(f'/proc/{sibling.pid}', target_is_directory=True)

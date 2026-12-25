@@ -50,7 +50,6 @@ with tempfile.TemporaryDirectory(prefix=f"{brand}-force-backup-") as temporary:
 stat() { /usr/bin/stat "$@" | sed -E 's/^[0-9]+:[0-9]+:/0:0:/' ; }
 timeout() { while [ "${1#--}" != "$1" ]; do shift; done; shift; "$@"; }
 pacman() { [ "$*" = "-Q $brand" ] || return 99; printf '%s 2.0.0-1\n' "$brand"; }
-dpkg-query() { return 1; }
 rpm() { return 1; }
 '''
     prefix = f"brand={brand}\n{brand}_original_invocation=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n{brand}_original_cgroup=/system.slice/{brand}.service\n"
