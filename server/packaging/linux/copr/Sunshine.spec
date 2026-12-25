@@ -415,8 +415,9 @@ vibeshine_unit_is_masked() {
 vibeshine_restore_template_is_masked() {
   vibeshine_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibeshine-session-restore@.service' 2>/dev/null || true)
+  # systemd doesn't show templates, but an instance of a masked template is masked too
   vibeshine_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibeshine-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibeshine-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibeshine_restore_mask" in
     masked | masked-runtime) [ "$vibeshine_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -3245,8 +3246,9 @@ vibeshine_package_open_owned_host_for_stop() {
 vibeshine_restore_template_is_masked() {
   vibeshine_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibeshine-session-restore@.service' 2>/dev/null || true)
+  # systemd doesn't show templates, but an instance of a masked template is masked too
   vibeshine_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibeshine-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibeshine-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibeshine_restore_mask" in
     masked | masked-runtime) [ "$vibeshine_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -4704,8 +4706,9 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   timeout --signal=KILL 15 systemctl disable vibeshine.service vibeshine-prelogin.service vibeshine-machine-prepare.service 2>/dev/null || true
 fi
 
+vibeshine_main=$(readlink -f -- %{_bindir}/vibeshine) || exit 1
 for vibeshine_executable in \
-  %{_bindir}/vibeshine \
+  "$vibeshine_main" \
   %{_prefix}/libexec/vibeshine/vibeshine-session-exec; do
   if [ ! -f "$vibeshine_executable" ] || [ -L "$vibeshine_executable" ]; then
     echo "error: native executable is missing or unsafe: $vibeshine_executable" >&2
@@ -4755,7 +4758,7 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     echo "error: private Vibeshine host is missing or unsafe." >&2
     exit 1
   fi
-  vibeshine_public_identity=$(stat -Lc '%%d:%%i' -- %{_bindir}/vibeshine) || exit 1
+  vibeshine_public_identity=$(stat -Lc '%%d:%%i' -- "$vibeshine_main") || exit 1
   vibeshine_broker_identity=$(stat -Lc '%%d:%%i' -- "$vibeshine_session_broker") || exit 1
   vibeshine_private_identity=$(stat -Lc '%%d:%%i' -- "$vibeshine_private_host") || exit 1
   if [ "$vibeshine_public_identity" = "$vibeshine_private_identity" ] ||
@@ -4779,7 +4782,7 @@ if [ ! -x "$(command -v rpm-ostree)" ]; then
     exit 1
   fi
   for vibeshine_executable in \
-    %{_bindir}/vibeshine \
+    "$vibeshine_main" \
     %{_prefix}/libexec/vibeshine/vibeshine-session-exec; do
     if [ -n "$(getcap "$vibeshine_executable" 2>/dev/null)" ]; then
       echo "error: a public Vibeshine entrypoint gained file capabilities: $vibeshine_executable" >&2
@@ -5919,7 +5922,8 @@ $vibeshine_unit
   done <"$vibeshine_broker_list"
 )
 
-vibeshine_restore_template_is_masked() { vibeshine_preun_unit_is_masked 'vibeshine-session-restore@.service'; }
+# systemd doesn't show templates, but an instance of a masked template is masked too
+vibeshine_restore_template_is_masked() { vibeshine_preun_unit_is_masked 'vibeshine-session-restore@mask-probe.service'; }
 vibeshine_control_socket_is_masked() { vibeshine_preun_unit_is_masked vibeshine-vkms-control.socket; }
 vibeshine_broker_socket_is_masked() { vibeshine_preun_unit_is_masked vibeshine-session-exec.socket; }
 vibeshine_host_unit_is_masked() { vibeshine_preun_unit_is_masked vibeshine.service; }
@@ -7426,7 +7430,8 @@ vibeshine_unit_is_masked() {
   esac
 }
 
-vibeshine_restore_template_is_masked() { vibeshine_unit_is_masked 'vibeshine-session-restore@.service'; }
+# systemd doesn't show templates, but an instance of a masked template is masked too
+vibeshine_restore_template_is_masked() { vibeshine_unit_is_masked 'vibeshine-session-restore@mask-probe.service'; }
 vibeshine_control_socket_is_masked() { vibeshine_unit_is_masked vibeshine-vkms-control.socket; }
 vibeshine_broker_socket_is_masked() { vibeshine_unit_is_masked vibeshine-session-exec.socket; }
 vibeshine_host_unit_is_masked() { vibeshine_unit_is_masked vibeshine.service; }

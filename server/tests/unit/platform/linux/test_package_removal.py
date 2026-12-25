@@ -31,6 +31,8 @@ systemctl() {
   case "$action" in
     show)
       unit=$1; shift
+      case "$unit" in *@.*) return 1 ;; esac
+      template=${unit%%@*}@.${unit##*.}
       phase=$(cat "$fixture/host")
       for prop do
         key=${prop#--property=}
@@ -39,7 +41,7 @@ systemctl() {
           InvocationID) if [ -e "$fixture/new-owner" ]; then printf 'InvocationID=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n'; else printf 'InvocationID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n'; fi ;;
           MainPID) if [ "$unit" = vibeshine.service ] && [ "$phase" = active ]; then printf 'MainPID=123\n'; else printf 'MainPID=0\n'; fi ;;
           ControlGroup) if [ "$unit" = vibeshine.service ] && [ "$phase" = active ]; then printf 'ControlGroup=/system.slice/vibeshine.service\n'; else printf 'ControlGroup=\n'; fi ;;
-          LoadState) if [ -L "$fixture/systemd/$unit" ]; then printf 'LoadState=masked\n'; else printf 'LoadState=loaded\n'; fi ;;
+          LoadState) if [ -L "$fixture/systemd/$unit" ] || [ -L "$fixture/systemd/$template" ]; then printf 'LoadState=masked\n'; else printf 'LoadState=loaded\n'; fi ;;
           ActiveState) if [ "$unit" = vibeshine.service ] && [ "$phase" = active ]; then printf 'ActiveState=active\n'; else printf 'ActiveState=inactive\n'; fi ;;
           SubState) if [ "$unit" = vibeshine.service ] && [ "$phase" = active ]; then printf 'SubState=running\n'; else printf 'SubState=dead\n'; fi ;;
           Job) printf 'Job=\n' ;;
@@ -51,7 +53,7 @@ systemctl() {
           *) return 1 ;;
         esac
       done ;;
-    is-enabled) if [ -L "$fixture/systemd/$1" ]; then printf 'masked-runtime\n'; else printf 'disabled\n'; fi ;;
+    is-enabled) if [ -L "$fixture/systemd/$1" ] || [ -L "$fixture/systemd/${1%%@*}@.${1##*.}" ]; then printf 'masked-runtime\n'; else printf 'disabled\n'; fi ;;
     mask)
       [ "$1" = --runtime ] || return 1; shift
       for unit do [ -L "$fixture/systemd/$unit" ] || ln -s /dev/null "$fixture/systemd/$unit" || return 1; done

@@ -1037,7 +1037,8 @@ $vibeshine_unit
   done <"$vibeshine_broker_list"
 )
 
-vibeshine_restore_template_is_masked() { vibeshine_unit_is_masked 'vibeshine-session-restore@.service'; }
+# systemd doesn't show templates, but an instance of a masked template is masked too
+vibeshine_restore_template_is_masked() { vibeshine_unit_is_masked 'vibeshine-session-restore@mask-probe.service'; }
 vibeshine_control_socket_is_masked() { vibeshine_unit_is_masked vibeshine-vkms-control.socket; }
 vibeshine_broker_socket_is_masked() { vibeshine_unit_is_masked vibeshine-session-exec.socket; }
 vibeshine_host_unit_is_masked() { vibeshine_unit_is_masked vibeshine.service; }

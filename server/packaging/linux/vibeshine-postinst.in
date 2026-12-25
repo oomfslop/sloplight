@@ -873,8 +873,9 @@ vibeshine_privileged_helper_is_safe() {
 vibeshine_restore_template_is_masked() {
   vibeshine_restore_mask=$(timeout --signal=KILL 5 systemctl is-enabled \
     'vibeshine-session-restore@.service' 2>/dev/null || true)
+  # systemd doesn't show templates, but an instance of a masked template is masked too
   vibeshine_restore_load=$(timeout --signal=KILL 5 systemctl show \
-    'vibeshine-session-restore@.service' --property=LoadState 2>/dev/null) || return 1
+    'vibeshine-session-restore@mask-probe.service' --property=LoadState 2>/dev/null) || return 1
   case "$vibeshine_restore_mask" in
     masked | masked-runtime) [ "$vibeshine_restore_load" = 'LoadState=masked' ] ;;
     *) return 1 ;;
@@ -2347,7 +2348,7 @@ fi
 # Upgrade away from the former capability-bearing main/client executables.
 # Native packages receive capture capabilities only from the machine unit;
 # only the socket-activated broker ever changes identity.
-vibeshine_main="@CMAKE_INSTALL_FULL_BINDIR@/vibeshine"
+vibeshine_main=$(readlink -f -- "@CMAKE_INSTALL_FULL_BINDIR@/vibeshine") || exit 1
 vibeshine_session_client="@VIBESHINE_PRIVILEGED_LIBEXEC_INSTALL_DIR@/vibeshine-session-exec"
 for vibeshine_executable in "$vibeshine_main" "$vibeshine_session_client"; do
   if [ ! -f "$vibeshine_executable" ] || [ -L "$vibeshine_executable" ]; then
