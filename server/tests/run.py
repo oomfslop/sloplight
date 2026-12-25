@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -72,16 +73,25 @@ def read_package_flags(*arguments):
 
 def run_test(name, command):
     start = time.monotonic()
-    try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, errors='replace', timeout=600,
-                                env=os.environ | {'GIT_CONFIG_GLOBAL': os.devnull})
-        code, output = result.returncode, result.stdout
-    except subprocess.TimeoutExpired as error:
-        code, output = 'timeout', (error.stdout or b'').decode(errors='replace')
+    # Not a pipe: what a test leaves running could keep that open
+    with tempfile.TemporaryFile('w+', errors='replace') as output:
+        # A session of its own, so that signals to its process group don't reach the other tests
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                                   env=os.environ | {'GIT_CONFIG_GLOBAL': os.devnull}, start_new_session=True)
+        try:
+            code = process.wait(600)
+        except subprocess.TimeoutExpired:
+            code = 'timeout'
+            if os.name == 'nt':
+                process.kill()
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        output.seek(0)
+        text = output.read()
     status = {0: 'ok', 77: 'skipped'}.get(code, 'FAILED')
     print(f'{status:8}{time.monotonic() - start:6.1f} s  {name}', flush=True)
-    return status, output
+    return status, f'{text}\nNot done after 600 s' if code == 'timeout' else text
 
 
 def main():
@@ -100,6 +110,9 @@ def main():
             if path.suffix not in interpreters:
                 continue
             name = path.relative_to(SERVER).as_posix()
+            if name.startswith('packaging/linux/flatpak/deps/'):
+                # Submodules
+                continue
             reason = find_skip_reason(name) or (path.suffix == '.ps1' and not powershell and 'needs PowerShell')
             if reason:
                 skipped[name] = reason
