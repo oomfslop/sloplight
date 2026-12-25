@@ -130,6 +130,7 @@ jobs:
           fi
 
       - name: Package portable ZIP and MSI
+        id: package
         env:
           BUILD_VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -154,7 +155,24 @@ jobs:
             server/build/cpack_artifacts/*.msi
           if-no-files-found: error
 
+      - name: Test the scripts
+        timeout-minutes: 20
+        env:
+          MSYS2_PATH_TYPE: inherit
+        run: python3 tests/run.py
+
+      - name: Test the server
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          # The same values as in the build, or cargo builds the libraries again.
+          export OPUS_LIB_DIR="$(pkg-config --variable=libdir opus)" OPUS_LIB_STATIC=true
+          export SQLITE3_LIB_DIR="$(pkg-config --variable=libdir sqlite3)" SQLITE3_STATIC=1
+          "$(cygpath -u "$USERPROFILE")/.cargo/bin/cargo" test --release --locked --target x86_64-pc-windows-gnu \
+            --target-dir build/cargo -p server --lib --features pyrowave
+
       - name: Upgrade from an older MSI
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         shell: pwsh
         timeout-minutes: 20
         env:

@@ -81,12 +81,12 @@ def run_test(name, command):
         code, output = 'timeout', (error.stdout or b'').decode(errors='replace')
     status = {0: 'ok', 77: 'skipped'}.get(code, 'FAILED')
     print(f'{status:8}{time.monotonic() - start:6.1f} s  {name}', flush=True)
-    if status != 'ok':
-        print(output, flush=True)
-    return status
+    return status, output
 
 
 def main():
+    # Not every code page of Windows has all characters of the output
+    sys.stdout.reconfigure(errors='replace')
     powershell = shutil.which('powershell' if os.name == 'nt' else 'pwsh')
     interpreters = {
         '.py': [sys.executable],
@@ -137,13 +137,17 @@ def main():
                  if not filters or any(part in name for part in filters)}
         if not tests:
             sys.exit('No tests to run')
-        for name, reason in skipped.items():
-            if not filters or any(part in name for part in filters):
-                print(f'skipped           {name}: {reason}')
         with ThreadPoolExecutor(os.cpu_count()) as pool:
-            statuses = list(pool.map(run_test, tests, tests.values()))
-    failed = [name for name, status in zip(tests, statuses) if status == 'FAILED']
-    print(f'{statuses.count("ok")} passed, {len(failed)} failed, {statuses.count("skipped") + len(skipped)} skipped')
+            results = dict(zip(tests, pool.map(run_test, tests, tests.values())))
+    skipped |= {name: output.strip() for name, (status, output) in results.items() if status == 'skipped'}
+    failed = {name: output for name, (status, output) in results.items() if status == 'FAILED'}
+    for name, reason in skipped.items():
+        if not filters or any(part in name for part in filters):
+            print(f'skipped           {name}: {reason}')
+    for name, output in failed.items():
+        print(f'\n== {name}\n{output}')
+    passed = sum(status == 'ok' for status, _ in results.values())
+    print(f'{passed} passed, {len(failed)} failed, {len(skipped)} skipped')
     if failed:
         sys.exit('\n'.join(failed))
 

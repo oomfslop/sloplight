@@ -19,7 +19,7 @@ __declspec(dllimport) void __stdcall ExitProcess(unsigned int);
 static unsigned long length(const char *text) { unsigned long size = 0; while (text[size]) ++size; return size; }
 static void line(void *file, const char *text) { unsigned long count; WriteFile(file, text, length(text), &count, 0); WriteFile(file, "\n", 1, &count, 0); }
 void entry(void) {
-    char cwd[32768], path[32768], code[16];
+    static char cwd[32768], path[32768], code[16];
     GetCurrentDirectoryA(sizeof(cwd), cwd);
     GetEnvironmentVariableA("PATH", path, sizeof(path));
     GetEnvironmentVariableA("PORTABLE_TEST_EXIT", code, sizeof(code));
@@ -71,7 +71,7 @@ def main():
         env = {**os.environ, "PORTABLE_TEST_EXIT": "0"}
         prefix = [args.wine] if args.wine else []
         def windows_path(path):
-            return "Z:" + str(path).replace("/", "\\") if args.wine else str(path)
+            return ("Z:" if args.wine else "") + str(path).replace("/", "\\")
         (fixture / "external-launch.cmd").write_text('@echo off\n"' + windows_path(package / "start-portable.cmd").replace("%", "%%") + '"\n')
         def launch(*, external=False, code=0):
             env["PORTABLE_TEST_EXIT"] = str(code)
