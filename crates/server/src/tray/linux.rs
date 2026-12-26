@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::thread;
@@ -107,7 +108,11 @@ pub fn run(icons: &str, updates: &Receiver<Update>) {
             tooltip: NAME.into(),
         };
         // The desktop's tray can start after us
-        match tray.assume_sni_available(true).spawn() {
+        let builder = tray
+            .assume_sni_available(true)
+            // Flatpak refuses the name that tray icons normally have
+            .disable_dbus_name(Path::new("/.flatpak-info").exists());
+        match builder.spawn() {
             Ok(tray) => break tray,
             Err(e) => {
                 attempt += 1;
