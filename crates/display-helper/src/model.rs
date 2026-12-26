@@ -135,7 +135,6 @@ pub enum VerificationPurpose {
 pub struct ApplyOutcome {
     pub status: ApplyStatus,
     pub resolved_target: Option<ResolvedTarget>,
-    pub virtual_display_requested: bool,
     /// A topology or settings stage ran, so recovery stays required on failure
     pub display_may_have_changed: bool,
     pub durable_recovery_armed: bool,

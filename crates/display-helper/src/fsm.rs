@@ -280,7 +280,7 @@ pub struct StateMachine {
     display_changes_pending_recovery: bool,
     /// An explicit REVERT survives later disconnect policy decisions
     explicit_recovery_required: bool,
-    virtual_hdr_fallback_attempted: bool,
+    hdr_fallback_attempted: bool,
     baseline_topology_repair_available: bool,
     baseline_topology_repair_in_flight: bool,
     /// Evidence for same-ID physical returns, scoped to the current apply
@@ -346,7 +346,7 @@ impl StateMachine {
             recovery_armed: false,
             display_changes_pending_recovery: false,
             explicit_recovery_required: false,
-            virtual_hdr_fallback_attempted: false,
+            hdr_fallback_attempted: false,
             baseline_topology_repair_available: false,
             baseline_topology_repair_in_flight: false,
             observed_absent_baseline_devices: BTreeSet::new(),
@@ -1316,7 +1316,7 @@ impl StateMachine {
         self.scheduler.disarm();
         self.ports.core.state.reset_request_progress();
         self.ports.heartbeat.arm();
-        self.virtual_hdr_fallback_attempted = false;
+        self.hdr_fallback_attempted = false;
         self.apply_result_sent = false;
         self.verification_result_sent = false;
         self.session_was_verified = false;
@@ -2024,8 +2024,7 @@ impl StateMachine {
                 }
             }
         }
-        let hdr_fallback = !self.virtual_hdr_fallback_attempted
-            && outcome.virtual_display_requested
+        let hdr_fallback = !self.hdr_fallback_attempted
             && outcome.status == ApplyStatus::HdrStateFailed
             && self
                 .current_request
@@ -2033,12 +2032,12 @@ impl StateMachine {
                 .as_ref()
                 .is_some_and(|c| c.hdr_state == Some(display::types::HdrState::Enabled));
         if hdr_fallback {
-            self.virtual_hdr_fallback_attempted = true;
+            self.hdr_fallback_attempted = true;
             if let Some(config) = self.current_request.configuration.as_mut() {
                 config.hdr_state = Some(display::types::HdrState::Disabled);
             }
             warn!(
-                "Display helper: virtual-display HDR apply failed; applying one SettingsManager-only effective-SDR fallback."
+                "Display helper: HDR apply failed; applying one SettingsManager-only effective-SDR fallback."
             );
             self.transition(State::InProgress, Action::Apply, Some(outcome.status));
             self.dispatch_settings_only_repair();

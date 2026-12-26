@@ -223,7 +223,6 @@ impl Core {
         let expired =
             || token.is_cancelled() || request.deadline.is_some_and(|d| Instant::now() >= d);
         let mut outcome = ApplyOutcome {
-            virtual_display_requested: request.virtual_layout.is_some(),
             exclusive_pre_apply_topology: request.exclusive_pre_apply_topology.clone(),
             exclusive_rollback_only: request.exclusive_topology_rollback_only,
             durable_recovery_armed: already_armed,
