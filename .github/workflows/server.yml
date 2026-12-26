@@ -1,7 +1,7 @@
 name: Server
 
-# Fork CI: unsigned x64 builds for Windows 10/11 (portable ZIP + MSI) and a DEB
-# without CUDA on every push and pull request; tagged pushes (server-v*) also get
+# Fork CI: unsigned x64 builds for Windows 10/11 (portable ZIP + MSI), a DEB
+# without CUDA and a Flatpak on every push and pull request; tagged pushes (server-v*) also get
 # a GitHub release with the Windows artifacts attached.
 on:
   push:
@@ -271,6 +271,47 @@ jobs:
             gh run download "$run" -n sloplight-server-linux-x64 -D older
           }
           sudo ./packaging/linux/test_deb_upgrade.sh older/Vibeshine.deb build/cpack_artifacts/Vibeshine.deb "$USER"
+
+  flatpak:
+    name: Linux x64 Flatpak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - *version
+
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak flatpak-builder
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Package Flatpak
+        env:
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: python3 scripts/package_flatpak.py
+
+      - name: Test
+        run: |
+          flatpak install --user -y --noninteractive build/cpack_artifacts/Vibeshine.flatpak
+          flatpak run io.github.Nonary.vibeshine --version
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: sloplight-server-linux-x64-flatpak
+          path: server/build/cpack_artifacts/*.flatpak
+          if-no-files-found: error
 
   release:
     name: Attach to release
