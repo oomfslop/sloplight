@@ -46,6 +46,7 @@ def add_arguments(parser):
         parser.add_argument('--vulkan', action=switch, default=True)
         parser.add_argument('--tray', action=switch, default=True)
         parser.add_argument('--steamos', action='store_true')
+        parser.add_argument('--flatpak', action='store_true', help='for /app, without helpers that need the system')
         parser.add_argument('--truehdr-dir', help='where the TrueHDR runtime will be installed, none without it')
 
 
@@ -191,7 +192,7 @@ def build_server(options):
                 sys.exit('--homebrew needs --assets-dir')
             environment['INFO_PLIST'] = str(results['info_plist'])
     if SYSTEM == 'Linux':
-        assets = 'share/vibeshine' if options.steamos else '/usr/share/vibeshine'
+        assets = 'share/vibeshine' if options.steamos else f'/{"app" if options.flatpak else "usr"}/share/vibeshine'
         results['tray'] = options.tray
         if options.tray:
             environment['TRAY_PREFIX'] = APP_ID
@@ -222,7 +223,7 @@ def build_server(options):
             'audio-info', 'dxgi-info', 'sloplight_launchables', 'sunshine_display_helper',
             'sunshine_end_stream_hotkey', 'sunshine_wgc_capture', 'sunshinesvc')]
         builds.append(['-p', 'windows-tools', '-p', 'display-helper', '-p', 'wgc-capture', '--release'])
-    if SYSTEM == 'Linux' and not options.steamos:
+    if SYSTEM == 'Linux' and not options.steamos and not options.flatpak:
         profile = 'linux-helpers'
         # Two builds, else the features that the server needs of the common dependencies would add libraries
         # to the other helpers. CUDA kernels would only be compiled a second time.

@@ -1,8 +1,12 @@
 ---
-app-id: "@PROJECT_FQDN@"
+app-id: io.github.Nonary.vibeshine
 runtime: org.freedesktop.Platform
-runtime-version: "24.08"
+runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.llvm22  # PipeWire bindings, CUDA
+  - org.freedesktop.Sdk.Extension.node24
+  - org.freedesktop.Sdk.Extension.rust-stable
 command: vibeshine
 separate-locales: false
 finish-args:
@@ -18,6 +22,7 @@ finish-args:
   - --socket=fallback-x11  # show windows using X11
   - --system-talk-name=org.freedesktop.Avahi  # talk to avahi on the system bus
   - --talk-name=org.freedesktop.Flatpak  # talk to flatpak on the session bus
+  - --talk-name=org.kde.StatusNotifierWatcher  # tray icon
 
 cleanup:
   - /include
@@ -28,46 +33,81 @@ cleanup:
   - /share/man
 
 modules:
-  # Test dependencies
-
-  # Build dependencies
-
-  # Runtime dependencies
-  - "modules/numactl.json"
-
-  # Caching is configured until here, not including CUDA, since it is too large for GitHub cache
-  - "modules/cuda.json"
-
-  # FFmpeg prebuilt binaries
-  - "modules/ffmpeg.json"
-
-  - name: sunshine
-    builddir: true
-    build-options:
-      env:
-        BUILD_VERSION: "@BUILD_VERSION@"
-        BRANCH: "@GITHUB_BRANCH@"
-        COMMIT: "@GITHUB_COMMIT@"
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DBUILD_DOCS=OFF
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc
-      - -DFFMPEG_PREPARED_BINARIES=/app/ffmpeg
-      - -DSUNSHINE_ASSETS_DIR=share/vibeshine
-      - -DSUNSHINE_BUILD_FLATPAK=ON
-      - -DSUNSHINE_EXECUTABLE_PATH=/app/bin/vibeshine
-      - -DSUNSHINE_ENABLE_CUDA=ON
-      - -DSUNSHINE_REQUIRE_CUDA_PASCAL=ON
-      - -DSUNSHINE_PUBLISHER_NAME='Nonary'
-      - -DSUNSHINE_PUBLISHER_WEBSITE='https://github.com/Nonary/vibeshine'
-      - -DSUNSHINE_PUBLISHER_ISSUE_URL='https://github.com/Nonary/vibeshine/issues'
-    no-make-install: false
-    post-install:
-      - install -D $FLATPAK_BUILDER_BUILDDIR/packaging/linux/flatpak/scripts/* /app/bin
-      - install -D $FLATPAK_BUILDER_BUILDDIR/packaging/linux/flatpak/apps.json /app/share/vibeshine/apps.json
-    run-tests: false
+  - name: numactl
+    rm-configure: true
+    cleanup:
+      - /lib/*.so
     sources:
       - type: git
-        url: "@GITHUB_CLONE_URL@"
-        commit: "@GITHUB_COMMIT@"
+        url: https://github.com/numactl/numactl.git
+        tag: v2.0.19
+        commit: 3bc85e37d5a30da6790cb7e8bb488bb8f679170f
+
+  - name: cuda-compiler
+    buildsystem: simple
+    build-options:
+      no-debuginfo: true
+      strip: false
+    build-commands:
+      - mkdir $FLATPAK_DEST/cuda
+      - cp -r . $FLATPAK_DEST/cuda
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        only-arches: [x86_64]
+        url: https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-12.9.86-archive.tar.xz
+        sha256: 7a1a5b652e5ef85c82b721d10672fc9a2dbaab44e9bd3c65a69517bf53998c35
+      - type: archive
+        only-arches: [x86_64]
+        url: https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-12.9.79-archive.tar.xz
+        sha256: 1f6ad42d4f530b24bfa35894ccf6b7209d2354f59101fd62ec4a6192a184ce99
+      - type: archive
+        only-arches: [aarch64]
+        url: https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-sbsa/cuda_nvcc-linux-sbsa-12.9.86-archive.tar.xz
+        sha256: 0aa1fce92dbae76c059c27eefb9d0ffb58e1291151e44ff7c7f1fc2dd9376c0d
+      - type: archive
+        only-arches: [aarch64]
+        url: https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-sbsa/cuda_cudart-linux-sbsa-12.9.79-archive.tar.xz
+        sha256: 8b422a3b2cb8452cb678181b0bf9d7aa7342df168b5319c5488ae3b8514101fc
+
+  - name: vibeshine
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/llvm22/bin:/usr/lib/sdk/node24/bin:/usr/lib/sdk/rust-stable/bin
+      no-debuginfo: true
+      strip: true
+      build-args:
+        - --share=network
+      env:
+        BRANCH: "@PROJECT_VERSION_BRANCH@"
+        BUILD_VERSION: "@PROJECT_VERSION_FULL@"
+        COMMIT: "@GITHUB_COMMIT@"
+        RELEASE_DATE: "@PROJECT_RELEASE_DATE@"
+        LIBCLANG_PATH: /usr/lib/sdk/llvm22/lib
+        NVCC: /app/cuda/bin/nvcc
+        # CUDA 12 fails on the headers of newer GCC and glibc versions otherwise
+        NVCC_FLAGS: -std=c++14 -U_GNU_SOURCE -allow-unsupported-compiler -ccbin /usr/lib/sdk/llvm22/bin/clang++
+    build-commands:
+      - python3 server/scripts/build_server.py --flatpak --cuda-pascal > results.json
+      - python3 server/scripts/stage_linux.py --flatpak results.json $FLATPAK_DEST
+    sources:
+      - type: file
+        path: "@REPOSITORY@/Cargo.toml"
+      - type: file
+        path: "@REPOSITORY@/Cargo.lock"
+      - type: dir
+        path: "@REPOSITORY@/.cargo"
+        dest: .cargo
+      - type: dir
+        path: "@REPOSITORY@/crates"
+        dest: crates
+      - type: dir
+        path: "@REPOSITORY@/moonlight-common-c"
+        dest: moonlight-common-c
+      - type: dir
+        path: "@REPOSITORY@/server"
+        dest: server
+        skip:
+          - build
+          - src_assets/common/assets/web/node_modules

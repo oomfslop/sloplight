@@ -1,9 +1,9 @@
 [Desktop Entry]
 Categories=RemoteAccess;Network;
-Comment=@PROJECT_DESCRIPTION@
+Comment=Self-hosted game stream host for Moonlight
 Exec=vibeshine.sh
-Icon=@SUNSHINE_DESKTOP_ICON@
+Icon=io.github.Nonary.vibeshine
 Keywords=vibeshine;gamestream;stream;moonlight;remote play;
-Name=@PROJECT_NAME@
+Name=Vibeshine
 Type=Application
 Version=1.0

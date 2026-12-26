@@ -110,9 +110,6 @@ def main():
             if path.suffix not in interpreters:
                 continue
             name = path.relative_to(SERVER).as_posix()
-            if name.startswith('packaging/linux/flatpak/deps/'):
-                # Submodules
-                continue
             reason = find_skip_reason(name) or (path.suffix == '.ps1' and not powershell and 'needs PowerShell')
             if reason:
                 skipped[name] = reason

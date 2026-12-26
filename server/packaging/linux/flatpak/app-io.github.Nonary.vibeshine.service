@@ -1,0 +1,19 @@
+[Unit]
+Description=Self-hosted game stream host for Moonlight
+StartLimitIntervalSec=0
+PartOf=graphical-session.target
+After=graphical-session.target plasma-kwin_wayland.service xdg-desktop-autostart.target xdg-desktop-portal.service
+
+[Service]
+ExecStartPre=/bin/sleep 5
+ExecStart=flatpak run --command=vibeshine io.github.Nonary.vibeshine
+ExecStop=flatpak kill io.github.Nonary.vibeshine
+Restart=on-failure
+RestartSec=5s
+RestartSteps=7
+RestartMaxDelaySec=5min
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=graphical-session.target
+Alias=vibeshine.service

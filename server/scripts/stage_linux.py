@@ -114,6 +114,16 @@ def stage_assets(target):
                 install(path, f'{target}/')
 
 
+def stage_icons(share, tray):
+    icons = share / 'icons/hicolor/scalable'
+    install(SERVER / 'sunshine.svg', icons / f'apps/{APP_ID}.svg')
+    if tray:
+        install(SERVER / 'sunshine.svg', icons / f'status/{APP_ID}-tray.svg')
+        for state in ('playing', 'pausing', 'locked'):
+            install(SERVER / f'src_assets/common/assets/tray/sunshine-{state}.svg',
+                    icons / f'status/{APP_ID}-{state}.svg')
+
+
 def stage_linux(results, stage, libraries='usr/lib', arch=False, scripts=None):
     """`results` are those of build_server(). The maintainer scripts go to `scripts`."""
     os.umask(0o022)
@@ -195,13 +205,8 @@ def stage_linux(results, stage, libraries='usr/lib', arch=False, scripts=None):
         fill_template(PACKAGING / name, values, share / 'applications' / name)
     fill_template(PACKAGING / f'{APP_ID}.kwin.desktop.in', values, share / f'applications/{APP_ID}.kwin.desktop')
     fill_template(PACKAGING / f'{APP_ID}.metainfo.xml', values, share / f'metainfo/{APP_ID}.metainfo.xml')
-    icons = share / 'icons/hicolor/scalable'
-    install(SERVER / 'sunshine.svg', icons / f'apps/{APP_ID}.svg')
+    stage_icons(share, results['tray'])
     if results['tray']:
-        install(SERVER / 'sunshine.svg', icons / f'status/{APP_ID}-tray.svg')
-        for state in ('playing', 'pausing', 'locked'):
-            install(SERVER / f'src_assets/common/assets/tray/sunshine-{state}.svg',
-                    icons / f'status/{APP_ID}-{state}.svg')
         install(PACKAGING / 'vibeshine-tray.py', stage / 'usr/bin/vibeshine-tray', 0o755)
         for folder in (share / 'applications', stage / 'etc/xdg/autostart'):
             fill_template(PACKAGING / 'vibeshine-tray.desktop.in', values, folder / 'vibeshine-tray.desktop')
@@ -272,11 +277,38 @@ def stage_steamos(results, stage):
         install(SERVER / name, stage / 'share/licenses/vibeshine' / name)
 
 
+def stage_flatpak(results, stage):
+    """`results` are those of build_server(), `stage` is /app"""
+    os.umask(0o022)
+    source = PACKAGING / 'flatpak'
+    misc = SERVER / 'src_assets/linux/misc'
+    share = stage / 'share'
+    data = share / 'vibeshine'
+    install(results['server'], stage / 'bin/vibeshine', 0o755)
+    for program in (misc / 'vibeshine-mangohud', *(source / 'scripts').iterdir()):
+        install(program, stage / 'bin' / program.name, 0o755)
+    stage_assets(data)
+    install(source / 'apps.json', f'{data}/')
+    install(misc / '60-sunshine.rules', f'{data}/udev/rules.d/')
+    install(misc / '60-sunshine.conf', f'{data}/modules-load.d/')
+    install(source / f'app-{APP_ID}.service', f'{data}/systemd/user/')
+    install(source / f'{APP_ID}.desktop', f'{share}/applications/')
+    fill_template(PACKAGING / f'{APP_ID}.metainfo.xml',
+                  results['version'] | {'PROJECT_NAME': NAME, 'PROJECT_FQDN': APP_ID},
+                  share / f'metainfo/{APP_ID}.metainfo.xml')
+    stage_icons(share, results['tray'])
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('results', type=Path, help='file with the output of build_server.py')
     parser.add_argument('stage', type=Path)
     parser.add_argument('--libdir', default='usr/lib', help='folder of the KWin bridge')
     parser.add_argument('--arch', action='store_true', help='check the KWin bridge after updates with pacman')
+    parser.add_argument('--flatpak', action='store_true', help='for a sandboxed app')
     options = parser.parse_args()
-    stage_linux(json.loads(options.results.read_text()), options.stage, options.libdir, options.arch)
+    results = json.loads(options.results.read_text())
+    if options.flatpak:
+        stage_flatpak(results, options.stage)
+    else:
+        stage_linux(results, options.stage, options.libdir, options.arch)
