@@ -1054,7 +1054,7 @@ mod request {
                 "device_refresh_rate_overrides": refresh_rates,
             },
             "hdr_toggle": false,
-            "layout": layouts.get(usize::from(layout)).unwrap_or(&layouts[0]),
+            "layout": requests_virtual.then(|| layouts.get(usize::from(layout)).unwrap_or(&layouts[0])),
             "watchdog": request.watchdog,
             "session": {
                 "id": session.id,

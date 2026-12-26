@@ -137,7 +137,7 @@ jobs:
           export PATH="$PATH:$(cygpath -u "$NODEJS_PATH")"
           # npm.cmd is a Windows path, the POSIX npm shim does not work.
           for package in portable msi; do
-            python3 "scripts/package_${package}.py" --no-pyrowave \
+            python3 "scripts/package_${package}.py" \
               --npm "$(cygpath -m "${NODEJS_PATH}/npm.cmd")" \
               --publisher-name "${GITHUB_REPOSITORY_OWNER}" \
               --publisher-website "https://github.com/${GITHUB_REPOSITORY}" \
